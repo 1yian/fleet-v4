@@ -96,7 +96,7 @@ export function CardDetailView({
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-12 shrink-0 px-4 sm:px-6 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+      <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"

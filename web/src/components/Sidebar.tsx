@@ -85,17 +85,17 @@ export function Sidebar({
   };
 
   return (
-    <aside className="w-[236px] shrink-0 h-full border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col select-none">
-      <div className="h-12 px-3 flex items-center justify-between">
+    <aside className="w-[260px] shrink-0 h-full border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col select-none">
+      <div className="h-14 px-3.5 flex items-center justify-between">
         <button
           type="button"
           onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })}
-          className="flex items-center gap-2 text-left cursor-pointer group"
+          className="flex items-center gap-2.5 text-left cursor-pointer group"
         >
-          <span className="h-5 w-5 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[11px] font-semibold tracking-tighter">
+          <span className="h-6 w-6 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[13px] font-semibold tracking-tighter">
             F
           </span>
-          <span className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">Fleet</span>
+          <span className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">Fleet</span>
           <StatusDot tone={sseConnected ? "ok" : "warn"} pulse={!sseConnected} />
         </button>
 
@@ -103,26 +103,26 @@ export function Sidebar({
           type="button"
           onClick={onOpenPalette}
           title="Command Palette (Cmd+K)"
-          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
         >
-          <Search className="h-3 w-3" />
-          <span className="font-mono text-[10px]">⌘K</span>
+          <Search className="h-3.5 w-3.5" />
+          <span className="font-mono text-[11px]">⌘K</span>
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2 py-1 space-y-5">
+      <div className="flex-1 overflow-y-auto px-2.5 py-1.5 space-y-6">
         <div className="space-y-0.5">
           <button
             type="button"
             onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })}
-            className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
+            className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-[14px] transition-colors cursor-pointer ${
               view.kind === "chat" && view.mateId === "firstmate"
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-[var(--shadow-card)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <span className="flex items-center gap-2">
-              <MessageSquare className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <span className="flex items-center gap-2.5">
+              <MessageSquare className="h-4 w-4 text-[var(--text-muted)]" />
               First Mate
             </span>
           </button>
@@ -130,39 +130,39 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => onSelect({ kind: "inbox" })}
-            className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
+            className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-[14px] transition-colors cursor-pointer ${
               view.kind === "inbox"
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-[var(--shadow-card)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <span className="flex items-center gap-2">
-              <Inbox className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <span className="flex items-center gap-2.5">
+              <Inbox className="h-4 w-4 text-[var(--text-muted)]" />
               Inbox
             </span>
-            <span className="flex items-center gap-1 tabular-nums">
+            <span className="flex items-center gap-1.5 tabular-nums">
               {pulse.needsYou > 0 && (
-                <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--warn)] leading-none">
+                <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">
                   {pulse.needsYou}
                 </span>
               )}
               {pulse.snoozed > 0 && (
-                <span className="text-[10.5px] text-[var(--text-muted)]">{pulse.snoozed}z</span>
+                <span className="text-[11.5px] text-[var(--text-muted)]">{pulse.snoozed}z</span>
               )}
             </span>
           </button>
         </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between px-2.5">
-            <span className="text-[11px] font-medium text-[var(--text-muted)]">Lanes</span>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between px-3">
+            <span className="text-[12px] font-medium text-[var(--text-muted)]">Lanes</span>
             <button
               type="button"
               onClick={() => setAddingLane((v) => !v)}
-              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               title="New Lane"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4" />
             </button>
           </div>
 
@@ -176,7 +176,7 @@ export function Sidebar({
                   if (e.key === "Escape") setAddingLane(false);
                 }}
                 placeholder="Lane name..."
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
             </form>
           )}
@@ -190,14 +190,14 @@ export function Sidebar({
                     key={lane.id}
                     type="button"
                     onClick={() => onSelect({ kind: "chat", mateId: lane.id })}
-                    className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
+                    className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-[14px] transition-colors cursor-pointer ${
                       active
                         ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-[var(--shadow-card)]"
                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
-                    <span className="flex items-center gap-2 truncate">
-                      <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                    <span className="flex items-center gap-2.5 truncate">
+                      <Layers className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                       <span className="truncate">{lane.name}</span>
                     </span>
                   </button>
@@ -208,10 +208,10 @@ export function Sidebar({
         </div>
 
         {topCards.length > 0 && (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between px-2.5">
-              <span className="text-[11px] font-medium text-[var(--text-muted)]">Active</span>
-              <span className="font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-3">
+              <span className="text-[12px] font-medium text-[var(--text-muted)]">Active</span>
+              <span className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums">
                 {topCards.length}
               </span>
             </div>
@@ -227,7 +227,7 @@ export function Sidebar({
                 return (
                   <div key={card.id}>
                     <div
-                      className={`group flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] transition-colors ${
+                      className={`group flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors ${
                         active
                           ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-[var(--shadow-card)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -239,7 +239,7 @@ export function Sidebar({
                           onClick={() => setExpandedParents((p) => ({ ...p, [card.id]: !expanded }))}
                           className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                         >
-                          {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                          {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                         </button>
                       ) : (
                         <span className="pl-1">
@@ -256,7 +256,7 @@ export function Sidebar({
                       >
                         <span className="truncate">{card.title}</span>
                         {card.children && card.children.total > 0 && (
-                          <span className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums shrink-0">
+                          <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
                             {card.children.done}/{card.children.total}
                           </span>
                         )}
@@ -264,7 +264,7 @@ export function Sidebar({
                     </div>
 
                     {kids.length > 0 && expanded && (
-                      <div className="ml-4 pl-2 border-l border-[var(--border-hairline)] space-y-0.5 mt-0.5">
+                      <div className="ml-4 pl-2.5 border-l border-[var(--border-hairline)] space-y-0.5 mt-0.5">
                         {kids.map((child) => {
                           const cHeld = child.state === "held" && child.holder === "captain";
                           const cSnoozed = cHeld && child.snoozeUntil !== null && child.snoozeUntil > now;
@@ -274,7 +274,7 @@ export function Sidebar({
                               key={child.id}
                               type="button"
                               onClick={() => onSelect({ kind: "card", cardId: child.id })}
-                              className={`w-full flex items-center gap-2 rounded-md px-2 py-1 text-[12px] text-left transition-colors cursor-pointer ${
+                              className={`w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-left transition-colors cursor-pointer ${
                                 cActive
                                   ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium"
                                   : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -298,18 +298,18 @@ export function Sidebar({
         )}
       </div>
 
-      <div className="p-2 border-t border-[var(--border-hairline)] flex items-center gap-1">
+      <div className="p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-1">
         <button
           type="button"
           onClick={() => onSelect({ kind: "settings", tab: "general" })}
-          className={`flex-1 flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
+          className={`flex-1 flex items-center justify-between rounded-lg px-3 py-2 text-[14px] transition-colors cursor-pointer ${
             view.kind === "settings"
               ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-[var(--shadow-card)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <span className="flex items-center gap-2">
-            <Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <span className="flex items-center gap-2.5">
+            <Settings className="h-4 w-4 text-[var(--text-muted)]" />
             Settings
           </span>
           {issueCount > 0 && <StatusDot tone={hasError ? "danger" : "warn"} />}
@@ -319,9 +319,9 @@ export function Sidebar({
           type="button"
           onClick={onToggleTheme}
           title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-          className="rounded-lg p-2 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          className="rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
         >
-          {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>
       </div>
     </aside>

@@ -34,7 +34,7 @@
   --shadow-composer: 0 2px 12px -4px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.05);
   --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
-  --chat-max-w: 46rem;
+  --chat-max-w: 48rem;
 }
 
 .dark {
@@ -87,8 +87,8 @@ body,
   color: var(--text-primary);
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: 15px;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -134,9 +134,9 @@ pre,
 
 .fleet-prose {
   color: var(--text-primary);
-  font-size: 14px;
-  line-height: 1.65;
-  word-break: break-word;
+  font-size: 15.5px;
+  line-height: 1.72;
+  overflow-wrap: break-word;
 }
 
 .fleet-prose > *:first-child {
@@ -148,7 +148,7 @@ pre,
 }
 
 .fleet-prose p {
-  margin: 0.65em 0;
+  margin: 0.75em 0;
 }
 
 .fleet-prose h1,
@@ -157,25 +157,25 @@ pre,
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--text-primary);
-  margin: 1.15em 0 0.45em;
+  margin: 1.25em 0 0.5em;
 }
 
 .fleet-prose h1 {
-  font-size: 1.15rem;
+  font-size: 1.35rem;
 }
 
 .fleet-prose h2 {
-  font-size: 1.02rem;
+  font-size: 1.15rem;
 }
 
 .fleet-prose h3 {
-  font-size: 0.93rem;
+  font-size: 1.02rem;
 }
 
 .fleet-prose ul,
 .fleet-prose ol {
-  margin: 0.6em 0;
-  padding-left: 1.35rem;
+  margin: 0.7em 0;
+  padding-left: 1.5rem;
 }
 
 .fleet-prose ul {
@@ -187,7 +187,7 @@ pre,
 }
 
 .fleet-prose li {
-  margin: 0.25em 0;
+  margin: 0.35em 0;
 }
 
 .fleet-prose li::marker {
@@ -195,8 +195,8 @@ pre,
 }
 
 .fleet-prose blockquote {
-  margin: 0.75em 0;
-  padding-left: 0.85rem;
+  margin: 0.85em 0;
+  padding-left: 1rem;
   border-left: 2px solid var(--border-strong);
   color: var(--text-secondary);
 }
@@ -210,24 +210,37 @@ pre,
 .fleet-prose hr {
   border: 0;
   border-top: 1px solid var(--border-subtle);
+  margin: 1.25rem 0;
+}
+
+.fleet-table-wrap {
+  width: 100%;
+  overflow-x: auto;
   margin: 1rem 0;
 }
 
 .fleet-prose table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.85rem 0;
-  font-size: 12.5px;
+  margin: 0;
+  font-size: 14px;
 }
 
 .fleet-prose th,
 .fleet-prose td {
   border-bottom: 1px solid var(--border-subtle);
-  padding: 0.45rem 0.65rem;
+  padding: 0.55rem 0.75rem;
   text-align: left;
+  vertical-align: top;
 }
 
 .fleet-prose th {
   font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.fleet-prose td code,
+.fleet-prose th code {
+  white-space: nowrap;
 }

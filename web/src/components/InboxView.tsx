@@ -27,13 +27,13 @@ export function InboxView({
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-12 shrink-0 px-4 sm:px-6 border-b border-[var(--border-hairline)] flex items-center justify-between">
-        <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">Inbox</h1>
+      <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between">
+        <h1 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]">Inbox</h1>
         <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
           <button
             type="button"
             onClick={() => setTab("active")}
-            className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+            className={`rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
               tab === "active"
                 ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -44,13 +44,13 @@ export function InboxView({
           <button
             type="button"
             onClick={() => setTab("snoozed")}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
               tab === "snoozed"
                 ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <Clock className="h-3 w-3" />
+            <Clock className="h-3.5 w-3.5" />
             Snoozed ({snoozed.length})
           </button>
         </div>

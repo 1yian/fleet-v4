@@ -53,13 +53,13 @@ export function SettingsView({ data, initialTab = "general", theme, onToggleThem
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-12 shrink-0 px-4 sm:px-6 border-b border-[var(--border-hairline)] flex items-center justify-between">
-        <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1>
+      <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between">
+        <h1 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1>
       </header>
 
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-[960px] px-4 sm:px-6 py-6 flex flex-col md:flex-row gap-6 md:gap-8">
-          <nav className="md:w-[196px] shrink-0 flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0">
+        <div className="mx-auto max-w-[1040px] px-5 sm:px-7 py-7 flex flex-col md:flex-row gap-7 md:gap-10">
+          <nav className="md:w-[220px] shrink-0 flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -68,13 +68,13 @@ export function SettingsView({ data, initialTab = "general", theme, onToggleThem
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-[14px] whitespace-nowrap transition-colors cursor-pointer ${
                     active
                       ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-[var(--shadow-card)]"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <Icon className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
+                  <Icon className="h-4.5 w-4.5 text-[var(--text-muted)] shrink-0" />
                   <span>{item.label}</span>
                 </button>
               );

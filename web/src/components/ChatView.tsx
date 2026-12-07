@@ -63,18 +63,18 @@ function CodeBlock({ language, code }: { language?: string; code: string }) {
 
   return (
     <div className="my-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60">
-        <span className="font-mono text-[11px] text-[var(--text-muted)]">{language || "text"}</span>
+      <div className="flex items-center justify-between px-3.5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60">
+        <span className="font-mono text-[12px] text-[var(--text-muted)]">{language || "text"}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
         >
-          {copied ? <Check className="h-3 w-3 text-[var(--ok)]" /> : <Copy className="h-3 w-3" />}
+          {copied ? <Check className="h-3.5 w-3.5 text-[var(--ok)]" /> : <Copy className="h-3.5 w-3.5" />}
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="p-3.5 overflow-x-auto font-mono text-[12.5px] leading-[1.6] text-[var(--text-primary)] m-0">
+      <pre className="p-4 overflow-x-auto font-mono text-[13.5px] leading-[1.65] text-[var(--text-primary)] m-0">
         <code>{code}</code>
       </pre>
     </div>
@@ -96,7 +96,7 @@ function MarkdownProse({ text }: { text: string }) {
             }
             return (
               <code
-                className="rounded-md bg-[var(--bg-elevated)] border border-[var(--border-hairline)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--text-primary)]"
+                className="rounded-md bg-[var(--bg-elevated)] border border-[var(--border-hairline)] px-1.5 py-0.5 font-mono text-[13.5px] text-[var(--text-primary)]"
                 {...props}
               >
                 {children}
@@ -105,6 +105,20 @@ function MarkdownProse({ text }: { text: string }) {
           },
           pre({ children }) {
             return <>{children}</>;
+          },
+          a({ href, children, ...props }) {
+            return (
+              <a href={href} target="_blank" rel="noreferrer" {...props}>
+                {children}
+              </a>
+            );
+          },
+          table({ children, ...props }) {
+            return (
+              <div className="fleet-table-wrap">
+                <table {...props}>{children}</table>
+              </div>
+            );
           },
         }}
       >
@@ -125,53 +139,53 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
         type="button"
         disabled={!hasDetails}
         onClick={() => hasDetails && setExpanded((v) => !v)}
-        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:cursor-default"
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:cursor-default"
       >
         <div className="flex items-center gap-2 min-w-0">
           {tool.status === "running" ? (
-            <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)] shrink-0" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)] shrink-0" />
           ) : isBash ? (
-            <Terminal className="h-3 w-3 text-[var(--text-muted)] shrink-0" />
+            <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
           ) : (
-            <Wrench className="h-3 w-3 text-[var(--text-muted)] shrink-0" />
+            <Wrench className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
           )}
-          <span className="font-mono text-[11.5px] text-[var(--text-primary)] truncate">
+          <span className="font-mono text-[12.5px] text-[var(--text-primary)] truncate">
             {tool.summary || tool.name}
           </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {tool.durationMs !== undefined && (
-            <span className="font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums">
+            <span className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums">
               {formatDuration(tool.durationMs)}
             </span>
           )}
           <StatusDot tone={tool.status === "error" ? "danger" : tool.status === "running" ? "brand" : "ok"} />
           {hasDetails && (
             <ChevronRight
-              className={`h-3 w-3 text-[var(--text-muted)] transition-transform ${expanded ? "rotate-90" : ""}`}
+              className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${expanded ? "rotate-90" : ""}`}
             />
           )}
         </div>
       </button>
 
       {expanded && hasDetails && (
-        <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2.5 space-y-2">
+        <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] p-3 space-y-2.5">
           {tool.input && (
             <div>
-              <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
                 {isBash ? "Command" : "Input"}
               </div>
-              <pre className="m-0 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
+              <pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words max-h-52 overflow-y-auto">
                 {tool.input}
               </pre>
             </div>
           )}
           {tool.output && (
             <div>
-              <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
                 Output
               </div>
-              <pre className="m-0 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
+              <pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
                 {tool.output}
               </pre>
             </div>
@@ -211,35 +225,35 @@ function ActivityDrawer({
   }
 
   return (
-    <div className="mb-2">
+    <div className="mb-2.5">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 -ml-2 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-[13.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
       >
         {live ? (
-          <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)] shrink-0" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)] shrink-0" />
         ) : (
-          <ChevronRight className={`h-3 w-3 transition-transform ${open ? "rotate-90" : ""}`} />
+          <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-90" : ""}`} />
         )}
-        <span className="truncate max-w-[420px]">{labelParts.join(" · ") || "Details"}</span>
-        {live && <ChevronRight className={`h-3 w-3 transition-transform ${open ? "rotate-90" : ""}`} />}
+        <span className="truncate max-w-[460px]">{labelParts.join(" · ") || "Details"}</span>
+        {live && <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-90" : ""}`} />}
       </button>
 
       {open && (
-        <div className="mt-2 ml-1 pl-3 border-l border-[var(--border-subtle)] space-y-2.5">
+        <div className="mt-2 ml-1 pl-3.5 border-l border-[var(--border-subtle)] space-y-2.5">
           {hasThinking && (
-            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2.5">
-              <div className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-3">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
                 Thinking
               </div>
-              <div className="text-[12.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap max-h-64 overflow-y-auto">
+              <div className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap max-h-64 overflow-y-auto">
                 {thinking}
               </div>
             </div>
           )}
           {hasTools && (
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {toolList.map((tool) => (
                 <ToolStepItem key={tool.id} tool={tool} />
               ))}
@@ -324,30 +338,30 @@ export function ChatView({
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-12 shrink-0 px-4 sm:px-6 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
+      <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
             {mateName}
           </h1>
           {workingCount > 0 && (
             <button
               type="button"
               onClick={onOpenInbox}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
             >
               <StatusDot tone="ok" pulse />
               <span className="tabular-nums">{workingCount} working</span>
             </button>
           )}
-          {savedNotice && <span className="text-[12px] text-[var(--ok)]">Saved</span>}
+          {savedNotice && <span className="text-[13px] text-[var(--ok)]">Saved</span>}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           {actionableIssues.length > 0 && (
             <button
               type="button"
               onClick={() => onOpenSettings("general")}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-[var(--warn)] hover:bg-[var(--warn-soft)] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] transition-colors cursor-pointer"
             >
               <StatusDot tone={actionableIssues.some((i) => i.severity === "error") ? "danger" : "warn"} />
               <span className="hidden sm:inline">
@@ -359,13 +373,13 @@ export function ChatView({
             type="button"
             onClick={() => setShowCharter((v) => !v)}
             title="Edit instructions"
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] transition-colors cursor-pointer ${
               showCharter
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                 : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <FileText className="h-3.5 w-3.5" />
+            <FileText className="h-4 w-4" />
             <span className="hidden sm:inline">Instructions</span>
           </button>
         </div>
@@ -407,14 +421,14 @@ export function ChatView({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 flex flex-col">
+      <div className="flex-1 overflow-y-auto px-5 sm:px-7 flex flex-col">
         {messages.length === 0 && !busy && heldCards.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-center space-y-2.5 pb-12">
-            <h2 className="text-[22px] sm:text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <div className="flex-1 flex flex-col items-center justify-center text-center space-y-3 pb-14">
+            <h2 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[var(--text-primary)]">
               {mateId === "firstmate" ? "What are we working on, captain?" : mateName}
             </h2>
             {projectCount === 0 ? (
-              <p className="text-[13.5px] text-[var(--text-muted)] max-w-md">
+              <p className="text-[15px] text-[var(--text-muted)] max-w-lg leading-relaxed">
                 No projects connected yet. Tell me a repo name or URL to clone one in, or{" "}
                 <button
                   type="button"
@@ -426,14 +440,14 @@ export function ChatView({
                 .
               </p>
             ) : (
-              <p className="text-[13px] text-[var(--text-muted)]">
+              <p className="text-[14.5px] text-[var(--text-muted)]">
                 {projectCount} {projectCount === 1 ? "project" : "projects"} across {machineCount}{" "}
                 {machineCount === 1 ? "machine" : "machines"}.
               </p>
             )}
           </div>
         ) : (
-          <div className="mx-auto w-full max-w-[var(--chat-max-w)] py-6 sm:py-8 space-y-6">
+          <div className="mx-auto w-full max-w-[var(--chat-max-w)] py-7 sm:py-9 space-y-7">
 
           {messages.map((msg) => {
             if (msg.role === "system") {
@@ -454,7 +468,7 @@ export function ChatView({
             if (msg.role === "user") {
               return (
                 <div key={msg.id} className="flex justify-end">
-                  <div className="max-w-[85%] sm:max-w-[78%] rounded-2xl bg-[var(--bg-message-user)] border border-[var(--border-hairline)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
+                  <div className="max-w-[85%] sm:max-w-[78%] rounded-2xl bg-[var(--bg-message-user)] border border-[var(--border-hairline)] px-4.5 py-3 text-[15.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
                     {msg.text}
                   </div>
                 </div>
@@ -512,10 +526,10 @@ export function ChatView({
         )}
       </div>
 
-      <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2">
+      <div className="shrink-0 px-5 sm:px-7 pb-5 pt-2">
         <form
           onSubmit={handleSubmit}
-          className="mx-auto max-w-[var(--chat-max-w)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--border-strong)] transition-colors"
+          className="mx-auto max-w-[var(--chat-max-w)] rounded-[22px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--border-strong)] transition-colors"
           style={{ boxShadow: "var(--shadow-composer)" }}
         >
           <textarea
@@ -530,15 +544,15 @@ export function ChatView({
             }}
             rows={1}
             placeholder={`Message ${mateName}...`}
-            className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[200px]"
+            className="w-full resize-none bg-transparent px-4.5 pt-4 pb-2.5 text-[15.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]"
           />
-          <div className="flex items-center justify-between px-3 pb-2.5 pt-1">
+          <div className="flex items-center justify-between px-3.5 pb-3 pt-1">
             <button
               type="button"
               onClick={() => onOpenSettings("projects")}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[13px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              <SlidersHorizontal className="h-3 w-3" />
+              <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>
                 {projectCount} {projectCount === 1 ? "project" : "projects"} · {machineCount}{" "}
                 {machineCount === 1 ? "machine" : "machines"}
@@ -548,9 +562,9 @@ export function ChatView({
               type="submit"
               disabled={busy || !input.trim()}
               aria-label="Send message"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed transition-all cursor-pointer"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed transition-all cursor-pointer"
             >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4.5 w-4.5" />}
             </button>
           </div>
         </form>

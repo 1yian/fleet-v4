@@ -70,12 +70,12 @@ export function DecisionCardSurface({
 
   return (
     <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden">
-      <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3 bg-[var(--bg-elevated)]/60">
+      <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5 bg-[var(--bg-elevated)]/60">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-mono text-[11px] text-[var(--text-muted)]">{card.id}</span>
+            <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
             <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
                 isSnoozed
                   ? "bg-zinc-500/15 text-zinc-400"
                   : isCaptainHeld
@@ -90,46 +90,46 @@ export function DecisionCardSurface({
               {isSnoozed ? "Snoozed" : isCaptainHeld ? "Needs you" : card.state}
             </span>
             {card.branchName && (
-              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--text-muted)]">
-                <GitBranch className="h-3 w-3" />
+              <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-muted)]">
+                <GitBranch className="h-3.5 w-3.5" />
                 {card.branchName}
               </span>
             )}
           </div>
-          <h3 className="mt-1 text-sm font-semibold text-[var(--text-primary)] tracking-tight">{card.title}</h3>
+          <h3 className="mt-1.5 text-[15.5px] font-semibold text-[var(--text-primary)] tracking-tight">{card.title}</h3>
         </div>
         {onOpenCard && (
           <button
             type="button"
             onClick={() => onOpenCard(card.id)}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0"
+            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer"
           >
             Inspect
-            <ArrowUpRight className="h-3 w-3" />
+            <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
 
-      <div className="p-4 space-y-3.5">
-        <p className="text-[13px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
+      <div className="p-5 space-y-4">
+        <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
           {card.cardUi?.summary || card.body}
         </p>
 
         {(card.cardUi?.recommendation || card.cardUi?.consequences) && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {card.cardUi.recommendation && (
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-400">
-                  <Sparkles className="h-3 w-3" />
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+                <div className="flex items-center gap-1.5 text-[12px] font-medium text-emerald-400">
+                  <Sparkles className="h-3.5 w-3.5" />
                   Recommendation
                 </div>
-                <div className="mt-1 text-xs text-[var(--text-secondary)]">{card.cardUi.recommendation}</div>
+                <div className="mt-1 text-[13.5px] text-[var(--text-secondary)]">{card.cardUi.recommendation}</div>
               </div>
             )}
             {card.cardUi.consequences && (
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-                <div className="text-[11px] font-medium text-[var(--text-muted)]">Consequences</div>
-                <div className="mt-1 text-xs text-[var(--text-secondary)]">{card.cardUi.consequences}</div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+                <div className="text-[12px] font-medium text-[var(--text-muted)]">Consequences</div>
+                <div className="mt-1 text-[13.5px] text-[var(--text-secondary)]">{card.cardUi.consequences}</div>
               </div>
             )}
           </div>
@@ -174,8 +174,8 @@ export function DecisionCardSurface({
         )}
 
         {isCaptainHeld && (
-          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+            <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-center gap-2 flex-wrap">
                 {actions.map((action) => (
                   <button
@@ -183,7 +183,7 @@ export function DecisionCardSurface({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleAction(action.id)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                    className={`rounded-lg px-3.5 py-2 text-[13.5px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
                       action.isDefault || action.style === "primary"
                         ? "bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
                         : action.style === "danger" || action.declines
@@ -200,7 +200,7 @@ export function DecisionCardSurface({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleAction("approve")}
-                      className="rounded-lg bg-[var(--accent-bg)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                      className="rounded-lg bg-[var(--accent-bg)] px-3.5 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
                     >
                       Approve
                     </button>
@@ -208,7 +208,7 @@ export function DecisionCardSurface({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleAction("decline")}
-                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
+                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-[13.5px] font-medium text-rose-400 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
                     >
                       Decline
                     </button>
@@ -222,9 +222,9 @@ export function DecisionCardSurface({
                     type="button"
                     disabled={busy}
                     onClick={() => void onUnsnooze(card.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
-                    <Clock className="h-3.5 w-3.5" />
+                    <Clock className="h-4 w-4" />
                     Bring back now
                   </button>
                 ) : (
@@ -232,16 +232,16 @@ export function DecisionCardSurface({
                     type="button"
                     disabled={busy}
                     onClick={() => setShowSnooze((v) => !v)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
-                    <Clock className="h-3.5 w-3.5" />
+                    <Clock className="h-4 w-4" />
                     Not now
                   </button>
                 )}
 
                 {showSnooze && (
-                  <div className="absolute right-0 bottom-10 z-30 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-xl">
-                    <div className="px-2 py-1 text-[10.5px] text-[var(--text-muted)]">
+                  <div className="absolute right-0 bottom-11 z-30 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-xl">
+                    <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">
                       Deferral only - keeps card held, wakes no agent
                     </div>
                     {SNOOZE_PRESETS.map((preset) => (
@@ -249,7 +249,7 @@ export function DecisionCardSurface({
                         key={preset.label}
                         type="button"
                         onClick={() => void handleSnoozePick(preset.durationMs(), preset.reason)}
-                        className="w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        className="w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                       >
                         {preset.label}
                       </button>
@@ -265,21 +265,21 @@ export function DecisionCardSurface({
                   e.preventDefault();
                   if (reply.trim()) void handleAction("reply");
                 }}
-                className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 focus-within:border-[var(--border-strong)]"
+                className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)]"
               >
                 <input
                   value={reply}
                   onChange={(e) => setReply(e.target.value)}
                   placeholder="Or reply with direction (wakes worker or Mate)..."
-                  className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={busy || !reply.trim()}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
                 >
                   Send
-                  <CornerDownLeft className="h-3 w-3" />
+                  <CornerDownLeft className="h-3.5 w-3.5" />
                 </button>
               </form>
             )}

@@ -120,12 +120,12 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden"
+        className="w-full max-w-[560px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden"
         style={{ boxShadow: "var(--shadow-popover)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3">
-          <Search className="h-4 w-4 text-[var(--text-muted)]" />
+        <div className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-4.5 py-3.5">
+          <Search className="h-4.5 w-4.5 text-[var(--text-muted)]" />
           <input
             autoFocus
             value={query}
@@ -148,13 +148,13 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
               }
             }}
             placeholder="Jump to chat, card, or setting..."
-            className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            className="w-full bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
-          <span className="font-mono text-[10.5px] text-[var(--text-muted)]">ESC</span>
+          <span className="font-mono text-[11.5px] text-[var(--text-muted)]">ESC</span>
         </div>
-        <div className="max-h-[340px] overflow-y-auto p-1.5">
+        <div className="max-h-[380px] overflow-y-auto p-2">
           {filtered.length === 0 ? (
-            <div className="py-8 text-center text-[12.5px] text-[var(--text-muted)]">No matches</div>
+            <div className="py-8 text-center text-[13.5px] text-[var(--text-muted)]">No matches</div>
           ) : (
             filtered.map((item, idx) => (
               <button
@@ -165,17 +165,17 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
                   item.run();
                   onClose();
                 }}
-                className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-[14px] transition-colors cursor-pointer ${
                   idx === clampedIdx
                     ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
-                <span className="flex items-center gap-2.5 min-w-0">
+                <span className="flex items-center gap-3 min-w-0">
                   <span className="text-[var(--text-muted)] shrink-0">{item.icon}</span>
                   <span className="truncate">{item.label}</span>
                 </span>
-                <span className="text-[11px] text-[var(--text-muted)] shrink-0 ml-3">{item.meta}</span>
+                <span className="text-[12px] text-[var(--text-muted)] shrink-0 ml-3">{item.meta}</span>
               </button>
             ))
           )}

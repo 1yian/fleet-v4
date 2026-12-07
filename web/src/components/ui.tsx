@@ -15,9 +15,9 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
-  xs: "h-7 px-2.5 text-[12px] rounded-lg gap-1.5",
-  sm: "h-8 px-3 text-[12.5px] rounded-lg gap-1.5",
-  md: "h-9 px-3.5 text-[13px] rounded-lg gap-2",
+  xs: "h-8 px-3 text-[13px] rounded-lg gap-1.5",
+  sm: "h-9 px-3.5 text-[13.5px] rounded-lg gap-2",
+  md: "h-10 px-4 text-[14px] rounded-xl gap-2",
 };
 
 export function Button({
@@ -58,7 +58,7 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap ${BADGE_TONES[tone]} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] font-medium leading-5 whitespace-nowrap ${BADGE_TONES[tone]} ${className}`}
     >
       {children}
     </span>
@@ -75,13 +75,13 @@ const DOT_TONES: Record<Tone, string> = {
 };
 
 export function StatusDot({ tone = "neutral", pulse = false }: { tone?: Tone; pulse?: boolean }) {
-  return <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${DOT_TONES[tone]} ${pulse ? "animate-pulse-soft" : ""}`} />;
+  return <span className={`inline-block h-2 w-2 rounded-full shrink-0 ${DOT_TONES[tone]} ${pulse ? "animate-pulse-soft" : ""}`} />;
 }
 
 export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
-      className={`h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors ${className}`}
+      className={`h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors ${className}`}
       {...props}
     />
   );
@@ -90,7 +90,7 @@ export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInpu
 export function Select({ className = "", ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
-      className={`h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[13px] text-[var(--text-primary)] focus:border-[var(--border-strong)] focus:outline-none transition-colors ${className}`}
+      className={`h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[14px] text-[var(--text-primary)] focus:border-[var(--border-strong)] focus:outline-none transition-colors ${className}`}
       {...props}
     />
   );
@@ -99,7 +99,7 @@ export function Select({ className = "", ...props }: SelectHTMLAttributes<HTMLSe
 export function Textarea({ className = "", ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
-      className={`w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors ${className}`}
+      className={`w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors ${className}`}
       {...props}
     />
   );
@@ -117,11 +117,11 @@ export function SettingSection({
   children: ReactNode;
 }) {
   return (
-    <section className="space-y-2.5">
+    <section className="space-y-3">
       <div className="flex items-end justify-between gap-3">
         <div>
-          <h2 className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">{title}</h2>
-          {description && <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">{description}</p>}
+          <h2 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]">{title}</h2>
+          {description && <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">{description}</p>}
         </div>
         {action}
       </div>
@@ -145,22 +145,22 @@ export function SettingRow({
 }) {
   if (vertical) {
     return (
-      <div className="px-4 py-3.5 space-y-2">
+      <div className="px-5 py-4 space-y-2.5">
         <div>
-          <div className="text-[13px] font-medium text-[var(--text-primary)]">{label}</div>
-          {description && <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">{description}</div>}
+          <div className="text-[14.5px] font-medium text-[var(--text-primary)]">{label}</div>
+          {description && <div className="mt-0.5 text-[13px] text-[var(--text-muted)]">{description}</div>}
         </div>
         <div>{children}</div>
       </div>
     );
   }
   return (
-    <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div className="min-w-0">
-        <div className="text-[13px] font-medium text-[var(--text-primary)]">{label}</div>
-        {description && <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">{description}</div>}
+        <div className="text-[14.5px] font-medium text-[var(--text-primary)]">{label}</div>
+        {description && <div className="mt-0.5 text-[13px] text-[var(--text-muted)]">{description}</div>}
       </div>
-      <div className="shrink-0 flex items-center gap-2">{children}</div>
+      <div className="shrink-0 flex items-center gap-2.5">{children}</div>
     </div>
   );
 }
