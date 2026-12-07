@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
-import type { BootstrapPayload, ChatMessage, LiveBusEvent, LiveStreamState } from "./types.ts";
+import type { BootstrapPayload, ChatMessage, ChatToolTrace, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { Sidebar, type NavView } from "./components/Sidebar.tsx";
-import { RightPulse } from "./components/RightPulse.tsx";
 import { ChatView } from "./components/ChatView.tsx";
 import { InboxView } from "./components/InboxView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
-import { ReposView } from "./components/ReposView.tsx";
-import { MemoryView } from "./components/MemoryView.tsx";
-import { SystemView } from "./components/SystemView.tsx";
+import { SettingsView, type SettingsTab } from "./components/SettingsView.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
+
+interface StreamBucket {
+  busy: boolean;
+  text: string;
+  thinking: string;
+  tools: ChatToolTrace[];
+  startedAt?: number;
+}
 
 export function App() {
   const [data, setData] = useState<BootstrapPayload | null>(null);
@@ -25,9 +30,7 @@ export function App() {
 
   const [chatHistory, setChatHistory] = useState<Record<string, ChatMessage[]>>({});
   const [charters, setCharters] = useState<Record<string, string>>({});
-  const [streaming, setStreaming] = useState<
-    Record<string, { busy: boolean; text: string; tools: Array<{ name: string; done?: boolean }> }>
-  >({});
+  const [streaming, setStreaming] = useState<Record<string, StreamBucket>>({});
   const [refreshTick, setRefreshTick] = useState(0);
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -43,9 +46,11 @@ export function App() {
   }, []);
 
   const loadMateChat = useCallback(async (mateId: string) => {
-    const chatRes = await api.getChat(mateId);
-    setChatHistory((prev) => ({ ...prev, [mateId]: chatRes.messages }));
-    setCharters((prev) => ({ ...prev, [mateId]: chatRes.charter }));
+    try {
+      const chatRes = await api.getChat(mateId);
+      setChatHistory((prev) => ({ ...prev, [mateId]: chatRes.messages }));
+      setCharters((prev) => ({ ...prev, [mateId]: chatRes.charter }));
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -88,7 +93,9 @@ export function App() {
               [stream.mateId]: {
                 busy: stream.busy,
                 text: stream.partialText,
-                tools: stream.activeTools.map((t) => ({ name: t.name, done: t.status === "done" })),
+                thinking: stream.partialThinking ?? "",
+                tools: stream.activeTools ?? [],
+                startedAt: stream.startedAt,
               },
             }));
           }
@@ -124,12 +131,18 @@ export function App() {
       ts: Date.now(),
     };
     setChatHistory((prev) => ({ ...prev, [mateId]: [...(prev[mateId] ?? []), optimistic] }));
-    setStreaming((prev) => ({ ...prev, [mateId]: { busy: true, text: "", tools: [] } }));
+    setStreaming((prev) => ({
+      ...prev,
+      [mateId]: { busy: true, text: "", thinking: "", tools: [], startedAt: Date.now() },
+    }));
     try {
       await api.sendChat(mateId, text);
       await Promise.all([loadMateChat(mateId), refreshBootstrap()]);
     } finally {
-      setStreaming((prev) => ({ ...prev, [mateId]: { busy: false, text: "", tools: [] } }));
+      setStreaming((prev) => ({
+        ...prev,
+        [mateId]: { busy: false, text: "", thinking: "", tools: [] },
+      }));
     }
   };
 
@@ -164,22 +177,27 @@ export function App() {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "");
     if (!id) return;
-    await api.saveLane({ id, name, description: "", allowedRepos: [], tier: "default" });
+    await api.saveLane({ id, name, description: "", allowedRepos: [], tier: "orchestrator" });
     await refreshBootstrap();
     setView({ kind: "chat", mateId: id });
   };
 
+  const handleAskFirstMate = (prompt: string) => {
+    setView({ kind: "chat", mateId: "firstmate" });
+    void handleSendChat("firstmate", prompt);
+  };
+
   if (error && !data) {
     return (
-      <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-sm text-rose-400">
-        Failed to connect to Fleet server: {error}
+      <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[13px] text-[var(--danger)]">
+        Failed to connect to Fleet: {error}
       </div>
     );
   }
 
   if (!data) {
     return (
-      <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-xs text-[var(--text-muted)]">
+      <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-muted)]">
         Connecting to Fleet...
       </div>
     );
@@ -188,57 +206,64 @@ export function App() {
   const activeMateId = view.kind === "chat" ? view.mateId : "firstmate";
   const activeLane = data.config.lanes.find((l) => l.id === activeMateId);
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : activeLane?.name ?? activeMateId;
-  const mateHeldCards = data.inbox.filter((c) =>
-    activeMateId === "firstmate" ? true : c.mate === activeMateId,
-  );
-  const mateStream = streaming[activeMateId] ?? { busy: false, text: "", tools: [] };
+  const mateHeldCards = data.inbox.filter((c) => (activeMateId === "firstmate" ? true : c.mate === activeMateId));
+  const mateStream = streaming[activeMateId] ?? { busy: false, text: "", thinking: "", tools: [] };
 
   const selectView = (next: NavView) => {
     setView(next);
     setMobileNavOpen(false);
   };
 
+  const openSettings = (tab?: SettingsTab) => {
+    selectView({ kind: "settings", tab: tab ?? "general" });
+  };
+
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col md:flex-row bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <div className="md:hidden h-12 shrink-0 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-chrome)] flex items-center justify-between">
-        <button
-          type="button"
-          onClick={() => setMobileNavOpen(true)}
-          className="inline-flex items-center gap-2 rounded-lg px-2 py-1 text-[13px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-        >
-          <Menu className="h-4 w-4 text-[var(--text-secondary)]" />
+      <div className="md:hidden h-12 shrink-0 px-3 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Open navigation"
+            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
           <span className="h-5 w-5 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[11px] font-semibold">
             F
           </span>
-          <span>Fleet</span>
-        </button>
-        <div className="flex items-center gap-2">
+          <span className="text-[13.5px] font-semibold tracking-tight">Fleet</span>
+        </div>
+        <div className="flex items-center gap-1.5">
           {data.pulse.needsYou > 0 && (
             <button
               type="button"
               onClick={() => selectView({ kind: "inbox" })}
-              className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+              className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--warn)] cursor-pointer"
             >
-              {data.pulse.needsYou} Inbox
+              {data.pulse.needsYou} inbox
             </button>
           )}
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-muted)]"
+            aria-label="Open command palette"
+            className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <Search className="h-3.5 w-3.5" />
+            <Search className="h-4 w-4" />
           </button>
         </div>
       </div>
 
-      <div className="hidden md:block h-full shrink-0">
+      <div className="hidden md:flex h-full">
         <Sidebar
           view={view}
           onSelect={selectView}
           pulse={data.pulse}
           lanes={data.config.lanes}
           cards={data.cards}
+          diagnostics={data.diagnostics}
           theme={theme}
           sseConnected={sseConnected}
           onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
@@ -248,17 +273,15 @@ export function App() {
       </div>
 
       {mobileNavOpen && (
-        <div
-          className="md:hidden fixed inset-0 z-40 flex bg-black/60 backdrop-blur-[2px]"
-          onClick={() => setMobileNavOpen(false)}
-        >
-          <div className="h-full" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div className="h-full shadow-2xl">
             <Sidebar
               view={view}
               onSelect={selectView}
               pulse={data.pulse}
               lanes={data.config.lanes}
               cards={data.cards}
+              diagnostics={data.diagnostics}
               theme={theme}
               sseConnected={sseConnected}
               onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
@@ -269,30 +292,31 @@ export function App() {
               onCreateLane={handleCreateLane}
             />
           </div>
+          <div className="flex-1 bg-black/50 backdrop-blur-[1px]" onClick={() => setMobileNavOpen(false)} />
         </div>
       )}
 
-      <main className="flex-1 min-w-0 min-h-0 flex flex-col">
+      <main className="flex-1 min-w-0 min-h-0 h-full overflow-hidden">
         {view.kind === "chat" && (
           <ChatView
             mateId={activeMateId}
             mateName={activeMateName}
             messages={chatHistory[activeMateId] ?? []}
             streamingText={mateStream.text}
+            streamingThinking={mateStream.thinking}
             streamingTools={mateStream.tools}
+            streamingStartedAt={mateStream.startedAt}
             busy={mateStream.busy}
             heldCards={mateHeldCards}
             charter={charters[activeMateId] ?? ""}
+            diagnostics={data.diagnostics}
+            projectCount={data.config.repos.length}
+            machineCount={data.config.hosts.length}
+            workingCount={data.pulse.working}
             onSend={(text) => handleSendChat(activeMateId, text)}
             onSaveCharter={async (content) => {
               await api.saveCharter(activeMateId, content);
-              setCharters((p) => ({ ...p, [activeMateId]: content }));
-            }}
-            onCompact={async () => {
-              await api.compactChat(activeMateId);
-            }}
-            onDream={async () => {
-              await api.dreamChat(activeMateId);
+              setCharters((prev) => ({ ...prev, [activeMateId]: content }));
             }}
             onChatUiState={async (messageId, patch) => {
               await api.patchChatUiState(activeMateId, messageId, patch);
@@ -301,7 +325,9 @@ export function App() {
             onSnoozeCard={handleSnoozeCard}
             onUnsnoozeCard={handleUnsnoozeCard}
             onCardUiState={handleCardUiState}
-            onOpenCard={(cardId) => setView({ kind: "card", cardId })}
+            onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
+            onOpenSettings={openSettings}
+            onOpenInbox={() => selectView({ kind: "inbox" })}
           />
         )}
 
@@ -313,51 +339,35 @@ export function App() {
             onSnooze={handleSnoozeCard}
             onUnsnooze={handleUnsnoozeCard}
             onUiStateChange={handleCardUiState}
-            onOpenCard={(cardId) => setView({ kind: "card", cardId })}
+            onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
           />
         )}
 
         {view.kind === "card" && (
           <CardDetailView
             cardId={view.cardId}
+            refreshTick={refreshTick}
+            onBack={() => selectView({ kind: "chat", mateId: "firstmate" })}
+            onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
             onResolve={handleResolveCard}
             onSnooze={handleSnoozeCard}
             onUnsnooze={handleUnsnoozeCard}
             onUiStateChange={handleCardUiState}
-            onOpenCard={(cardId) => setView({ kind: "card", cardId })}
-            refreshTick={refreshTick}
+            onRefresh={refreshBootstrap}
           />
         )}
 
-        {view.kind === "repos" && (
-          <ReposView repos={data.config.repos} secrets={data.secrets} onRefresh={refreshBootstrap} />
-        )}
-
-        {view.kind === "memory" && <MemoryView lanes={data.config.lanes} />}
-
-        {view.kind === "system" && (
-          <SystemView
-            accounts={data.accounts}
-            jev={data.jev}
-            scrubber={data.scrubber}
-            sandbox={data.sandbox}
-            semaphore={data.semaphore}
+        {view.kind === "settings" && (
+          <SettingsView
+            data={data}
+            initialTab={view.tab ?? "general"}
+            theme={theme}
+            onToggleTheme={(next) => setTheme(next)}
+            onRefresh={refreshBootstrap}
+            onAskFirstMate={handleAskFirstMate}
           />
         )}
       </main>
-
-      <div className="hidden lg:block h-full">
-        <RightPulse
-          pulse={data.pulse}
-          inbox={data.inbox}
-          events={data.recentEvents}
-          accounts={data.accounts}
-          jev={data.jev}
-          scrubber={data.scrubber}
-          onJumpCard={(cardId) => setView({ kind: "card", cardId })}
-          onOpenInbox={() => setView({ kind: "inbox" })}
-        />
-      </div>
 
       <CommandPalette
         open={paletteOpen}
@@ -365,7 +375,7 @@ export function App() {
         lanes={data.config.lanes}
         cards={data.cards}
         theme={theme}
-        onSelect={setView}
+        onSelect={selectView}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
       />
     </div>

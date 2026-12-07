@@ -1,31 +1,36 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, FileCode2, GitBranch, GitMerge, ShieldAlert, Terminal, XCircle } from "lucide-react";
-import type { Card, ChatMessage, Entry } from "../types.ts";
+import { ArrowLeft, CheckCircle2, FileCode2, GitBranch, GitMerge, Server, Terminal, XCircle } from "lucide-react";
+import type { Card, CardEntry, ChatMessage } from "../types.ts";
 import { api } from "../api.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
+import { Badge, Button, StatusDot } from "./ui.tsx";
 
 interface Props {
   cardId: string;
+  refreshTick: number;
+  onBack: () => void;
   onResolve: (cardId: string, payload: { actionId?: string; reply?: string; uiState?: Record<string, unknown> }) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
   onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard: (cardId: string) => void;
-  refreshTick: number;
+  onRefresh: () => Promise<void>;
 }
 
 export function CardDetailView({
   cardId,
+  refreshTick,
+  onBack,
   onResolve,
   onSnooze,
   onUnsnooze,
   onUiStateChange,
   onOpenCard,
-  refreshTick,
+  onRefresh,
 }: Props) {
   const [card, setCard] = useState<Card | null>(null);
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const [entries, setEntries] = useState<CardEntry[]>([]);
   const [children, setChildren] = useState<Card[]>([]);
   const [workerLogs, setWorkerLogs] = useState<ChatMessage[]>([]);
   const [diff, setDiff] = useState<{ stat: string; diff: string; files: string[]; dirty: boolean } | null>(null);
@@ -52,8 +57,8 @@ export function CardDetailView({
 
   if (!card) {
     return (
-      <div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">
-        Loading card {cardId}...
+      <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">
+        Loading {cardId}...
       </div>
     );
   }
@@ -67,6 +72,7 @@ export function CardDetailView({
       const res = await api.mergeCard(card.id);
       setFeedback(res.message);
       setCard(res.card);
+      await onRefresh();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : String(err));
     } finally {
@@ -80,6 +86,9 @@ export function CardDetailView({
       const res = await api.cancelCard(card.id, "Canceled by captain");
       setCard(res.card);
       setFeedback("Card canceled");
+      await onRefresh();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -87,61 +96,66 @@ export function CardDetailView({
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-12 shrink-0 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
+      <header className="h-12 shrink-0 px-4 sm:px-6 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="font-mono text-xs text-[var(--text-muted)]">{card.id}</span>
-          <h1 className="text-[14px] font-semibold text-[var(--text-primary)] truncate">{card.title}</h1>
-          <span className="rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+          <button
+            type="button"
+            onClick={onBack}
+            className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
+          <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
+            {card.title}
+          </h1>
+          <Badge tone={card.state === "done" ? "ok" : card.state === "running" ? "info" : isCaptainHeld ? "warn" : "neutral"}>
             {card.state}
-          </span>
+          </Badge>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex items-center gap-1.5 shrink-0">
           {card.project && card.branchName && card.state !== "done" && card.state !== "canceled" && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleMerge()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-bg)] px-3 py-1 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
+            <Button variant="primary" size="xs" disabled={busy} onClick={() => void handleMerge()}>
               <GitMerge className="h-3.5 w-3.5" />
               Verify & Land
-            </button>
+            </Button>
           )}
           {card.state !== "done" && card.state !== "canceled" && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleCancel()}
-              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
-            >
+            <Button variant="danger" size="xs" disabled={busy} onClick={() => void handleCancel()}>
               <XCircle className="h-3.5 w-3.5" />
               Cancel
-            </button>
+            </Button>
           )}
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-5 py-6">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
         <div className="mx-auto max-w-[820px] space-y-5">
           {feedback && (
-            <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs text-[var(--text-primary)]">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[12.5px] text-[var(--text-secondary)]">
               {feedback}
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
-            <span>Mate: <strong className="text-[var(--text-primary)] font-medium">{card.mate}</strong></span>
-            <span>Holder: <strong className="text-[var(--text-primary)] font-medium">{card.holder}</strong></span>
-            {card.project && <span>Repo: <code className="font-mono text-[var(--text-secondary)]">{card.project}</code></span>}
+          <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
+            {card.project && <Badge tone="neutral">{card.project}</Badge>}
+            {card.host && (
+              <Badge tone="neutral">
+                <Server className="h-3 w-3" />
+                {card.host}
+              </Badge>
+            )}
             {card.branchName && (
-              <span className="inline-flex items-center gap-1 font-mono text-[var(--text-secondary)]">
+              <Badge tone="neutral" className="font-mono">
                 <GitBranch className="h-3 w-3" />
                 {card.branchName}
-              </span>
+              </Badge>
             )}
+            <span>Owner: {card.mate}</span>
           </div>
 
-          {isCaptainHeld ? (
+          {isCaptainHeld && (
             <DecisionCardSurface
               card={card}
               onResolve={onResolve}
@@ -149,159 +163,167 @@ export function CardDetailView({
               onUnsnooze={onUnsnooze}
               onUiStateChange={onUiStateChange}
             />
-          ) : (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
-              <div className="text-[13.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
-                {card.body}
+          )}
+
+          <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">Brief</div>
+            <p className="text-[13.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap m-0">
+              {card.body}
+            </p>
+            {card.result && (
+              <div className="mt-3 pt-3 border-t border-[var(--border-hairline)] text-[13px] text-[var(--ok)]">
+                Outcome: {card.result}
               </div>
-              {card.result && (
-                <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3.5 py-2.5">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Result
-                  </div>
-                  <div className="mt-1 text-xs text-[var(--text-primary)] whitespace-pre-wrap">{card.result}</div>
-                </div>
-              )}
-              {(card.cardUi?.spec || card.cardUi?.html) && (
-                <GenerativeUI
-                  spec={card.cardUi.spec}
-                  html={card.cardUi.html}
-                  uiState={card.cardUi.uiState}
-                  onStateChange={(patch) => void onUiStateChange(card.id, patch)}
-                />
-              )}
-            </div>
+            )}
+          </section>
+
+          {!isCaptainHeld && (card.cardUi?.spec || card.cardUi?.html) && (
+            <GenerativeUI
+              spec={card.cardUi.spec}
+              html={card.cardUi.html}
+              uiState={card.cardUi.uiState}
+              onStateChange={(patch) => void onUiStateChange(card.id, patch)}
+            />
           )}
 
           {card.verify && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                  {card.verify.status === "passed" || card.verify.status === "merged" ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                  ) : (
-                    <ShieldAlert className="h-4 w-4 text-amber-400" />
-                  )}
-                  Internal Verification ({card.verify.status})
-                </div>
-                {card.verify.breakingVerdict && (
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                    breaking: {card.verify.breakingVerdict}
-                  </span>
-                )}
+            <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
+                <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Verification</span>
+                <Badge tone={card.verify.status === "failed" ? "danger" : "ok"}>
+                  {card.verify.status}
+                  {card.verify.breakingVerdict ? ` · ${card.verify.breakingVerdict}` : ""}
+                </Badge>
               </div>
-              <div className="space-y-1.5">
+              <div className="p-4 space-y-2.5">
                 {card.verify.checks.map((chk, idx) => (
                   <div
                     key={idx}
-                    className="flex items-center justify-between rounded-lg bg-[var(--bg-elevated)] px-3 py-1.5 text-xs"
+                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2.5 text-[12px]"
                   >
-                    <code className="font-mono text-[var(--text-primary)]">{chk.command}</code>
-                    <span className={chk.ok ? "text-emerald-400" : "text-rose-400"}>
-                      {chk.ok ? "PASS" : "FAIL"} · {chk.durationMs}ms
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[var(--text-primary)]">
+                        <CheckCircle2 className={`h-3.5 w-3.5 ${chk.ok ? "text-[var(--ok)]" : "text-[var(--danger)]"}`} />
+                        {chk.command}
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                        {chk.durationMs}ms
+                      </span>
+                    </div>
+                    {chk.outputTail && (
+                      <pre className="mt-1.5 font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap max-h-36 overflow-y-auto m-0">
+                        {chk.outputTail}
+                      </pre>
+                    )}
                   </div>
                 ))}
-              </div>
-              {card.verify.reviewVerdict && (
-                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs">
-                  <div className="font-medium text-[var(--text-secondary)]">
-                    Cross-model review ({card.verify.reviewerModel ?? "auto"}):{" "}
-                    <span className={card.verify.reviewVerdict === "approved" ? "text-emerald-400" : "text-amber-400"}>
-                      {card.verify.reviewVerdict}
-                    </span>
+                {card.verify.reviewNotes && (
+                  <div className="text-[12.5px] text-[var(--text-secondary)]">
+                    <span className="font-medium text-[var(--text-primary)]">
+                      Review ({card.verify.reviewerModel || "reviewer"}):
+                    </span>{" "}
+                    {card.verify.reviewNotes}
                   </div>
-                  {card.verify.reviewNotes && (
-                    <div className="mt-1 text-[var(--text-muted)]">{card.verify.reviewNotes}</div>
-                  )}
-                </div>
-              )}
-            </div>
+                )}
+                {card.verify.landingMessage && (
+                  <div className="text-[12.5px] text-[var(--ok)]">{card.verify.landingMessage}</div>
+                )}
+              </div>
+            </section>
           )}
 
-          {diff && diff.files.length > 0 && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  Worktree Diff ({diff.files.length} files)
+          {diff && diff.diff.trim().length > 0 && (
+            <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                  <FileCode2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  Diff ({diff.files.length} files)
                 </span>
-                <span className="font-mono text-[11px] text-[var(--text-muted)]">{diff.stat}</span>
               </div>
-              <pre className="p-3 font-mono text-[11px] text-[var(--text-secondary)] overflow-x-auto max-h-64 whitespace-pre">
-                {diff.diff}
+              <pre className="p-3.5 font-mono text-[11.5px] leading-relaxed overflow-x-auto max-h-96 bg-[var(--bg-inset)] m-0">
+                {diff.diff.split("\n").map((line, i) => {
+                  const cls = line.startsWith("+")
+                    ? "text-[var(--ok)]"
+                    : line.startsWith("-")
+                      ? "text-[var(--danger)]"
+                      : line.startsWith("@@")
+                        ? "text-[var(--info)]"
+                        : "text-[var(--text-secondary)]";
+                  return (
+                    <div key={i} className={cls}>
+                      {line}
+                    </div>
+                  );
+                })}
               </pre>
-            </div>
+            </section>
           )}
 
           {children.length > 0 && (
-            <div className="space-y-2">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                Child Cards ({children.filter((c) => c.state === "done").length}/{children.length} done)
+            <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden">
+              <div className="px-4 py-2.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                Child Cards ({children.length})
               </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
-                {children.map((child) => (
-                  <button
-                    key={child.id}
-                    type="button"
-                    onClick={() => onOpenCard(child.id)}
-                    className="w-full flex items-center justify-between px-3.5 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <span className="font-mono text-[11px] text-[var(--text-muted)] mr-2">{child.id}</span>
-                      <span className="text-xs font-medium text-[var(--text-primary)]">{child.title}</span>
-                    </div>
-                    <span className="text-[11px] font-mono text-[var(--text-secondary)]">{child.state}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+              {children.map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => onOpenCard(ch.id)}
+                  className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <StatusDot tone={ch.state === "done" ? "ok" : ch.state === "running" ? "info" : "neutral"} />
+                    <span className="font-mono text-[11.5px] text-[var(--text-muted)]">{ch.id}</span>
+                    <span className="text-[13px] text-[var(--text-primary)] truncate">{ch.title}</span>
+                  </span>
+                  <Badge tone={ch.state === "done" ? "ok" : "neutral"}>{ch.state}</Badge>
+                </button>
+              ))}
+            </section>
           )}
 
           {workerLogs.length > 0 && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-              <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)]">
-                <Terminal className="h-3.5 w-3.5" />
-                Worker Transcript ({workerLogs.length})
+            <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                Worker Activity
               </div>
-              <div className="divide-y divide-[var(--border-subtle)] max-h-72 overflow-y-auto">
-                {workerLogs.map((msg) => (
-                  <div key={msg.id} className="px-3.5 py-2 text-xs space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--text-muted)]">
-                      <span>{msg.role} {msg.model ? `· ${msg.model}` : ""}</span>
-                      <span>{new Date(msg.ts).toLocaleTimeString()}</span>
+              <div className="divide-y divide-[var(--border-hairline)]">
+                {workerLogs.map((log) => (
+                  <div key={log.id} className="px-4 py-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span className="font-medium capitalize">{log.role}</span>
+                      <span>{new Date(log.ts).toLocaleTimeString()}</span>
                     </div>
-                    <div className="text-[var(--text-primary)] whitespace-pre-wrap">{msg.text}</div>
+                    <div className="text-[12.5px] text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed">
+                      {log.text}
+                    </div>
                   </div>
                 ))}
               </div>
-            </div>
+            </section>
           )}
 
-          <div className="space-y-2">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-              Thread ({entries.length})
-            </div>
-            <div className="space-y-2">
-              {entries.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 space-y-1"
-                >
-                  <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                    <span className="font-medium text-[var(--text-secondary)]">
-                      {entry.by} · <span className="font-mono">{entry.kind}</span>
-                    </span>
-                    <span className="font-mono">{new Date(entry.createdAt).toLocaleTimeString()}</span>
+          {entries.length > 0 && (
+            <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] text-[12.5px] font-semibold text-[var(--text-primary)]">
+                Timeline
+              </div>
+              <div className="divide-y divide-[var(--border-hairline)]">
+                {entries.map((e) => (
+                  <div key={e.id} className="px-4 py-2.5 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span>
+                        <span className="font-medium text-[var(--text-secondary)]">{e.by}</span> · {e.kind}
+                      </span>
+                      <span>{new Date(e.createdAt).toLocaleTimeString()}</span>
+                    </div>
+                    <div className="text-[12.5px] text-[var(--text-primary)] whitespace-pre-wrap">{e.text}</div>
                   </div>
-                  <div className="text-xs text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
-                    {entry.text}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       </div>
     </div>

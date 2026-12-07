@@ -1,10 +1,11 @@
 export type MergePolicy = "auto" | "ask_on_breaking" | "ask_always";
-export type CardState = "waiting" | "queued" | "running" | "held" | "done" | "canceled";
 
 export interface RepoConfig {
   id: string;
   name: string;
+  source: string;
   path: string;
+  hostId: string;
   baseBranch: string;
   mergePolicy: MergePolicy;
   sandbox: boolean;
@@ -26,35 +27,133 @@ export interface HostConfig {
   id: string;
   label: string;
   sshTarget: string | null;
+  fleetHome: string;
+  enabled: boolean;
+  tags: string[];
   maxConcurrentWorkers: number;
   heavyCommandSlots: number;
+}
+
+export interface HostProbeResult {
+  hostId: string;
+  label: string;
+  sshTarget: string | null;
+  reachable: boolean;
+  latencyMs: number;
+  hostname: string;
+  platform: string;
+  arch: string;
+  cpus: number;
+  memoryGb: number;
+  diskFree: string;
+  tools: {
+    git: string | null;
+    bun: string | null;
+    node: string | null;
+    gh: string | null;
+    sandboxTool: string | null;
+  };
+  fleetHomeExists: boolean;
+  shimsInstalled: boolean;
+  error?: string;
+  probedAt: number;
+}
+
+export interface DiscoveredPeer {
+  id: string;
+  label: string;
+  sshTarget: string;
+  source: "tailscale" | "ssh_config";
+  os: string;
+  online: boolean;
+  ip: string | null;
+  alreadyConfigured: boolean;
+}
+
+export interface DiscoveredRepo {
+  id: string;
+  name: string;
+  path: string;
+  hostId: string;
+  baseBranch: string;
+  suggestedVerifyCommands: string[];
+  suggestedCowPaths: string[];
+  remoteUrl: string | null;
+  dirty: boolean;
+}
+
+export interface DiagnosticIssue {
+  id: string;
+  severity: "error" | "warn" | "info";
+  category: "auth" | "host" | "repo" | "lane" | "jev" | "sandbox";
+  title: string;
+  detail: string;
+  fixHint: string;
+}
+
+export interface SetupStep {
+  id: string;
+  label: string;
+  done: boolean;
+  detail: string;
+}
+
+export interface RepoHealth {
+  id: string;
+  name: string;
+  hostId: string;
+  managedClone: boolean;
+  cloneExists: boolean;
+  hasVerifyCommands: boolean;
+  hasStartupScript: boolean;
+  secretCount: number;
+  mergePolicy: string;
+  sandbox: boolean;
+  baseBranch: string;
+}
+
+export interface DiagnosticsReport {
+  overallStatus: "healthy" | "needs_setup" | "degraded";
+  server: {
+    running: boolean;
+    url: string;
+    tailscaleUrl: string | null;
+    localHostId: string;
+  };
+  setupProgress: {
+    completed: number;
+    total: number;
+    steps: SetupStep[];
+  };
+  issues: DiagnosticIssue[];
+  hosts: HostProbeResult[];
+  discoveredPeers: DiscoveredPeer[];
+  repos: RepoHealth[];
+  checkedAt: number;
 }
 
 export interface FleetConfig {
   host: string;
   port: number;
   dataDir: string;
+  piAuthPath: string;
+  piTiersPath: string;
+  jevModel: string;
+  jevThreshold: number;
   hosts: HostConfig[];
   lanes: LaneConfig[];
   repos: RepoConfig[];
 }
 
+export type CardState = "waiting" | "queued" | "running" | "held" | "done" | "canceled";
+
 export interface CardAction {
   id: string;
   label: string;
-  style: "primary" | "secondary" | "danger";
-  isDefault: boolean;
-  declines: boolean;
-  effect: "reply" | "merge" | "approve" | "decline" | "cancel";
-}
-
-export interface CardAttachment {
-  id: string;
-  name: string;
-  mimeType: string;
-  url: string;
-  size: number;
-  createdAt: number;
+  style?: "primary" | "secondary" | "danger";
+  isDefault?: boolean;
+  declines?: boolean;
+  effect?: "reply" | "merge" | "approve" | "decline" | "cancel";
 }
 
 export interface GenerativeUiSpec {
@@ -65,7 +164,7 @@ export interface GenerativeUiSpec {
 }
 
 export interface CardUiPayload {
-  summary?: string;
+  summary: string;
   recommendation?: string;
   consequences?: string;
   spec?: GenerativeUiSpec;
@@ -74,14 +173,18 @@ export interface CardUiPayload {
   uiState: Record<string, unknown>;
 }
 
+export interface CardAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  url: string;
+  createdAt: number;
+}
+
 export interface VerifySummary {
-  status: "idle" | "running" | "passed" | "failed" | "landing" | "merged";
-  checks: Array<{
-    command: string;
-    ok: boolean;
-    durationMs: number;
-    outputTail: string;
-  }>;
+  status: "pending" | "passed" | "failed" | "merged";
+  checks: Array<{ command: string; ok: boolean; durationMs: number; outputTail: string }>;
   reviewRounds: number;
   reviewerModel?: string;
   reviewVerdict?: "approved" | "changes_requested" | "skipped";
@@ -91,19 +194,8 @@ export interface VerifySummary {
   updatedAt: number;
 }
 
-export interface ChildRollup {
-  total: number;
-  done: number;
-  running: number;
-  heldCaptain: number;
-  snoozed: number;
-  open: number;
-}
-
 export interface Card {
   id: string;
-  parentId: string | null;
-  branchFrom: string | null;
   mate: string;
   title: string;
   searchDescription: string;
@@ -112,43 +204,42 @@ export interface Card {
   holder: string;
   project: string | null;
   host: string | null;
-  needs: string[];
-  conversationId: string | null;
+  parentId: string | null;
+  branchFrom: string | null;
   worktreePath: string | null;
   branchName: string | null;
-  prUrl: string | null;
+  conversationId: string | null;
+  needs: string[];
+  snoozeUntil: number | null;
   directResume: boolean;
+  result: string | null;
   cardUi: CardUiPayload | null;
   attachments: CardAttachment[];
   verify: VerifySummary | null;
-  snoozeUntil: number | null;
-  epoch: number;
-  attempts: number;
-  result: string;
-  createdBy: string;
   createdAt: number;
   updatedAt: number;
-  entryCount: number;
-  children?: ChildRollup;
+  children?: { total: number; done: number; running: number; held: number; failed: number };
 }
 
-export interface Entry {
-  id: string;
+export interface CardEntry {
+  id: number;
   cardId: string;
   by: string;
-  kind: string;
+  kind: "comment" | "reply" | "status" | "decision" | "escalation" | "artifact";
   text: string;
   internal: boolean;
-  meta: Record<string, unknown> | null;
   createdAt: number;
 }
 
 export interface ChatToolTrace {
   id: string;
   name: string;
+  summary: string;
   status: "running" | "done" | "error";
-  inputPreview: string;
-  outputPreview: string;
+  input: string;
+  output: string;
+  startedAt: number;
+  durationMs?: number;
 }
 
 export interface ChatMessage {
@@ -158,6 +249,8 @@ export interface ChatMessage {
   text: string;
   ts: number;
   model?: string;
+  thinking?: string;
+  durationMs?: number;
   tools?: ChatToolTrace[];
   ui?: { spec?: GenerativeUiSpec; html?: string; uiState?: Record<string, unknown> };
   cardId?: string;
@@ -167,8 +260,10 @@ export interface LiveStreamState {
   mateId: string;
   busy: boolean;
   partialText: string;
+  partialThinking: string;
   activeTools: ChatToolTrace[];
   model?: string;
+  startedAt?: number;
 }
 
 export interface SecretMeta {
@@ -180,6 +275,7 @@ export interface SecretMeta {
 
 export interface AccountStatus {
   id: string;
+  provider: string;
   family: string;
   authType: string;
   healthy: boolean;
@@ -201,12 +297,12 @@ export interface FleetPulse {
 }
 
 export interface DecisionStats {
-  jevStatus: "ready" | "key-rejected" | "degraded" | "unconfigured";
+  totalCalls: number;
   answered: number;
   abstained: number;
   failed: number;
   fallbackCalls: number;
-  lastReason: string | null;
+  jevStatus: string;
 }
 
 export interface LiveBusEvent {
@@ -221,13 +317,13 @@ export interface BootstrapPayload {
   cards: Card[];
   inbox: Card[];
   snoozed: Card[];
-  secrets: SecretMeta[];
   accounts: AccountStatus[];
-  tiers: Array<{ name: string; chain: string[] }>;
   jev: DecisionStats;
+  sandbox: { platform: string; tool: string; available: boolean };
   scrubber: { totalRedactions: number; registeredSecrets: number };
   semaphore: { active: number; maxSlots: number; queued: number };
-  sandbox: { platform: string; tool: string; available: boolean };
+  secrets: SecretMeta[];
+  diagnostics: DiagnosticsReport;
   recentEvents: LiveBusEvent[];
 }
 
@@ -235,14 +331,14 @@ export interface MemoryScope {
   scope: string;
   summary: string;
   handbook: string;
-  charter: string;
   updatedAt: number;
 }
 
 export interface DreamerCheckpoint {
   id: string;
   kind: "heartbeat" | "daily";
-  path: string;
   createdAt: number;
   content: string;
+  wakeFirstMate: boolean;
+  wakeSummary: string;
 }

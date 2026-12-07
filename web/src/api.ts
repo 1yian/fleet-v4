@@ -1,9 +1,14 @@
 import type {
   BootstrapPayload,
   Card,
+  CardEntry,
   ChatMessage,
+  DiagnosticsReport,
+  DiscoveredPeer,
+  DiscoveredRepo,
   DreamerCheckpoint,
-  Entry,
+  HostConfig,
+  HostProbeResult,
   LaneConfig,
   LiveStreamState,
   MemoryScope,
@@ -19,45 +24,46 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       ...init?.headers,
     },
   });
-  const data = (await res.json()) as T & { error?: string };
   if (!res.ok) {
-    throw new Error(data.error ?? `Request failed (${res.status})`);
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) msg = data.error;
+    } catch {}
+    throw new Error(msg);
   }
-  return data;
+  return (await res.json()) as T;
 }
 
 export const api = {
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
+  diagnostics: (probe = false) =>
+    req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
   getChat: (mateId: string) =>
-    req<{
-      mateId: string;
-      messages: ChatMessage[];
-      stream: LiveStreamState;
-      optchat: { profile: string; totalRecords: number; foldedThrough: number; lastFoldAt: number | null; view: string };
-      charter: string;
-    }>(`/api/chat/${encodeURIComponent(mateId)}`),
+    req<{ mateId: string; messages: ChatMessage[]; stream: LiveStreamState; charter: string }>(
+      `/api/chats/${encodeURIComponent(mateId)}`,
+    ),
   sendChat: (mateId: string, text: string) =>
-    req<{ message: ChatMessage }>(`/api/chat/${encodeURIComponent(mateId)}/message`, {
+    req<{ message: ChatMessage }>(`/api/chats/${encodeURIComponent(mateId)}/messages`, {
       method: "POST",
       body: JSON.stringify({ text }),
     }),
-  patchChatUiState: (mateId: string, messageId: string, uiState: Record<string, unknown>) =>
+  patchChatUiState: (mateId: string, messageId: string, patch: Record<string, unknown>) =>
     req<{ message: ChatMessage }>(
-      `/api/chat/${encodeURIComponent(mateId)}/messages/${encodeURIComponent(messageId)}/ui-state`,
-      { method: "PATCH", body: JSON.stringify({ uiState }) },
+      `/api/chats/${encodeURIComponent(mateId)}/messages/${encodeURIComponent(messageId)}/ui-state`,
+      { method: "PATCH", body: JSON.stringify({ patch }) },
     ),
   compactChat: (mateId: string) =>
-    req<{ message: ChatMessage }>(`/api/chat/${encodeURIComponent(mateId)}/compact`, { method: "POST" }),
+    req<{ message: ChatMessage }>(`/api/chats/${encodeURIComponent(mateId)}/compact`, { method: "POST" }),
   dreamChat: (mateId: string) =>
-    req<{ message: ChatMessage }>(`/api/chat/${encodeURIComponent(mateId)}/dream`, { method: "POST" }),
-
+    req<{ message: ChatMessage }>(`/api/chats/${encodeURIComponent(mateId)}/dream`, { method: "POST" }),
   getCardDetail: (cardId: string) =>
     req<{
       card: Card;
-      entries: Entry[];
+      entries: CardEntry[];
       children: Card[];
-      diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null;
       workerLogs: ChatMessage[];
+      diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null;
     }>(`/api/cards/${encodeURIComponent(cardId)}`),
   createCard: (payload: {
     mate?: string;
@@ -73,17 +79,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  snoozeCard: (cardId: string, payload: { snoozeUntil?: number | null; durationMs?: number; reason?: string }) =>
+  snoozeCard: (cardId: string, payload: { snoozeUntil: number | null; reason?: string }) =>
     req<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/snooze`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
   unsnoozeCard: (cardId: string) =>
     req<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/unsnooze`, { method: "POST" }),
-  patchCardUiState: (cardId: string, uiState: Record<string, unknown>) =>
+  patchCardUiState: (cardId: string, patch: Record<string, unknown>) =>
     req<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/ui-state`, {
       method: "PATCH",
-      body: JSON.stringify({ uiState }),
+      body: JSON.stringify({ patch }),
     }),
   mergeCard: (cardId: string) =>
     req<{ message: string; card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/merge`, { method: "POST" }),
@@ -92,19 +98,49 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
-
+  discoverHosts: () => req<{ peers: DiscoveredPeer[] }>("/api/hosts/discover"),
+  saveHost: (host: Partial<HostConfig> & { sshTarget?: string | null; bootstrap?: boolean }) =>
+    req<{ host: HostConfig; probe: HostProbeResult }>("/api/hosts", {
+      method: "POST",
+      body: JSON.stringify(host),
+    }),
+  probeHost: (hostId: string) =>
+    req<{ probe: HostProbeResult; diagnostics: DiagnosticsReport }>(
+      `/api/hosts/${encodeURIComponent(hostId)}/probe`,
+      { method: "POST" },
+    ),
+  bootstrapHost: (hostId: string) =>
+    req<{ probe: HostProbeResult; diagnostics: DiagnosticsReport }>(
+      `/api/hosts/${encodeURIComponent(hostId)}/bootstrap`,
+      { method: "POST" },
+    ),
+  deleteHost: (hostId: string) =>
+    req<{ ok: boolean }>(`/api/hosts/${encodeURIComponent(hostId)}`, { method: "DELETE" }),
   saveLane: (lane: LaneConfig & { charter?: string }) =>
-    req<{ lane: LaneConfig }>("/api/lanes", { method: "POST", body: JSON.stringify(lane) }),
+    req<{ lane: LaneConfig; charter: string }>("/api/lanes", { method: "POST", body: JSON.stringify(lane) }),
   deleteLane: (laneId: string) =>
     req<{ ok: boolean }>(`/api/lanes/${encodeURIComponent(laneId)}`, { method: "DELETE" }),
   saveCharter: (mateId: string, content: string) =>
-    req<{ mateId: string; content: string }>(`/api/charters/${encodeURIComponent(mateId)}`, {
+    req<{ ok: boolean; charter: string }>(`/api/charters/${encodeURIComponent(mateId)}`, {
       method: "PUT",
       body: JSON.stringify({ content }),
     }),
-
-  saveRepo: (repo: RepoConfig) =>
-    req<{ repo: RepoConfig }>("/api/repos", { method: "POST", body: JSON.stringify(repo) }),
+  discoverRepos: (hostId?: string, path?: string) => {
+    const qs = new URLSearchParams();
+    if (hostId) qs.set("hostId", hostId);
+    if (path) qs.set("path", path);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return req<{ repos: DiscoveredRepo[] }>(`/api/repos/discover${suffix}`);
+  },
+  saveRepo: (repo: Partial<RepoConfig> & { cloneManaged?: boolean }) =>
+    req<{ repo: RepoConfig; freshlyCloned?: boolean }>("/api/repos", {
+      method: "POST",
+      body: JSON.stringify(repo),
+    }),
+  cloneRepo: (repoId: string) =>
+    req<{ repo: RepoConfig; freshlyCloned: boolean }>(`/api/repos/${encodeURIComponent(repoId)}/clone`, {
+      method: "POST",
+    }),
   deleteRepo: (repoId: string) =>
     req<{ ok: boolean }>(`/api/repos/${encodeURIComponent(repoId)}`, { method: "DELETE" }),
   testRepoStartup: (repoId: string) =>
@@ -112,23 +148,15 @@ export const api = {
       `/api/repos/${encodeURIComponent(repoId)}/test-startup`,
       { method: "POST" },
     ),
-
   setSecret: (scope: string, name: string, value: string) =>
     req<{ secret: SecretMeta }>("/api/secrets", { method: "POST", body: JSON.stringify({ scope, name, value }) }),
   deleteSecret: (scope: string, name: string) =>
     req<{ ok: boolean }>(`/api/secrets/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
-
   getMemory: () => req<{ scopes: MemoryScope[]; checkpoints: DreamerCheckpoint[] }>("/api/memory"),
-  memoryOverride: (scope: string, note: string, mode: "remember" | "forget") =>
-    req<{ snapshot: MemoryScope }>("/api/memory/override", {
-      method: "POST",
-      body: JSON.stringify({ scope, note, mode }),
-    }),
+  overrideMemory: (scope: string, mode: "remember" | "forget", text: string) =>
+    req<{ memory: MemoryScope }>("/api/memory/override", { method: "POST", body: JSON.stringify({ scope, mode, text }) }),
   runDreamer: (kind: "heartbeat" | "daily") =>
-    req<{ result: { checkpoint: DreamerCheckpoint; wakeFirstMate: boolean; wakeSummary: string } }>(
-      "/api/dreamer/run",
-      { method: "POST", body: JSON.stringify({ kind }) },
-    ),
+    req<{ checkpoint: DreamerCheckpoint }>("/api/dreamer/run", { method: "POST", body: JSON.stringify({ kind }) }),
 };

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CheckCircle2, Clock, Inbox } from "lucide-react";
+import { CheckCircle2, Clock } from "lucide-react";
 import type { Card } from "../types.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 
@@ -27,29 +27,26 @@ export function InboxView({
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-12 shrink-0 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <Inbox className="h-4 w-4 text-[var(--text-secondary)]" />
-          <h1 className="text-[14px] font-semibold text-[var(--text-primary)]">Inbox</h1>
-        </div>
-        <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+      <header className="h-12 shrink-0 px-4 sm:px-6 border-b border-[var(--border-hairline)] flex items-center justify-between">
+        <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">Inbox</h1>
+        <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
           <button
             type="button"
             onClick={() => setTab("active")}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
               tab === "active"
-                ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            Needs You ({inbox.length})
+            Needs you ({inbox.length})
           </button>
           <button
             type="button"
             onClick={() => setTab("snoozed")}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
               tab === "snoozed"
-                ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -59,18 +56,18 @@ export function InboxView({
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-5 py-6">
-        <div className="mx-auto max-w-[760px] space-y-4">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
+        <div className="mx-auto max-w-[var(--chat-max-w)] space-y-4">
           {list.length === 0 ? (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-14 px-6 text-center space-y-2">
-              <CheckCircle2 className="mx-auto h-7 w-7 text-emerald-400/80" />
-              <div className="text-sm font-medium text-[var(--text-primary)]">
-                {tab === "active" ? "Nothing needs you right now" : "No snoozed decisions"}
+            <div className="py-20 text-center space-y-2">
+              <CheckCircle2 className="mx-auto h-6 w-6 text-[var(--ok)]/80" />
+              <div className="text-[14px] font-medium text-[var(--text-primary)]">
+                {tab === "active" ? "Nothing waiting on you" : "No snoozed decisions"}
               </div>
-              <p className="text-xs text-[var(--text-muted)]">
+              <p className="text-[12.5px] text-[var(--text-muted)]">
                 {tab === "active"
-                  ? "Cards held by captain appear both here and inline in their Mate chat."
-                  : "Hit Not now on any decision card to defer it silently without waking an agent."}
+                  ? "Decisions and merge approvals appear here and inline in chat."
+                  : "Deferred decisions resurface here automatically when due."}
               </p>
             </div>
           ) : (

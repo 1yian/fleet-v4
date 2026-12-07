@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Brain, Cpu, FolderGit2, Inbox, Layers, MessageSquare, Moon, Search, Sun } from "lucide-react";
+import { Cpu, FolderGit2, Inbox, Layers, MessageSquare, Moon, Search, Server, Settings, Sun } from "lucide-react";
 import type { Card, LaneConfig } from "../types.ts";
 import type { NavView } from "./Sidebar.tsx";
 
@@ -36,46 +36,60 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
 
   const items: PaletteItem[] = [
     {
-      id: "inbox",
-      label: "Go to Inbox",
-      meta: "Needs you",
-      icon: <Inbox className="h-3.5 w-3.5" />,
-      run: () => onSelect({ kind: "inbox" }),
-    },
-    {
       id: "firstmate",
-      label: "Chat with First Mate",
-      meta: "Primary orchestrator",
+      label: "First Mate",
+      meta: "Chat",
       icon: <MessageSquare className="h-3.5 w-3.5" />,
       run: () => onSelect({ kind: "chat", mateId: "firstmate" }),
     },
+    {
+      id: "inbox",
+      label: "Inbox",
+      meta: "Decisions",
+      icon: <Inbox className="h-3.5 w-3.5" />,
+      run: () => onSelect({ kind: "inbox" }),
+    },
     ...lanes.map((l) => ({
       id: `lane:${l.id}`,
-      label: `Lane: ${l.name}`,
-      meta: l.id,
+      label: l.name,
+      meta: "Lane",
       icon: <Layers className="h-3.5 w-3.5" />,
       run: () => onSelect({ kind: "chat", mateId: l.id }),
     })),
     {
-      id: "repos",
-      label: "Repos, Startup Scripts & Secrets",
+      id: "settings-general",
+      label: "Settings: General & Health",
+      meta: "Settings",
+      icon: <Settings className="h-3.5 w-3.5" />,
+      run: () => onSelect({ kind: "settings", tab: "general" }),
+    },
+    {
+      id: "settings-projects",
+      label: "Settings: Projects & Secrets",
       meta: "Settings",
       icon: <FolderGit2 className="h-3.5 w-3.5" />,
-      run: () => onSelect({ kind: "repos" }),
+      run: () => onSelect({ kind: "settings", tab: "projects" }),
     },
     {
-      id: "memory",
-      label: "Memory & Dreaming",
-      meta: "Global & Lane memory",
-      icon: <Brain className="h-3.5 w-3.5" />,
-      run: () => onSelect({ kind: "memory" }),
+      id: "settings-machines",
+      label: "Settings: Machines (SSH & Tailscale)",
+      meta: "Settings",
+      icon: <Server className="h-3.5 w-3.5" />,
+      run: () => onSelect({ kind: "settings", tab: "machines" }),
     },
     {
-      id: "system",
-      label: "Router, Jev & System",
-      meta: "Diagnostics",
+      id: "settings-lanes",
+      label: "Settings: Lanes & Memory",
+      meta: "Settings",
+      icon: <Layers className="h-3.5 w-3.5" />,
+      run: () => onSelect({ kind: "settings", tab: "lanes" }),
+    },
+    {
+      id: "settings-models",
+      label: "Settings: Models & Safety",
+      meta: "Settings",
       icon: <Cpu className="h-3.5 w-3.5" />,
-      run: () => onSelect({ kind: "system" }),
+      run: () => onSelect({ kind: "settings", tab: "models" }),
     },
     {
       id: "theme",
@@ -88,7 +102,7 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
       id: `card:${c.id}`,
       label: `${c.id} · ${c.title}`,
       meta: `${c.state} · ${c.mate}`,
-      icon: <span className="h-2 w-2 rounded-full bg-zinc-400" />,
+      icon: <span className="h-2 w-2 rounded-full bg-[var(--text-muted)]" />,
       run: () => onSelect({ kind: "card", cardId: c.id }),
     })),
   ];
@@ -102,14 +116,15 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-[2px] pt-[14vh] px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 backdrop-blur-[2px] pt-[14vh] px-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[540px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden"
+        className="w-full max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden"
+        style={{ boxShadow: "var(--shadow-popover)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
+        <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--text-muted)]" />
           <input
             autoFocus
@@ -120,50 +135,49 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
             }}
             onKeyDown={(e) => {
               if (e.key === "Escape") onClose();
-              if (e.key === "ArrowDown") {
+              else if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setIndex((i) => Math.min(filtered.length - 1, i + 1));
-              }
-              if (e.key === "ArrowUp") {
+              } else if (e.key === "ArrowUp") {
                 e.preventDefault();
                 setIndex((i) => Math.max(0, i - 1));
-              }
-              if (e.key === "Enter" && filtered[clampedIdx]) {
+              } else if (e.key === "Enter" && filtered[clampedIdx]) {
                 e.preventDefault();
-                filtered[clampedIdx].run();
+                filtered[clampedIdx]!.run();
                 onClose();
               }
             }}
-            placeholder="Jump to Mate, Lane, Card, or setting..."
-            className="w-full bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            placeholder="Jump to chat, card, or setting..."
+            className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
-          <span className="font-mono text-[10px] text-[var(--text-muted)]">ESC</span>
+          <span className="font-mono text-[10.5px] text-[var(--text-muted)]">ESC</span>
         </div>
-
-        <div className="max-h-80 overflow-y-auto p-1.5">
-          {filtered.map((item, idx) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                item.run();
-                onClose();
-              }}
-              className={`w-full flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                idx === clampedIdx
-                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              }`}
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <span className="text-[var(--text-muted)] shrink-0">{item.icon}</span>
-                <span className="truncate">{item.label}</span>
-              </span>
-              <span className="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">{item.meta}</span>
-            </button>
-          ))}
-          {filtered.length === 0 && (
-            <div className="py-8 text-center text-xs text-[var(--text-muted)]">No matches</div>
+        <div className="max-h-[340px] overflow-y-auto p-1.5">
+          {filtered.length === 0 ? (
+            <div className="py-8 text-center text-[12.5px] text-[var(--text-muted)]">No matches</div>
+          ) : (
+            filtered.map((item, idx) => (
+              <button
+                key={item.id}
+                type="button"
+                onMouseEnter={() => setIndex(idx)}
+                onClick={() => {
+                  item.run();
+                  onClose();
+                }}
+                className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] transition-colors cursor-pointer ${
+                  idx === clampedIdx
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-[var(--text-muted)] shrink-0">{item.icon}</span>
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)] shrink-0 ml-3">{item.meta}</span>
+              </button>
+            ))
           )}
         </div>
       </div>
