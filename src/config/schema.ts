@@ -6,7 +6,9 @@ export type MergePolicy = (typeof MERGE_POLICIES)[number];
 export const RepoConfigSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
+  source: z.string().default(""),
   path: z.string().min(1),
+  hostId: z.string().default(""),
   baseBranch: z.string().min(1).default("main"),
   mergePolicy: z.enum(MERGE_POLICIES).default("ask_on_breaking"),
   sandbox: z.boolean().default(true),
@@ -27,9 +29,12 @@ export const LaneConfigSchema = z.object({
 export type LaneConfig = z.infer<typeof LaneConfigSchema>;
 
 export const HostConfigSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/iu),
   label: z.string().min(1),
   sshTarget: z.string().nullable().default(null),
+  fleetHome: z.string().default("~/.fleet-v4"),
+  enabled: z.boolean().default(true),
+  tags: z.array(z.string().min(1)).default([]),
   maxConcurrentWorkers: z.number().int().min(1).max(64).default(8),
   heavyCommandSlots: z.number().int().min(1).max(16).default(2),
 });

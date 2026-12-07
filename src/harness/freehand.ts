@@ -31,11 +31,42 @@ export interface ConversationMeta {
   readonly memorySummary: string;
 }
 
+export interface FleetSetupArgs {
+  readonly action: string;
+  readonly id?: string;
+  readonly name?: string;
+  readonly source?: string;
+  readonly sshTarget?: string;
+  readonly hostId?: string;
+  readonly baseBranch?: string;
+  readonly mergePolicy?: string;
+  readonly sandbox?: boolean;
+  readonly verifyCommands?: readonly string[];
+  readonly cowPaths?: readonly string[];
+  readonly startupScript?: string;
+  readonly description?: string;
+  readonly allowedRepos?: readonly string[];
+  readonly charter?: string;
+  readonly searchPath?: string;
+  readonly maxConcurrentWorkers?: number;
+}
+
 export interface FleetToolCallbacks {
   readonly getMeta: (conversationId: string) => ConversationMeta | undefined;
+  readonly getEcosystemSnapshot: () => string;
   readonly onContextEdit: (conversationId: string, note: string) => void;
   readonly getContextNotes: (conversationId: string) => string;
   readonly onEmitUi: (conversationId: string, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => void;
+  readonly onToolStart?: (
+    conversationId: string,
+    info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown> },
+  ) => void;
+  readonly onToolEnd?: (
+    conversationId: string,
+    info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean },
+  ) => void;
+  readonly onStatusCheck: (conversationId: string, probeMachines: boolean) => Promise<string>;
+  readonly onSetupAction: (conversationId: string, args: FleetSetupArgs) => Promise<string>;
   readonly onDispatchCard: (
     conversationId: string,
     args: {
@@ -105,9 +136,82 @@ export function createFreehandExtension(opts: {
 }): Extension {
   const bashTool = createBashTool();
 
+  const statusTool = defineTool({
+    name: "fleet_status",
+    description: "Mates only: inspect live Fleet health, machines, projects, lanes, model accounts, and active setup issues.",
+    parameters: obj({
+      probe_machines: opt(bool({ description: "Set true to live-probe remote SSH machines." })),
+    }),
+    replay: "safe",
+    execute: async (args, api) => {
+      const convKey = String(api.conversationId);
+      const meta = opts.callbacks.getMeta(convKey);
+      if (meta?.role === "worker") {
+        return { output: [{ type: "text", text: "Workers cannot run fleet_status." }], isError: true };
+      }
+      const res = await opts.callbacks.onStatusCheck(convKey, Boolean(args.probe_machines));
+      return { output: [{ type: "text", text: opts.scrubber.scrubText(res) }] };
+    },
+  });
+
+  const setupTool = defineTool({
+    name: "fleet_setup",
+    description:
+      "Mates only: configure Fleet cleanly without editing YAML. Supports scan_machines, scan_repos, add_machine, remove_machine, add_repo (clones into Fleet's own workspace), update_repo, remove_repo, add_lane, remove_lane, update_charter.",
+    parameters: obj({
+      action: str({
+        description:
+          "One of: scan_machines, scan_repos, add_machine, remove_machine, add_repo, update_repo, remove_repo, add_lane, remove_lane, update_charter.",
+      }),
+      id: opt(str({ description: "Slug identifier for the project, machine, or lane." })),
+      name: opt(str({ description: "Display name for the project, machine, or lane." })),
+      source: opt(str({ description: "Git URL or local path of the repo to clone into Fleet." })),
+      ssh_target: opt(str({ description: "SSH target or Tailscale hostname (e.g. frontera or user@host)." })),
+      host_id: opt(str({ description: "Target machine ID (defaults to local machine)." })),
+      base_branch: opt(str({ description: "Default git branch (auto-detected if omitted)." })),
+      merge_policy: opt(str({ description: "One of: auto, ask_on_breaking, ask_always." })),
+      sandbox: opt(bool({ description: "Whether worker OS sandbox is enabled." })),
+      verify_commands: opt(arr(str(), { description: "Verification commands to run before landing." })),
+      cow_paths: opt(arr(str(), { description: "Relative dependency/cache paths to CoW-clone into worktrees." })),
+      startup_script: opt(str({ description: "Shell script run per worktree before the Worker starts." })),
+      description: opt(str({ description: "Lane description." })),
+      allowed_repos: opt(arr(str(), { description: "Repo IDs a Lane is allowed to work in." })),
+      charter: opt(str({ description: "Markdown charter content for a Lane or First Mate." })),
+      search_path: opt(str({ description: "Optional directory to scan for git repos (for scan_repos)." })),
+      max_concurrent_workers: opt(num({ description: "Optional worker concurrency limit for a machine." })),
+    }),
+    execute: async (args, api) => {
+      const convKey = String(api.conversationId);
+      const meta = opts.callbacks.getMeta(convKey);
+      if (meta?.role === "worker") {
+        return { output: [{ type: "text", text: "Workers cannot modify Fleet setup." }], isError: true };
+      }
+      const res = await opts.callbacks.onSetupAction(convKey, {
+        action: args.action,
+        id: args.id,
+        name: args.name,
+        source: args.source,
+        sshTarget: args.ssh_target,
+        hostId: args.host_id,
+        baseBranch: args.base_branch,
+        mergePolicy: args.merge_policy,
+        sandbox: args.sandbox,
+        verifyCommands: args.verify_commands,
+        cowPaths: args.cow_paths,
+        startupScript: args.startup_script,
+        description: args.description,
+        allowedRepos: args.allowed_repos,
+        charter: args.charter,
+        searchPath: args.search_path,
+        maxConcurrentWorkers: args.max_concurrent_workers,
+      });
+      return { output: [{ type: "text", text: opts.scrubber.scrubText(res) }] };
+    },
+  });
+
   const contextEditTool = defineTool({
     name: "context_edit",
-    description: "Update your pinned working-context scratchpad (Freehand) to retain crisp findings and prune noisy output.",
+    description: "Update your pinned working-context scratchpad to retain crisp findings and prune noisy output.",
     parameters: obj({
       note: str({ description: "Replacement working-context notes to keep pinned for subsequent turns." }),
     }),
@@ -206,7 +310,7 @@ export function createFreehandExtension(opts: {
     parameters: obj({
       title: opt(str({ description: "Optional short title (<=36 chars). Omit to auto-title." })),
       body: str({ description: "Clear task goal, acceptance criteria, and constraints." }),
-      project: opt(str({ description: "Repo ID to run an isolated worker in." })),
+      project: opt(str({ description: "Project ID to run an isolated worker in." })),
       mate: opt(str({ description: "Target Lane ID (omit to own it yourself)." })),
       parent_id: opt(str({ description: "Optional parent Card ID to nest this card under." })),
       branch_from: opt(str({ description: "Optional Card ID to branch worktree commits from." })),
@@ -405,6 +509,13 @@ export function createFreehandExtension(opts: {
       .replaceAll("$FLEET_PARENT", meta.parentId);
   });
 
+  const ecosystemSection = section("fleet-ecosystem", (input) => {
+    const meta = opts.callbacks.getMeta(String(input.conversationId));
+    if (meta?.role === "worker") return undefined;
+    const snap = opts.callbacks.getEcosystemSnapshot();
+    return snap.trim() ? `Live Fleet Ecosystem:\n${snap}` : undefined;
+  });
+
   const charterSection = section("charter", (input) => {
     const meta = opts.callbacks.getMeta(String(input.conversationId));
     return meta?.charter.trim() ? meta.charter : undefined;
@@ -431,6 +542,8 @@ export function createFreehandExtension(opts: {
     name: "fleet-freehand",
     tools: [
       bashTool,
+      statusTool,
+      setupTool,
       contextEditTool,
       optchatZoomTool,
       webFetchTool,
@@ -445,13 +558,19 @@ export function createFreehandExtension(opts: {
       handoffTool,
       mergeTool,
     ],
-    sections: [roleSection, charterSection, memorySection, optchatSection, workingContextSection],
+    sections: [roleSection, ecosystemSection, charterSection, memorySection, optchatSection, workingContextSection],
     hooks: [
       hook(ToolTask, {
         beforeTool: (call, api) => {
+          const convKey = String(api.conversationId);
+          opts.callbacks.onToolStart?.(convKey, {
+            id: call.id,
+            name: call.name,
+            args: call.arguments,
+          });
           if (call.name === "bash") {
             const cmd = typeof call.arguments["command"] === "string" ? call.arguments["command"] : "";
-            const meta = opts.callbacks.getMeta(String(api.conversationId));
+            const meta = opts.callbacks.getMeta(convKey);
             const blocked = detectBlockedMergeCommand(cmd, meta?.baseBranch ?? "main");
             if (blocked) {
               return { block: blocked };
@@ -459,18 +578,26 @@ export function createFreehandExtension(opts: {
           }
           return undefined;
         },
-        afterTool: (_call, result) => {
-          if (!result.output) return undefined;
+        afterTool: (call, result, api) => {
+          const convKey = String(api.conversationId);
           let changed = false;
-          const nextOutput = result.output.map((block) => {
+          const textParts: string[] = [];
+          const nextOutput = (result.output ?? []).map((block) => {
             if (block.type === "text") {
               const res = opts.scrubber.scrub(block.text);
+              textParts.push(res.text);
               if (res.redacted > 0) {
                 changed = true;
                 return { ...block, text: res.text };
               }
             }
             return block;
+          });
+          opts.callbacks.onToolEnd?.(convKey, {
+            id: call.id,
+            name: call.name,
+            output: textParts.join("\n").slice(0, 8000),
+            isError: Boolean(result.isError),
           });
           return changed ? { ...result, output: nextOutput } : undefined;
         },

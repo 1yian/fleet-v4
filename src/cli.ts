@@ -60,12 +60,13 @@ async function main(): Promise<void> {
   if (cmd === "help" || cmd === "--help" || cmd === "-h") {
     console.log(
       [
-        "Fleet - Local Parallel Agent Factory & First Mate",
+        "Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate",
         "",
         "Commands:",
-        "  fleet up [--port 4100] [--host 127.0.0.1]  Start Fleet Server, pi-durable Harness, and Web App",
-        "  fleet doctor                               Verify accounts, sandbox, Jev, and storage health",
+        "  fleet up [--port 4100] [--host 127.0.0.1]  Start Fleet Server, Harness, and Web App",
+        "  fleet doctor                               Verify accounts, machines, repos, sandbox, and health",
         "  fleet status                               Print live card pulse summary",
+        "  fleet host list | discover | add <ssh> | probe <id> | bootstrap <id>",
         "  fleet lock --slots N -- <cmd...>           Run a heavy command under the host semaphore",
       ].join("\n"),
     );
@@ -110,8 +111,35 @@ async function main(): Promise<void> {
 
   const runtime = await createFleetInstance();
 
+  if (cmd === "host") {
+    const sub = args[1] ?? "list";
+    if (sub === "list") {
+      console.log(JSON.stringify({ hosts: runtime.configStore.get().hosts }, null, 2));
+    } else if (sub === "discover") {
+      console.log(JSON.stringify({ peers: runtime.discoverPeers() }, null, 2));
+    } else if (sub === "add" && args[2]) {
+      const res = await runtime.addAndBootstrapHost({ sshTarget: args[2] });
+      console.log(JSON.stringify(res, null, 2));
+    } else if (sub === "probe" && args[2]) {
+      const probe = await runtime.probeHostById(args[2]);
+      console.log(JSON.stringify(probe, null, 2));
+    } else if (sub === "bootstrap" && args[2]) {
+      const probe = await runtime.bootstrapHostById(args[2]);
+      console.log(JSON.stringify(probe, null, 2));
+    } else {
+      console.error("Usage: fleet host list | discover | add <ssh-target> | probe <id> | bootstrap <id>");
+      process.exitCode = 1;
+    }
+    await runtime.stop();
+    runtime.cards.close();
+    return;
+  }
+
   if (cmd === "doctor") {
-    const accounts = await runtime.router.getAccountStatuses();
+    const [accounts, diagnostics] = await Promise.all([
+      runtime.router.getAccountStatuses(),
+      runtime.runDiagnostics({ probeRemoteHosts: true }),
+    ]);
     console.log(
       JSON.stringify(
         {
@@ -121,6 +149,7 @@ async function main(): Promise<void> {
           jev: runtime.decisions.getStats(),
           scrubber: runtime.scrubber.getStats(),
           pulse: runtime.cards.getPulse(),
+          diagnostics,
         },
         null,
         2,
@@ -144,6 +173,7 @@ async function main(): Promise<void> {
     const port = portIdx >= 0 ? Number(args[portIdx + 1]) : undefined;
     const host = hostIdx >= 0 ? args[hostIdx + 1] : undefined;
     const server = startFleetHttpServer(runtime, { host, port });
+    await runtime.runDiagnostics();
     console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${runtime.configStore.fleetHome})`);
 
     const shutdown = async () => {

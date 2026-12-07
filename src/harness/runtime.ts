@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -14,10 +15,22 @@ import type { EventBus } from "../board/bus.ts";
 import type { CardStore } from "../board/store.ts";
 import { generateCardTitle } from "../board/titler.ts";
 import type { Card, CardAction, GenerativeUiSpec } from "../board/types.ts";
+import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import type { DreamingService } from "../memory/dreaming.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
+import {
+  bootstrapRemoteHost,
+  createRemoteWorkerExecutionEnv,
+  discoverGitReposOnHost,
+  discoverNetworkPeers,
+  inspectRepoOnHost,
+  probeHost,
+  type DiscoveredPeer,
+  type DiscoveredRepo,
+  type HostProbeResult,
+} from "../runner/hosts.ts";
 import {
   createWorkerExecutionEnv,
   ensureMergeGuardShims,
@@ -25,10 +38,11 @@ import {
 } from "../runner/sandbox.ts";
 import type { HostSemaphore } from "../runner/semaphore.ts";
 import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
-import { cleanupWorktree, provisionWorktree } from "../runner/worktree.ts";
+import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
-import { createFreehandExtension, type ConversationMeta } from "./freehand.ts";
+import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
+import { createFreehandExtension, type ConversationMeta, type FleetSetupArgs } from "./freehand.ts";
 import { OptChatArchive } from "./optchat.ts";
 
 const MATE_PROMPT_PATH = resolve(import.meta.dirname, "../../prompts/mate.md");
@@ -37,9 +51,12 @@ const WORKER_PROMPT_PATH = resolve(import.meta.dirname, "../../prompts/worker.md
 export interface ChatToolTrace {
   readonly id: string;
   readonly name: string;
+  readonly summary: string;
   readonly status: "running" | "done" | "error";
-  readonly inputPreview: string;
-  readonly outputPreview: string;
+  readonly input: string;
+  readonly output: string;
+  readonly startedAt: number;
+  readonly durationMs?: number;
 }
 
 export interface ChatMessage {
@@ -49,6 +66,8 @@ export interface ChatMessage {
   readonly text: string;
   readonly ts: number;
   readonly model?: string;
+  readonly thinking?: string;
+  readonly durationMs?: number;
   readonly tools?: ChatToolTrace[];
   readonly ui?: { readonly spec?: GenerativeUiSpec; readonly html?: string; readonly uiState?: Record<string, unknown> };
   readonly cardId?: string;
@@ -58,8 +77,77 @@ export interface LiveStreamState {
   readonly mateId: string;
   readonly busy: boolean;
   readonly partialText: string;
+  readonly partialThinking: string;
   readonly activeTools: ChatToolTrace[];
   readonly model?: string;
+  readonly startedAt?: number;
+}
+
+function summarizeToolCall(name: string, args: Record<string, unknown>): string {
+  if (name === "bash") {
+    const cmd = typeof args["command"] === "string" ? args["command"].trim().split("\n")[0] ?? "" : "";
+    return cmd ? `$ ${cmd.slice(0, 88)}` : "Run shell command";
+  }
+  if (name === "fleet_setup") {
+    const action = typeof args["action"] === "string" ? args["action"] : "configure";
+    const target = typeof args["id"] === "string"
+      ? args["id"]
+      : typeof args["ssh_target"] === "string"
+        ? args["ssh_target"]
+        : typeof args["source"] === "string"
+          ? args["source"]
+          : "";
+    return target ? `${action} · ${target}` : action;
+  }
+  if (name === "fleet_status") {
+    return args["probe_machines"] ? "Check Fleet & probe machines" : "Check Fleet status";
+  }
+  if (name === "fleet_dispatch") {
+    const proj = typeof args["project"] === "string" ? args["project"] : "";
+    const title = typeof args["title"] === "string" ? args["title"] : "";
+    return title || (proj ? `Dispatch worker in ${proj}` : "Dispatch card");
+  }
+  if (name === "fleet_emit_card") {
+    const title = typeof args["title"] === "string" ? args["title"] : "card";
+    return `Surface decision · ${title}`;
+  }
+  if (name === "emit_ui") return "Render visual";
+  if (name === "web_fetch") {
+    const url = typeof args["url"] === "string" ? args["url"] : "";
+    return url ? `Fetch ${url.slice(0, 72)}` : "Fetch web page";
+  }
+  return name.replaceAll("_", " ");
+}
+
+function formatToolInput(name: string, args: Record<string, unknown>, scrubber: SecretScrubber): string {
+  if (name === "bash" && typeof args["command"] === "string") {
+    return scrubber.scrubText(args["command"]);
+  }
+  return scrubber.scrubText(JSON.stringify(args, null, 2)).slice(0, 4000);
+}
+
+function extractThinkingFromContent(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  const chunks: string[] = [];
+  for (const item of content) {
+    if (item && typeof item === "object" && "type" in item) {
+      const rec = item as { type?: unknown; thinking?: unknown; text?: unknown };
+      if (rec.type === "thinking" && typeof rec.thinking === "string" && rec.thinking.trim()) {
+        chunks.push(rec.thinking.trim());
+      }
+    }
+  }
+  return chunks.join("\n\n");
+}
+
+function extractTextFromContent(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((b): b is { type: "text"; text: string } => typeof b === "object" && b !== null && "type" in b && b.type === "text" && "text" in b)
+    .map((b) => b.text)
+    .join("\n")
+    .trim();
 }
 
 export class FleetRuntime {
@@ -72,12 +160,14 @@ export class FleetRuntime {
   readonly decisions: DecisionLayer;
   readonly semaphore: HostSemaphore;
   readonly dreaming: DreamingService;
+  readonly diagnostics: DiagnosticsEngine;
   readonly optchat: OptChatArchive;
   private harness!: Harness;
   private readonly mateConversations = new Map<string, ConversationId>();
   private readonly conversationMeta = new Map<string, ConversationMeta>();
   private readonly workingContextNotes = new Map<string, string>();
   private readonly pendingUiByConv = new Map<string, { spec?: GenerativeUiSpec; html?: string }>();
+  private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>();
   private readonly chatMessages = new Map<string, ChatMessage[]>();
   private readonly liveStreams = new Map<string, LiveStreamState>();
   private readonly activeWorkers = new Set<string>();
@@ -107,11 +197,18 @@ export class FleetRuntime {
     this.decisions = deps.decisions;
     this.semaphore = deps.semaphore;
     this.dreaming = deps.dreaming;
+    this.diagnostics = new DiagnosticsEngine({
+      configStore: deps.configStore,
+      router: deps.router,
+      decisions: deps.decisions,
+      secretStore: deps.secretStore,
+      cards: deps.cards,
+    });
     this.optchat = new OptChatArchive(deps.configStore.fleetHome);
     this.chatLogDir = join(deps.configStore.fleetHome, "harness", "chats");
     this.convMapPath = join(deps.configStore.fleetHome, "harness", "conversations.json");
     mkdirSync(this.chatLogDir, { recursive: true });
-    this.hostId = deps.configStore.get().hosts[0]?.id ?? "local";
+    this.hostId = deps.configStore.getLocalHost().id;
     this.loadPersistedMaps();
   }
 
@@ -197,6 +294,7 @@ export class FleetRuntime {
         mateId,
         busy: false,
         partialText: "",
+        partialThinking: "",
         activeTools: [],
       }
     );
@@ -205,6 +303,162 @@ export class FleetRuntime {
   private setLiveStream(state: LiveStreamState): void {
     this.liveStreams.set(state.mateId, state);
     this.bus.publish("chat.stream", { stream: state });
+  }
+
+  async runDiagnostics(opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> {
+    return this.diagnostics.run(opts);
+  }
+
+  async probeHostById(hostId: string): Promise<HostProbeResult> {
+    const host = this.configStore.getHost(hostId);
+    const probe = await probeHost(host);
+    this.diagnostics.recordHostProbe(probe);
+    this.bus.publish("host.probed", { hostId: host.id, reachable: probe.reachable });
+    return probe;
+  }
+
+  async bootstrapHostById(hostId: string): Promise<HostProbeResult> {
+    const host = this.configStore.getHost(hostId);
+    const probe = await bootstrapRemoteHost(host);
+    this.diagnostics.recordHostProbe(probe);
+    this.bus.publish("host.bootstrapped", { hostId: host.id, reachable: probe.reachable, shimsInstalled: probe.shimsInstalled });
+    return probe;
+  }
+
+  async addAndBootstrapHost(input: {
+    readonly id?: string;
+    readonly label?: string;
+    readonly sshTarget: string;
+    readonly fleetHome?: string;
+    readonly maxConcurrentWorkers?: number;
+    readonly heavyCommandSlots?: number;
+    readonly tags?: readonly string[];
+  }): Promise<{ readonly host: HostConfig; readonly probe: HostProbeResult }> {
+    const cleanTarget = input.sshTarget.trim();
+    const derivedId = (input.id?.trim() || cleanTarget.replace(/^[^@]+@/u, "").split(".")[0] || "remote")
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9_.-]/gu, "-");
+    const host = HostConfigSchema.parse({
+      id: derivedId,
+      label: input.label?.trim() || derivedId,
+      sshTarget: cleanTarget,
+      fleetHome: input.fleetHome?.trim() || "~/.fleet-v4",
+      enabled: true,
+      tags: input.tags ? [...input.tags] : ["ssh"],
+      maxConcurrentWorkers: input.maxConcurrentWorkers ?? 8,
+      heavyCommandSlots: input.heavyCommandSlots ?? 2,
+    });
+    this.configStore.upsertHost(host);
+    const probe = await bootstrapRemoteHost(host);
+    this.diagnostics.recordHostProbe(probe);
+    this.bus.publish("config.updated", { kind: "host", id: host.id });
+    return { host, probe };
+  }
+
+  async addOrCloneRepo(input: {
+    readonly id?: string;
+    readonly name?: string;
+    readonly source: string;
+    readonly hostId?: string;
+    readonly baseBranch?: string;
+    readonly mergePolicy?: MergePolicy;
+    readonly sandbox?: boolean;
+    readonly verifyCommands?: readonly string[];
+    readonly cowPaths?: readonly string[];
+    readonly startupScript?: string;
+    readonly maxReviewRounds?: number;
+    readonly useDirectPath?: boolean;
+  }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {
+    const host = this.configStore.getHost(input.hostId);
+    const rawSource = input.source.trim();
+    const derivedName =
+      input.name?.trim() ||
+      rawSource
+        .replace(/\.git$/iu, "")
+        .split(/[/:]/u)
+        .filter(Boolean)
+        .pop() ||
+      "repo";
+    const id = (input.id?.trim() || derivedName)
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9_-]/gu, "-")
+      .replace(/^-|-$/gu, "");
+
+    const isUrl = /^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(rawSource);
+    const inspection = !isUrl ? await inspectRepoOnHost(host, rawSource) : null;
+    const managedPath = input.useDirectPath ? rawSource : this.configStore.managedRepoPath(id, host.id);
+
+    const draftRepo = RepoConfigSchema.parse({
+      id,
+      name: input.name?.trim() || derivedName,
+      source: rawSource,
+      path: managedPath,
+      hostId: host.id,
+      baseBranch: input.baseBranch?.trim() || inspection?.baseBranch || "main",
+      mergePolicy: input.mergePolicy ?? "ask_on_breaking",
+      sandbox: input.sandbox ?? true,
+      cowPaths:
+        input.cowPaths && input.cowPaths.length > 0
+          ? [...input.cowPaths]
+          : inspection?.suggestedCowPaths && inspection.suggestedCowPaths.length > 0
+            ? [...inspection.suggestedCowPaths]
+            : ["node_modules", ".venv", "target"],
+      startupScript: input.startupScript ?? "",
+      verifyCommands:
+        input.verifyCommands !== undefined
+          ? [...input.verifyCommands]
+          : inspection?.suggestedVerifyCommands
+            ? [...inspection.suggestedVerifyCommands]
+            : [],
+      maxReviewRounds: input.maxReviewRounds ?? 2,
+    });
+
+    if (input.useDirectPath) {
+      const saved = this.configStore.upsertRepo(draftRepo);
+      await this.diagnostics.run();
+      this.bus.publish("config.updated", { kind: "repo", id: saved.id });
+      return { repo: saved, freshlyCloned: false, cloneOrigin: rawSource };
+    }
+
+    const cloned = await ensureManagedClone({
+      repo: draftRepo,
+      host,
+      managedPath,
+    });
+    if (!cloned.ok) {
+      throw new Error(`Could not clone ${rawSource} into Fleet on ${host.id}: ${cloned.error}`);
+    }
+
+    const postInspect = await inspectRepoOnHost(host, cloned.managedPath);
+    const finalRepo = this.configStore.upsertRepo({
+      ...draftRepo,
+      path: cloned.managedPath,
+      baseBranch: input.baseBranch?.trim() || cloned.baseBranch || postInspect.baseBranch || "main",
+      verifyCommands:
+        input.verifyCommands !== undefined
+          ? [...input.verifyCommands]
+          : draftRepo.verifyCommands.length > 0
+            ? draftRepo.verifyCommands
+            : [...postInspect.suggestedVerifyCommands],
+      cowPaths:
+        input.cowPaths && input.cowPaths.length > 0
+          ? [...input.cowPaths]
+          : draftRepo.cowPaths.length > 0
+            ? draftRepo.cowPaths
+            : [...postInspect.suggestedCowPaths],
+    });
+    await this.diagnostics.run();
+    this.bus.publish("config.updated", { kind: "repo", id: finalRepo.id });
+    return { repo: finalRepo, freshlyCloned: cloned.freshlyCloned, cloneOrigin: cloned.cloneOrigin };
+  }
+
+  discoverPeers(): DiscoveredPeer[] {
+    return discoverNetworkPeers(this.configStore.get().hosts);
+  }
+
+  async discoverReposOnHost(hostId?: string, searchPath?: string): Promise<DiscoveredRepo[]> {
+    const host = this.configStore.getHost(hostId);
+    return discoverGitReposOnHost(host, searchPath ? [searchPath] : undefined);
   }
 
   async start(): Promise<void> {
@@ -222,6 +476,7 @@ export class FleetRuntime {
       workerPrompt,
       callbacks: {
         getMeta: (convId) => this.conversationMeta.get(convId),
+        getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
         onContextEdit: (convId, note) => {
           this.workingContextNotes.set(convId, note);
         },
@@ -237,6 +492,57 @@ export class FleetRuntime {
             });
           }
         },
+        onToolStart: (convId, info) => {
+          const map = this.activeTurnTools.get(convId);
+          if (!map) return;
+          const trace: ChatToolTrace = {
+            id: info.id,
+            name: info.name,
+            summary: summarizeToolCall(info.name, info.args),
+            status: "running",
+            input: formatToolInput(info.name, info.args, this.scrubber),
+            output: "",
+            startedAt: Date.now(),
+          };
+          map.set(info.id, trace);
+          const meta = this.conversationMeta.get(convId);
+          if (meta?.role === "mate") {
+            const cur = this.getLiveStream(meta.mateId);
+            this.setLiveStream({
+              ...cur,
+              busy: true,
+              activeTools: [...map.values()],
+            });
+          }
+        },
+        onToolEnd: (convId, info) => {
+          const map = this.activeTurnTools.get(convId);
+          if (!map) return;
+          const prev = map.get(info.id);
+          const now = Date.now();
+          const trace: ChatToolTrace = {
+            id: info.id,
+            name: info.name,
+            summary: prev?.summary ?? info.name,
+            status: info.isError ? "error" : "done",
+            input: prev?.input ?? "",
+            output: this.scrubber.scrubText(info.output).slice(0, 6000),
+            startedAt: prev?.startedAt ?? now,
+            durationMs: prev ? Math.max(1, now - prev.startedAt) : 1,
+          };
+          map.set(info.id, trace);
+          const meta = this.conversationMeta.get(convId);
+          if (meta?.role === "mate") {
+            const cur = this.getLiveStream(meta.mateId);
+            this.setLiveStream({
+              ...cur,
+              busy: true,
+              activeTools: [...map.values()],
+            });
+          }
+        },
+        onStatusCheck: async (_convId, probeMachines) => this.handleToolStatus(probeMachines),
+        onSetupAction: async (convId, args) => this.handleToolSetup(convId, args),
         onDispatchCard: async (convId, args) => this.handleToolDispatch(convId, args),
         onEmitCard: async (convId, args) => this.handleToolEmitCard(convId, args),
         onListCards: (_convId, holder) => {
@@ -246,7 +552,7 @@ export class FleetRuntime {
             .slice(0, 30)
             .map(
               (c) =>
-                `[${c.id}] ${c.state} holder=${c.holder}${c.project ? ` repo=${c.project}` : ""}${c.parentId ? ` parent=${c.parentId}` : ""} | ${c.title}`,
+                `[${c.id}] ${c.state} holder=${c.holder}${c.project ? ` project=${c.project}` : ""}${c.host ? ` machine=${c.host}` : ""}${c.parentId ? ` parent=${c.parentId}` : ""} | ${c.title}`,
             )
             .join("\n");
         },
@@ -262,6 +568,7 @@ export class FleetRuntime {
                 state: card.state,
                 holder: card.holder,
                 project: card.project,
+                host: card.host,
                 branchName: card.branchName,
                 result: card.result,
                 verify: card.verify,
@@ -307,6 +614,19 @@ export class FleetRuntime {
           const meta = this.conversationMeta.get(String(conversationId));
           if (meta?.role === "worker" && meta.worktreePath) {
             const repo = meta.repoId ? this.configStore.getRepo(meta.repoId) : undefined;
+            const host = this.configStore.getHost(repo?.hostId);
+            if (host.sshTarget) {
+              return createRemoteWorkerExecutionEnv({
+                host,
+                worktreePath: meta.worktreePath,
+                baseBranch: repo?.baseBranch ?? "main",
+                extraEnv: {
+                  FLEET_CARD: meta.cardId ?? "",
+                  FLEET_WORKTREE: meta.worktreePath,
+                  FLEET_BRANCH: meta.branchName ?? "",
+                },
+              });
+            }
             return createWorkerExecutionEnv(
               {
                 enabled: repo?.sandbox ?? true,
@@ -326,7 +646,7 @@ export class FleetRuntime {
             );
           }
           return new NodeExecutionEnv({
-            cwd: cwd ?? process.cwd(),
+            cwd: cwd ?? homedir(),
             shellEnv: {
               ...process.env,
               PATH: `${this.configStore.shimsDir}:${process.env["PATH"] ?? ""}`,
@@ -343,6 +663,7 @@ export class FleetRuntime {
       BACKGROUND_CONTEXT,
     );
     this.harness.resume();
+    await this.diagnostics.run();
 
     this.pollTimer = setInterval(() => {
       void this.tick();
@@ -355,6 +676,187 @@ export class FleetRuntime {
       this.pollTimer = null;
     }
     await this.harness.close(BACKGROUND_CONTEXT);
+  }
+
+  private async handleToolStatus(probeMachines: boolean): Promise<string> {
+    const report = await this.diagnostics.run({ probeRemoteHosts: probeMachines });
+    return JSON.stringify(
+      {
+        overallStatus: report.overallStatus,
+        server: report.server,
+        setupProgress: `${report.setupProgress.completed}/${report.setupProgress.total}`,
+        hosts: report.hosts.map((h) => ({
+          id: h.hostId,
+          label: h.label,
+          ssh: h.sshTarget,
+          reachable: h.reachable,
+          os: `${h.platform}/${h.arch}`,
+          cpus: h.cpus,
+          memoryGb: h.memoryGb,
+          diskFree: h.diskFree,
+          shimsInstalled: h.shimsInstalled,
+          error: h.error,
+        })),
+        availablePeers: report.discoveredPeers
+          .filter((p) => !p.alreadyConfigured && p.online)
+          .map((p) => ({ id: p.id, os: p.os, source: p.source, ip: p.ip })),
+        repos: report.repos,
+        issues: report.issues,
+      },
+      null,
+      2,
+    );
+  }
+
+  private async handleToolSetup(convId: string, args: FleetSetupArgs): Promise<string> {
+    const action = args.action.trim().toLowerCase();
+
+    if (action === "scan_machines") {
+      const peers = this.discoverPeers();
+      if (peers.length === 0) return "No additional Tailscale or SSH machines discovered.";
+      return JSON.stringify(peers, null, 2);
+    }
+
+    if (action === "scan_repos") {
+      const repos = await this.discoverReposOnHost(args.hostId, args.searchPath);
+      if (repos.length === 0) return `No git repositories found on ${args.hostId || this.hostId}.`;
+      return JSON.stringify(repos, null, 2);
+    }
+
+    if (action === "add_machine") {
+      const sshTarget = args.sshTarget?.trim() || args.id?.trim();
+      if (!sshTarget) return "Provide ssh_target (e.g. frontera or user@host).";
+      const res = await this.addAndBootstrapHost({
+        id: args.id,
+        label: args.name,
+        sshTarget,
+        maxConcurrentWorkers: args.maxConcurrentWorkers,
+      });
+      if (!res.probe.reachable) {
+        return `Added machine '${res.host.id}', but SSH probe failed: ${res.probe.error ?? "unreachable"}.`;
+      }
+      return `Connected and bootstrapped machine '${res.host.id}' (${res.probe.platform}/${res.probe.arch}, ${res.probe.cpus} cores, ${res.probe.memoryGb}GB RAM, ${res.probe.latencyMs}ms).`;
+    }
+
+    if (action === "remove_machine") {
+      if (!args.id) return "Provide id of the machine to remove.";
+      const ok = this.configStore.deleteHost(args.id);
+      if (!ok) return `Could not remove '${args.id}' (not found or primary local host).`;
+      await this.diagnostics.run();
+      this.bus.publish("config.updated", { kind: "host", id: args.id });
+      return `Removed machine '${args.id}'.`;
+    }
+
+    if (action === "add_repo") {
+      if (!args.source?.trim()) return "Provide source (a git URL or local path) to clone into Fleet.";
+      const mp = MERGE_POLICIES.includes(args.mergePolicy as MergePolicy) ? (args.mergePolicy as MergePolicy) : undefined;
+      const res = await this.addOrCloneRepo({
+        id: args.id,
+        name: args.name,
+        source: args.source,
+        hostId: args.hostId,
+        baseBranch: args.baseBranch,
+        mergePolicy: mp,
+        sandbox: args.sandbox,
+        verifyCommands: args.verifyCommands,
+        cowPaths: args.cowPaths,
+        startupScript: args.startupScript,
+      });
+      return `Project '${res.repo.id}' is ready on machine '${res.repo.hostId}' (${res.freshlyCloned ? "freshly cloned" : "updated"} Fleet copy from ${res.cloneOrigin}, branch=${res.repo.baseBranch}, checks=${res.repo.verifyCommands.join(" && ") || "none"}).`;
+    }
+
+    if (action === "update_repo") {
+      if (!args.id) return "Provide id of the project to update.";
+      const existing = this.configStore.getRepo(args.id);
+      if (!existing) return `Project '${args.id}' not found.`;
+
+      const weakeningSandbox = existing.sandbox && args.sandbox === false;
+      const weakeningMerge = existing.mergePolicy !== "auto" && args.mergePolicy === "auto";
+      if (weakeningSandbox || weakeningMerge) {
+        const changes: string[] = [];
+        if (weakeningSandbox) changes.push("disable OS sandbox");
+        if (weakeningMerge) changes.push("change merge policy to auto");
+        await this.handleToolEmitCard(convId, {
+          title: `Confirm safety change: ${existing.name}`,
+          summary: `Requested to ${changes.join(" and ")} for ${existing.name}. Security policy changes require captain confirmation.`,
+          recommendation: "Approve only if this repo genuinely requires relaxed boundaries.",
+          actions: [
+            { id: "approve", label: "Approve change", style: "primary", isDefault: true, declines: false, effect: "approve" },
+            { id: "decline", label: "Keep current policy", style: "secondary", isDefault: false, declines: true, effect: "decline" },
+          ],
+          holder: "captain",
+        });
+        return `Surfaced captain confirmation card before relaxing safety settings on '${existing.id}'.`;
+      }
+
+      const nextMp = MERGE_POLICIES.includes(args.mergePolicy as MergePolicy)
+        ? (args.mergePolicy as MergePolicy)
+        : existing.mergePolicy;
+      const updated = this.configStore.upsertRepo({
+        ...existing,
+        name: args.name ?? existing.name,
+        hostId: args.hostId ?? existing.hostId,
+        baseBranch: args.baseBranch ?? existing.baseBranch,
+        mergePolicy: nextMp,
+        sandbox: args.sandbox ?? existing.sandbox,
+        verifyCommands: args.verifyCommands !== undefined ? [...args.verifyCommands] : existing.verifyCommands,
+        cowPaths: args.cowPaths !== undefined ? [...args.cowPaths] : existing.cowPaths,
+        startupScript: args.startupScript !== undefined ? args.startupScript : existing.startupScript,
+      });
+      await this.diagnostics.run();
+      this.bus.publish("config.updated", { kind: "repo", id: updated.id });
+      return `Updated project '${updated.id}'.`;
+    }
+
+    if (action === "remove_repo") {
+      if (!args.id) return "Provide id of the project to remove.";
+      const ok = this.configStore.deleteRepo(args.id);
+      if (!ok) return `Project '${args.id}' not found.`;
+      await this.diagnostics.run();
+      this.bus.publish("config.updated", { kind: "repo", id: args.id });
+      return `Removed project '${args.id}'.`;
+    }
+
+    if (action === "add_lane") {
+      const name = args.name?.trim() || args.id?.trim();
+      if (!name) return "Provide name or id for the lane.";
+      const id = (args.id?.trim() || name)
+        .toLowerCase()
+        .replaceAll(/[^a-z0-9_-]/gu, "-")
+        .replace(/^-|-$/gu, "");
+      const lane = this.configStore.upsertLane(
+        {
+          id,
+          name,
+          description: args.description ?? "",
+          allowedRepos: args.allowedRepos ? [...args.allowedRepos] : [],
+          tier: "orchestrator",
+        },
+        args.charter,
+      );
+      await this.diagnostics.run();
+      this.bus.publish("config.updated", { kind: "lane", id: lane.id });
+      return `Lane '${lane.name}' (${lane.id}) is ready.`;
+    }
+
+    if (action === "remove_lane") {
+      if (!args.id) return "Provide id of the lane to remove.";
+      const ok = this.configStore.deleteLane(args.id);
+      if (!ok) return `Lane '${args.id}' not found.`;
+      await this.diagnostics.run();
+      this.bus.publish("config.updated", { kind: "lane", id: args.id });
+      return `Removed lane '${args.id}'.`;
+    }
+
+    if (action === "update_charter") {
+      const target = args.id?.trim() || "firstmate";
+      if (!args.charter?.trim()) return "Provide charter markdown content.";
+      this.configStore.saveCharter(target, args.charter);
+      this.bus.publish("config.updated", { kind: "charter", id: target });
+      return `Updated charter for '${target}'.`;
+    }
+
+    return `Unknown setup action '${args.action}'.`;
   }
 
   private async ensureMateConversation(mateId: string): Promise<{ readonly conv: Conversation; readonly selectionLabel: string }> {
@@ -378,7 +880,7 @@ export class FleetRuntime {
           agent: {
             model: { provider: selection.provider, modelId: selection.modelId },
             thinkingLevel: selection.thinkingLevel,
-            cwd: process.cwd(),
+            cwd: homedir(),
             maxTurns: 20,
           },
         },
@@ -401,6 +903,7 @@ export class FleetRuntime {
       {
         model: { provider: selection.provider, modelId: selection.modelId },
         thinkingLevel: selection.thinkingLevel,
+        cwd: homedir(),
       },
       BACKGROUND_CONTEXT,
     );
@@ -432,40 +935,57 @@ export class FleetRuntime {
     const convKey = String(conv.id);
     this.pendingUiByConv.delete(convKey);
 
+    const turnStartedAt = Date.now();
     const liveTools = new Map<string, ChatToolTrace>();
-    this.setLiveStream({ mateId, busy: true, partialText: "", activeTools: [], model: selectionLabel });
+    this.activeTurnTools.set(convKey, liveTools);
+    const thinkingChunks: string[] = [];
+    let latestPartialThinking = "";
+
+    this.setLiveStream({
+      mateId,
+      busy: true,
+      partialText: "",
+      partialThinking: "",
+      activeTools: [],
+      model: selectionLabel,
+      startedAt: turnStartedAt,
+    });
 
     const watch = await conv.watch(BACKGROUND_CONTEXT);
     watch.start(async (call) => {
       if (call.kind !== "value") return;
       const live = call.value.docs["pi.live"] as
         | {
-            generation?: { partial?: { content?: Array<{ type: string; text?: string }> } };
-            tools?: Record<string, { name?: string; status?: string; arguments?: unknown; output?: string }>;
+            generation?: {
+              partial?: {
+                content?: Array<{ type: string; text?: string; thinking?: string }>;
+              };
+            };
           }
         | undefined;
-      const partialText =
-        live?.generation?.partial?.content
-          ?.filter((b) => b.type === "text" && typeof b.text === "string")
-          .map((b) => b.text ?? "")
-          .join("") ?? "";
-      if (live?.tools) {
-        for (const [toolId, slot] of Object.entries(live.tools)) {
-          liveTools.set(toolId, {
-            id: toolId,
-            name: slot.name ?? "tool",
-            status: slot.status === "done" ? "done" : slot.status === "error" ? "error" : "running",
-            inputPreview: JSON.stringify(slot.arguments ?? {}).slice(0, 140),
-            outputPreview: this.scrubber.scrubText(String(slot.output ?? "")).slice(0, 240),
-          });
+      const content = live?.generation?.partial?.content ?? [];
+      const partialText = content
+        .filter((b) => b.type === "text" && typeof b.text === "string")
+        .map((b) => b.text ?? "")
+        .join("");
+      const partialThinking = content
+        .filter((b) => b.type === "thinking" && typeof b.thinking === "string")
+        .map((b) => b.thinking ?? "")
+        .join("");
+      if (partialThinking.trim()) {
+        if (latestPartialThinking && !partialThinking.startsWith(latestPartialThinking.slice(0, 40))) {
+          thinkingChunks.push(latestPartialThinking);
         }
+        latestPartialThinking = partialThinking;
       }
       this.setLiveStream({
         mateId,
         busy: true,
         partialText: this.scrubber.scrubText(partialText),
+        partialThinking: this.scrubber.scrubText(partialThinking),
         activeTools: [...liveTools.values()],
         model: selectionLabel,
+        startedAt: turnStartedAt,
       });
     });
 
@@ -475,19 +995,13 @@ export class FleetRuntime {
       await watch.stop();
 
       let finalText = "";
+      let committedThinking = "";
       if (settled.status === "done" && settled.type === "input") {
         const entry = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
         const firstMsg = entry?.model?.[0];
         const content = firstMsg?.content;
-        finalText = Array.isArray(content)
-          ? content
-              .filter((b): b is { type: "text"; text: string } => typeof b === "object" && b !== null && "type" in b && b.type === "text" && "text" in b)
-              .map((b) => b.text)
-              .join("\n")
-              .trim()
-          : typeof content === "string"
-            ? content.trim()
-            : "";
+        finalText = extractTextFromContent(content);
+        committedThinking = extractThinkingFromContent(content);
         if (firstMsg && firstMsg.role === "assistant" && firstMsg.usage) {
           this.router.recordUsage(selectionLabel.split("/")[0]!, {
             inputTokens: firstMsg.usage.input,
@@ -500,11 +1014,22 @@ export class FleetRuntime {
         finalText = `Turn ended unanswered (${settled.reason}).`;
       }
 
+      if (latestPartialThinking.trim() && !thinkingChunks.includes(latestPartialThinking)) {
+        thinkingChunks.push(latestPartialThinking);
+      }
+      if (committedThinking.trim() && !thinkingChunks.some((c) => c.includes(committedThinking.slice(0, 40)))) {
+        thinkingChunks.push(committedThinking);
+      }
+      const combinedThinking = this.scrubber.scrubText(thinkingChunks.join("\n\n").trim());
+
       const cleanText = this.scrubber.scrubText(finalText || "Done.");
       const attachedUi = this.pendingUiByConv.get(convKey);
       this.pendingUiByConv.delete(convKey);
 
-      const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("done" as const) : t.status }));
+      const toolsList = [...liveTools.values()].map((t) => ({
+        ...t,
+        status: t.status === "running" ? ("done" as const) : t.status,
+      }));
       const assistantMsg = this.appendChatMessage(mateId, {
         id: `m-${Date.now().toString(36)}-a`,
         mateId,
@@ -512,14 +1037,24 @@ export class FleetRuntime {
         text: cleanText,
         ts: Date.now(),
         model: selectionLabel,
+        thinking: combinedThinking || undefined,
+        durationMs: Math.max(1, Date.now() - turnStartedAt),
         tools: toolsList.length > 0 ? toolsList : undefined,
         ui: attachedUi ? { ...attachedUi, uiState: {} } : undefined,
       });
       this.optchat.append(mateId, "assistant", cleanText);
       return assistantMsg;
     } finally {
+      this.activeTurnTools.delete(convKey);
       await watch.stop().catch(() => {});
-      this.setLiveStream({ mateId, busy: false, partialText: "", activeTools: [], model: selectionLabel });
+      this.setLiveStream({
+        mateId,
+        busy: false,
+        partialText: "",
+        partialThinking: "",
+        activeTools: [],
+        model: selectionLabel,
+      });
     }
   }
 
@@ -547,7 +1082,7 @@ export class FleetRuntime {
       id: `m-${Date.now().toString(36)}-sys`,
       mateId,
       role: "system",
-      text: `OptChat folded ${folded.foldedCount}/${folded.totalRecords} records, refreshed frozen memory snapshot, and triggered background Dreaming for ${scope}.`,
+      text: `Folded ${folded.foldedCount}/${folded.totalRecords} messages into archive and refreshed memory.`,
       ts: Date.now(),
     });
   }
@@ -567,7 +1102,7 @@ export class FleetRuntime {
       id: `m-${Date.now().toString(36)}-sys`,
       mateId,
       role: "system",
-      text: `Dreaming (${scope}): ${res.changesSummary} (${res.itemsAdded} items).`,
+      text: `Memory updated (${scope}): ${res.changesSummary}`,
       ts: Date.now(),
     });
   }
@@ -592,13 +1127,16 @@ export class FleetRuntime {
       searchDescription = input.body.replaceAll(/\s+/gu, " ").trim().slice(0, 100);
     }
 
+    const repo = input.project ? this.configStore.getRepo(input.project) : undefined;
+    const targetHostId = repo ? repo.hostId || this.hostId : null;
+
     const card = this.cards.create({
       mate: input.mate,
       title,
       searchDescription,
       body: this.scrubber.scrubText(input.body),
       project: input.project ?? null,
-      host: input.project ? this.hostId : null,
+      host: targetHostId,
       parentId: input.parentId ?? null,
       branchFrom: input.branchFrom ?? null,
       needs: input.needs ?? [],
@@ -624,11 +1162,11 @@ export class FleetRuntime {
     if (args.project) {
       const repo = this.configStore.getRepo(args.project);
       if (!repo) {
-        return `Unknown repo '${args.project}'. Configured repos: ${this.configStore.get().repos.map((r) => r.id).join(", ") || "(none)"}.`;
+        return `Unknown project '${args.project}'. Configured projects: ${this.configStore.get().repos.map((r) => r.id).join(", ") || "(none)"}. Use fleet_setup(action="add_repo", source=...) first.`;
       }
       const lane = this.configStore.get().lanes.find((l) => l.id === targetMate);
       if (lane && lane.allowedRepos.length > 0 && !lane.allowedRepos.includes(args.project)) {
-        return `Blocked by fleet.yaml: lane '${targetMate}' is not allowed to dispatch to repo '${args.project}'.`;
+        return `Blocked: lane '${targetMate}' is not allowed to dispatch to project '${args.project}'.`;
       }
     }
 
@@ -647,7 +1185,7 @@ export class FleetRuntime {
       id: `m-${Date.now().toString(36)}-card`,
       mateId: meta?.mateId ?? "firstmate",
       role: "system",
-      text: `Dispatched card ${card.id}: ${card.title}`,
+      text: `Dispatched ${card.id}: ${card.title}${card.host ? ` on ${card.host}` : ""}`,
       ts: Date.now(),
       cardId: card.id,
     });
@@ -655,7 +1193,7 @@ export class FleetRuntime {
     if (!args.project && targetMate !== meta?.mateId) {
       void this.wakeMateForCard(card, `Delegated card ${card.id}: ${card.title}\n\n${card.body}`);
     }
-    return `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${card.title}").`;
+    return `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${card.title}"${card.host ? `, machine=${card.host}` : ""}).`;
   }
 
   private async handleToolEmitCard(
@@ -784,7 +1322,7 @@ export class FleetRuntime {
         }
       }
     }
-    return `Card ${meta.cardId} handed off and worker hibernated (worktree and session preserved).`;
+    return `Card ${meta.cardId} handed off and worker hibernated.`;
   }
 
   async handleMergeRequest(_convId: string, cardId: string): Promise<string> {
@@ -794,10 +1332,12 @@ export class FleetRuntime {
     }
     const repo = this.configStore.getRepo(card.project);
     if (!repo) return `Repo '${card.project}' not found.`;
+    const host = this.configStore.getHost(repo.hostId);
 
     const verification = await runInternalVerification({
       card,
       repo,
+      host,
       worktreePath: card.worktreePath,
       semaphore: this.semaphore,
       router: this.router,
@@ -813,8 +1353,8 @@ export class FleetRuntime {
           recommendation: `Merge ${card.branchName} into ${repo.baseBranch}.`,
           consequences:
             verification.verify.breakingVerdict === "breaking"
-              ? "Flagged as a potentially breaking change by System One breaking-change gate."
-              : `Will land branch ${card.branchName} onto ${repo.baseBranch} via serialized landing loop.`,
+              ? "Flagged as a potentially breaking change."
+              : `Will land branch ${card.branchName} onto ${repo.baseBranch}.`,
           actions: [
             { id: "merge", label: `Merge into ${repo.baseBranch}`, style: "primary", isDefault: true, declines: false, effect: "merge" },
             { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" },
@@ -824,7 +1364,7 @@ export class FleetRuntime {
         reason: verification.reason,
         by: card.mate,
       });
-      return `Card ${card.id} verified green; waiting on captain merge approval (${repo.mergePolicy}).`;
+      return `Card ${card.id} verified green; waiting on captain merge approval.`;
     }
 
     if (!verification.readyToMerge) {
@@ -842,9 +1382,11 @@ export class FleetRuntime {
     }
     const repo = this.configStore.getRepo(card.project);
     if (!repo) return `Repo ${card.project} not found.`;
+    const host = this.configStore.getHost(repo.hostId);
 
     const landing = await landBranchOnBase({
       repo,
+      host,
       worktreePath: card.worktreePath,
       branchName: card.branchName,
     });
@@ -867,7 +1409,7 @@ export class FleetRuntime {
       this.cards.addEntry(card.id, {
         by: "system:landing",
         kind: "status",
-        text: `${landing.message} Waking hibernated worker to resolve conflicts.`,
+        text: `${landing.message} Waking worker to resolve conflicts.`,
       });
       this.cards.queue(card.id);
       return `${landing.message} Re-queued worker for conflict resolution.`;
@@ -954,12 +1496,13 @@ export class FleetRuntime {
     if (!card.project || !card.worktreePath) return;
     const repo = this.configStore.getRepo(card.project);
     if (!repo) return;
-    cleanupWorktree(repo.path, card.worktreePath);
+    const host = this.configStore.getHost(repo.hostId);
+    cleanupWorktree(repo.path, card.worktreePath, host);
   }
 
   private async tick(): Promise<void> {
     this.cards.resurfaceExpiredSnoozes();
-    const maxWorkers = this.configStore.get().hosts[0]?.maxConcurrentWorkers ?? 8;
+    const maxWorkers = this.configStore.get().hosts.reduce((sum, h) => sum + (h.enabled ? h.maxConcurrentWorkers : 0), 0) || 8;
     if (this.activeWorkers.size >= maxWorkers) return;
 
     const claimed = this.cards.claimNextQueued(this.hostId);
@@ -981,19 +1524,21 @@ export class FleetRuntime {
     try {
       const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!repo) {
-        this.cards.hold(card.id, card.mate, { reason: `Unknown repo '${card.project}'`, by: "system:runner" });
+        this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" });
         return;
       }
+      const host = this.configStore.getHost(repo.hostId);
 
       let worktreePath = card.worktreePath;
       let branchName = card.branchName;
 
-      if (!worktreePath || !branchName || !existsSync(worktreePath)) {
+      if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         const branchFromCard = card.branchFrom ? this.cards.get(card.branchFrom) : null;
         const provisioned = await provisionWorktree({
           workspacesDir: this.configStore.workspacesDir,
           cardId: card.id,
           repo,
+          host,
           branchFromRef: branchFromCard?.branchName ?? null,
           secretStore: this.secretStore,
           scrubber: this.scrubber,
@@ -1005,7 +1550,7 @@ export class FleetRuntime {
           by: "system:runner",
           kind: "status",
           internal: true,
-          text: `Provisioned worktree ${branchName} (CoW: ${provisioned.cowCloned.join(", ") || "none"}, startup: ${provisioned.startupOk ? "ok" : "failed"} in ${provisioned.startupDurationMs}ms).`,
+          text: `Provisioned worktree ${branchName} on ${host.id} (CoW: ${provisioned.cowCloned.join(", ") || "none"}, startup: ${provisioned.startupOk ? "ok" : "failed"} in ${provisioned.startupDurationMs}ms).`,
         });
         if (provisioned.startupLog) {
           this.appendWorkerLog(card.id, {
@@ -1019,7 +1564,7 @@ export class FleetRuntime {
         }
         if (!provisioned.startupOk) {
           this.cards.hold(card.id, card.mate, {
-            reason: `Repo startup script failed:\n${provisioned.startupLog}`,
+            reason: `Startup script failed:\n${provisioned.startupLog}`,
             by: "system:runner",
           });
           return;
@@ -1055,7 +1600,8 @@ export class FleetRuntime {
       }
 
       const scope = card.mate === "firstmate" ? "global" : card.mate;
-      this.conversationMeta.set(String(conv.id), {
+      const convKey = String(conv.id);
+      this.conversationMeta.set(convKey, {
         role: "worker",
         mateId: card.mate,
         parentId: card.mate,
@@ -1068,11 +1614,14 @@ export class FleetRuntime {
         memorySummary: this.dreaming.readScope(scope).summary,
       });
 
+      const workerTools = new Map<string, ChatToolTrace>();
+      this.activeTurnTools.set(convKey, workerTools);
+
       const prompt = resumeMessage
         ? resumeMessage
         : [
             `Card #${card.id}: ${card.title}`,
-            `Repo: ${repo.name} (${repo.id}) | Branch: ${branchName} (base: ${repo.baseBranch})`,
+            `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`,
             `Worktree: ${worktreePath}`,
             `Task:\n${card.body}`,
           ].join("\n\n");
@@ -1087,23 +1636,19 @@ export class FleetRuntime {
         cardId: card.id,
       });
 
+      const startedAt = Date.now();
       const submission = await conv.submit({ type: "input", content: prompt }, BACKGROUND_CONTEXT);
       const settled = await submission.wait(BACKGROUND_CONTEXT);
+      this.activeTurnTools.delete(convKey);
 
       let replyText = "";
+      let thinkingText = "";
       if (settled.status === "done" && settled.type === "input") {
         const entry = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
         const firstMsg = entry?.model?.[0];
         const content = firstMsg?.content;
-        replyText = Array.isArray(content)
-          ? content
-              .filter((b): b is { type: "text"; text: string } => typeof b === "object" && b !== null && "type" in b && b.type === "text" && "text" in b)
-              .map((b) => b.text)
-              .join("\n")
-              .trim()
-          : typeof content === "string"
-            ? content.trim()
-            : "";
+        replyText = extractTextFromContent(content);
+        thinkingText = extractThinkingFromContent(content);
         if (firstMsg && firstMsg.role === "assistant" && firstMsg.usage) {
           this.router.recordUsage(selection.provider, {
             inputTokens: firstMsg.usage.input,
@@ -1122,6 +1667,9 @@ export class FleetRuntime {
         text: cleanReply,
         ts: Date.now(),
         model: `${selection.provider}/${selection.modelId}`,
+        thinking: this.scrubber.scrubText(thinkingText) || undefined,
+        durationMs: Math.max(1, Date.now() - startedAt),
+        tools: [...workerTools.values()],
         cardId: card.id,
       });
 
@@ -1139,6 +1687,7 @@ export class FleetRuntime {
       const verification = await runInternalVerification({
         card: latestCard,
         repo,
+        host,
         worktreePath,
         builderProvider: selection.provider,
         semaphore: this.semaphore,
@@ -1153,7 +1702,7 @@ export class FleetRuntime {
           cardUi: {
             summary: `${cleanReply}\n\nVerification green. ${verification.reason}`,
             recommendation: `Merge ${branchName} into ${repo.baseBranch}.`,
-            consequences: `Lands branch ${branchName} onto ${repo.baseBranch} using Fleet's serialized landing loop.`,
+            consequences: `Lands branch ${branchName} onto ${repo.baseBranch}.`,
             actions: [
               { id: "merge", label: `Merge into ${repo.baseBranch}`, style: "primary", isDefault: true, declines: false, effect: "merge" },
               { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" },
