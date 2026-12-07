@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { mkdirSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
 import { EventBus } from "./board/bus.ts";
 import { CardStore } from "./board/store.ts";
 import { ConfigStore, resolveFleetHome } from "./config/store.ts";
@@ -71,15 +73,39 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "lock") {
+    const slotsIdx = args.indexOf("--slots");
+    const maxSlots = Math.max(1, slotsIdx >= 0 ? Number(args[slotsIdx + 1] ?? 2) || 2 : 2);
     const dashIdx = args.indexOf("--");
     const cmdParts = dashIdx >= 0 ? args.slice(dashIdx + 1) : args.slice(1);
     if (cmdParts.length === 0) {
       console.error("Usage: fleet lock --slots N -- <command>");
       process.exit(1);
     }
-    const proc = Bun.spawn(cmdParts, { stdout: "inherit", stderr: "inherit", stdin: "inherit" });
-    const code = await proc.exited;
-    process.exit(code);
+    const lockRoot = join(resolveFleetHome(), "locks");
+    mkdirSync(lockRoot, { recursive: true });
+    let acquiredDir: string | null = null;
+    while (!acquiredDir) {
+      for (let i = 0; i < maxSlots; i++) {
+        const slotDir = join(lockRoot, `slot-${i}`);
+        try {
+          mkdirSync(slotDir);
+          acquiredDir = slotDir;
+          break;
+        } catch {}
+      }
+      if (!acquiredDir) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    try {
+      const proc = Bun.spawn(cmdParts, { stdout: "inherit", stderr: "inherit", stdin: "inherit" });
+      const code = await proc.exited;
+      process.exit(code);
+    } finally {
+      try {
+        rmdirSync(acquiredDir);
+      } catch {}
+    }
   }
 
   const runtime = await createFleetInstance();

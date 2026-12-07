@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
-import type { BootstrapPayload, ChatMessage, LiveBusEvent } from "./types.ts";
+import type { BootstrapPayload, ChatMessage, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { RightPulse } from "./components/RightPulse.tsx";
 import { ChatView } from "./components/ChatView.tsx";
@@ -20,6 +21,7 @@ export function App() {
     return saved === "light" ? "light" : "dark";
   });
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [chatHistory, setChatHistory] = useState<Record<string, ChatMessage[]>>({});
   const [charters, setCharters] = useState<Record<string, string>>({});
@@ -27,6 +29,7 @@ export function App() {
     Record<string, { busy: boolean; text: string; tools: Array<{ name: string; done?: boolean }> }>
   >({});
   const [refreshTick, setRefreshTick] = useState(0);
+  const [sseConnected, setSseConnected] = useState(false);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -74,28 +77,24 @@ export function App() {
 
   useEffect(() => {
     const es = new EventSource("/api/events");
-    es.onmessage = (evt) => {
+    const handleEvent = (evt: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(evt.data) as LiveBusEvent;
         if (parsed.type === "chat.stream") {
-          const mateId = String(parsed.data["mateId"] ?? "firstmate");
-          const kind = String(parsed.data["kind"] ?? "");
-          if (kind === "text") {
-            const delta = String(parsed.data["delta"] ?? "");
-            setStreaming((prev) => {
-              const cur = prev[mateId] ?? { busy: true, text: "", tools: [] };
-              return { ...prev, [mateId]: { ...cur, busy: true, text: cur.text + delta } };
-            });
-          } else if (kind === "tool_start") {
-            const name = String(parsed.data["name"] ?? "tool");
-            setStreaming((prev) => {
-              const cur = prev[mateId] ?? { busy: true, text: "", tools: [] };
-              return { ...prev, [mateId]: { ...cur, busy: true, tools: [...cur.tools, { name }] } };
-            });
+          const stream = parsed.data["stream"] as LiveStreamState | undefined;
+          if (stream) {
+            setStreaming((prev) => ({
+              ...prev,
+              [stream.mateId]: {
+                busy: stream.busy,
+                text: stream.partialText,
+                tools: stream.activeTools.map((t) => ({ name: t.name, done: t.status === "done" })),
+              },
+            }));
           }
           return;
         }
-        if (parsed.type === "chat.updated") {
+        if (parsed.type === "chat.message" || parsed.type === "chat.ui_state") {
           const mateId = String(parsed.data["mateId"] ?? "firstmate");
           void loadMateChat(mateId);
           return;
@@ -105,7 +104,15 @@ export function App() {
         return;
       }
     };
-    return () => es.close();
+    es.onopen = () => setSseConnected(true);
+    es.onerror = () => setSseConnected(false);
+    es.addEventListener("connected", () => setSseConnected(true));
+    es.addEventListener("fleet", handleEvent as EventListener);
+    es.onmessage = handleEvent;
+    return () => {
+      setSseConnected(false);
+      es.close();
+    };
   }, [refreshBootstrap, loadMateChat]);
 
   const handleSendChat = async (mateId: string, text: string) => {
@@ -186,21 +193,86 @@ export function App() {
   );
   const mateStream = streaming[activeMateId] ?? { busy: false, text: "", tools: [] };
 
-  return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <Sidebar
-        view={view}
-        onSelect={setView}
-        pulse={data.pulse}
-        lanes={data.config.lanes}
-        cards={data.cards}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-        onOpenPalette={() => setPaletteOpen(true)}
-        onCreateLane={handleCreateLane}
-      />
+  const selectView = (next: NavView) => {
+    setView(next);
+    setMobileNavOpen(false);
+  };
 
-      <main className="flex-1 min-w-0 h-full flex flex-col">
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col md:flex-row bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <div className="md:hidden h-12 shrink-0 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-chrome)] flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(true)}
+          className="inline-flex items-center gap-2 rounded-lg px-2 py-1 text-[13px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        >
+          <Menu className="h-4 w-4 text-[var(--text-secondary)]" />
+          <span className="h-5 w-5 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[11px] font-semibold">
+            F
+          </span>
+          <span>Fleet</span>
+        </button>
+        <div className="flex items-center gap-2">
+          {data.pulse.needsYou > 0 && (
+            <button
+              type="button"
+              onClick={() => selectView({ kind: "inbox" })}
+              className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+            >
+              {data.pulse.needsYou} Inbox
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-muted)]"
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="hidden md:block h-full shrink-0">
+        <Sidebar
+          view={view}
+          onSelect={selectView}
+          pulse={data.pulse}
+          lanes={data.config.lanes}
+          cards={data.cards}
+          theme={theme}
+          sseConnected={sseConnected}
+          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          onOpenPalette={() => setPaletteOpen(true)}
+          onCreateLane={handleCreateLane}
+        />
+      </div>
+
+      {mobileNavOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-40 flex bg-black/60 backdrop-blur-[2px]"
+          onClick={() => setMobileNavOpen(false)}
+        >
+          <div className="h-full" onClick={(e) => e.stopPropagation()}>
+            <Sidebar
+              view={view}
+              onSelect={selectView}
+              pulse={data.pulse}
+              lanes={data.config.lanes}
+              cards={data.cards}
+              theme={theme}
+              sseConnected={sseConnected}
+              onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+              onOpenPalette={() => {
+                setMobileNavOpen(false);
+                setPaletteOpen(true);
+              }}
+              onCreateLane={handleCreateLane}
+            />
+          </div>
+        </div>
+      )}
+
+      <main className="flex-1 min-w-0 min-h-0 flex flex-col">
         {view.kind === "chat" && (
           <ChatView
             mateId={activeMateId}

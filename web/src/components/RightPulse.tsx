@@ -27,12 +27,18 @@ function formatEventLabel(evt: LiveBusEvent): string {
       return `Card ${cardId ?? ""} held by ${String(evt.data["holder"] ?? "")}`;
     case "card.snoozed":
       return `Deferred ${cardId ?? "card"}`;
+    case "card.unsnoozed":
+      return `Resurfaced ${cardId ?? "card"}`;
     case "card.done":
-      return `Completed ${cardId ?? "card"}`;
+      return `Shipped ${cardId ?? "card"}`;
+    case "card.canceled":
+      return `Canceled ${cardId ?? "card"}`;
     case "security.redacted":
       return `Redacted ${String(evt.data["count"] ?? 1)} secret(s)`;
     case "dream.consolidated":
       return `Dreamed ${String(evt.data["scope"] ?? "global")}`;
+    case "dream.updated":
+      return `Memory updated (${String(evt.data["scope"] ?? "global")})`;
     case "dream.proactive":
       return `Proactive ${String(evt.data["kind"] ?? "heartbeat")}`;
     case "decision.repeat_bounced":
@@ -42,11 +48,21 @@ function formatEventLabel(evt: LiveBusEvent): string {
   }
 }
 
+const NOISY_EVENTS = new Set([
+  "chat.stream",
+  "chat.message",
+  "chat.ui_state",
+  "entry.posted",
+  "card.updated",
+  "card.ui_updated",
+  "worker.log",
+]);
+
 export function RightPulse({ pulse, inbox, events, accounts, jev, scrubber, onJumpCard, onOpenInbox }: Props) {
   const healthyAccounts = accounts.filter((a) => a.healthy).length;
   const totalRequests = accounts.reduce((acc, a) => acc + a.requests, 0);
   const filteredEvents = events
-    .filter((e) => e.type !== "chat.stream" && e.type !== "entry.posted")
+    .filter((e) => !NOISY_EVENTS.has(e.type))
     .slice(-14)
     .reverse();
 
@@ -57,7 +73,7 @@ export function RightPulse({ pulse, inbox, events, accounts, jev, scrubber, onJu
         <div className="grid grid-cols-2 gap-1.5">
           <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
             <div className="text-[10.5px] text-[var(--text-muted)]">Working</div>
-            <div className="mt-0.5 text-base font-semibold tabular-nums text-emerald-400">{pulse.working}</div>
+            <div className="mt-0.5 text-base font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">{pulse.working}</div>
           </div>
           <button
             type="button"
@@ -65,11 +81,11 @@ export function RightPulse({ pulse, inbox, events, accounts, jev, scrubber, onJu
             className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-left hover:border-[var(--border-strong)] transition-colors"
           >
             <div className="text-[10.5px] text-[var(--text-muted)]">Needs You</div>
-            <div className="mt-0.5 text-base font-semibold tabular-nums text-amber-400">{pulse.needsYou}</div>
+            <div className="mt-0.5 text-base font-semibold tabular-nums text-amber-600 dark:text-amber-400">{pulse.needsYou}</div>
           </button>
           <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
             <div className="text-[10.5px] text-[var(--text-muted)]">Queued</div>
-            <div className="mt-0.5 text-base font-semibold tabular-nums text-sky-400">{pulse.queued + pulse.waiting}</div>
+            <div className="mt-0.5 text-base font-semibold tabular-nums text-sky-600 dark:text-sky-400">{pulse.queued + pulse.waiting}</div>
           </div>
           <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
             <div className="text-[10.5px] text-[var(--text-muted)]">Shipped</div>
@@ -128,9 +144,9 @@ export function RightPulse({ pulse, inbox, events, accounts, jev, scrubber, onJu
             <span
               className={`font-mono text-[11px] ${
                 jev.jevStatus === "ready"
-                  ? "text-emerald-400"
+                  ? "text-emerald-600 dark:text-emerald-400"
                   : jev.jevStatus === "key-rejected"
-                    ? "text-amber-400"
+                    ? "text-amber-600 dark:text-amber-400"
                     : "text-[var(--text-muted)]"
               }`}
             >

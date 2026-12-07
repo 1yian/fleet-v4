@@ -77,7 +77,7 @@ export function MemoryView({ lanes }: Props) {
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-50"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Run Proactive Heartbeat
+            {busy ? "Dreaming..." : "Run Proactive Heartbeat"}
           </button>
           <button
             type="button"

@@ -175,8 +175,25 @@ export function createFreehandExtension(opts: {
       html: opt(str({ description: "Self-contained HTML/SVG/CSS/JS string rendered in a sandboxed iframe." })),
     }),
     execute: async (args, api) => {
+      let parsedSpec: GenerativeUiSpec | undefined;
+      if (args.spec !== undefined && args.spec !== null) {
+        let candidate: unknown = args.spec;
+        if (typeof candidate === "string") {
+          try {
+            candidate = JSON.parse(candidate);
+          } catch {
+            return { output: [{ type: "text", text: "Invalid emit_ui spec JSON string. Pass a valid JSON object with a blocks array." }] };
+          }
+        }
+        if (typeof candidate === "object" && candidate !== null && Array.isArray((candidate as { blocks?: unknown }).blocks)) {
+          const scrubbedJson = opts.scrubber.scrubText(JSON.stringify(candidate));
+          parsedSpec = JSON.parse(scrubbedJson) as GenerativeUiSpec;
+        } else {
+          return { output: [{ type: "text", text: "Invalid emit_ui spec: expected an object with a blocks array." }] };
+        }
+      }
       opts.callbacks.onEmitUi(String(api.conversationId), {
-        spec: args.spec as GenerativeUiSpec | undefined,
+        spec: parsedSpec,
         html: args.html ? opts.scrubber.scrubText(args.html) : undefined,
       });
       return { output: [{ type: "text", text: "Generative UI attached to this turn." }] };

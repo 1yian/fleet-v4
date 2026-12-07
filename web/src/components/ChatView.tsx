@@ -25,6 +25,38 @@ interface Props {
   onOpenCard: (cardId: string) => void;
 }
 
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--text-primary)]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-[var(--text-primary)]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return part;
+  });
+}
+
+function FormattedProse({ text }: { text: string }) {
+  return (
+    <div className="text-[13.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-[1.65] break-words">
+      {renderInlineMarkdown(text)}
+    </div>
+  );
+}
+
 const STARTER_PROMPTS = [
   "Give me a crisp overview of Fleet status with a visual breakdown.",
   "Help me plan a feature split into 2 parallel child cards.",
@@ -91,7 +123,7 @@ export function ChatView({
       <header className="h-12 shrink-0 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <h1 className="text-[14px] font-semibold text-[var(--text-primary)] truncate">{mateName}</h1>
-          <span className="rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+          <span className="hidden sm:inline-flex rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
             {mateId === "firstmate" ? "orchestrator" : `lane:${mateId}`}
           </span>
           {actionMsg && <span className="text-xs text-emerald-400">{actionMsg}</span>}
@@ -237,11 +269,7 @@ export function ChatView({
                         ))}
                       </div>
                     )}
-                    {msg.text && (
-                      <div className="text-[13.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-[1.65]">
-                        {msg.text}
-                      </div>
-                    )}
+                    {msg.text && <FormattedProse text={msg.text} />}
                     {msg.ui && (
                       <GenerativeUI
                         spec={msg.ui.spec}

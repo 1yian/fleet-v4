@@ -1,0 +1,38 @@
+# Fleet v4
+
+Local parallel agent factory and personal First Mate built on `pi-durable`, Freehand + OptChat, multi-account model routing, System One (Jev) bounded decisions, OS-level worker sandboxing, write-only secrets, and a Linear/ChatGPT-inspired React Web App.
+
+## Quick Start
+
+```bash
+bun install
+bun run build:web
+bun run dev        # starts Fleet server + Web App at http://127.0.0.1:4100
+```
+
+## CLI Commands
+
+```bash
+bun run src/cli.ts up [--port 4100] [--host 127.0.0.1]
+bun run src/cli.ts doctor
+bun run src/cli.ts status
+bun run src/cli.ts lock --slots 2 -- <heavy command>
+```
+
+## Architecture
+
+- **Harness (`src/harness/`)**: `pi-durable` SQLite conversations, Freehand single-bash + self-editable context extension, OptChat lossless folding archive, and resumable worker runtime.
+- **Board (`src/board/`)**: SQLite WAL Card store with 1-level parent/child cards, branch chaining (`branch_from`), dependency gates, silent captain deferral (`Not now`), and real-time SSE `EventBus`.
+- **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, xAI, TypeSafe) with sticky cache routing, cross-family code review, and bounded Jev decisions with abstention vs failure separation and cheap-model fallback.
+- **Sandbox, CoW Worktrees & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, macOS Seatbelt / Linux `bwrap` write-blacklist sandbox, `git`/`gh` merge guardrails, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
+- **Internal Verification & Landing (`src/runner/verify.ts`)**: Built-in repo checks, cross-model diff review, per-repo merge policy (`auto`, `ask_on_breaking`, `ask_always`), and serialized per-repo landing lock with rebase retries.
+- **Memory & Dreaming (`src/memory/`)**: Global and per-Lane `memory_summary.md` + `MEMORY.md` handbooks, immediate captain remember/forget overrides, and First Mate read-only proactive Dreamer checkpoints (14-day rolling).
+- **Web App (`web/`)**: Three-pane Linear/ChatGPT React 19 + Tailwind v4 UI with inline + Inbox dual-view Decision Cards, declarative + sandboxed-HTML Generative UI with persistent `ui_state`, `Cmd+K` palette, dark/light themes, and mobile slide-over drawer.
+
+## End-to-End Verification
+
+```bash
+bun run e2e/run-e2e.ts
+```
+
+Runs real LLMs, real Git worktrees, real OS sandbox, real secret scrubbing, and real Chrome via Playwright, capturing visual evidence screenshots in `e2e/screenshots/`.

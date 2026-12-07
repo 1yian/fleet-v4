@@ -30,6 +30,7 @@ interface Props {
   lanes: LaneConfig[];
   cards: Card[];
   theme: "dark" | "light";
+  sseConnected: boolean;
   onToggleTheme: () => void;
   onOpenPalette: () => void;
   onCreateLane: (name: string) => Promise<void>;
@@ -51,6 +52,7 @@ export function Sidebar({
   lanes,
   cards,
   theme,
+  sseConnected,
   onToggleTheme,
   onOpenPalette,
   onCreateLane,
@@ -91,7 +93,10 @@ export function Sidebar({
             F
           </span>
           <span className="text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">Fleet</span>
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Live SSE connected" />
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${sseConnected ? "bg-emerald-400" : "bg-amber-400 animate-pulse-soft"}`}
+            title={sseConnected ? "Live SSE connected" : "Reconnecting..."}
+          />
         </button>
 
         <div className="flex items-center gap-1">

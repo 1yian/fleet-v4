@@ -18,17 +18,25 @@ function asArray<T = Record<string, unknown>>(v: unknown): T[] {
 }
 
 function MetricGrid({ items }: { items: Array<Record<string, unknown>> }) {
+  const colsClass =
+    items.length <= 1
+      ? "grid-cols-1"
+      : items.length === 2
+        ? "grid-cols-1 sm:grid-cols-2"
+        : items.length === 3
+          ? "grid-cols-1 sm:grid-cols-3"
+          : "grid-cols-2 sm:grid-cols-4";
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+    <div className={`grid ${colsClass} gap-2`}>
       {items.map((item, idx) => {
         const tone = asString(item["tone"], "neutral");
         const toneClass =
           tone === "good"
-            ? "text-emerald-400"
+            ? "text-emerald-600 dark:text-emerald-400"
             : tone === "warn"
-              ? "text-amber-400"
+              ? "text-amber-600 dark:text-amber-400"
               : tone === "bad"
-                ? "text-rose-400"
+                ? "text-rose-600 dark:text-rose-400"
                 : "text-[var(--text-primary)]";
         return (
           <div
@@ -380,30 +388,51 @@ function RenderBlock({
   return null;
 }
 
+function normalizeSpec(raw: unknown): GenerativeUiSpec | null {
+  let candidate = raw;
+  if (typeof candidate === "string") {
+    try {
+      candidate = JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+  }
+  if (!candidate || typeof candidate !== "object") return null;
+  const obj = candidate as Record<string, unknown>;
+  if (!Array.isArray(obj["blocks"])) return null;
+  return {
+    title: typeof obj["title"] === "string" ? obj["title"] : undefined,
+    subtitle: typeof obj["subtitle"] === "string" ? obj["subtitle"] : undefined,
+    layout: obj["layout"] === "grid" ? "grid" : "stack",
+    blocks: obj["blocks"] as Array<Record<string, unknown>>,
+  };
+}
+
 export function GenerativeUI({ spec, html, uiState = {}, onStateChange }: Props) {
   const [localState, setLocalState] = useState<Record<string, unknown>>(uiState);
   const [expandedHtml, setExpandedHtml] = useState(false);
 
+  const normalizedSpec = normalizeSpec(spec);
   const mergedState = { ...uiState, ...localState };
   const handleStateChange = (patch: Record<string, unknown>) => {
     setLocalState((prev) => ({ ...prev, ...patch }));
     onStateChange?.(patch);
   };
 
-  if (!spec && !html) return null;
+  if (!normalizedSpec && !html) return null;
 
   return (
     <div className="space-y-3">
-      {spec && (
+      {normalizedSpec && (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-3">
-          {(spec.title || spec.subtitle) && (
+          {(normalizedSpec.title || normalizedSpec.subtitle) && (
             <div className="border-b border-[var(--border-subtle)] pb-2.5">
-              {spec.title && <div className="text-[13px] font-semibold text-[var(--text-primary)]">{spec.title}</div>}
-              {spec.subtitle && <div className="text-xs text-[var(--text-secondary)] mt-0.5">{spec.subtitle}</div>}
+              {normalizedSpec.title && <div className="text-[13px] font-semibold text-[var(--text-primary)]">{normalizedSpec.title}</div>}
+              {normalizedSpec.subtitle && <div className="text-xs text-[var(--text-secondary)] mt-0.5">{normalizedSpec.subtitle}</div>}
             </div>
           )}
-          <div className={spec.layout === "grid" ? "grid grid-cols-1 md:grid-cols-2 gap-3" : "space-y-3"}>
-            {spec.blocks.map((block, idx) => (
+          <div className={normalizedSpec.layout === "grid" ? "grid grid-cols-1 md:grid-cols-2 gap-3" : "space-y-3"}>
+            {normalizedSpec.blocks.map((block, idx) => (
               <RenderBlock key={idx} block={block} uiState={mergedState} onStateChange={handleStateChange} />
             ))}
           </div>
