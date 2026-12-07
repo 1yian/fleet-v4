@@ -1,0 +1,140 @@
+#!/usr/bin/env bun
+import { EventBus } from "./board/bus.ts";
+import { CardStore } from "./board/store.ts";
+import { ConfigStore, resolveFleetHome } from "./config/store.ts";
+import { DecisionLayer } from "./decisions/decide.ts";
+import { FleetRuntime } from "./harness/runtime.ts";
+import { DreamingService } from "./memory/dreaming.ts";
+import { ModelRouter } from "./router/modelRouter.ts";
+import { checkSandboxReadiness } from "./runner/sandbox.ts";
+import { HostSemaphore } from "./runner/semaphore.ts";
+import { SecretScrubber } from "./security/secretScrubber.ts";
+import { SecretStore } from "./security/secretStore.ts";
+import { startFleetHttpServer } from "./server/http.ts";
+
+export async function createFleetInstance(opts?: { readonly fleetHome?: string }): Promise<FleetRuntime> {
+  const fleetHome = resolveFleetHome(opts?.fleetHome);
+  const configStore = new ConfigStore(fleetHome);
+  const cfg = configStore.get();
+  const secretStore = new SecretStore(fleetHome);
+  const bus = new EventBus();
+  const scrubber = new SecretScrubber(secretStore, (evt) => {
+    bus.publish("security.redacted", { count: evt.count, names: evt.names });
+  });
+  const cards = new CardStore(fleetHome, bus);
+  const router = new ModelRouter(cfg);
+  const decisions = new DecisionLayer(router, {
+    jevModelId: cfg.jevModel,
+    jevThreshold: cfg.jevThreshold,
+  });
+  const semaphore = new HostSemaphore(cfg.hosts[0]?.heavyCommandSlots ?? 2);
+  const dreaming = new DreamingService({
+    memoryDir: configStore.memoryDir,
+    router,
+    cards,
+    scrubber,
+    bus,
+  });
+
+  const runtime = new FleetRuntime({
+    configStore,
+    secretStore,
+    scrubber,
+    bus,
+    cards,
+    router,
+    decisions,
+    semaphore,
+    dreaming,
+  });
+  await runtime.start();
+  return runtime;
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const cmd = args[0] ?? "up";
+
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") {
+    console.log(
+      [
+        "Fleet - Local Parallel Agent Factory & First Mate",
+        "",
+        "Commands:",
+        "  fleet up [--port 4100] [--host 127.0.0.1]  Start Fleet Server, pi-durable Harness, and Web App",
+        "  fleet doctor                               Verify accounts, sandbox, Jev, and storage health",
+        "  fleet status                               Print live card pulse summary",
+        "  fleet lock --slots N -- <cmd...>           Run a heavy command under the host semaphore",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  if (cmd === "lock") {
+    const dashIdx = args.indexOf("--");
+    const cmdParts = dashIdx >= 0 ? args.slice(dashIdx + 1) : args.slice(1);
+    if (cmdParts.length === 0) {
+      console.error("Usage: fleet lock --slots N -- <command>");
+      process.exit(1);
+    }
+    const proc = Bun.spawn(cmdParts, { stdout: "inherit", stderr: "inherit", stdin: "inherit" });
+    const code = await proc.exited;
+    process.exit(code);
+  }
+
+  const runtime = await createFleetInstance();
+
+  if (cmd === "doctor") {
+    const accounts = await runtime.router.getAccountStatuses();
+    console.log(
+      JSON.stringify(
+        {
+          fleetHome: runtime.configStore.fleetHome,
+          sandbox: checkSandboxReadiness(),
+          accounts: accounts.map((a) => ({ id: a.id, family: a.family, authType: a.authType, healthy: a.healthy })),
+          jev: runtime.decisions.getStats(),
+          scrubber: runtime.scrubber.getStats(),
+          pulse: runtime.cards.getPulse(),
+        },
+        null,
+        2,
+      ),
+    );
+    await runtime.stop();
+    runtime.cards.close();
+    return;
+  }
+
+  if (cmd === "status") {
+    console.log(JSON.stringify({ pulse: runtime.cards.getPulse(), cards: runtime.cards.list().slice(0, 20) }, null, 2));
+    await runtime.stop();
+    runtime.cards.close();
+    return;
+  }
+
+  if (cmd === "up") {
+    const portIdx = args.indexOf("--port");
+    const hostIdx = args.indexOf("--host");
+    const port = portIdx >= 0 ? Number(args[portIdx + 1]) : undefined;
+    const host = hostIdx >= 0 ? args[hostIdx + 1] : undefined;
+    const server = startFleetHttpServer(runtime, { host, port });
+    console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${runtime.configStore.fleetHome})`);
+
+    const shutdown = async () => {
+      server.stop();
+      await runtime.stop();
+      runtime.cards.close();
+      process.exit(0);
+    };
+    process.on("SIGINT", () => void shutdown());
+    process.on("SIGTERM", () => void shutdown());
+    return;
+  }
+
+  console.error(`Unknown command: ${cmd}`);
+  process.exit(1);
+}
+
+if (import.meta.main) {
+  void main();
+}
