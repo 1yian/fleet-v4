@@ -1,0 +1,291 @@
+import { useState } from "react";
+import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip, Sparkles } from "lucide-react";
+import type { Card } from "../types.ts";
+import { GenerativeUI } from "./GenerativeUI.tsx";
+
+interface Props {
+  card: Card;
+  compact?: boolean;
+  onResolve: (cardId: string, payload: { actionId?: string; reply?: string; uiState?: Record<string, unknown> }) => Promise<void>;
+  onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
+  onUnsnooze?: (cardId: string) => Promise<void>;
+  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onOpenCard?: (cardId: string) => void;
+}
+
+function getTomorrow9amMs(): number {
+  const now = new Date();
+  const target = new Date(now);
+  target.setDate(now.getDate() + 1);
+  target.setHours(9, 0, 0, 0);
+  return Math.max(60 * 60 * 1000, target.getTime() - now.getTime());
+}
+
+const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; reason: string }> = [
+  { label: "In 1 hour", durationMs: () => 60 * 60 * 1000, reason: "Deferred 1 hour" },
+  { label: "Later today (+3h)", durationMs: () => 3 * 60 * 60 * 1000, reason: "Deferred 3 hours" },
+  { label: "Tomorrow 9am", durationMs: getTomorrow9amMs, reason: "Deferred until tomorrow 9am" },
+  { label: "Next week", durationMs: () => 7 * 24 * 60 * 60 * 1000, reason: "Deferred 1 week" },
+  { label: "Park (no timer)", durationMs: () => null, reason: "Parked indefinitely" },
+];
+
+export function DecisionCardSurface({
+  card,
+  compact,
+  onResolve,
+  onSnooze,
+  onUnsnooze,
+  onUiStateChange,
+  onOpenCard,
+}: Props) {
+  const [reply, setReply] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [showSnooze, setShowSnooze] = useState(false);
+  const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
+
+  const isCaptainHeld = card.state === "held" && card.holder === "captain";
+  const isSnoozed = isCaptainHeld && card.snoozeUntil !== null && card.snoozeUntil > Date.now();
+  const actions = card.cardUi?.actions ?? [];
+
+  const handleAction = async (actionId?: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onResolve(card.id, { actionId, reply: reply.trim() || undefined, uiState: localUiState });
+      setReply("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSnoozePick = async (durationMs: number | null, reason: string) => {
+    setShowSnooze(false);
+    setBusy(true);
+    try {
+      await onSnooze(card.id, durationMs, reason);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden">
+      <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3 bg-[var(--bg-elevated)]/60">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">{card.id}</span>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                isSnoozed
+                  ? "bg-zinc-500/15 text-zinc-400"
+                  : isCaptainHeld
+                    ? "bg-amber-500/15 text-amber-400"
+                    : card.state === "done"
+                      ? "bg-emerald-500/15 text-emerald-400"
+                      : card.state === "running"
+                        ? "bg-emerald-500/15 text-emerald-400"
+                        : "bg-zinc-500/15 text-zinc-400"
+              }`}
+            >
+              {isSnoozed ? "Snoozed" : isCaptainHeld ? "Needs you" : card.state}
+            </span>
+            {card.branchName && (
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--text-muted)]">
+                <GitBranch className="h-3 w-3" />
+                {card.branchName}
+              </span>
+            )}
+          </div>
+          <h3 className="mt-1 text-sm font-semibold text-[var(--text-primary)] tracking-tight">{card.title}</h3>
+        </div>
+        {onOpenCard && (
+          <button
+            type="button"
+            onClick={() => onOpenCard(card.id)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0"
+          >
+            Inspect
+            <ArrowUpRight className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+
+      <div className="p-4 space-y-3.5">
+        <p className="text-[13px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
+          {card.cardUi?.summary || card.body}
+        </p>
+
+        {(card.cardUi?.recommendation || card.cardUi?.consequences) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {card.cardUi.recommendation && (
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-400">
+                  <Sparkles className="h-3 w-3" />
+                  Recommendation
+                </div>
+                <div className="mt-1 text-xs text-[var(--text-secondary)]">{card.cardUi.recommendation}</div>
+              </div>
+            )}
+            {card.cardUi.consequences && (
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">Consequences</div>
+                <div className="mt-1 text-xs text-[var(--text-secondary)]">{card.cardUi.consequences}</div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {(card.cardUi?.spec || card.cardUi?.html) && (
+          <GenerativeUI
+            spec={card.cardUi.spec}
+            html={card.cardUi.html}
+            uiState={localUiState}
+            onStateChange={(patch) => {
+              const next = { ...localUiState, ...patch };
+              setLocalUiState(next);
+              void onUiStateChange(card.id, patch);
+            }}
+          />
+        )}
+
+        {card.attachments.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+              <Paperclip className="h-3 w-3" />
+              Evidence ({card.attachments.length})
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {card.attachments.map((att) => (
+                <a
+                  key={att.id}
+                  href={att.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                >
+                  {att.mimeType.startsWith("image/") && (
+                    <img src={att.url} alt={att.name} className="h-7 w-10 rounded object-cover" />
+                  )}
+                  <span className="font-mono text-[11px]">{att.name}</span>
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {isCaptainHeld && (
+          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
+                {actions.map((action) => (
+                  <button
+                    key={action.id}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAction(action.id)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                      action.isDefault || action.style === "primary"
+                        ? "bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+                        : action.style === "danger" || action.declines
+                          ? "border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20"
+                          : "border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    {action.label}
+                  </button>
+                ))}
+                {actions.length === 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleAction("approve")}
+                      className="rounded-lg bg-[var(--accent-bg)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleAction("decline")}
+                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      Decline
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="relative">
+                {isSnoozed && onUnsnooze ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onUnsnooze(card.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                    Bring back now
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setShowSnooze((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                    Not now
+                  </button>
+                )}
+
+                {showSnooze && (
+                  <div className="absolute right-0 bottom-10 z-30 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-xl">
+                    <div className="px-2 py-1 text-[10.5px] text-[var(--text-muted)]">
+                      Deferral only - keeps card held, wakes no agent
+                    </div>
+                    {SNOOZE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => void handleSnoozePick(preset.durationMs(), preset.reason)}
+                        className="w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {!compact && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (reply.trim()) void handleAction("reply");
+                }}
+                className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 focus-within:border-[var(--border-strong)]"
+              >
+                <input
+                  value={reply}
+                  onChange={(e) => setReply(e.target.value)}
+                  placeholder="Or reply with direction (wakes worker or Mate)..."
+                  className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !reply.trim()}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  Send
+                  <CornerDownLeft className="h-3 w-3" />
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
