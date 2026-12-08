@@ -1,5 +1,5 @@
 // A pi input can span many tool turns. Reaching maxTurns ends that input, not the card.
-export const workerNudge = "End this turn with a fleet-worker report: done with verification, blocked/needs-decision if you need your mate, or paused with --until for an outside wait. Otherwise keep working in this conversation.";
+export const workerNudge = "End this turn with a fleet-worker report: done with the commit, local results, and host-only checks; blocked/needs-decision if implementation cannot proceed; or paused with --until for an outside wait. Otherwise keep working in this conversation.";
 const continuationBudget = 3;
 
 type Settlement = { status: string; reason?: string; detail?: unknown };

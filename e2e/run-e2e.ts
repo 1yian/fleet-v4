@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { decode } from "@toon-format/toon";
 import { readReport } from "../src/board/reports.ts";
 import { reviewBuilderId } from "../src/board/reviewPresentation.ts";
 import type { Entry } from "../src/board/types.ts";
@@ -8,6 +9,7 @@ import { visualError } from "../src/board/visualCatalog.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { routeFindings } from "../src/harness/reviewHandoff.ts";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import { runReviewRound } from "../src/harness/reviewRound.ts";
 import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
@@ -94,63 +96,106 @@ async function verifyHostCheckGate(): Promise<void> {
   fixture.init(path);
   writeFileSync(join(path, "base.txt"), "base\n");
   commit(path, "base.txt", "base");
-  const runtime = await createFleetInstance({ fleetHome: join(E2E_ROOT, "host-check-fleet"), startScheduler: false });
+  const localCheck = "git diff --check HEAD^ HEAD";
+  const hostChecks = ['test -r "$FLEET_E2E_HOST_INPUT"', 'grep -qx base "$FLEET_E2E_HOST_INPUT"'] as const;
+  const task = "Add change despite unavailable host verification";
+  const unavailable = "Host verification input is unavailable to this worker";
+  const runtime = await createFleetInstance({
+    fleetHome: join(E2E_ROOT, "host-check-fleet"), startScheduler: false, peerDiscovery: false, pollIntervalMs: 600_000,
+    beforeStart: inst => installFauxE2eProviders(inst.router.models, {
+      scenario: (text, round, { systemText, lastToolResult }) => {
+        if (!text.includes(task)) return;
+        const bash = (command: string) => fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" });
+        if (round === 0) {
+          const confined = SANDBOX ? 'test "$FLEET_WORKER_SANDBOX" = 1 || exit 2; ' : "";
+          return bash(`${confined}if ${hostChecks[0]} || ${hostChecks[1]}; then exit 0; fi; printf '%s\\n' ${shellQuote(unavailable)}; exit 1`);
+        }
+        if (round === 1 && lastToolResult.includes(unavailable)) {
+          if (!systemText.includes("A sandbox limitation on verification is not a blocker for implementation.")) {
+            return bash(`fleet-worker report --status blocked --summary ${shellQuote(unavailable)} --needs "Run host verification"`);
+          }
+          const save = ["bun", resolve(import.meta.dirname, "../test-support/gitFixture.ts"), E2E_ROOT, "Add change"].map(shellQuote).join(" ");
+          return bash(`printf 'change\\n' > change.txt && ${save} && ${localCheck} && printf 'Local check passed\\n'`);
+        }
+        if (round === 2 && lastToolResult.includes("Local check passed")) {
+          const checks = `${localCheck}=pass; ${hostChecks[0]}=not-runnable-in-sandbox; ${hostChecks[1]}`;
+          return bash(`fleet-worker report --status done --summary "Committed change; verification needs the host" --commit "$(git rev-parse HEAD)" --checks ${shellQuote(checks)} --evidence ${shellQuote(unavailable)}`);
+        }
+        return fauxAssistantMessage("Fixture worker did not observe the expected check results.");
+      },
+    }),
+  });
+  const server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0 });
   try {
+    runtime.configStore.update({ host: LOOPBACK, port: server.port });
+    await runtime.start();
     const repo = runtime.configStore.upsertRepo({
       id: "host-check-repo", name: "Host Checks", source: path, path,
       hostId: runtime.configStore.getLocalHost().id, baseBranch: "main", delivery: "direct", mergePolicy: "auto", rigor: "standard",
-      mergeMethod: "squash", sandbox: false, cowPaths: [], startupScript: "", review_reviewer_per_round: "same", maxReviewRounds: 3,
+      mergeMethod: "squash", sandbox: SANDBOX, cowPaths: [], startupScript: "", review_reviewer_per_round: "same", maxReviewRounds: 3,
     });
     const mate = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
     const baseHead = fixture.git(path, "rev-parse", "HEAD");
     runtime.cards.mergeQueue.admit({ project: repo.id, id: `origin/main@${baseHead}`, kind: "upstream", phase: "blocked", head: baseHead, approval: null });
-    const command = "git diff --check main HEAD";
-    const bareCommand = "git diff --check HEAD^ HEAD";
     for (const result of ["fail", "not-runnable-in-sandbox"] as const) {
       const branchName = `fleet/host-check-${result}`;
       const worktreePath = join(E2E_ROOT, `host-check-${result}`);
       fixture.worktree(path, worktreePath, branchName);
-      writeFileSync(join(worktreePath, "change.txt"), "change\n");
-      commit(worktreePath, "change.txt", "Add change");
-      const card = runtime.cards.create({ mate: "firstmate", title: `Host check: ${result}`, body: "Check committed diff", project: repo.id });
+      const card = runtime.cards.create({ mate: "firstmate", title: result === "fail" ? "Failing diff check" : task, body: `Add change.txt containing change, and verify with ${localCheck}, ${hostChecks.join(", ")}.`, project: repo.id });
       runtime.cards.updateExecution(card.id, { branchName, worktreePath });
       const claimed = runtime.cards.claimCard(card.id)!;
-      const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, convId: "host-check-builder", epoch: claimed.epoch });
+      const command = result === "fail" ? "git diff --check main HEAD" : hostChecks[0];
       const attach = async (hostCommand: string, ...flags: string[]) => {
-        fixture.git(worktreePath, ...hostCommand.split(" ").slice(1));
-        const reply = await runtime.executeAxi(mate, ["evidence", card.id, "--summary", "Host diff check exited zero", "--kind", "checks", "--command", hostCommand, ...flags]);
+        const run = await runCmd(["/bin/sh", "-c", hostCommand], worktreePath, { ...process.env, FLEET_E2E_HOST_INPUT: join(path, "base.txt") });
+        assert(run.exitCode === 0, `${hostCommand}: ${run.stderr}`);
+        const reply = await runtime.executeAxi(mate, ["evidence", card.id, "--summary", "Host check exited zero", "--kind", "checks", "--command", hostCommand, ...flags]);
         assert(reply.exitCode === 0, reply.stdout);
       };
       const merge = () => runtime.executeAxi(mate, ["merge", card.id]);
       if (result === "fail") {
+        writeFileSync(join(worktreePath, "change.txt"), "change\n");
+        commit(worktreePath, "change.txt", "Add change");
         await attach(command, "--result", "pass");
         fixture.git(worktreePath, "commit", "--allow-empty", "-m", "Advance HEAD");
         await attach(command);
         await attach("git diff --check", "--result", "pass");
+        const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, convId: "host-check-builder", epoch: claimed.epoch });
+        const report = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Diff check failed", "--commit", fixture.git(worktreePath, "rev-parse", "HEAD"), "--checks", `${command}=fail`]);
+        assert(report.exitCode === 0, report.stdout);
+      } else {
+        await runtime.runWorkerCard(claimed);
+        const entries = runtime.cards.listEntries(card.id);
+        const report = entries.map(readReport).findLast(Boolean);
+        assert(report?.status === "done", `Worker should report done after unavailable verification: ${entries.map(e => e.text).join("\n")}`);
+        assert(fixture.git(worktreePath, "show", "HEAD:change.txt") === "change", "Worker must commit the requested file");
+        assert(report.commit === fixture.git(worktreePath, "rev-parse", "HEAD"), "Done report must identify the worker commit");
+        assert(JSON.stringify(report.checks?.map(c => [c.command, c.result])) === JSON.stringify([[localCheck, "pass"], [hostChecks[0], "not-runnable-in-sandbox"], [hostChecks[1], "blocked"]]), "Done report must list the passing check and each host check separately");
       }
       const head = fixture.git(worktreePath, "rev-parse", "HEAD");
-      const checks = result === "fail" ? `${command}=fail` : `git diff --check=pass git status=pass; ${command}=${result}\n${bareCommand}`;
-      const report = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Diff check needs a host run", "--commit", head, "--checks", checks]);
-      assert(report.exitCode === 0, report.stdout);
       const waiting = await merge();
       const waitReason = `Awaiting mate host checks at ${head}: `;
       if (result === "fail") {
         assert(waiting.stdout.includes(`Builder reported a failing check: ${command}`), `Stale, untyped, or wrong-command host evidence cleared a failure: ${waiting.stdout}`);
       } else {
-        assert(waiting.stdout.includes(`${waitReason}${command}; ${bareCommand}.`), waiting.stdout);
+        const { message } = decode(waiting.stdout) as { message: string };
+        assert(message.includes(`${waitReason}${hostChecks.join("; ")}.`), message);
         assert(runtime.cards.get(card.id)?.holder === "firstmate" && runtime.cards.get(card.id)?.verify?.status === "running", "Unrun checks must wait with the mate instead of failing verification");
-        await attach(bareCommand, "--result", "pass");
+        await attach(hostChecks[1], "--result", "pass");
         const partial = await merge();
-        assert(partial.stdout.includes(`${waitReason}${command}.`), partial.stdout);
+        const partialMessage = (decode(partial.stdout) as { message: string }).message;
+        assert(partialMessage.includes(`${waitReason}${command}.`), partialMessage);
       }
       await attach(command, "--result", "pass");
       const cleared = await merge();
       assert(cleared.stdout.includes("Waiting in merge queue.") && runtime.cards.get(card.id)?.holder === "merge-queue", cleared.stdout);
       const history = (await runtime.executeAxi(mate, ["card", card.id, "--full"])).stdout;
-      assert(history.includes(`${command},${result}`) && history.includes("result: pass"), `Card history must retain the builder and host results: ${history}`);
+      const { entries } = decode(history) as { entries: { report?: { checks?: { command: string; result: string }[] }; evidence?: { command?: string; result?: string } }[] };
+      assert(entries.some(e => e.report?.checks?.some(c => c.command === command && c.result === result)) &&
+        entries.some(e => e.evidence?.command === command && e.evidence.result === "pass"), `Card history must retain the builder and host results: ${history}`);
     }
-    console.log("PASS: Mixed builder checks request only unrun commands and queue after exact same-HEAD host evidence; stale and mismatched evidence do not clear failures.");
+    console.log("PASS: Faux worker committed and reported done with separate host checks; landing requires exact same-HEAD host evidence.");
   } finally {
+    server.stop(true);
     await runtime.stop();
     runtime.cards.close();
   }

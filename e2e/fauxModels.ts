@@ -27,7 +27,7 @@ function extractUserText(msg: Message | undefined): string {
     .join("\n");
 }
 
-type Scenario = (userText: string, toolResults: number) => AssistantMessage | undefined;
+type Scenario = (userText: string, toolResults: number, context: { systemText: string; lastToolResult: string }) => AssistantMessage | undefined;
 
 function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, workerCommit: string, scenario?: Scenario): AssistantMessage {
   const sysText = context.messages
@@ -49,7 +49,11 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
 
   let msg: AssistantMessage;
 
-  const scripted = scenario?.(userText, toolResultsSinceUser);
+  const scripted = scenario?.(userText, toolResultsSinceUser, {
+    systemText: sysText,
+    lastToolResult: context.messages.findLast(m => m.role === "toolResult")?.content
+      .map(b => b.type === "text" ? b.text : "").join("\n") ?? "",
+  });
   if (scripted) msg = scripted;
   else if (userText.includes("Check Fleet status by running")) {
     if (toolResultsSinceUser === 0) {
