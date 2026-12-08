@@ -29,7 +29,8 @@ export async function checkpointWorktree(host: HostConfig | undefined, cwd: stri
     fi`,
     'test "$(git symbolic-ref -q HEAD)" = "$expected" || exit 2',
     'dirty=$(git status --porcelain) || exit 1; [ -n "$dirty" ] || exit 0',
-    'for op in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge; do test ! -e "$(git rev-parse --git-path "$op")" || exit 3; done',
+    'for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do if git rev-parse --verify --quiet "$ref" >/dev/null; then exit 3; fi; done',
+    'for op in rebase-apply rebase-merge; do test ! -e "$admin/$op" || exit 3; done',
     'conflicts=$(git ls-files -u) && test -z "$conflicts" || exit 3',
     `git add -A && git commit -qm ${shellQuote(`WIP: checkpoint ${branch}`)} && dirty=$(git status --porcelain) && test -z "$dirty" && echo "Checkpointed uncommitted work at $(git rev-parse --short HEAD)."`,
   ].join("\n");
