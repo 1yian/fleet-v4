@@ -39,6 +39,7 @@ import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { CaptainInbox, type BusyMode } from "./captainInbox.ts";
 import { ChatTurnActivity, ChatTurnStream, generationSnapshot, MateTurns, type ChatTurnBlock } from "./turnState.ts";
+import { workerNudge, workerSettlement } from "./workerSettlement.ts";
 import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
@@ -1296,31 +1297,54 @@ export class FleetRuntime {
         ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\nLatest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`
         : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, `Task:\n${card.body}`].join("\n\n"));
       const modelLabel = `${sel.provider}/${sel.modelId}`;
-      this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrubber.scrubText(prompt), ts: Date.now(), model: modelLabel, cardId: card.id });
-
-      const startedAt = Date.now();
-      const pending = pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
-      const submission = pending ?? await conv.submit({ type: "input", content: prompt, requestId: `worker-${card.id}-${card.epoch}` }, BACKGROUND_CONTEXT);
-      const settled = await submission.wait(BACKGROUND_CONTEXT);
-      this.activeTurnTools.delete(convKey);
-
-      let replyText = "";
-      let thinkingText = "";
-      if (settled.status === "done" && settled.type === "input") {
-        const firstMsg = (await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT))?.model?.[0];
-        replyText = extractBlocks(firstMsg?.content, "text");
-        thinkingText = extractBlocks(firstMsg?.content, "thinking");
-        this.recordUsageFromMessage(sel.provider, firstMsg as never);
+      const baseId = `worker-${card.id}-${card.epoch}`;
+      // The status entry checkpoints the next deterministic submission before sending it.
+      const checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) =>
+        e.by === "system:runner" && e.meta?.workerRun === baseId);
+      let step = checkpoint ? Number(checkpoint.meta?.continuation) : 0;
+      const stillRunning = () => {
+        const live = this.cards.get(card.id);
+        return !this.stopped && live?.state === "running" && live.epoch === card.epoch;
+      };
+      while (stillRunning()) {
+        const startedAt = Date.now();
+        const pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
+        const content = step ? workerNudge : prompt;
+        this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrubber.scrubText(content), ts: startedAt, model: modelLabel, cardId: card.id });
+        const submission = pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId }, BACKGROUND_CONTEXT);
+        const settled = await submission.wait(BACKGROUND_CONTEXT);
+        let replyText = "";
+        let thinkingText = "";
+        if (settled.status === "done" && settled.type === "input") {
+          const firstMsg = (await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT))?.model?.[0];
+          replyText = extractBlocks(firstMsg?.content, "text");
+          thinkingText = extractBlocks(firstMsg?.content, "thinking");
+          this.recordUsageFromMessage(sel.provider, firstMsg as never);
+        }
+        const cleanReply = this.scrubber.scrubText(replyText);
+        this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrubber.scrubText(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
+        workerTools.clear();
+        if (!stillRunning()) return; // Includes explicit handoff, cancellation and shutdown.
+        if (cleanReply) this.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: cleanReply });
+        const decision = workerSettlement(settled, cleanReply, step);
+        const message = this.scrubber.scrubText(decision.message);
+        if (decision.action === "fail") throw new Error(message);
+        if (decision.action === "hold") {
+          this.cards.hold(card.id, card.mate, { reason: message, by: "system:runner" });
+          return;
+        }
+        if (decision.action === "finish") {
+          renew(WORKER_TOOL_LEASE_MS, true);
+          await this.runMergeGate(card.id, { allowRunning: true, builderProvider: sel.provider });
+          return;
+        }
+        if (decision.action === "continue") {
+          step++;
+          this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `${message}; continuing on the same attempt (continuation ${step}).`, meta: { workerRun: baseId, continuation: step } });
+          renew(WORKER_ACTIVE_LEASE_MS, true);
+          if (decision.delayMs) await Bun.sleep(decision.delayMs);
+        }
       }
-      const cleanReply = this.scrubber.scrubText(replyText);
-      this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrubber.scrubText(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
-      if (this.stopped) return;
-      const liveCard = this.cards.get(card.id);
-      if (!liveCard || liveCard.state !== "running" || liveCard.epoch !== card.epoch) return;
-      if (settled.status !== "done") throw new Error(`Worker turn ended ${settled.status}`);
-      this.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: cleanReply });
-      renew(WORKER_TOOL_LEASE_MS, true);
-      await this.runMergeGate(card.id, { allowRunning: true, builderProvider: sel.provider });
     } catch (err) {
       if (this.stopped) return;
       const liveCard = this.cards.get(card.id);
