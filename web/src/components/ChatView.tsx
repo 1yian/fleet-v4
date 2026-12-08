@@ -1,4 +1,5 @@
 import { createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
+import { ThinkingDisclosure } from './ThinkingDisclosure.tsx';
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileText, SlidersHorizontal, Terminal, Wrench, X } from "lucide-react";
@@ -47,7 +48,7 @@ function CopyButton({ text, label = "Copy", compact = false }: { text: string; l
   );
 }
 
-function MarkdownProse({ text, streaming = false }: { text: string; streaming?: boolean }) {
+export function MarkdownProse({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
     <div className="fleet-prose">
       <ReactMarkdown
@@ -163,6 +164,7 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, star
 
   useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight; }, [live, open, thinking]);
   if (!hasThinking && !hasTools && !live) return null;
+  if (thinking && !hasTools) return <ThinkingDisclosure text={thinking} duration={live ? elapsed : durationMs} />;
 
   const active = tools.find((t) => t.status === "running");
   const parts = live
@@ -217,7 +219,7 @@ const ActivityPill = ({ text, cardId, onOpenCard }: { text: string; cardId?: str
   </button>
 );
 
-type FleetNav = Partial<Pick<Props, "onOpenCard" | "onOpenFleetSetup">>;
+export type FleetNav = Partial<Pick<Props, "onOpenCard" | "onOpenFleetSetup">>;
 type FleetTool = { tool: ChatToolTrace; actions: FleetAction[] };
 
 function splitTools(tools: ChatToolTrace[] = []) {
@@ -233,7 +235,7 @@ function splitTools(tools: ChatToolTrace[] = []) {
   return { fleet, other };
 }
 
-function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTool & FleetNav) {
+export function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTool & FleetNav) {
   const [open, setOpen] = useState(false);
   return (
     <div className="my-2.5">

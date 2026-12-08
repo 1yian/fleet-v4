@@ -47,6 +47,7 @@ const slugify = (raw: string) => raw.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "
 
 export interface ChatToolTrace {
   readonly parentCallId?: string;
+  readonly patch?: string; readonly exitCode?: number;
   readonly id: string; readonly name: string; readonly summary: string; readonly status: "running" | "done" | "error";
   readonly input: string; readonly output: string; readonly startedAt: number; readonly durationMs?: number;
 }
