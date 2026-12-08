@@ -33,7 +33,8 @@ try {
    const path=join(priv,t.id+'.json'); if(!smoke && !existsSync(path)) continue;
    const id=smoke?'example':t.id;
    const sample={blocks:[{type:'screenshots',left:{cardId:'c-13',attachmentId:'layout-a',caption:'Stacked rows'},right:{cardId:'c-13',attachmentId:'layout-b',caption:'Side by side lanes'}}]};
-   const row=smoke?{parts:[{type:'text',text:'Synthetic plumbing example — not a model reply.'}],pending:sample,transcript:'Stacked rows / side by side lanes.'}:JSON.parse(readFileSync(path,'utf8')) as {parts:ChatTurnBlock[];pending?:GenerativeUiSpec;transcript:string};
+   const row=smoke?{parts:[{type:'text',text:'Synthetic plumbing example — not a model reply.'}],pending:sample,transcript:'Stacked rows / side by side lanes.'}:JSON.parse(readFileSync(path,'utf8')) as {status?:string;parts:ChatTurnBlock[];pending?:GenerativeUiSpec;transcript:string};
+   if('status' in row && row.status==='error') continue; // Resumable provider failure, not a reviewable reply.
    const question=fixture.prompts[t.case-1];const data=JSON.stringify({question,parts:row.parts,pending:row.pending}).replaceAll('<','\\u003c');
    writeFileSync(join(dest,id+'.txt'),`${question}\n\n${row.transcript}\n`);
    writeFileSync(join(dest,id+'.html'),`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'none'"><link rel="stylesheet" href="theme.css"><style>main{max-width:48rem;margin:auto;padding:1rem}main>*{margin-bottom:1rem}h1{font-weight:bold}body{background:var(--bg-canvas);color:var(--text-primary)}</style><main></main><script type="application/json" id="data">${data}</script><script src="surface-${!smoke&&t.arm==='baseline'?1:2}.js"></script>`);

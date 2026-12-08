@@ -57,13 +57,13 @@ async function main(){
   const trials=read<Trial[]>(join(dir,'private/trials.json'));
   const {prompts,...state}=read<typeof fixture>(join(dir,'fixture.json'));
   for(const t of trials.filter(t=>t.provider===provider)) {
-    const out=join(dir,`private/${t.id}.json`); if(existsSync(out)) continue;
+    const out=join(dir,`private/${t.id}.json`); if(existsSync(out) && read<{status:string}>(out).status!=='error') continue;
     const p=read<{mate:string;guide:string}>(join(dir,`private/${t.arm}.json`));
     const ctx:Context={ systemPrompt:p.mate+'\nThis is a frozen simulation. All available state follows. Do not run commands. fleet_ui is the adapter for fleet ui --guide/--spec. No other actions are available.\n'+JSON.stringify(state), messages:[{role:'user',content:prompts[t.case-1]!,timestamp:Date.parse(fixture.asOf)}],tools:[{name:'fleet_ui',description:'Read the guide or submit a native spec as JSON text.',parameters:{type:'object',properties:{guide:{type:'boolean'},spec:{type:'string'}},additionalProperties:false}}]};
     const start=performance.now(), parts:ChatTurnBlock[]=[], issues:string[]=[];
     const presentedAtMs:number[]=[];
     const visualTurn=new ChatTurnActivity(undefined,s=>s);
-    let firstEvidenceMs:number|null=null, pending:GenerativeUiSpec|undefined, status='round-limit', attempts=0, totalTokens=0;
+    let firstEvidenceMs:number|null=null, pending:GenerativeUiSpec|undefined, errorMessage:string|undefined, status='round-limit', attempts=0, totalTokens=0;
     for(let round=0;round<4;round++) {
       const signal=AbortSignal.timeout(90000);
       let reply;
@@ -85,11 +85,11 @@ async function main(){
         }catch(e){result=e instanceof SyntaxError?'Invalid JSON':String(e);issues.push(result);error=true;}}
         ctx.messages.push({role:'toolResult',toolCallId:b.id,toolName:b.name,content:[{type:'text',text:result}],isError:error,timestamp:Date.now()});
       }
-      if(failure){status=failure;issues.push(failure==='timeout'?'Provider call timed out':'Provider returned an error');break;}
+      if(failure){status=failure;errorMessage=reply.errorMessage;issues.push(failure==='timeout'?'Provider call timed out':'Provider returned an error');break;}
       if(reply.stopReason!=='toolUse'){status=reply.stopReason;break;}
     }
     if(pending) presentedAtMs.push(Math.round(performance.now()-start));
-    json(out,{...t,modelKey,status,parts,pending,transcript:turnTranscript(parts),attempts,issues,presentedAtMs,firstPublicOutputMs:firstEvidenceMs,totalTokens,elapsedMs:Math.round(performance.now()-start)});
+    json(out,{...t,modelKey,status,errorMessage,parts,pending,transcript:turnTranscript(parts),attempts,issues,presentedAtMs,firstPublicOutputMs:firstEvidenceMs,totalTokens,elapsedMs:Math.round(performance.now()-start)});
   }
 }
 if(import.meta.main) await main();
