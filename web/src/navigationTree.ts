@@ -7,7 +7,6 @@ export interface Prerequisite {
   id: string;
   title: string;
   exists: boolean;
-  satisfied?: true;
   problem?: "canceled" | "failed";
 }
 
@@ -53,7 +52,7 @@ function orderRows(rows: NavNode[]): NavNode[] {
   const sorted = rows.toSorted((a, b) => compareCards(best.get(a)!, best.get(b)!));
   for (const row of rows) {
     for (const leaf of members(row)) {
-      for (const id of leaf.card!.needs) {
+      for (const { id } of leaf.prerequisites ?? []) {
         const parent = owner.get(id);
         if (!parent || (parent === row && !row.card)) continue;
         const edges = outgoing.get(parent)!;
@@ -63,9 +62,9 @@ function orderRows(rows: NavNode[]): NavNode[] {
       }
     }
     if (row.status !== "waiting") continue;
-    const pending = row.prerequisites?.filter((need) => !need.satisfied);
-    const need = pending?.[0];
-    if (pending?.length !== 1 || !need || need.problem) continue;
+    if (row.prerequisites?.length !== 1) continue;
+    const [need] = row.prerequisites;
+    if (!need || need.problem) continue;
     const parent = owner.get(need.id);
     if (!parent?.card || parent === row) continue;
     const children = chainChildren.get(parent) ?? [];
@@ -154,11 +153,11 @@ export function navigationTree(
       history.push(leaf);
       continue;
     }
-    leaf.prerequisites = [...new Set(c.needs)].map((id): Prerequisite => {
+    leaf.prerequisites = [...new Set(c.needs)].flatMap((id): Prerequisite[] => {
       const need = cardsById.get(id);
-      if (need?.state === "done") return { id, title: need.title, exists: true, satisfied: true };
+      if (need?.state === "done") return [];
       const problem = need?.state === "canceled" ? "canceled" : need?.state === "held" && need.verify?.status === "failed" ? "failed" : undefined;
-      return { id, title: need?.title ?? id, exists: !!need, problem };
+      return [{ id, title: need?.title ?? id, exists: !!need, problem }];
     });
     const initiative = c.initiativeId ? initById.get(c.initiativeId) : undefined;
     if (initiative?.mate === c.mate && (initiativeSizes.get(initiative.id) ?? 0) >= 2) {

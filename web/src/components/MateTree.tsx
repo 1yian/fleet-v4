@@ -170,11 +170,9 @@ export const MateTree = memo(function MateTree({
       const active = view.kind === "card" && view.cardId === card.id;
       const status = n.status!;
       const needs = n.prerequisites ?? [];
-      const pending = needs.filter((need) => !need.satisfied);
-      const blocked = pending.filter((need) => need.problem);
-      const waiting = card.wait ? `waiting: ${card.wait.reason}` : pending.length && card.state === "waiting"
-        ? `${blocked.length ? "Blocked by" : "Starts after"} ${(blocked.length ? blocked : pending).map((need) => need.title).join(", ")}` : null;
-      const badgeNeeds = n.railFrom ? needs.filter((need) => need.satisfied) : needs;
+      const blocked = needs.filter((need) => need.problem);
+      const waiting = card.wait ? `waiting: ${card.wait.reason}` : needs.length && card.state === "waiting"
+        ? `${blocked.length ? "Blocked by" : "Starts after"} ${(blocked.length ? blocked : needs).map((need) => need.title).join(", ")}` : null;
       const location = card.host && card.host !== (card.project ? projectHosts.get(card.project) : undefined) ? hostLabel(card.host) : null;
       const runningSince = status === "running" ? card.runningSince : null;
       const highlighted = related.has(card.id);
@@ -195,7 +193,7 @@ export const MateTree = memo(function MateTree({
             type="button"
             aria-current={active ? "page" : undefined}
             onClick={() => onSelect({ kind: "card", cardId: card.id })}
-            title={[card.id, n.title, CARD_STATUS_LABELS[status], location, waiting ?? (card.needs.length ? `needs ${card.needs.join(", ")}` : null)].filter(Boolean).join(" · ")}
+            title={[card.id, n.title, CARD_STATUS_LABELS[status], location, waiting ?? (needs.length ? `needs ${needs.map((need) => need.id).join(", ")}` : null)].filter(Boolean).join(" · ")}
             className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
           >
             <CardStatusGlyph status={status} className="mt-0.5" />
@@ -211,7 +209,7 @@ export const MateTree = memo(function MateTree({
             </span>
           </button>
         {triggers.filter(t => t.state === 'active' && !t.fires && t.spec.link.includes(card.id)).map(t=><button key={t.id} className="ml-8 block text-xs text-[var(--text-muted)]" onClick={()=>onSelect({kind:'trigger',id:t.id,owner:t.owner})}>Waiting on trigger {t.id}</button>)}
-          {!!badgeNeeds.length && <RelatedBadge needs={badgeNeeds} onSelect={onSelect} />}
+          {!n.railFrom && !!needs.length && <RelatedBadge needs={needs} onSelect={onSelect} />}
         </li>
       );
     }

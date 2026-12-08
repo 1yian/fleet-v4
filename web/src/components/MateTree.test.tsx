@@ -11,26 +11,54 @@ const card = (id: string, project: string, state: Card["state"], updatedAt: numb
   result: "", createdBy: "firstmate", kindSource: null, entryCount: 0, wait: null,
 });
 
-function render(showClosed: boolean) {
-  const history = ["one", "two"].flatMap((project) => Array.from({ length: 11 }, (_, i) =>
-    card(`${project}-${i}`, project, i % 2 ? "canceled" : "done", i)));
-  const cards = [card("open", "one", "queued", 0, ["one-0"]), ...history];
+function render(cards: Card[], showClosed: boolean) {
   return renderToStaticMarkup(<MateTree cards={cards} lanes={[]} repos={[]} hosts={[]} localHostId="" initiatives={[]} triggers={[]}
     prefs={{}} save={() => {}} view={{ kind: "inbox" }} onSelect={() => {}} showClosed={showClosed} />);
 }
 
-test("turning closed cards off removes history rows but keeps prerequisite links", () => {
-  const markup = render(false);
+const history = ["one", "two"].flatMap((project) => Array.from({ length: 11 }, (_, i) =>
+  card(`${project}-${i}`, project, i % 2 ? "canceled" : "done", i)));
+const historyCards = [card("open", "one", "held", 0, ["one-0", "one-1"]), ...history];
+
+test("turning closed cards off removes history rows but keeps canceled prerequisite links", () => {
+  const markup = render(historyCards, false);
   expect(markup.match(/data-card-id="[^"]+"/g)).toEqual(['data-card-id="open"']);
   expect(markup).not.toContain("Show older…");
-  expect(markup).toContain('aria-label="Open prerequisite one-0: one-0"');
+  expect(markup).not.toContain("one-0");
+  expect(markup).toContain("Blocked by");
+  expect(markup).toContain('aria-label="Open prerequisite one-1: one-1 (canceled)"');
 });
 
 test("turning closed cards on shows ten dimmed history rows per project, newest first", () => {
-  const markup = render(true);
+  const markup = render(historyCards, true);
   const ids = [...markup.matchAll(/data-card-id="([^"]+)"/g)].map((match) => match[1]);
   expect(ids).toEqual(["open", ...["one", "two"].flatMap((project) => Array.from({ length: 10 }, (_, i) => `${project}-${10 - i}`))]);
   expect(markup.match(/Show older…/g)).toHaveLength(2);
   expect(markup.match(/opacity-65/g)).toHaveLength(20);
-  expect(markup).toContain('aria-label="Open prerequisite one-0: one-0"');
+  expect(markup).not.toContain("Open prerequisite one-0");
+  expect(markup).toContain('aria-label="Open prerequisite one-1: one-1 (canceled)"');
+});
+
+test("completing an open prerequisite removes the connector and all dependency text", () => {
+  const prerequisite = card("c-10", "one", "queued", 0);
+  const dependent = card("c-11", "one", "waiting", 0, [prerequisite.id]);
+  const before = render([prerequisite, dependent], true);
+  expect(before.match(/data-dependency-rail=/g)).toHaveLength(2);
+  expect(before).toContain("Starts after c-10");
+
+  const after = render([{ ...prerequisite, state: "done" }, dependent], true);
+  expect(after.match(/data-card-id="[^"]+"/g)).toEqual(['data-card-id="c-11"', 'data-card-id="c-10"']);
+  expect(after).not.toContain("data-dependency-rail");
+  expect(after).not.toContain("Starts after");
+  expect(after).not.toContain("Open prerequisite");
+  expect(after).not.toContain("needs c-10");
+});
+
+test("an unmet prerequisite outside the project gets a badge but no rail", () => {
+  const markup = render([card("c-10", "one", "queued", 0), card("c-11", "two", "waiting", 0, ["c-10", "c-12"]),
+    card("c-12", "two", "done", 0)], false);
+  expect(markup).toContain("Starts after c-10");
+  expect(markup).toContain('aria-label="Open prerequisite c-10: c-10"');
+  expect(markup).not.toContain("c-12");
+  expect(markup).not.toContain("data-dependency-rail");
 });

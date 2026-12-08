@@ -104,7 +104,7 @@ describe("sidebar dependencies", () => {
   const task = (id: string, state: Card["state"], needs: string[] = [], override: Partial<Card> = {}) => ({
     ...card(state, "firstmate", "firstmate", null, fleet.id), id, initiativeId: null, title: `Title of ${id}`, needs, ...override,
   });
-  const tree = (cards: ReturnType<typeof task>[]) => navigationTree([], cards, [{ ...release, mate: "firstmate" }], [fleet]);
+  const tree = (cards: ReturnType<typeof task>[], showClosed = false) => navigationTree([], cards, [{ ...release, mate: "firstmate" }], [fleet], showClosed);
   const build = (cards: ReturnType<typeof task>[]) => tree(cards).children[0]!.children;
   const ids = (rows: ReturnType<typeof build>) => rows.map((n) => n.card?.id);
 
@@ -127,14 +127,17 @@ describe("sidebar dependencies", () => {
     expect(rows.slice(0, 3).map((n) => [n.railFrom, n.railTo])).toEqual([[undefined, "b"], ["a", "c"], ["b", undefined]]);
   });
 
-  test("retains links to satisfied needs even when mixed with open prerequisites", () => {
-    const root = tree([task("a", "running"), task("b", "waiting", ["a", "done"]), task("ready", "queued", ["done"]), task("done", "done", [], { project: "archived" })]);
-    const rows = root.children[0]!.children;
-    expect(ids(rows)).toEqual(["a", "b", "ready"]);
-    expect(rows[1]?.railFrom).toBe("a");
-    expect(rows[1]?.prerequisites?.map((n) => n.id)).toEqual(["a", "done"]);
-    expect(rows[2]?.prerequisites).toEqual([{ id: "done", title: "Title of done", exists: true, satisfied: true }]);
-    expect(root.children.map((n) => n.title)).toEqual(["Fleet"]);
+  test("drops satisfied needs from mixed chains and orders fully unblocked cards independently", () => {
+    const cards = [task("a", "running"), task("b", "waiting", ["a", "done"]), task("later", "queued", [], { createdAt: 2 }),
+      task("ready", "queued", ["done"], { createdAt: 1 }), task("done", "done")];
+    for (const showClosed of [false, true]) {
+      const rows = tree(cards, showClosed).children[0]!.children;
+      expect(ids(rows)).toEqual(showClosed ? ["a", "b", "ready", "later", "done"] : ["a", "b", "ready", "later"]);
+      expect(rows[1]?.railFrom).toBe("a");
+      expect(rows[1]?.prerequisites?.map((n) => n.id)).toEqual(["a"]);
+      expect(rows[2]?.prerequisites).toEqual([]);
+      expect(rows.slice(2).every((n) => !n.railFrom && !n.railTo)).toBe(true);
+    }
   });
 
   test("labels forks, cross-project needs and initiative boundaries instead of drawing misleading rails", () => {
