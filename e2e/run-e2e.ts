@@ -480,9 +480,11 @@ async function run(): Promise<void> {
     await page.waitForSelector('select[aria-label="Reviewer session"]');
     await page.selectOption('select[aria-label="Review rigor"]', "careful");
     await page.selectOption('select[aria-label="Reviewer session"]', "fresh");
+    await page.fill('input[aria-label="Max review rounds"]', "6");
     await page.click('button:has-text("Save changes")');
     await page.waitForSelector('text=Project updated.');
     assert(runtime.configStore.getRepo("demo-app")?.rigor === "careful", "Expected demo-app rigor saved as careful");
+    assert(runtime.configStore.getRepo("demo-app")?.maxReviewRounds === 6, "Expected project review cap saved as six");
     assert(runtime.configStore.getRepo("demo-app")?.review_reviewer_per_round === "fresh", "Expected demo-app reviewer cadence saved as fresh");
     await page.screenshot({ path: join(SHOTS_DIR, "05-settings-projects.png"), fullPage: false });
     await page.selectOption('select[aria-label="Review rigor"]', "standard");

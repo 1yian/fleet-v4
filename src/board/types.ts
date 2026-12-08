@@ -53,6 +53,7 @@ export const PendingRepoChangeSchema = z.object({
     baseBranch: z.string().optional(),
     mergePolicy: z.enum(["auto", "ask_on_breaking", "ask_always"]).optional(),
     rigor: z.enum(["quick", "standard", "careful"]).optional(),
+    maxReviewRounds: z.number().int().nonnegative().optional(),
     review_reviewer_per_round: z.enum(["same", "fresh"]).optional(),
     sandbox: z.boolean().optional(),
     cowPaths: z.array(z.string()).optional(),

@@ -161,7 +161,7 @@ export class ConfigStore {
   }
 
   getRepo(repoId: string): RepoConfig | undefined {
-    return this.current.repos.find((r) => r.id === repoId);
+    return this.get().repos.find((r) => r.id === repoId);
   }
 
   upsertLane(lane: LaneConfig, charterText?: string): LaneConfig {

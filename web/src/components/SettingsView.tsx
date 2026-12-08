@@ -89,11 +89,11 @@ function GeneralSection({ data, theme, onToggleTheme, onRefresh, onAskFirstMate 
   );
 }
 
-interface RepoForm { selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; reviewCadence: "same" | "fresh"; sandbox: boolean; cowText: string; startupScript: string; }
+interface RepoForm { selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; maxReviewRounds: string; reviewCadence: "same" | "fresh"; sandbox: boolean; cowText: string; startupScript: string; }
 const repoToForm = (r: RepoConfig | null | undefined, localHostId: string): RepoForm => ({
   selectedId: r?.id ?? "__new__", id: r?.id ?? "", name: r?.name ?? "", source: r?.source || r?.path || "",
   hostId: r?.hostId || localHostId, baseBranch: r?.baseBranch ?? "main", mergePolicy: r?.mergePolicy ?? "ask_on_breaking",
-  rigor: r?.rigor ?? "standard", reviewCadence: r?.review_reviewer_per_round ?? "same",
+  maxReviewRounds: String(r?.maxReviewRounds ?? 2), rigor: r?.rigor ?? "standard", reviewCadence: r?.review_reviewer_per_round ?? "same",
   sandbox: r?.sandbox ?? true,
   cowText: (r?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "), startupScript: r?.startupScript ?? "",
 });
@@ -168,7 +168,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           void runSave({
             id: form.id.trim() || undefined, name: form.name.trim() || undefined, source: form.source.trim(),
             path: selectedRepo ? selectedRepo.path : form.source.trim(), hostId: form.hostId, baseBranch: form.baseBranch.trim() || "main",
-            mergePolicy: form.mergePolicy, rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox,
+            mergePolicy: form.mergePolicy, maxReviewRounds: Number(form.maxReviewRounds), rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox,
             cowPaths: form.cowText.split(",").map((l) => l.trim()).filter(Boolean), startupScript: form.startupScript, cloneManaged: isNew,
           }, (r) => (isNew ? `Cloned ${r.name} into Fleet.` : "Project updated."));
         }}
@@ -216,6 +216,9 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
               <option value="standard">Standard (builder evidence)</option>
               <option value="careful">Careful (review + live proof)</option>
             </Select>
+          </SettingRow>
+          <SettingRow label="Max review rounds" description="Maximum consecutive code reviews with findings. Zero disables independent review.">
+            <Input aria-label="Max review rounds" type="number" min="0" step="1" required value={form.maxReviewRounds} onChange={(e) => patch({ maxReviewRounds: e.target.value })} className="w-full sm:w-24" />
           </SettingRow>
           <SettingRow label="Reviewer session" description="Reuse the same independent reviewer across fix rounds or start fresh each round.">
             <Select aria-label="Reviewer session" value={form.reviewCadence} onChange={(e) => patch({ reviewCadence: e.target.value as "same" | "fresh" })} className="w-full sm:w-64">

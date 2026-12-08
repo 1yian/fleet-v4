@@ -28,11 +28,26 @@ function extractLiveProof(entries: ReturnType<CardStore["listEntries"]>, builder
   return undefined;
 }
 
+// Older cards only persisted a lifetime round number. Reconstruct their budget
+// from verdicts, excluding proof reads and reviews prompted by a changed base.
+export function findingsStreak(history: readonly ReviewRound[]): number {
+  let count = 0;
+  let previous: ReviewRound | undefined;
+  for (const round of history) {
+    if (round.verdict.code !== "findings") count = 0;
+    else if ((!previous || previous.base === round.base) && !(previous?.verdict.code === "clear" && previous.verdict.head === round.verdict.head)) count++;
+    previous = round;
+  }
+  return count;
+}
+
 export async function runReviewRound(opts: { cards: CardStore; harness: Harness; router: ModelRouter; tools: ReviewWorkerTools; builder: Card; change: ReviewChange; host: HostConfig; fresh: boolean; maxRounds: number; scrub: (s: string) => string }) {
   const { cards, builder, change } = opts;
   const entries = cards.listEntries(builder.id);
-  const previous = entries.filter((e) => e.by === "system:review" && e.kind === "verify").at(-1)?.meta?.["round"] as ReviewRound | undefined;
+  const history = entries.filter((e) => e.by === "system:review" && e.kind === "verify").map((e) => e.meta?.["round"] as ReviewRound | undefined).filter((r): r is ReviewRound => !!r);
+  const previous = history.at(-1);
   const proof = previous?.verdict.code === "clear" && previous.verdict.head === change.head && !previous.proofAccepted ? extractLiveProof(entries, builder.id, change.head) : undefined;
+  if (!proof && previous?.verdict.code === "clear" && previous.verdict.head === change.head) return previous;
   if (!proof && previous?.fingerprint === change.fingerprint) {
     if (previous.verdict.head === change.head) return previous;
     if (previous.verdict.code === "clear") {
@@ -41,7 +56,7 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
       return carried;
     }
   }
-  if (!proof && previous && previous.round >= opts.maxRounds) {
+  if (!proof && previous?.base === change.base && findingsStreak(history) >= opts.maxRounds) {
     throw new Error(`Reached max review rounds (${opts.maxRounds}) without clearing; escalate to mate.`);
   }
   const builderModel = entries.filter((e) => e.by === "system:runner" && e.meta?.["provider"]).at(-1)?.meta;
@@ -53,7 +68,7 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
     title: `Review: ${builder.title}`, body: `Independent review of ${builder.id}`, createdBy: "system:review",
     kindSource: "host:review", state: "held", holder: "reviewer",
   });
-  const assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proof && previous?.base === change.base ? previous.verdict.head : undefined };
+  const assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proof ? previous?.verdict.head : undefined, previousBase: previous?.base };
   let key: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -65,7 +80,7 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
     opts.tools.assignments.set(key, assignment);
     const model = !opts.fresh && child.conversationId === key && previous ? previous.model : `${sel.provider}/${sel.modelId}`;
     let files = change.files;
-    if (!proof && assignment.previous) {
+    if (!proof && assignment.previous && assignment.previousBase === change.base) {
       const delta = await runOnHost(opts.host, `git -C ${shellQuote(assignment.worktree)} diff --name-only -z ${shellQuote(assignment.previous)} ${shellQuote(change.head)} --`);
       if (!delta.ok) throw new Error("Cannot read changed-file checklist since last review.");
       files = delta.stdout.split("\0").filter(Boolean);

@@ -6,7 +6,7 @@ import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import { validateVerdict, type ReviewVerdict } from "../runner/reviewVerdict.ts";
 
 export interface ReviewAssignment {
-  host?: HostConfig; worktree: string; head: string; base: string; previous?: string; verdict?: ReviewVerdict;
+  host?: HostConfig; worktree: string; head: string; base: string; previous?: string; previousBase?: string; verdict?: ReviewVerdict;
 }
 export class ReviewWorkerTools {
   readonly assignments = new Map<string, ReviewAssignment>();
@@ -20,7 +20,10 @@ export class ReviewWorkerTools {
         if (!file || file.startsWith("/") || file.split("/").includes("..") || file.includes("\0")) throw new Error("Expected a repository-relative path.");
         if (!Number.isSafeInteger(start) || start < 0) throw new Error("Invalid offset.");
         const path = shellQuote(file);
-        const cmd = kind === "file" ? `cat-file blob ${shellQuote(`${r.head}:${file}`)}` : kind === "diff" ? `diff --no-ext-diff --no-textconv --binary ${r.previous ?? r.base} ${r.head} -- ${path}` : kind === "range-diff" && r.previous ? `range-diff ${r.base}..${r.previous} ${r.base}..${r.head} -- ${path}` : null;
+        // Comparing heads across bases would mix upstream edits into the builder's diff.
+        const oldBase = r.previousBase ?? r.base;
+        const diffFrom = oldBase === r.base ? r.previous ?? r.base : r.base;
+        const cmd = kind === "file" ? `cat-file blob ${shellQuote(`${r.head}:${file}`)}` : kind === "diff" ? `diff --no-ext-diff --no-textconv --binary ${diffFrom} ${r.head} -- ${path}` : kind === "range-diff" && r.previous ? `range-diff ${oldBase}..${r.previous} ${r.base}..${r.head} -- ${path}` : null;
         if (!cmd) throw new Error("Unavailable read kind.");
         const res = await runOnHost(r.host, `git --literal-pathspecs -C ${shellQuote(r.worktree)} ${cmd}`);
         if (!res.ok) throw new Error(this.scrub(res.stderr));

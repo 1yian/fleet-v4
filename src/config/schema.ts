@@ -16,7 +16,7 @@ export const RepoConfigSchema = z.object({
   startupScript: z.string().default(""),
   rigor: z.enum(["quick", "standard", "careful"]).default("standard"),
   review_reviewer_per_round: z.enum(["same", "fresh"]).default("same"),
-  maxReviewRounds: z.number().int().min(0).max(5).default(2),
+  maxReviewRounds: z.number().int().min(0).default(2),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
 

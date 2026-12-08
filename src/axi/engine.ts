@@ -28,6 +28,7 @@ export interface AxiSetupInput {
   readonly reviewReviewerPerRound?: string;
   readonly sandbox?: boolean;
   readonly cowPaths?: readonly string[];
+  readonly maxReviewRounds?: number;
   readonly startupScript?: string;
   readonly description?: string;
   readonly allowedRepos?: readonly string[];
@@ -770,6 +771,7 @@ async function runMateAxi(
         desc: "Update project settings",
         flags: {
           rigor: { type: "string", desc: "quick, standard (default), or careful" },
+          "max-review-rounds": { type: "number", desc: "Maximum consecutive reviews with findings (0 disables review)" },
           "review-reviewer-per-round": { type: "string", desc: "same or fresh reviewer session" },
           id: { type: "string", required: true, desc: "Project id" }, name: { type: "string", desc: "Project name" }, "host-id": { type: "string", desc: "Machine id" },
           "base-branch": { type: "string", desc: "Base branch" }, "merge-policy": { type: "string", desc: "auto, ask_on_breaking, or ask_always" },
@@ -807,6 +809,7 @@ async function runMateAxi(
       baseBranch: f["base-branch"] as string | undefined,
       mergePolicy: f["merge-policy"] as string | undefined,
       rigor: f["rigor"] as string | undefined,
+      maxReviewRounds: f["max-review-rounds"] as number | undefined,
       reviewReviewerPerRound: f["review-reviewer-per-round"] as string | undefined,
       sandbox: f["sandbox"] as boolean | undefined,
       cowPaths: f["cow-paths"] as string[] | undefined,

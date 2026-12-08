@@ -570,9 +570,10 @@ export class FleetRuntime {
       if (!existing) return { status: "failed", message: args.id ? `Project '${args.id}' not found.` : "Provide id of the project to update." };
       const rigor = args.rigor;
       if (rigor !== undefined && rigor !== "quick" && rigor !== "standard" && rigor !== "careful") return { status: "failed", message: "Invalid project rigor." };
+      if (args.maxReviewRounds !== undefined && (!Number.isSafeInteger(args.maxReviewRounds) || args.maxReviewRounds < 0)) return { status: "failed", message: "maxReviewRounds must be a nonnegative integer." };
       const cadence = args.reviewReviewerPerRound;
       if (cadence !== undefined && cadence !== "same" && cadence !== "fresh") return { status: "failed", message: "review_reviewer_per_round must be same or fresh." };
-      const patch: PendingRepoChange["patch"] = { rigor, review_reviewer_per_round: cadence, name: args.name, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, cowPaths: args.cowPaths ? [...args.cowPaths] : undefined, startupScript: args.startupScript };
+      const patch: PendingRepoChange["patch"] = { rigor, maxReviewRounds: args.maxReviewRounds, review_reviewer_per_round: cadence, name: args.name, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, cowPaths: args.cowPaths ? [...args.cowPaths] : undefined, startupScript: args.startupScript };
       const weakenings = [existing.sandbox && args.sandbox === false ? "disable OS sandbox" : "", existing.mergePolicy !== "auto" && args.mergePolicy === "auto" ? "change merge policy to auto" : ""].filter(Boolean);
       if (weakenings.length) {
         const decision = await this.handleToolEmitCard(convId, {
