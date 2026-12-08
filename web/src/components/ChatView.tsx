@@ -1,5 +1,4 @@
 import { createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
-import { ThinkingDisclosure } from './ThinkingDisclosure.tsx';
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileText, SlidersHorizontal, Terminal, Wrench, X } from "lucide-react";
@@ -164,12 +163,12 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, star
 
   useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight; }, [live, open, thinking]);
   if (!hasThinking && !hasTools && !live) return null;
-  if (thinking && !hasTools) return <ThinkingDisclosure text={thinking} duration={live ? elapsed : durationMs} />;
 
   const active = tools.find((t) => t.status === "running");
   const parts = live
     ? [active ? active.summary || active.name : thinkingActive || hasThinking ? "Thinking" : "Working", ...(elapsed >= 1000 ? [fmtDur(elapsed)] : [])]
     : [...(hasThinking ? [durationMs ? `Thought for ${fmtDur(durationMs)}` : "Thinking"] : []), ...(hasTools ? [tools.length === 1 && tools[0]?.summary ? tools[0].summary : `${tools.length} ${tools.length === 1 ? "step" : "steps"}`] : [])];
+  if (hasThinking && !hasTools) parts.push(thinking!.trim().split(/(?<=[.!?])\s|\n/)[0] || "");
   const label = parts.join(" · ") || "Details";
 
   return (
@@ -193,6 +192,8 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, star
     </div>
   );
 }
+
+export { ActivityDrawer };
 
 function WakeNotice({ msg }: { msg: ChatMessage }) {
   const [expanded, setExpanded] = useState(false);

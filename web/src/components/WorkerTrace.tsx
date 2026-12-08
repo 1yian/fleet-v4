@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
 import type { ChatMessage, ChatToolTrace, LiveStreamState } from "../types.ts";
-import { MarkdownProse, type FleetNav } from "./ChatView.tsx";
-import { ThinkingDisclosure, elapsed } from "./ThinkingDisclosure.tsx";
+import { ActivityTranscript, ActivityDrawer, MarkdownProse, type FleetNav } from "./ChatView.tsx";
 import { TraceStep } from "./TraceStep.tsx";
-import { groupTitle, transcript } from "../workerTranscript.ts";
+import { elapsed, groupTitle, transcript } from "../workerTranscript.ts";
 import { Button } from "./ui.tsx";
 
 type Page = { cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null };
@@ -158,6 +157,7 @@ export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string
               {loading ? "Loading..." : "Load earlier activity"}
             </Button>
           )}
+          <ActivityTranscript key={conversationId}>
           {blocks.map((b) =>
             b.type === "tools" ? (
               b.steps.length === 1 ? (
@@ -178,7 +178,7 @@ export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string
                 </details>
               )
             ) : b.type === "thinking" ? (
-              <ThinkingDisclosure key={b.id} text={b.text} duration={b.duration} />
+              <ActivityDrawer key={b.id} startedAt={b.ts} thinking={b.text} durationMs={b.duration} />
             ) : (
               <section key={b.id} className="py-2" title={new Date(b.ts).toLocaleString()}>
                 {b.user && <small className="text-[var(--text-muted)]">Instructions</small>}
@@ -186,7 +186,8 @@ export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string
               </section>
             ),
           )}
-          {stream?.partialThinking && <ThinkingDisclosure text={stream.partialThinking} />}
+          {stream?.partialThinking && <ActivityDrawer startedAt={stream.startedAt} thinking={stream.partialThinking} durationMs={stream.startedAt ? now-stream.startedAt : undefined} />}
+          </ActivityTranscript>
           {stream?.partialText && <MarkdownProse text={stream.partialText} streaming />}
           {stream?.busy && (
             <div className="flex items-center gap-2 py-2 text-xs text-[var(--text-muted)]">

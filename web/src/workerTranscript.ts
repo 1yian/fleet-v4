@@ -1,6 +1,11 @@
 import { fleetToolActions } from "../../src/axi/chatActions.ts";
 import type { ChatMessage, ChatToolTrace } from "./types.ts";
 
+export function elapsed(ms: number) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
 type Kind = "read" | "search" | "list" | "edit" | "write" | "command" | "fleet" | "other";
 export interface Step {
   tool: ChatToolTrace;
