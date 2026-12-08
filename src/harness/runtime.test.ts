@@ -189,7 +189,7 @@ for (const scenario of ["code", "proof", "missing conversation"] as const) test(
     const token = rt.mintAxiToken({ role: "mate", mateId: builder.mate });
     const reply = rt.executeAxi(token, ["merge", builder.id]);
     await started.promise;
-    expect(rt.cards.enqueueStaleChases(() => null, { baseMs: 1, now: Date.now() + 60_000 })).toBe(0);
+    expect(rt.cards.enqueueStaleChases({ baseMs: 1, now: Date.now() + 60_000 })).toBe(0);
     await rt.stop();
     await reply;
     expect(rt.cards.pendingWakesByMate()).toEqual([]);
