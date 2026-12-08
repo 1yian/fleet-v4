@@ -9,28 +9,15 @@ type Update = Page & { reset: boolean; stream: LiveStreamState };
 
 function joinToolResults(rows: ChatMessage[], activeTools: ChatToolTrace[]) {
   const results = new Map<string, ChatToolTrace>();
-  for (const row of rows) {
-    for (const tool of row.tools ?? []) {
-      if (tool.status !== "running") results.set(tool.id, tool);
-    }
-  }
+  for (const row of rows) for (const t of row.tools ?? []) if (t.status !== "running") results.set(t.id, t);
   const paired = new Set<string>();
   return rows.flatMap((row) => {
     const tools = row.tools?.flatMap((call) => {
       if (call.status !== "running") return paired.has(call.id) ? [] : [call];
-      const result = results.get(call.id);
-      if (!result) {
-        return [{ ...call, output: activeTools.find((tool) => tool.id === call.id)?.output ?? call.output }];
-      }
+      const res = results.get(call.id);
+      if (!res) return [{ ...call, output: activeTools.find((t) => t.id === call.id)?.output ?? call.output }];
       paired.add(call.id);
-      return [
-        {
-          ...call,
-          status: result.status,
-          output: result.output,
-          durationMs: Math.max(0, result.startedAt - call.startedAt),
-        },
-      ];
+      return [{ ...call, status: res.status, output: res.output, durationMs: Math.max(0, res.startedAt - call.startedAt) }];
     });
     return row.tools?.length && !tools?.length && !row.text && !row.thinking ? [] : [{ ...row, tools }];
   });
@@ -64,16 +51,11 @@ export function WorkerTrace({ cardId, conversationId }: { cardId: string; conver
     });
     events.onerror = () => setNotice("Reconnecting to worker transcript...");
     events.addEventListener("worker.error", () => setNotice("Worker transcript unavailable."));
-    return () => {
-      revision.current += 1;
-      events.close();
-    };
+    return () => { revision.current += 1; events.close(); };
   }, [cardId, conversationId]);
 
   useEffect(() => {
-    if (following.current && viewport.current) {
-      viewport.current.scrollTop = viewport.current.scrollHeight;
-    }
+    if (following.current && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
   }, [rows, stream]);
 
   const messages = useMemo(() => joinToolResults(rows, stream?.activeTools ?? []), [rows, stream?.activeTools]);
@@ -83,9 +65,9 @@ export function WorkerTrace({ cardId, conversationId }: { cardId: string; conver
     following.current = false;
     setLoading(true);
     try {
-      const response = await fetch(`/api/cards/${encodeURIComponent(cardId)}/trace?through=${earlier}`);
-      if (!response.ok) throw new Error();
-      const page = (await response.json()) as Page;
+      const res = await fetch(`/api/cards/${encodeURIComponent(cardId)}/trace?through=${earlier}`);
+      if (!res.ok) throw new Error();
+      const page = (await res.json()) as Page;
       if (rev !== revision.current || page.conversationId !== conversationId) return;
       setEarlier(page.earlier);
       setRows((prev) => [...page.messages, ...prev]);
@@ -96,30 +78,20 @@ export function WorkerTrace({ cardId, conversationId }: { cardId: string; conver
     }
   }
 
-  const scrollToBottom = () => {
-    following.current = true;
-    setShowScrollBottom(false);
-    viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: "smooth" });
-  };
-
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
       <div
         ref={viewport}
         onScroll={(e) => {
           const el = e.currentTarget;
-          const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-          following.current = distance < 48;
-          setShowScrollBottom(distance > 160);
+          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+          following.current = dist < 48;
+          setShowScrollBottom(dist > 160);
         }}
         className="fleet-chat flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7"
       >
         <div className="fleet-view-enter mx-auto max-w-[var(--chat-max-w)] py-7 space-y-8">
-          {earlier !== null && (
-            <Button size="xs" disabled={loading} onClick={() => void loadEarlier()}>
-              {loading ? "Loading..." : "Load earlier activity"}
-            </Button>
-          )}
+          {earlier !== null && <Button size="xs" disabled={loading} onClick={() => void loadEarlier()}>{loading ? "Loading..." : "Load earlier activity"}</Button>}
           <ChatMessages messages={messages} />
           {stream && (
             <LiveReply
@@ -131,15 +103,12 @@ export function WorkerTrace({ cardId, conversationId }: { cardId: string; conver
               streamingStartedAt={stream.startedAt}
             />
           )}
-          {(notice || (!messages.length && !stream?.busy)) && (
-            <p className="text-[14px] text-[var(--text-muted)]">{notice || "Waiting for worker activity..."}</p>
-          )}
+          {(notice || (!messages.length && !stream?.busy)) && <p className="text-[14px] text-[var(--text-muted)]">{notice || "Waiting for worker activity..."}</p>}
         </div>
       </div>
-
       <button
         type="button"
-        onClick={scrollToBottom}
+        onClick={() => { following.current = true; setShowScrollBottom(false); viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: "smooth" }); }}
         data-visible={showScrollBottom ? "true" : "false"}
         aria-label="Scroll to bottom"
         title="Scroll to bottom"

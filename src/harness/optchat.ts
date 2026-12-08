@@ -16,10 +16,15 @@ export interface OptChatTreeState {
   readonly lastFoldAt: number | null;
 }
 
-function summarizeLine(text: string): string {
-  const oneLine = text.replaceAll(/\s+/gu, " ").trim();
-  return oneLine.length <= 140 ? oneLine : `${oneLine.slice(0, 137)}...`;
-}
+const summarizeLine = (text: string) => {
+  const s = text.replaceAll(/\s+/gu, " ").trim();
+  return s.length <= 140 ? s : `${s.slice(0, 137)}...`;
+};
+
+const fmtBlock = (items: OptChatRecord[], startId: number, previewLen = 48) =>
+  items.length === 1
+    ? `${startId}+1|${items[0]!.kind}: ${items[0]!.summary}`
+    : `${startId}+${items.length}|${summarizeLine(items.map((r) => `${r.kind}: ${r.summary.slice(0, previewLen)}`).join(" ; "))}`;
 
 export class OptChatArchive {
   private readonly dir: string;
@@ -31,23 +36,18 @@ export class OptChatArchive {
   }
 
   private filePath(profile: string): string {
-    const safe = profile.replaceAll(/[^A-Za-z0-9_-]/gu, "_");
-    return join(this.dir, `${safe}.json`);
+    return join(this.dir, `${profile.replaceAll(/[^A-Za-z0-9_-]/gu, "_")}.json`);
   }
 
   load(profile: string): OptChatTreeState {
     const cached = this.cache.get(profile);
     if (cached) return cached;
     const p = this.filePath(profile);
-    let state: OptChatTreeState;
+    let state: OptChatTreeState = { profile, records: [], foldedThrough: 0, lastFoldAt: null };
     if (existsSync(p)) {
       try {
         state = JSON.parse(readFileSync(p, "utf8")) as OptChatTreeState;
-      } catch {
-        state = { profile, records: [], foldedThrough: 0, lastFoldAt: null };
-      }
-    } else {
-      state = { profile, records: [], foldedThrough: 0, lastFoldAt: null };
+      } catch {}
     }
     this.cache.set(profile, state);
     return state;
@@ -60,13 +60,7 @@ export class OptChatArchive {
 
   append(profile: string, kind: OptChatRecord["kind"], text: string): OptChatRecord {
     const state = this.load(profile);
-    const record: OptChatRecord = {
-      id: state.records.length,
-      kind,
-      text,
-      summary: summarizeLine(text),
-      ts: Date.now(),
-    };
+    const record: OptChatRecord = { id: state.records.length, kind, text, summary: summarizeLine(text), ts: Date.now() };
     state.records.push(record);
     this.save(state);
     return record;
@@ -75,34 +69,18 @@ export class OptChatArchive {
   fold(profile: string): { readonly foldedCount: number; readonly totalRecords: number } {
     const state = this.load(profile);
     const foldedThrough = Math.max(0, state.records.length - 4);
-    const next: OptChatTreeState = {
-      ...state,
-      foldedThrough,
-      lastFoldAt: Date.now(),
-    };
-    this.save(next);
+    this.save({ ...state, foldedThrough, lastFoldAt: Date.now() });
     return { foldedCount: foldedThrough, totalRecords: state.records.length };
   }
 
   renderCompactView(profile: string): string {
     const state = this.load(profile);
-    if (state.foldedThrough === 0 || state.records.length === 0) return "";
+    if (!state.foldedThrough || !state.records.length) return "";
     const lines: string[] = [];
-    let idx = 0;
-    while (idx < state.foldedThrough) {
-      const remaining = state.foldedThrough - idx;
+    for (let idx = 0; idx < state.foldedThrough; ) {
       let block = 1;
-      while (block * 2 <= remaining && idx % (block * 2) === 0 && block < 8) {
-        block *= 2;
-      }
-      if (block === 1) {
-        const rec = state.records[idx]!;
-        lines.push(`${rec.id}+1|${rec.kind}: ${rec.summary}`);
-      } else {
-        const slice = state.records.slice(idx, idx + block);
-        const combined = slice.map((r) => `${r.kind}: ${r.summary.slice(0, 48)}`).join(" ; ");
-        lines.push(`${idx}+${block}|${summarizeLine(combined)}`);
-      }
+      while (block * 2 <= state.foldedThrough - idx && idx % (block * 2) === 0 && block < 8) block *= 2;
+      lines.push(fmtBlock(state.records.slice(idx, idx + block), idx));
       idx += block;
     }
     return lines.join("\n");
@@ -110,41 +88,22 @@ export class OptChatArchive {
 
   zoom(profile: string, id: number, n = 1): string {
     const state = this.load(profile);
-    const clampedId = Math.max(0, Math.min(id, state.records.length - 1));
-    if (state.records.length === 0) return "Archive is empty.";
+    if (!state.records.length) return "Archive is empty.";
+    const clamped = Math.max(0, Math.min(id, state.records.length - 1));
     if (n <= 1) {
-      const rec = state.records[clampedId];
-      if (!rec) return `No record at id ${id}.`;
-      return `[#${rec.id} ${rec.kind} @ ${new Date(rec.ts).toISOString()}]\n${rec.text}`;
+      const rec = state.records[clamped];
+      return rec ? `[#${rec.id} ${rec.kind} @ ${new Date(rec.ts).toISOString()}]\n${rec.text}` : `No record at id ${id}.`;
     }
+    const slice = state.records.slice(clamped, clamped + n);
+    if (!slice.length) return `No records in range ${id}+${n}.`;
     const half = Math.max(1, Math.floor(n / 2));
-    const slice = state.records.slice(clampedId, clampedId + n);
-    if (slice.length === 0) return `No records in range ${id}+${n}.`;
-    const firstHalf = slice.slice(0, half);
-    const secondHalf = slice.slice(half);
-    const fmt = (items: OptChatRecord[], startId: number): string =>
-      items.length === 1
-        ? `${startId}+1|${items[0]!.kind}: ${items[0]!.summary}`
-        : `${startId}+${items.length}|${summarizeLine(items.map((r) => `${r.kind}: ${r.summary.slice(0, 60)}`).join(" ; "))}`;
-    const out = [fmt(firstHalf, clampedId)];
-    if (secondHalf.length > 0) out.push(fmt(secondHalf, clampedId + half));
-    return out.join("\n");
+    const parts = [fmtBlock(slice.slice(0, half), clamped, 60)];
+    if (slice.length > half) parts.push(fmtBlock(slice.slice(half), clamped + half, 60));
+    return parts.join("\n");
   }
 
-  getSummary(profile: string): {
-    readonly profile: string;
-    readonly totalRecords: number;
-    readonly foldedThrough: number;
-    readonly lastFoldAt: number | null;
-    readonly view: string;
-  } {
+  getSummary(profile: string) {
     const state = this.load(profile);
-    return {
-      profile,
-      totalRecords: state.records.length,
-      foldedThrough: state.foldedThrough,
-      lastFoldAt: state.lastFoldAt,
-      view: this.renderCompactView(profile),
-    };
+    return { profile, totalRecords: state.records.length, foldedThrough: state.foldedThrough, lastFoldAt: state.lastFoldAt, view: this.renderCompactView(profile) };
   }
 }

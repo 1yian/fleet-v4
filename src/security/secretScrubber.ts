@@ -1,14 +1,14 @@
 import type { SecretStore } from "./secretStore.ts";
 
-const GENERIC_PATTERNS: ReadonlyArray<{ readonly name: string; readonly regex: RegExp }> = [
-  { name: "PRIVATE_KEY", regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gu },
-  { name: "ANTHROPIC_KEY", regex: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/gu },
-  { name: "OPENAI_KEY", regex: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{24,}\b/gu },
-  { name: "GITHUB_TOKEN", regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/gu },
-  { name: "GITHUB_PAT", regex: /\bgithub_pat_[A-Za-z0-9_]{30,}\b/gu },
-  { name: "AWS_ACCESS_KEY", regex: /\bAKIA[0-9A-Z]{16}\b/gu },
-  { name: "SLACK_TOKEN", regex: /\bxox[baprs]-[0-9A-Za-z-]{16,}\b/gu },
-  { name: "STRIPE_KEY", regex: /\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b/gu },
+const GENERIC_PATTERNS: ReadonlyArray<[string, RegExp]> = [
+  ["PRIVATE_KEY", /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gu],
+  ["ANTHROPIC_KEY", /\bsk-ant-[A-Za-z0-9_-]{20,}\b/gu],
+  ["OPENAI_KEY", /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{24,}\b/gu],
+  ["GITHUB_TOKEN", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/gu],
+  ["GITHUB_PAT", /\bgithub_pat_[A-Za-z0-9_]{30,}\b/gu],
+  ["AWS_ACCESS_KEY", /\bAKIA[0-9A-Z]{16}\b/gu],
+  ["SLACK_TOKEN", /\bxox[baprs]-[0-9A-Za-z-]{16,}\b/gu],
+  ["STRIPE_KEY", /\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b/gu],
 ];
 
 export interface RedactionEvent {
@@ -17,60 +17,47 @@ export interface RedactionEvent {
 }
 
 export class SecretScrubber {
-  private readonly store: SecretStore;
   private totalRedactions = 0;
-  private readonly onRedact?: (event: RedactionEvent) => void;
 
-  constructor(store: SecretStore, onRedact?: (event: RedactionEvent) => void) {
-    this.store = store;
-    this.onRedact = onRedact;
-  }
+  constructor(
+    private readonly store: SecretStore,
+    private readonly onRedact?: (event: RedactionEvent) => void,
+  ) {}
 
   getStats(): { readonly totalRedactions: number; readonly registeredSecrets: number } {
-    return {
-      totalRedactions: this.totalRedactions,
-      registeredSecrets: this.store.getAllRegisteredPairs().length,
-    };
+    return { totalRedactions: this.totalRedactions, registeredSecrets: this.store.getAllRegisteredPairs().length };
   }
 
   scrub(input: string): { readonly text: string; readonly redacted: number; readonly names: readonly string[] } {
     if (!input) return { text: input, redacted: 0, names: [] };
     let text = input;
     let count = 0;
-    const matchedNames = new Set<string>();
+    const names = new Set<string>();
 
     for (const { name, value } of this.store.getAllRegisteredPairs()) {
-      const variants = [
-        value,
-        value.trim(),
-        Buffer.from(value, "utf8").toString("base64"),
-        encodeURIComponent(value),
-      ].filter((v, idx, arr) => v.length >= 6 && arr.indexOf(v) === idx);
-
+      const variants = [...new Set([value, value.trim(), Buffer.from(value, "utf8").toString("base64"), encodeURIComponent(value)])].filter((v) => v.length >= 6);
       for (const variant of variants) {
         if (text.includes(variant)) {
           const parts = text.split(variant);
           count += parts.length - 1;
           text = parts.join(`[REDACTED:${name}]`);
-          matchedNames.add(name);
+          names.add(name);
         }
       }
     }
-
-    for (const { name, regex } of GENERIC_PATTERNS) {
+    for (const [name, regex] of GENERIC_PATTERNS) {
       regex.lastIndex = 0;
       text = text.replace(regex, () => {
         count += 1;
-        matchedNames.add(name);
+        names.add(name);
         return `[REDACTED:${name}]`;
       });
     }
-
     if (count > 0) {
       this.totalRedactions += count;
-      this.onRedact?.({ count, names: [...matchedNames] });
+      this.onRedact?.({ count, names: [...names] });
     }
-    return { text, redacted: count, names: [...matchedNames] };
+    return { text, redacted: count, names: [...names] };
   }
 
   scrubText(input: string): string {

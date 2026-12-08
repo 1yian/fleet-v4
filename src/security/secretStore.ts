@@ -8,17 +8,9 @@ export interface SecretMeta {
   readonly updatedAt: number;
 }
 
-interface StoredSecret {
-  readonly value: string;
-  readonly updatedAt: number;
-}
+type SecretVault = Record<string, Record<string, { readonly value: string; readonly updatedAt: number }>>;
 
-type SecretVault = Record<string, Record<string, StoredSecret>>;
-
-function maskSecret(value: string): string {
-  if (value.length <= 4) return "••••";
-  return `••••${value.slice(-4)}`;
-}
+const maskSecret = (value: string) => (value.length <= 4 ? "••••" : `••••${value.slice(-4)}`);
 
 export class SecretStore {
   readonly secretsDir: string;
@@ -32,17 +24,16 @@ export class SecretStore {
     try {
       chmodSync(this.secretsDir, 0o700);
     } catch {}
-    this.vault = this.load();
-  }
-
-  private load(): SecretVault {
-    if (!existsSync(this.vaultPath)) return {};
-    try {
-      const parsed = JSON.parse(readFileSync(this.vaultPath, "utf8")) as SecretVault;
-      return typeof parsed === "object" && parsed !== null ? parsed : {};
-    } catch {
-      return {};
-    }
+    this.vault = existsSync(this.vaultPath)
+      ? (() => {
+          try {
+            const parsed = JSON.parse(readFileSync(this.vaultPath, "utf8")) as SecretVault;
+            return parsed && typeof parsed === "object" ? parsed : {};
+          } catch {
+            return {};
+          }
+        })()
+      : {};
   }
 
   private persist(): void {
@@ -55,73 +46,45 @@ export class SecretStore {
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global";
     const cleanName = name.trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(cleanName)) {
-      throw new Error(`Invalid secret name: ${cleanName}`);
-    }
-    const bucket = (this.vault[cleanScope] ??= {});
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
     const updatedAt = Date.now();
-    bucket[cleanName] = { value, updatedAt };
+    (this.vault[cleanScope] ??= {})[cleanName] = { value, updatedAt };
     this.persist();
-    return {
-      scope: cleanScope,
-      name: cleanName,
-      masked: maskSecret(value),
-      updatedAt,
-    };
+    return { scope: cleanScope, name: cleanName, masked: maskSecret(value), updatedAt };
   }
 
   delete(scope: string, name: string): boolean {
-    const bucket = this.vault[scope];
-    if (!bucket || !(name in bucket)) return false;
-    delete bucket[name];
+    if (!this.vault[scope] || !(name in this.vault[scope])) return false;
+    delete this.vault[scope][name];
     this.persist();
     return true;
   }
 
   listMeta(scope?: string): SecretMeta[] {
     const scopes = scope ? [scope] : Object.keys(this.vault);
-    const items: SecretMeta[] = [];
-    for (const s of scopes) {
-      const bucket = this.vault[s];
-      if (!bucket) continue;
-      for (const [name, entry] of Object.entries(bucket)) {
-        items.push({
+    return scopes
+      .flatMap((s) =>
+        Object.entries(this.vault[s] ?? {}).map(([name, entry]) => ({
           scope: s,
           name,
           masked: maskSecret(entry.value),
           updatedAt: entry.updatedAt,
-        });
-      }
-    }
-    return items.sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name));
+        })),
+      )
+      .sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name));
   }
 
   getEnvForRepo(repoId: string): Record<string, string> {
     const env: Record<string, string> = {};
-    const globalBucket = this.vault["global"];
-    if (globalBucket) {
-      for (const [name, entry] of Object.entries(globalBucket)) {
-        env[name] = entry.value;
-      }
-    }
-    const repoBucket = this.vault[repoId];
-    if (repoBucket) {
-      for (const [name, entry] of Object.entries(repoBucket)) {
-        env[name] = entry.value;
-      }
+    for (const bucket of [this.vault["global"], this.vault[repoId]]) {
+      for (const [name, entry] of Object.entries(bucket ?? {})) env[name] = entry.value;
     }
     return env;
   }
 
   getAllRegisteredPairs(): ReadonlyArray<{ readonly name: string; readonly value: string }> {
-    const pairs: Array<{ name: string; value: string }> = [];
-    for (const bucket of Object.values(this.vault)) {
-      for (const [name, entry] of Object.entries(bucket)) {
-        if (entry.value.length >= 4) {
-          pairs.push({ name, value: entry.value });
-        }
-      }
-    }
-    return pairs.sort((a, b) => b.value.length - a.value.length);
+    return Object.values(this.vault)
+      .flatMap((bucket) => Object.entries(bucket).filter(([, e]) => e.value.length >= 4).map(([name, e]) => ({ name, value: e.value })))
+      .sort((a, b) => b.value.length - a.value.length);
   }
 }

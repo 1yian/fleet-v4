@@ -13,79 +13,51 @@ export interface NavNode {
   cardCount: number;
 }
 
-export function isClosed(card: Pick<Card, "state">) {
-  return card.state === "done" || card.state === "canceled";
-}
+export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
 
 export function cardStatus(card: TreeCard) {
   if (card.state !== "held" || card.holder !== "captain") return card.state;
   return card.snoozeUntil && card.snoozeUntil > Date.now() ? "snoozed" : "needs attention";
 }
 
-export function navigationTree(
-  lanes: LaneConfig[],
-  cards: TreeCard[],
-  initiatives: Initiative[],
-  showClosed: boolean,
-) {
-  const node = (key: string, title: string): NavNode => ({ key, title, children: [], cardCount: 0 });
-  const root = node("mate:firstmate", "First Mate");
+export function navigationTree(lanes: readonly LaneConfig[], cards: readonly TreeCard[], initiatives: readonly Initiative[], showClosed: boolean) {
+  const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], cardCount: 0, ...extra });
+  const root = mk("mate:firstmate", "First Mate");
   const mates = new Map<string, NavNode>([["firstmate", root]]);
+  for (const lane of lanes) if (!mates.has(lane.id)) mates.set(lane.id, mk(`mate:${lane.id}`, lane.name, { lane }));
 
-  for (const lane of lanes) {
-    if (!mates.has(lane.id)) mates.set(lane.id, { ...node(`mate:${lane.id}`, lane.name), lane });
-  }
-
-  const laneParents = new Map<NavNode, NavNode>();
-  for (const n of mates.values()) {
-    if (n.lane) laneParents.set(n, mates.get(n.lane.parentMateId ?? "firstmate") ?? root);
-  }
+  const parents = new Map<NavNode, NavNode>();
+  for (const n of mates.values()) if (n.lane) parents.set(n, mates.get(n.lane.parentMateId ?? "firstmate") ?? root);
   const linked = new Set([root]);
-  for (const n of laneParents.keys()) {
+  for (const n of parents.keys()) {
     const path = new Set<NavNode>();
-    let next = n;
-    while (!linked.has(next)) {
-      if (path.has(next)) {
-        laneParents.set(next, root);
-        break;
-      }
-      path.add(next);
-      next = laneParents.get(next)!;
+    for (let cur = n; !linked.has(cur); cur = parents.get(cur)!) {
+      if (path.has(cur)) { parents.set(cur, root); break; }
+      path.add(cur);
     }
     for (const item of path) linked.add(item);
   }
-  for (const [child, parent] of laneParents) parent.children.push(child);
+  for (const [child, parent] of parents) parent.children.push(child);
 
   const initNodes = new Map<string, NavNode>();
   for (const init of initiatives) {
-    const parentMate = mates.get(init.mate) ?? root;
-    const initNode: NavNode = {
-      ...node(`initiative:${init.id}`, init.title),
-      subtitle: init.summary || undefined,
-      initiative: init,
-    };
-    initNodes.set(init.id, initNode);
-    parentMate.children.push(initNode);
+    const node = mk(`initiative:${init.id}`, init.title, { subtitle: init.summary || undefined, initiative: init });
+    initNodes.set(init.id, node);
+    (mates.get(init.mate) ?? root).children.push(node);
   }
-
   for (const c of cards) {
     if (!showClosed && isClosed(c)) continue;
-    const cardNode: NavNode = { ...node(`card:${c.id}`, c.title), card: c };
-    const initNode = c.initiativeId ? initNodes.get(c.initiativeId) : undefined;
-    if (initNode && initNode.initiative?.mate === c.mate) {
-      initNode.children.push(cardNode);
-    } else {
-      (mates.get(c.mate) ?? root).children.push(cardNode);
-    }
+    const node = mk(`card:${c.id}`, c.title, { card: c });
+    const init = c.initiativeId ? initNodes.get(c.initiativeId) : undefined;
+    (init?.initiative?.mate === c.mate ? init : (mates.get(c.mate) ?? root)).children.push(node);
   }
 
-  function pruneAndCount(n: NavNode): NavNode | null {
+  const pruneAndCount = (n: NavNode): NavNode | null => {
     n.children = n.children.map(pruneAndCount).filter((x): x is NavNode => x !== null);
-    if (n.initiative && n.children.length === 0) return null;
+    if (n.initiative && !n.children.length) return null;
     n.cardCount = n.children.reduce((sum, child) => sum + child.cardCount + Number(Boolean(child.card)), 0);
     return n;
-  }
-
+  };
   pruneAndCount(root);
   return root;
 }

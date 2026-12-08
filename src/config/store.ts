@@ -2,23 +2,20 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import {
-  FleetConfigSchema,
-  type FleetConfig,
-  type HostConfig,
-  type LaneConfig,
-  type RepoConfig,
-} from "./schema.ts";
+import { FleetConfigSchema, type FleetConfig, type HostConfig, type LaneConfig, type RepoConfig } from "./schema.ts";
 
 export function expandHome(raw: string): string {
   if (raw === "~") return homedir();
-  if (raw.startsWith("~/")) return join(homedir(), raw.slice(2));
-  return resolve(raw);
+  return raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : resolve(raw);
 }
 
 export function resolveFleetHome(explicitHome?: string): string {
-  const raw = explicitHome ?? process.env["FLEET_HOME"] ?? "~/.fleet-v4";
-  return expandHome(raw);
+  return expandHome(explicitHome ?? process.env["FLEET_HOME"] ?? "~/.fleet-v4");
+}
+
+function upsertById<T extends { readonly id: string }>(items: readonly T[], item: T): T[] {
+  const idx = items.findIndex((x) => x.id === item.id);
+  return idx >= 0 ? items.map((x, i) => (i === idx ? item : x)) : [...items, item];
 }
 
 export class ConfigStore {
@@ -42,19 +39,12 @@ export class ConfigStore {
     this.reposDir = join(this.fleetHome, "repos");
     this.workspacesDir = join(this.fleetHome, "workspaces");
     this.shimsDir = join(this.fleetHome, "shims");
-    this.ensureDirectories();
-    this.current = this.loadOrInit();
-  }
-
-  private ensureDirectories(): void {
     for (const dir of [
       this.fleetHome,
       this.chartersDir,
       join(this.memoryDir, "global"),
       join(this.memoryDir, "lanes"),
-      join(this.memoryDir, "dreamer_runs", "heartbeat"),
       join(this.memoryDir, "dreamer_runs", "heartbeat", "daily"),
-      join(this.fleetHome, "board"),
       this.attachmentsDir,
       join(this.fleetHome, "harness"),
       this.reposDir,
@@ -63,38 +53,36 @@ export class ConfigStore {
     ]) {
       mkdirSync(dir, { recursive: true });
     }
+    this.current = this.loadOrInit();
+  }
+
+  private defaultLocalHost(): HostConfig {
+    const id = hostname().split(".")[0] || "local";
+    return {
+      id,
+      label: `${id} (local)`,
+      sshTarget: null,
+      fleetHome: this.fleetHome,
+      enabled: true,
+      tags: ["local", "primary"],
+      maxConcurrentWorkers: 8,
+      heavyCommandSlots: 2,
+    };
+  }
+
+  private parseDisk(): FleetConfig {
+    const parsed = FleetConfigSchema.parse(parseYaml(readFileSync(this.configPath, "utf8")) ?? {});
+    return { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
   }
 
   private loadOrInit(): FleetConfig {
     if (existsSync(this.configPath)) {
-      const raw = parseYaml(readFileSync(this.configPath, "utf8")) ?? {};
-      const parsed = FleetConfigSchema.parse(raw);
       try {
         this.lastMtimeMs = statSync(this.configPath).mtimeMs;
       } catch {}
-      return {
-        ...parsed,
-        dataDir: parsed.dataDir || this.fleetHome,
-      };
+      return this.parseDisk();
     }
-    const localHost = hostname().split(".")[0] || "local";
-    const initial = FleetConfigSchema.parse({
-      dataDir: this.fleetHome,
-      hosts: [
-        {
-          id: localHost,
-          label: `${localHost} (local)`,
-          sshTarget: null,
-          fleetHome: this.fleetHome,
-          enabled: true,
-          tags: ["local", "primary"],
-          maxConcurrentWorkers: 8,
-          heavyCommandSlots: 2,
-        },
-      ],
-      lanes: [],
-      repos: [],
-    });
+    const initial = FleetConfigSchema.parse({ dataDir: this.fleetHome, hosts: [this.defaultLocalHost()], lanes: [], repos: [] });
     this.writeConfig(initial);
     this.ensureCharter(
       "firstmate",
@@ -115,12 +103,7 @@ export class ConfigStore {
     try {
       const mtime = statSync(this.configPath).mtimeMs;
       if (mtime <= this.lastMtimeMs) return false;
-      const raw = parseYaml(readFileSync(this.configPath, "utf8")) ?? {};
-      const parsed = FleetConfigSchema.parse(raw);
-      this.current = {
-        ...parsed,
-        dataDir: parsed.dataDir || this.fleetHome,
-      };
+      this.current = this.parseDisk();
       this.lastMtimeMs = mtime;
       return true;
     } catch {
@@ -140,69 +123,33 @@ export class ConfigStore {
   }
 
   getLocalHost(): HostConfig {
-    const local = this.current.hosts.find((h) => !h.sshTarget);
-    if (local) return local;
-    const localId = hostname().split(".")[0] || "local";
-    return {
-      id: localId,
-      label: `${localId} (local)`,
-      sshTarget: null,
-      fleetHome: this.fleetHome,
-      enabled: true,
-      tags: ["local"],
-      maxConcurrentWorkers: 8,
-      heavyCommandSlots: 2,
-    };
+    return this.current.hosts.find((h) => !h.sshTarget) ?? this.defaultLocalHost();
   }
 
   getHost(hostId?: string | null): HostConfig {
-    if (hostId) {
-      const found = this.current.hosts.find((h) => h.id === hostId);
-      if (found) return found;
-    }
-    return this.getLocalHost();
+    return (hostId && this.current.hosts.find((h) => h.id === hostId)) || this.getLocalHost();
   }
 
   upsertHost(host: HostConfig): HostConfig {
-    const idx = this.current.hosts.findIndex((h) => h.id === host.id);
-    const hosts = [...this.current.hosts];
-    if (idx >= 0) hosts[idx] = host;
-    else hosts.push(host);
-    this.update({ hosts });
+    this.update({ hosts: upsertById(this.current.hosts, host) });
     return host;
   }
 
   deleteHost(hostId: string): boolean {
     const target = this.current.hosts.find((h) => h.id === hostId);
-    if (!target || !target.sshTarget) return false;
-    const next = this.current.hosts.filter((h) => h.id !== hostId);
-    if (next.length === this.current.hosts.length) return false;
-    this.update({ hosts: next });
+    if (!target?.sshTarget) return false;
+    this.update({ hosts: this.current.hosts.filter((h) => h.id !== hostId) });
     return true;
   }
 
   managedRepoPath(repoId: string, hostId?: string): string {
     const host = this.getHost(hostId);
-    if (!host.sshTarget) {
-      return join(this.reposDir, repoId);
-    }
-    const base = (host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "");
-    return `${base}/repos/${repoId}`;
+    return host.sshTarget ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/repos/${repoId}` : join(this.reposDir, repoId);
   }
 
   upsertRepo(repo: RepoConfig): RepoConfig {
-    const hostId = repo.hostId || this.getLocalHost().id;
-    const normalized: RepoConfig = {
-      ...repo,
-      hostId,
-      source: repo.source || repo.path,
-      path: repo.path,
-    };
-    const idx = this.current.repos.findIndex((r) => r.id === normalized.id);
-    const repos = [...this.current.repos];
-    if (idx >= 0) repos[idx] = normalized;
-    else repos.push(normalized);
-    this.update({ repos });
+    const normalized: RepoConfig = { ...repo, hostId: repo.hostId || this.getLocalHost().id, source: repo.source || repo.path };
+    this.update({ repos: upsertById(this.current.repos, normalized) });
     return normalized;
   }
 
@@ -218,10 +165,9 @@ export class ConfigStore {
   }
 
   upsertLane(lane: LaneConfig, charterText?: string): LaneConfig {
-    const idx = this.current.lanes.findIndex((l) => l.id === lane.id);
-    const lanes = [...this.current.lanes];
-    const seen = new Set([lane.id]);
     if (lane.id === "firstmate") throw new Error("First Mate is not a lane");
+    const lanes = upsertById(this.current.lanes, lane);
+    const seen = new Set([lane.id]);
     for (let parent = lane.parentMateId; parent && parent !== "firstmate"; ) {
       if (seen.has(parent)) throw new Error("Lane hierarchy cannot contain a cycle");
       seen.add(parent);
@@ -229,13 +175,10 @@ export class ConfigStore {
       if (!ancestor) throw new Error(`Unknown parent mate: ${parent}`);
       parent = ancestor.parentMateId;
     }
-    if (idx >= 0) lanes[idx] = lane;
-    else lanes.push(lane);
     this.update({ lanes });
     mkdirSync(join(this.memoryDir, "lanes", lane.id), { recursive: true });
-    if (charterText !== undefined) {
-      this.saveCharter(lane.id, charterText);
-    } else {
+    if (charterText !== undefined) this.saveCharter(lane.id, charterText);
+    else {
       this.ensureCharter(
         lane.id,
         `# ${lane.name} Lane Charter\n\n${lane.description || `Domain owner for ${lane.name}.`}\n\n- Operate on autopilot for routine verified changes within your allowed repos.\n- Escalate product trade-offs, breaking changes, or external commitments to First Mate or the captain.\n`,
@@ -257,9 +200,7 @@ export class ConfigStore {
 
   ensureCharter(mateId: string, defaultText: string): string {
     const p = this.charterPath(mateId);
-    if (!existsSync(p)) {
-      writeFileSync(p, defaultText, "utf8");
-    }
+    if (!existsSync(p)) writeFileSync(p, defaultText, "utf8");
     return readFileSync(p, "utf8");
   }
 

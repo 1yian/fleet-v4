@@ -1,34 +1,16 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
-import {
-  BellRing,
-  Check,
-  ChevronRight,
-  CircleCheck,
-  CircleX,
-  Clock3,
-  Layers,
-  MessageSquare,
-  PauseCircle,
-  Pencil,
-  PlayCircle,
-  X,
-} from "lucide-react";
+import { BellRing, Check, ChevronRight, CircleCheck, CircleX, Clock3, Layers, MessageSquare, PauseCircle, Pencil, PlayCircle, X } from "lucide-react";
 import type { Card, Initiative, LaneConfig } from "../types.ts";
 import { cardStatus, navigationTree, type NavNode } from "../navigationTree.ts";
 import type { NavView } from "./Sidebar.tsx";
 import { Collapsible } from "./ui.tsx";
 
-const storageKey = "fleet-navigation-v1";
+const STORAGE_KEY = "fleet-navigation-v1";
+const readPrefs = (): Record<string, boolean> => {
+  try { return (JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, boolean>) ?? {}; } catch { return {}; }
+};
 
-function readPrefs(): Record<string, boolean> {
-  try {
-    return (JSON.parse(localStorage.getItem(storageKey) ?? "{}") as Record<string, boolean>) ?? {};
-  } catch {
-    return {};
-  }
-}
-
-const states = {
+const STATES = {
   running: [PlayCircle, "var(--ok)"],
   waiting: [Clock3, "var(--info)"],
   queued: [Clock3, "var(--info)"],
@@ -40,13 +22,7 @@ const states = {
 } as const;
 
 export const MateTree = memo(function MateTree({
-  lanes,
-  cards,
-  initiatives,
-  view,
-  onSelect,
-  onRenameInitiative,
-  onDeleteInitiative,
+  lanes, cards, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative,
 }: {
   lanes: LaneConfig[];
   cards: Card[];
@@ -59,27 +35,33 @@ export const MateTree = memo(function MateTree({
   const [prefs, setPrefs] = useState(readPrefs);
   const [editingInitId, setEditingInitId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
-
   const showClosed = prefs.closed === true;
-  const root = useMemo(
-    () => navigationTree(lanes, cards, initiatives, showClosed),
-    [lanes, cards, initiatives, showClosed],
-  );
+  const root = useMemo(() => navigationTree(lanes, cards, initiatives, showClosed), [lanes, cards, initiatives, showClosed]);
 
-  function save(key: string, value: boolean) {
+  const save = (key: string, value: boolean) => {
     const next = { ...prefs, [key]: value };
     setPrefs(next);
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-    } catch {}
-  }
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+  };
 
-  async function commitRename(id: string) {
-    const trimmed = editTitle.trim();
-    setEditingInitId(null);
-    if (!trimmed || !onRenameInitiative) return;
-    await onRenameInitiative(id, trimmed);
-  }
+  const renderChildren = (n: NavNode, expanded: boolean) =>
+    n.children.length > 0 && (
+      <Collapsible open={expanded}>
+        <ul className="ml-3 pl-1.5 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">{n.children.map(row)}</ul>
+      </Collapsible>
+    );
+
+  const toggleBtn = (n: NavNode, expanded: boolean, prefix = "") => (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      aria-label={`${expanded ? "Collapse" : "Expand"} ${prefix}${n.title}`}
+      onClick={() => save(n.key, !expanded)}
+      className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+    >
+      <ChevronRight size={14} className={`transition-transform duration-200 ease-[var(--ease-enter)] ${expanded ? "rotate-90" : ""}`} />
+    </button>
+  );
 
   function row(n: NavNode): ReactNode {
     const { card, lane, initiative } = n;
@@ -90,43 +72,25 @@ export const MateTree = memo(function MateTree({
       return (
         <li key={n.key}>
           <div className="group flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 text-[var(--text-secondary)]">
-            <button
-              type="button"
-              aria-expanded={expanded}
-              aria-label={`${expanded ? "Collapse" : "Expand"} initiative ${n.title}`}
-              onClick={() => save(n.key, !expanded)}
-              className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <ChevronRight
-                size={14}
-                className={`transition-transform duration-200 ease-[var(--ease-enter)] ${expanded ? "rotate-90" : ""}`}
-              />
-            </button>
-
+            {toggleBtn(n, expanded, "initiative ")}
             {isEditing ? (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void commitRename(initiative.id);
+                  const trimmed = editTitle.trim();
+                  setEditingInitId(null);
+                  if (trimmed && onRenameInitiative) void onRenameInitiative(initiative.id, trimmed);
                 }}
                 className="flex flex-1 min-w-0 items-center gap-1 py-1 pr-1.5"
               >
                 <input
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setEditingInitId(null);
-                  }}
+                  onKeyDown={(e) => { if (e.key === "Escape") setEditingInitId(null); }}
                   autoFocus
                   className="w-full min-w-0 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[12.5px] text-[var(--text-primary)] focus:outline-none"
                 />
-                <button
-                  type="submit"
-                  aria-label="Save initiative name"
-                  className="p-1 text-[var(--ok)] hover:bg-[var(--bg-active)] rounded cursor-pointer"
-                >
-                  <Check size={13} />
-                </button>
+                <button type="submit" aria-label="Save initiative name" className="p-1 text-[var(--ok)] hover:bg-[var(--bg-active)] rounded cursor-pointer"><Check size={13} /></button>
               </form>
             ) : (
               <>
@@ -137,36 +101,18 @@ export const MateTree = memo(function MateTree({
                   className="fleet-press flex flex-1 min-w-0 items-center gap-2 py-1.5 pr-1.5 text-left text-[13px] cursor-pointer"
                 >
                   <span className="truncate font-medium text-[var(--text-primary)]/90">{n.title}</span>
-                  <span
-                    title={`${n.cardCount} cards in initiative`}
-                    className="ml-auto px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono tabular-nums text-[var(--text-muted)] group-hover:hidden"
-                  >
+                  <span title={`${n.cardCount} cards in initiative`} className="ml-auto px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono tabular-nums text-[var(--text-muted)] group-hover:hidden">
                     {n.cardCount}
                   </span>
                 </button>
                 <div className="hidden group-hover:flex items-center pr-1.5 gap-0.5">
                   {onRenameInitiative && (
-                    <button
-                      type="button"
-                      title="Rename initiative"
-                      aria-label={`Rename ${n.title}`}
-                      onClick={() => {
-                        setEditTitle(initiative.title);
-                        setEditingInitId(initiative.id);
-                      }}
-                      className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] cursor-pointer"
-                    >
+                    <button type="button" title="Rename initiative" aria-label={`Rename ${n.title}`} onClick={() => { setEditTitle(initiative.title); setEditingInitId(initiative.id); }} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] cursor-pointer">
                       <Pencil size={12} />
                     </button>
                   )}
                   {onDeleteInitiative && (
-                    <button
-                      type="button"
-                      title="Ungroup cards (keeps all cards)"
-                      aria-label={`Ungroup ${n.title}`}
-                      onClick={() => void onDeleteInitiative(initiative.id)}
-                      className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-active)] cursor-pointer"
-                    >
+                    <button type="button" title="Ungroup cards (keeps all cards)" aria-label={`Ungroup ${n.title}`} onClick={() => void onDeleteInitiative(initiative.id)} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-active)] cursor-pointer">
                       <X size={12} />
                     </button>
                   )}
@@ -174,53 +120,23 @@ export const MateTree = memo(function MateTree({
               </>
             )}
           </div>
-          {n.children.length > 0 && (
-            <Collapsible open={expanded}>
-              <ul className="ml-3 pl-1.5 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
-                {n.children.map(row)}
-              </ul>
-            </Collapsible>
-          )}
+          {renderChildren(n, expanded)}
         </li>
       );
     }
 
-    const target: NavView = card
-      ? { kind: "card", cardId: card.id }
-      : lane
-        ? { kind: "lane", laneId: lane.id }
-        : { kind: "chat", mateId: "firstmate" };
+    const target: NavView = card ? { kind: "card", cardId: card.id } : lane ? { kind: "lane", laneId: lane.id } : { kind: "chat", mateId: "firstmate" };
     const active = card
       ? view.kind === "card" && view.cardId === card.id
-      : (view.kind === "chat" && view.mateId === (lane?.id ?? "firstmate")) ||
-        (view.kind === "lane" && view.laneId === lane?.id);
+      : (view.kind === "chat" && view.mateId === (lane?.id ?? "firstmate")) || (view.kind === "lane" && view.laneId === lane?.id);
     const status = card ? cardStatus(card) : null;
-    const [Icon, color] = status ? states[status] : [lane ? Layers : MessageSquare, "var(--text-secondary)"];
-    const needsTip = card && card.needs.length > 0 ? `needs ${card.needs.join(", ")}` : null;
+    const [Icon, color] = status ? STATES[status] : [lane ? Layers : MessageSquare, "var(--text-secondary)"];
+    const needsTip = card?.needs.length ? `needs ${card.needs.join(", ")}` : null;
 
     return (
       <li key={n.key}>
-        <div
-          className={`flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 ${
-            active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)]"
-          }`}
-        >
-          {n.children.length ? (
-            <button
-              type="button"
-              aria-expanded={expanded}
-              aria-label={`${expanded ? "Collapse" : "Expand"} ${n.title}`}
-              onClick={() => save(n.key, !expanded)}
-              className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <ChevronRight
-                size={14}
-                className={`transition-transform duration-200 ease-[var(--ease-enter)] ${expanded ? "rotate-90" : ""}`}
-              />
-            </button>
-          ) : (
-            <span className="w-[26px] shrink-0" />
-          )}
+        <div className={`flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)]"}`}>
+          {n.children.length ? toggleBtn(n, expanded) : <span className="w-[26px] shrink-0" />}
           <button
             type="button"
             onClick={() => onSelect(target)}
@@ -231,23 +147,10 @@ export const MateTree = memo(function MateTree({
             <Icon size={15} style={{ color }} className={`shrink-0 ${status === "running" ? "animate-pulse-soft" : ""}`} />
             <span className="sr-only">{status}</span>
             <span className="truncate">{n.title}</span>
-            {!card && (
-              <span
-                title={`${n.cardCount} cards in this branch`}
-                className="ml-auto px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono tabular-nums text-[var(--text-muted)]"
-              >
-                {n.cardCount}
-              </span>
-            )}
+            {!card && <span title={`${n.cardCount} cards in this branch`} className="ml-auto px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono tabular-nums text-[var(--text-muted)]">{n.cardCount}</span>}
           </button>
         </div>
-        {n.children.length > 0 && (
-          <Collapsible open={expanded}>
-            <ul className="ml-3 pl-1.5 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
-              {n.children.map(row)}
-            </ul>
-          </Collapsible>
-        )}
+        {renderChildren(n, expanded)}
       </li>
     );
   }
@@ -257,12 +160,7 @@ export const MateTree = memo(function MateTree({
       <ul className="space-y-0.5">{row(root)}</ul>
       <div className="mt-3 px-2.5 flex items-center">
         <label className="flex gap-2 items-center text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition-colors cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={showClosed}
-            onChange={(e) => save("closed", e.target.checked)}
-            className="accent-[var(--brand)] cursor-pointer"
-          />
+          <input type="checkbox" checked={showClosed} onChange={(e) => save("closed", e.target.checked)} className="accent-[var(--brand)] cursor-pointer" />
           Show done &amp; canceled
         </label>
       </div>
