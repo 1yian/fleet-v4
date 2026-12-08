@@ -23,6 +23,11 @@ export async function createFleetInstance(opts?: {
   readonly pollIntervalMs?: number;
   readonly wakeCoalesceMs?: number;
   readonly minWakeGapMs?: number;
+  readonly compactTokenThreshold?: number;
+  readonly cacheColdMs?: number;
+  readonly coldCompactMinTokens?: number;
+  readonly dreamEveryNTurns?: number;
+  readonly dreamEveryNCards?: number;
   readonly beforeStart?: (runtime: FleetRuntime) => void;
 }): Promise<FleetRuntime> {
   const fleetHome = resolveFleetHome(opts?.fleetHome);
@@ -44,6 +49,8 @@ export async function createFleetInstance(opts?: {
     configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming,
     peerDiscovery: opts?.peerDiscovery,
     pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs,
+    compactTokenThreshold: opts?.compactTokenThreshold, cacheColdMs: opts?.cacheColdMs, coldCompactMinTokens: opts?.coldCompactMinTokens,
+    dreamEveryNTurns: opts?.dreamEveryNTurns, dreamEveryNCards: opts?.dreamEveryNCards,
   });
   opts?.beforeStart?.(runtime);
   if (opts?.startScheduler !== false) await runtime.start();

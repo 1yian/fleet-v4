@@ -14,7 +14,7 @@ import { encode as encodeToon } from "@toon-format/toon";
 import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput } from "../axi/engine.ts";
 import type { EventBus } from "../board/bus.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
-import { checkVisualRefs, visualError } from "../board/visualCatalog.ts";
+import { visualError } from "../board/visualCatalog.ts";
 import { turnTranscript } from "./turnState.ts";
 import { readEvidence } from "../board/types.ts";
 import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
@@ -23,7 +23,7 @@ import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { decisionProject, mentionedInitiative, referencedCards } from "../board/decisionProject.ts";
 import { InitiativeGrouping } from "../memory/initiativeGrouping.ts";
-import type { DreamingService } from "../memory/dreaming.ts";
+import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, type DreamingService } from "../memory/dreaming.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import {
   bootstrapRemoteHost, createRemoteWorkerExecutionEnv, discoverGitReposOnHost,
@@ -50,7 +50,7 @@ import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { CaptainInbox, type BusyMode } from "./captainInbox.ts";
 import { ChatTurnActivity, ChatTurnStream, generationSnapshot, MateTurns, type ChatTurnBlock } from "./turnState.ts";
-import { checkpointWorktree, monitorWorker, progressSignature } from "./workerWorktree.ts";
+import { checkpointWorktree, monitorWorker, progressSignature, restoreCheckpointCommit } from "./workerWorktree.ts";
 import { workerNudge, workerSettlement } from "./workerSettlement.ts";
 import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
 
@@ -121,6 +121,10 @@ type GateOptions = { captainApproved?: boolean; approvedHead?: string; allowRunn
 type GateCheckpoint = Pick<Card, "epoch" | "state" | "holder"> & { options: GateOptions };
 const parkedGate = { status: "pending", message: "Merge gate parked for daemon restart." } as const;
 
+export const MATE_COMPACT_TOKENS = 256_000;
+export const MATE_CACHE_COLD_MS = 5 * 60_000;
+export const MATE_COLD_MIN_TOKENS = 24_000;
+
 export class FleetRuntime {
   readonly configStore: ConfigStore;
   readonly secretStore: SecretStore;
@@ -136,6 +140,14 @@ export class FleetRuntime {
   private readonly captainInboxes = new Map<string, CaptainInbox>();
   private readonly mateTurns: MateTurns;
   private readonly pollIntervalMs: number;
+  private readonly compactTokenThreshold: number;
+  private readonly cacheColdMs: number;
+  private readonly coldCompactMinTokens: number;
+  private readonly dreamEveryNTurns: number;
+  private readonly dreamEveryNCards: number;
+  private readonly mateContext = new Map<string, { tokens: number; lastTurnAt: number }>();
+  private readonly mateDreamInFlight = new Set<string>();
+  private stopDreamCardWatch?: () => void;
   private harness!: Harness;
   private codemodeSandbox: CodemodeSandbox | null = null;
   private mateExtensions: Extension[] = [];
@@ -182,12 +194,19 @@ export class FleetRuntime {
     readonly decisions: DecisionLayer; readonly dreaming: DreamingService;
     readonly peerDiscovery?: PeerDiscovery;
     readonly pollIntervalMs?: number; readonly wakeCoalesceMs?: number; readonly minWakeGapMs?: number;
+    readonly compactTokenThreshold?: number; readonly cacheColdMs?: number; readonly coldCompactMinTokens?: number;
+    readonly dreamEveryNTurns?: number; readonly dreamEveryNCards?: number;
   }) {
     Object.assign(this, deps);
     this.configStore = deps.configStore; this.secretStore = deps.secretStore; this.scrubber = deps.scrubber;
     this.bus = deps.bus; this.cards = deps.cards; this.router = deps.router;
     this.decisions = deps.decisions; this.dreaming = deps.dreaming;
     this.pollIntervalMs = deps.pollIntervalMs ?? 1_000;
+    this.compactTokenThreshold = deps.compactTokenThreshold ?? MATE_COMPACT_TOKENS;
+    this.cacheColdMs = deps.cacheColdMs ?? MATE_CACHE_COLD_MS;
+    this.coldCompactMinTokens = deps.coldCompactMinTokens ?? MATE_COLD_MIN_TOKENS;
+    this.dreamEveryNTurns = deps.dreamEveryNTurns ?? DREAM_EVERY_N_TURNS;
+    this.dreamEveryNCards = deps.dreamEveryNCards ?? DREAM_EVERY_N_CARDS;
     this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatArchive(deps.configStore.fleetHome);
@@ -455,6 +474,13 @@ export class FleetRuntime {
       if(eventsQueued || !(e.type.startsWith('card.') || e.type==='merge.landed')) return;
       eventsQueued=true; queueMicrotask(()=>{ eventsQueued=false; if(!this.stopped) this.cards.triggers.pollEvents(); });
     });
+    this.stopDreamCardWatch = this.bus.subscribe((e) => {
+      if (this.stopped || (e.type !== "card.done" && e.type !== "card.canceled")) return;
+      const cardId = typeof e.data["cardId"] === "string" ? e.data["cardId"] : undefined;
+      const card = cardId ? this.cards.get(cardId) : undefined;
+      if (!card || card.createdBy === "system:review") return;
+      if (this.dreaming.recordCardClosed(card.mate, this.dreamEveryNCards)) this.scheduleMateDream(card.mate);
+    });
     this.cleanOldAttachments();
     this.pollTimer = setInterval(() => { void this.tick(); }, this.pollIntervalMs);
   }
@@ -600,13 +626,8 @@ export class FleetRuntime {
       attachUi: (p, payload) => {
         const cleanSpec = payload.spec ? (JSON.parse(this.scrubber.scrubText(JSON.stringify(payload.spec))) as GenerativeUiSpec) : undefined;
         const cleanHtml = payload.html ? this.scrubber.scrubText(payload.html) : undefined;
-        const cardRef = (id:string) => p.role === 'worker' && id !== p.cardId ? null : this.cards.get(id);
         const invalid = cleanSpec && visualError(cleanSpec);
         if (invalid) throw new Error(invalid);
-        if (cleanSpec) checkVisualRefs(cleanSpec.blocks, {
-          entity: (kind,id) => kind === 'card' ? !!cardRef(id) : this.configStore.get().repos.some(r => r.id === id && (p.role !== 'worker' || cardRef(p.cardId)?.project === id)),
-          attachment: (id,att,image) => !!cardRef(id)?.attachments.some(a => a.id === att && (!image || /^image\/(png|jpeg|webp)$/.test(a.mimeType))),
-        });
         if (p.role === "worker") {
           this.cards.updateCardUi(p.cardId, { spec: cleanSpec, html: cleanHtml });
           return `Visual attached to card ${p.cardId}.`;
@@ -655,6 +676,7 @@ export class FleetRuntime {
     this.stopped = true;
     this.stopGrouping?.();
     this.stopTriggerEvents?.();
+    this.stopDreamCardWatch?.();
     await Promise.allSettled(this.triggerTicks);
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
@@ -811,7 +833,15 @@ export class FleetRuntime {
       this.optchat.append(mateId, role, text);
     }
 
+<<<<<<< HEAD
     const { conv, selectionLabel, tier } = await this.ensureMateConversation(mateId);
+=======
+    const { conv, selectionLabel } = await this.ensureMateConversation(mateId);
+    const prevCtx = this.mateContext.get(mateId);
+    if (prevCtx && prevCtx.tokens >= this.coldCompactMinTokens && Date.now() - prevCtx.lastTurnAt >= this.cacheColdMs) {
+      await this.performMateCompaction(mateId, "cache_cold", conv);
+    }
+>>>>>>> 538e4d8 (refactor: first-principles reset for AGENTS, compaction, dreaming, UI and review)
     const convKey = String(conv.id);
     let startedAt = Date.now();
     const liveTools = new Map<string, ChatToolTrace>();
@@ -850,6 +880,7 @@ export class FleetRuntime {
       inbox.open(conv);
       const first = await primary.wait(BACKGROUND_CONTEXT);
       const seen = new Set<EntryId>();
+      let pendingCompactReason: "tokens" | "cache_cold" | undefined;
       const finish = async (settled: typeof first, wakeRequest?: string) => {
         if (requestId && this.stopped) throw new Error("Wake interrupted by daemon shutdown");
 
@@ -861,7 +892,22 @@ export class FleetRuntime {
           answer = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
           const firstMsg = answer?.model?.[0];
           finalText = extractBlocks(firstMsg?.content, "text");
+<<<<<<< HEAD
           this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, firstMsg as never);
+=======
+          this.recordUsageFromMessage(selectionLabel.split("/")[0]!, firstMsg as never);
+          const usage = (firstMsg as { usage?: { input?: number; cacheRead?: number; cacheWrite?: number } } | undefined)?.usage;
+          if (usage) {
+            const contextTokens = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+            const prevTokens = this.mateContext.get(mateId)?.tokens ?? 0;
+            this.mateContext.set(mateId, { tokens: contextTokens, lastTurnAt: Date.now() });
+            if (contextTokens >= this.compactTokenThreshold) pendingCompactReason = "tokens";
+            else if ((usage.cacheRead ?? 0) === 0 && (usage.input ?? 0) >= this.coldCompactMinTokens && prevTokens > 0) pendingCompactReason = "cache_cold";
+          } else {
+            const prev = this.mateContext.get(mateId);
+            this.mateContext.set(mateId, { tokens: prev?.tokens ?? 0, lastTurnAt: Date.now() });
+          }
+>>>>>>> 538e4d8 (refactor: first-principles reset for AGENTS, compaction, dreaming, UI and review)
         } else if (settled.status === "unanswered") finalText = `Turn ended unanswered (${settled.reason}).`;
 
         const cleanText = this.scrubber.scrubText(finalText || "Done.");
@@ -869,8 +915,6 @@ export class FleetRuntime {
         const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText });
         const hasVisual = turnContent?.some(b => b.type === "visual");
         if (hasVisual && turnContent) {
-          // A fast provider can settle before watch delivers a final generation delta.
-          // Publish the committed answer in the live tail before appending the message.
           const tail = turnContent.at(-1);
           this.setLiveStream({ ...this.getLiveStream(mateId),
             turnContent: tail?.type === "text" ? turnContent.slice(0, -1) : turnContent,
@@ -885,6 +929,7 @@ export class FleetRuntime {
         });
         assistantSaved = true;
         this.optchat.append(mateId, "assistant", transcript);
+        if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId);
         if (answerId !== undefined) seen.add(answerId);
         stream = new ChatTurnStream(watch.value);
         activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, t => this.scrubber.scrubText(t));
@@ -904,6 +949,7 @@ export class FleetRuntime {
         this.updateDelivery(mateId, next.id);
         if (settled.status !== "done" || settled.type !== "input" || !seen.has(settled.answer)) await finish(settled);
       }
+      if (pendingCompactReason && !this.stopped) await this.performMateCompaction(mateId, pendingCompactReason, conv);
       return result;
     } catch (error) {
       const tools = [...liveTools.values()].map((t) => t.status === "running" ? { ...t, status: "error" as const } : t);
@@ -920,25 +966,53 @@ export class FleetRuntime {
     }
   }
 
+  private scheduleMateDream(mateId: string): void {
+    if (this.stopped || this.mateDreamInFlight.has(mateId)) return;
+    this.mateDreamInFlight.add(mateId);
+    this.dreaming.resetMateCounters(mateId);
+    const scope = mateId === "firstmate" ? "global" : mateId;
+    const excerpt = this.dreaming.buildRolloutExcerpt(mateId, this.getChatHistory(mateId).slice(-24));
+    void Promise.all([
+      excerpt.trim() ? this.dreaming.synthesizeRollout(scope, excerpt) : Promise.resolve(),
+      this.dreaming.clusterInitiatives(mateId),
+    ])
+      .then(() => {
+        const convId = this.mateConversations.get(mateId);
+        if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
+      })
+      .catch((error) => this.reportDreamError(error))
+      .finally(() => this.mateDreamInFlight.delete(mateId));
+  }
+
+  private async performMateCompaction(mateId: string, reason: "manual" | "tokens" | "cache_cold", existingConv?: Conversation) {
+    const scope = mateId === "firstmate" ? "global" : mateId;
+    const folded = this.optchat.fold(mateId);
+    const convId = existingConv?.id ?? this.mateConversations.get(mateId);
+    const conv = existingConv ?? (convId !== undefined ? await this.harness.conversation(convId, BACKGROUND_CONTEXT) : undefined);
+    if (conv) {
+      this.dreaming.refreshFrozenSummary(String(conv.id), scope);
+      this.bindMate(mateId, String(conv.id));
+      try {
+        await conv.compact("Preserve open cards, captain preferences, and concrete facts.", BACKGROUND_CONTEXT);
+      } catch {}
+    }
+    this.mateContext.set(mateId, { tokens: 0, lastTurnAt: Date.now() });
+    this.bus.publish("mate.compacted", { mateId, reason, foldedCount: folded.foldedCount, totalRecords: folded.totalRecords });
+    return folded;
+  }
+
   compactMate(mateId: string): Promise<ChatMessage> {
     return this.mateTurns.run(mateId, async () => {
-      const scope = mateId === "firstmate" ? "global" : mateId;
-      const folded = this.optchat.fold(mateId);
-      const convId = this.mateConversations.get(mateId);
-      if (convId !== undefined) {
-        this.dreaming.refreshFrozenSummary(String(convId), scope);
-        try { await (await this.harness.conversation(convId, BACKGROUND_CONTEXT))?.compact("Preserve open cards, captain preferences, and concrete facts.", BACKGROUND_CONTEXT); } catch {}
-      }
-      const recent = this.getChatHistory(mateId).slice(-20).map((m) => `${m.role}: ${m.text}`).join("\n");
-      if (recent.trim()) void this.dreaming.synthesizeRollout(scope, recent);
-      void this.dreaming.clusterInitiatives(mateId);
+      const folded = await this.performMateCompaction(mateId, "manual");
+      this.scheduleMateDream(mateId);
       return this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-sys`, mateId, role: "system", text: `Folded ${folded.foldedCount}/${folded.totalRecords} messages into archive and refreshed memory.`, ts: Date.now() });
     });
   }
 
   async dreamMate(mateId: string): Promise<ChatMessage> {
     const scope = mateId === "firstmate" ? "global" : mateId;
-    const recent = this.getChatHistory(mateId).slice(-30).map((m) => `${m.role}: ${m.text}`).join("\n");
+    this.dreaming.resetMateCounters(mateId);
+    const recent = this.dreaming.buildRolloutExcerpt(mateId, this.getChatHistory(mateId).slice(-30));
     const [res, clustered] = await Promise.all([this.dreaming.synthesizeRollout(scope, recent), this.dreaming.clusterInitiatives(mateId)]);
     const convId = this.mateConversations.get(mateId);
     if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
@@ -1818,6 +1892,8 @@ export class FleetRuntime {
         if (this.stopped) return;
         if (!prov.startupOk) { this.cards.hold(card.id, card.mate, { reason: `Startup script failed:\n${prov.startupLog}`, by: "system:runner" }); return; }
         renew(WORKER_ACTIVE_LEASE_MS, true);
+      } else {
+        await restoreCheckpointCommit(host, worktreePath, branchName).catch(() => false);
       }
 
       const tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
@@ -1909,7 +1985,6 @@ export class FleetRuntime {
             const status = latestWorkerReport(this.cards.listEntries(card.id), card.epoch)?.report.status;
             if (status === "done" || status === "merged") {
               stopMonitor();
-              await checkpointFiles();
               const current = this.cards.get(card.id);
               if (!this.stopped && current?.epoch === card.epoch && current.state === "held" && current.holder === card.mate) {
                 await this.runMergeGate(card.id, { allowRunning: true });

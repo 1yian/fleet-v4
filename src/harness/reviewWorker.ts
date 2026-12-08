@@ -28,7 +28,6 @@ export class ReviewWorkerTools {
         if (!file || file.startsWith("/") || file.split("/").includes("..") || file.includes("\0")) throw new Error("Expected a repository-relative path.");
         if (!Number.isSafeInteger(start) || start < 0) throw new Error("Invalid offset.");
         const path = shellQuote(file);
-        // Comparing heads across bases would mix upstream edits into the builder's diff.
         const oldBase = r.previousBase ?? r.base;
         const diffFrom = oldBase === r.base ? r.previous ?? r.base : r.base;
         const cmd = kind === "file" ? `cat-file blob ${shellQuote(`${r.head}:${file}`)}` : kind === "diff" ? `diff --no-ext-diff --no-textconv --binary ${diffFrom} ${r.head} -- ${path}` : kind === "range-diff" && r.previous ? `range-diff ${oldBase}..${r.previous} ${r.base}..${r.head} -- ${path}` : null;
@@ -36,7 +35,7 @@ export class ReviewWorkerTools {
         const res = await runOnHost(r.host, `git --literal-pathspecs -C ${shellQuote(r.worktree)} ${cmd}`);
         if (!res.ok) throw new Error(this.scrub(res.stderr));
         const source = this.scrub(res.stdout);
-        return `${source.slice(start, start + 12000)}\n[${source.length > start + 12000 ? `next offset: ${start + 12000}` : "EOF"}]`;
+        return `${source.slice(start, start + 32000)}\n[${source.length > start + 32000 ? `next offset: ${start + 32000}` : "EOF"}]`;
       },
     });
   }

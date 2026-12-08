@@ -59,8 +59,8 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
           {
             type: "metrics",
             items: [
-              { label: "Machines", value: "1 online", tone: "ok" },
-              { label: "Projects", value: "1 ready", tone: "brand" },
+              { label: "Machines", value: "1 online", tone: "good" },
+              { label: "Projects", value: "1 ready", tone: "info" },
             ],
           },
         ],
@@ -157,6 +157,31 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
         retire: [],
       }),
     );
+  } else if (sysText.includes("Memory Extraction (Phase 1)")) {
+    msg = fauxAssistantMessage(
+      JSON.stringify({
+        rollout_summary: "Captain prefers simple, E2E-verified code without unit tests.",
+        items: [{ category: "preference", fact: "Prefer E2E tests over unit tests and avoid hard guards.", evidence: "chat" }],
+      }),
+    );
+  } else if (sysText.includes("Memory Consolidation (Phase 2)")) {
+    msg = fauxAssistantMessage(
+      JSON.stringify({
+        memory_summary: "v1\n\n# Global Memory Summary\n\n- Prefer E2E tests over unit tests and avoid hard guards.\n",
+        memory_handbook: "# Global Memory Handbook\n\n## Preferences & Autonomy\n- Prefer E2E tests over unit tests and avoid hard guards.\n",
+        changes_summary: "Added captain preference for E2E verification.",
+      }),
+    );
+  } else if (userText.includes("Trigger high-context compaction")) {
+    msg = {
+      ...fauxAssistantMessage("Handled high-context request."),
+      usage: { input: 200_000, output: 500, cacheRead: 60_000, cacheWrite: 0, totalTokens: 260_500, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+  } else if (userText.includes("Trigger cold-cache compaction")) {
+    msg = {
+      ...fauxAssistantMessage("Handled cold-cache request."),
+      usage: { input: 30_000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 30_200, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
   } else if (sysText.includes("Proactive Dreamer") || userText.includes("heartbeat") || userText.includes("Proactive Dreamer")) {
     if (toolResultsSinceUser === 0) {
       msg = fauxAssistantMessage([fauxToolCall("bash", { command: "fleet-dreamer status" })], { stopReason: "toolUse" });

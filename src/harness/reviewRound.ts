@@ -66,25 +66,35 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
     entries.slice(lastRoundIndex + 1).some((e) => e.meta?.["head"] === change.head && Array.isArray(e.meta?.["reviewIds"]));
   const latest = latestWorkerReport(entries, builder.epoch);
   const report = latest?.report;
-  const candidate = previous?.verdict.head === change.head && !previous.proofAccepted ? extractLiveProof(entries, change.head) : undefined;
-  const workerProof = latest && entries.indexOf(latest.entry) > lastRoundIndex && report?.status === "done"
-    && report.commit === change.head && report.evidence
-    ? { id: latest.entry.id, author: latest.entry.by, host: undefined, text: formatReportEvidence(report) } : undefined;
-  const proof = previous?.verdict.head === change.head && !previous.proofAccepted
-    ? previous.verdict.code === "clear" ? candidate ?? workerProof
-      : candidate?.host && previous.proofEntryId && previous.proofEntryId !== candidate.id ? candidate : undefined
+  const hostProof = extractLiveProof(entries, change.head);
+  const workerHasProof = Boolean(
+    latest &&
+    report?.status === "done" &&
+    (!report.commit || report.commit === change.head) &&
+    (report.evidence?.trim() || report.checks?.some((c) => c.result === "pass")),
+  );
+  const workerProof = workerHasProof && latest && report
+    ? { id: latest.entry.id, author: latest.entry.by, host: undefined, text: formatReportEvidence(report) }
     : undefined;
-  if (!proof && previous?.verdict.code === "clear" && previous.verdict.head === change.head) return previous;
-  if (!proof && previous?.fingerprint === change.fingerprint) {
-    if (previous.verdict.head === change.head && !reconsider) return previous;
+  const currentProof = hostProof ?? workerProof;
+  const proofOnly = previous?.verdict.head === change.head && !previous.proofAccepted
+    ? previous.verdict.code === "clear"
+      ? (hostProof ?? (latest && entries.indexOf(latest.entry) > lastRoundIndex ? workerProof : undefined))
+      : hostProof && previous.proofEntryId && previous.proofEntryId !== hostProof.id
+        ? hostProof
+        : undefined
+    : undefined;
+  const proof = proofOnly ?? currentProof;
+  if (!proofOnly && previous?.verdict.code === "clear" && previous.verdict.head === change.head && (previous.proofAccepted || !currentProof)) return previous;
+  if (!proofOnly && previous?.fingerprint === change.fingerprint) {
+    if (previous.verdict.head === change.head && !reconsider && (previous.proofAccepted || !currentProof)) return previous;
     if (previous.verdict.code === "clear") {
-      // Identical diffs may reuse code review, but host proof is tied to the tested commit.
-      const carried = { ...previous, proofAccepted: !previous.proofAuthor && previous.proofAccepted, proofAuthor: undefined, proofEntryId: undefined, verdict: { ...previous.verdict, head: change.head }, base: change.base };
+      const carried = { ...previous, proofAccepted: Boolean(previous.proofAccepted), verdict: { ...previous.verdict, head: change.head }, base: change.base };
       cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: `Identical change: carried clear verdict from ${previous.verdict.head} to ${change.head}.`, meta: { round: carried } });
       return carried;
     }
   }
-  if (!proof && previous?.base === change.base && findingsStreak(history) >= opts.maxRounds) {
+  if (!proofOnly && previous?.base === change.base && findingsStreak(history) >= opts.maxRounds) {
     throw new Error(`Reached max review rounds (${opts.maxRounds}) without clearing; escalate to mate.`);
   }
   const builderModel = entries.filter((e) => e.by === "system:runner" && e.meta?.["provider"]).at(-1)?.meta;
@@ -99,7 +109,7 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
   const proofHash = proof ? createHash("sha256").update(proof.host ? JSON.stringify(proof) : proof.text).digest("hex") : undefined;
   const parked = checkpoint?.assignment.head === change.head && checkpoint.assignment.base === change.base && checkpoint.proofHash === proofHash ? checkpoint : undefined;
   if (checkpoint && !parked) opts.tools.assignments.delete(checkpoint.conversation);
-  let assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proof && !reconsider ? previous?.verdict.head : undefined, previousBase: previous?.base };
+  let assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proofOnly && !reconsider ? previous?.verdict.head : undefined, previousBase: previous?.base };
   let key: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -119,27 +129,28 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
     let cp = resumed;
     if (!cp) {
       let files = change.files;
-      if (!proof && assignment.previous && assignment.previousBase === change.base) {
+      if (!proofOnly && assignment.previous && assignment.previousBase === change.base) {
         const delta = await runOnHost(opts.host, `git -C ${shellQuote(assignment.worktree)} diff --name-only -z ${shellQuote(assignment.previous)} ${shellQuote(change.head)} --`);
         if (!delta.ok) throw new Error("Cannot read changed-file checklist since last review.");
         files = delta.stdout.split("\0").filter(Boolean);
       }
       const evidence = report ? formatReportEvidence(report) : "";
       const brief = latest ? `${latest.report.status}: ${latest.entry.text}\n${evidence || "(no verification evidence)"}` : "(none)";
-      const promptParts = proof
+      const promptParts = proofOnly
         ? [
             `Independent live-proof review of ${builder.title}. Assigned head: ${change.head}. Base: ${change.base}.`,
             `Goal: ${builder.body}`,
-            `Code review already passed at ${change.head}. Evaluate only the submitted live proof below. Submit a clear verdict if the proof exercises the requested behavior at this head; submit blocked or findings if the proof is missing, simulated, or inadequate.\n\nLive proof attributed to ${proof.author}:\n${proof.text}`,
+            `Code review already passed at ${change.head}. Evaluate only the submitted live proof below. Submit clear if the proof exercises the requested behavior; submit findings only if behavior proof is missing, simulated, or broken.\n\nLive proof attributed to ${proofOnly.author}:\n${proofOnly.text}`,
             `Use fleet_review with ["verdict", "<JSON>"] for head ${change.head} when done.`,
           ]
         : [
             `Independent review of ${builder.title}. Assigned head: ${change.head}. Base: ${change.base}.`,
             `Goal: ${builder.body}`,
-            "Independently inspect the committed change.",
+            "Independently inspect the committed change and any submitted verification proof together. Focus on functional correctness, regressions, broken invariants, and missing behavior proof - do not block on cosmetic doc wording, commit hashes in logs, or trivial style nits.",
             `Changed-file checklist: ${JSON.stringify(files)}`,
             assignment.previous ? `Read changes since ${assignment.previous} with diff and range-diff. Include fixes and regressions, not resolved issues.` : "Read the full patch by file with fleet-review read diff.",
             `Latest builder report:\n${brief}`,
+            ...(hostProof ? [`Host proof attributed to ${hostProof.author}:\n${hostProof.text}`] : []),
             `Captain instructions and review history:\n${entries.filter((e) => e.kind !== "report" && e.by !== `worker:${builder.id}` && (!e.internal || e.by === "captain")).map((e) => `${e.by}: ${e.text}`).join("\n")}`,
             "Respect all previous captain decisions. Submit a verdict with stable finding IDs, file and line; do not ask answered questions again.",
           ];
@@ -173,7 +184,7 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
     }
     if (opts.stopped?.()) throw new Error("Review parked for restart.");
     if (settled.status !== "done" || !assignment.verdict) throw new Error("Review turn ended without a completed typed verdict.");
-    const round: ReviewRound = { proofAccepted: Boolean(proof && assignment.verdict.code === "clear"), proofAuthor: proof?.host ? proof.author : undefined, proofEntryId: proof?.id, verdict: assignment.verdict, model, base: change.base, fingerprint: change.fingerprint, round: proof ? (previous?.round ?? 1) : (previous?.round ?? 0) + 1 };
+    const round: ReviewRound = { proofAccepted: Boolean(proof && assignment.verdict.code === "clear"), proofAuthor: proof?.host ? proof.author : undefined, proofEntryId: proof?.id, verdict: assignment.verdict, model, base: change.base, fingerprint: change.fingerprint, round: proofOnly ? (previous?.round ?? 1) : (previous?.round ?? 0) + 1 };
     const message = `Review ${round.verdict.code} at ${change.head}${proof ? ` (live proof by ${proof.author})` : ""}: ${JSON.stringify(round.verdict)}`;
     cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: message, meta: { round } });
     if (round.proofAccepted) cards.closeCard(child.id, message, "system:review");

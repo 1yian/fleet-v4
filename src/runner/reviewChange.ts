@@ -31,10 +31,14 @@ export async function readReviewChange(worktree: string, baseBranch: string, hos
     ]);
     if (targetInHead.trim() === rebaseTarget && targetAfterBase.trim() === base) base = rebaseTarget;
   }
-  const [diff, names] = await Promise.all([
+  const [diff, names, subjects] = await Promise.all([
     git(["diff", "--no-ext-diff", "--no-textconv", "--full-index", "--binary", base, head, "--"]),
     git(["diff", "--name-only", "-z", base, head, "--"]),
+    git(["log", "--format=%s", `${base}..${head}`]),
   ]);
+  if (subjects.split("\n").some((line) => line.startsWith("WIP: checkpoint "))) {
+    throw new Error("Branch contains a WIP checkpoint commit; squash or reword it into clean commits before review.");
+  }
   const fingerprint = createHash("sha256").update(names).update("\0").update(diff).digest("hex");
   return { base, head, diff, fingerprint, files: names.split("\0").filter(Boolean) };
 }
