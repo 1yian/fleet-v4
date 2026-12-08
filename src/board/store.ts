@@ -211,19 +211,28 @@ export class CardStore {
     return updated;
   }
 
+  // Discard a superseded system wait without waking its declarer. Do not
+  // disturb waits linked to user-managed triggers, even if the text matches.
+  discardWait(id: string, reason: string): void {
+    this.db.transaction(() => {
+      const wait = this.get(id)?.wait;
+      if (wait?.reason === reason && !wait.trigger) this.releaseWait(id, "superseded", Date.now(), false);
+    })();
+  }
+
   private clearWait(id: string, cause: string, now = Date.now()): Card | null {
     return this.db.transaction(() => this.releaseWait(id, cause, now))();
   }
 
-  private releaseWait(id: string, cause: string, now: number): Card | null {
+  private releaseWait(id: string, cause: string, now: number, notify = true): Card | null {
     const wait = this.get(id)?.wait;
     if (!wait) return null;
     const card = this.patchCard(id, { wait_json: null })!;
     const minutes = Math.max(1, Math.round((now - wait.at) / 60_000));
     const elapsed = minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
-    this.emit(cause === "verification updated" ? "card.wait_activity" : "card.wait_cleared", id, { card, cause }, {
+    this.emit(cause === "verification updated" ? "card.wait_activity" : "card.wait_cleared", id, { card, cause }, notify ? {
       mate: wait.declaredBy, note: cause === "expired" ? `${id} still waiting on ${wait.reason} after ${elapsed}` : `${id} wait cleared (${cause}): ${wait.reason}`,
-    });
+    } : undefined);
     return card;
   }
 
@@ -598,9 +607,10 @@ export class CardStore {
     })();
   }
 
-  queue(id: string, opts?: { readonly resetAttempts?: boolean }): Card | null {
+  queue(id: string, opts?: { readonly resetAttempts?: boolean; readonly holder?: string }): Card | null {
     const patch: Record<string, string | number | null> = { state: "queued", claim_by: null, lease_until: null, snooze_until: null };
     if (opts?.resetAttempts) patch.attempts = 0;
+    if (opts?.holder) patch.holder = opts.holder;
     const card = this.patchCard(id, patch);
     if (card) {
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);

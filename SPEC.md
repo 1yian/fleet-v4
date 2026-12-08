@@ -223,8 +223,8 @@ Fleet runs exclusively on our own harness, `ypi`, ported onto `@earendil-works/p
 - **Fast-moving `main` landing loop (strict up-to-date branch protection)**:
   - If the repo supports GitHub Merge Queue or `gh pr merge --auto`, enqueue directly and let GitHub serialize rebases and checks.
   - Otherwise, treat `auto` / `non_breaking` / captain `Merge` approval as a durable **landing intent** under a **per-repo landing lock** (1 PR landing at a time per repo so parallel Fleet workers do not race each other's CI).
-  - On clean behind-`main` drift, the Runner auto-updates/rebases onto `origin/main`, waits for required checks, and merges automatically without asking the captain again (capped, for example 5 cycles).
-  - On merge conflict, the Runner wakes the hibernated worker in the same worktree to resolve it and re-verify (re-surfacing an updated card under `ask_always` if real logic changed).
+  - When the base advances, the Runner fetches upstream and resumes the builder in the same worktree and conversation to rebase, preserve both sides of any conflicts, and re-run checks. If the conversation is gone, a fresh builder resumes the same card and worktree.
+  - Successful rebases return to the normal review and landing gate. Existing captain approval survives only an identical patch; the Runner wakes the Mate for a blocked handoff or when the three-cycle rebase budget is exhausted.
 
 ---
 

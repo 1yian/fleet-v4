@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { HostConfig } from "../config/schema.ts";
 import { runOnHost, shellQuote } from "./hosts.ts";
 
-export async function readReviewChange(worktree: string, baseBranch: string, host?: HostConfig) {
+export async function readReviewChange(worktree: string, baseBranch: string, host?: HostConfig, rebaseTarget?: string) {
   const git = async (args: readonly string[]) => {
     if (!host?.sshTarget) {
       const proc = Bun.spawn(["git", "-C", worktree, ...args], { stdout: "pipe", stderr: "pipe" });
@@ -21,7 +21,16 @@ export async function readReviewChange(worktree: string, baseBranch: string, hos
   ]);
   if (status.trim()) throw new Error("Commit or remove outstanding worktree changes before review.");
   const head = headRaw.trim();
-  const base = baseRaw.trim();
+  let base = baseRaw.trim();
+  // Landing can fetch upstream without advancing the local base branch. Once
+  // the builder incorporates that commit, don't review its changes as builder work.
+  if (rebaseTarget && rebaseTarget !== base) {
+    const [targetInHead, targetAfterBase] = await Promise.all([
+      git(["merge-base", head, rebaseTarget]),
+      git(["merge-base", base, rebaseTarget]),
+    ]);
+    if (targetInHead.trim() === rebaseTarget && targetAfterBase.trim() === base) base = rebaseTarget;
+  }
   const [diff, names] = await Promise.all([
     git(["diff", "--no-ext-diff", "--no-textconv", "--full-index", "--binary", base, head, "--"]),
     git(["diff", "--name-only", "-z", base, head, "--"]),
