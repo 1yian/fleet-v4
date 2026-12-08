@@ -994,11 +994,12 @@ export class FleetRuntime {
     const reviewHead = draft?.verify?.verdict?.head;
     const choices = args.actions ?? (draft?.state === "held" && draft.holder === mateId ? draft.cardUi?.actions : undefined);
 
-    if (targetCardId && !args.forceAsk && choices?.length) {
+    if (holder === "captain" && !args.pendingChange && !args.forceAsk) {
       const prior = this.cards.listPriorCaptainDecisions(targetCardId);
-      if (prior.length && (await this.decisions.screenRepeatDecision({ title: args.title, summary: args.summary, actions: choices.map((a) => a.label) }, prior)).value === "already_decided") {
-        this.bus.publish("decision.repeat_bounced", { cardId: targetCardId, priorCardId: prior[0]!.cardId });
-        return { status: "failed", message: `Bounced by repeat-decision gate: captain already decided this in ${prior[0]!.cardId} ("${prior[0]!.decision}"). Apply that prior decision, or re-emit with force_ask: true if facts materially changed.` };
+      const match = await this.decisions.screenRepeatDecision({ title: args.title, summary: args.summary, actions: choices?.map((a) => a.label) ?? [] }, prior);
+      if (match) {
+        this.bus.publish("decision.repeat_bounced", { cardId: targetCardId, priorCardId: match.cardId });
+        return { status: "failed", message: `Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.` };
       }
     }
     if (targetCardId && this.mergeGates.has(targetCardId)) return { status: "failed", message: `Merge gate in progress for ${targetCardId}.` };
@@ -1057,7 +1058,7 @@ export class FleetRuntime {
     }
     if (meta?.role === "mate") this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-dcard`, mateId, role: "assistant", text: this.scrubber.scrubText(args.summary), ts: Date.now(), cardId: card.id });
     const title = this.scrubber.scrubText(args.title);
-    return { status: "surfaced", card: card.id, title, message: `Card ${card.id} surfaced to ${card.holder} ("${title}").` };
+    return { status: "surfaced", card: card.id, title, holder: card.holder, message: `Card ${card.id} surfaced to ${card.holder} ("${title}").` };
   }
 
   async handleMergeRequest(convId: string, cardId: string): Promise<string> {
@@ -1091,7 +1092,7 @@ export class FleetRuntime {
     if (card?.holder === "merge-queue") return { status:"pending",message:"Waiting in merge queue." };
     if (card?.state === "queued" && card.holder === "worker") return { status: "pending", message: `Builder work queued for ${cardId}; the merge gate will retry after verification.` };
     if ((card?.state === "running" || this.activeWorkers.has(cardId)) && !opts?.allowRunning) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
-    if (card?.wait && card.wait.until > Date.now()) return { status: "pending", message: `Merge deferred: ${cardId} is waiting until ${new Date(card.wait.until).toISOString()}.` };
+    if (card?.wait?.workerReportId && card.wait.until > Date.now()) return { status: "pending", message: `Merge deferred: ${cardId} is waiting until ${new Date(card.wait.until).toISOString()}.` };
     if (card?.state === "held" && card.holder === "captain") {
       return { status: "pending", message: card.cardUi?.actions.some(isMergeChoice) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
     }

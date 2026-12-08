@@ -94,7 +94,7 @@ Key handoff rules:
 - Worker failures, timeouts, or blockers never vanish and never page the captain directly. They return to `held` on the card's Mate.
 - To resolve an escalation, the holder can return guidance directly to the owning mate with `fleet return <card> --summary "..."`. Lanes can instead use `fleet escalate <card> [--summary "..."]` to pass it to their immediate parent. Only First Mate uses `fleet emit` to reach the captain. Worker options, required merge approvals, and exhausted reminders cannot bypass these holders.
 - The captain's inbox is strictly `state = 'held' AND holder = 'captain'`.
-- **Direct worker resume**: When a hibernated worker emits a concrete decision card and it escalates to the captain, the captain's click can resume that worker directly with the answer (skipping a middleman Mate turn), unless the Mate marks it for Mate review.
+- **Direct worker resume**: A worker reports `needs-decision` to its owning Mate. Only First Mate can forward the question to the captain with `fleet emit`. If First Mate forwards the builder card, the captain's click can resume the worker directly with the answer unless the Mate marks it for Mate review.
 - **Stateless chase + snooze**: SSE pushes all state changes in real time (zero LLM polling). One periodic SQL query wakes non-captain holders on stale non-snoozed cards.
 
 ### 4.4 Parent Cards and Chained Work
@@ -324,7 +324,7 @@ One shared `decide()` helper wraps Jev (with one-shot fallback to a cheap chat m
 Four real-time core uses (background preference learning is handled by `Dreaming`, not Jev popups):
 1. **Task classification for Fleet model routing** (`trivial | standard | hard | unclear`): Only `trivial` routes to a cheap tier; `unclear`, abstention, or failure routes high (strong default model).
 2. **Event screening** (`match | unrelated | unclear`): Only an explicit `unrelated` suppresses the real-time wake; `match`, `unclear`, or failure wakes First Mate.
-3. **Repeat-decision screening** (`already_decided | new | unclear`): Before a new decision card lands on `holder = 'captain'`, if that card or its parent has prior captain decisions, pass `{ new_card, previous_decisions }` to Jev. Only `already_decided` bounces the card back to its Mate referencing the prior decision (the Mate can apply it or re-emit with an explicit override if facts genuinely changed); `new`, `unclear`, or failure shows the card in the Inbox as normal.
+3. **Repeat-decision screening**: When First Mate uses `fleet emit`, screen the question against prior captain decisions on related cards (or recent decisions for a standalone emit). A match returns the specific prior answer without surfacing a new captain question. An unclear match, a new question, or a classifier failure allows the emit. First Mate may use `--force-ask` if facts materially changed.
 4. **Breaking-change merge gate** (`breaking | non_breaking | unclear`): On repos with `merge_policy: ask_on_breaking`, classifies the verified diff and review summary before merge. Only an explicit `non_breaking` auto-merges; `breaking`, `unclear`, or failure emits a captain merge approval card.
 
 ---

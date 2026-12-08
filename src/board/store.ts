@@ -649,13 +649,19 @@ export class CardStore {
     }));
   }
 
-  listPriorCaptainDecisions(cardId: string): Array<{ readonly cardId: string; readonly title: string; readonly decision: string; readonly createdAt: number }> {
-    const card = this.get(cardId);
-    if (!card) return [];
-    const ids = new Set<string>([cardId, ...card.needs, ...this.listDependents(cardId).map((d) => d.id)]);
-    if (card.initiativeId) for (const p of this.list({ initiativeId: card.initiativeId })) ids.add(p.id);
-    if (card.project) for (const r of this.db.query("SELECT id FROM cards WHERE project = ? ORDER BY updated_at DESC LIMIT 20").all(card.project) as Array<{ id: string }>) ids.add(r.id);
-    return (this.db.query(`SELECT e.card_id, c.title, e.text, e.created_at FROM entries e JOIN cards c ON c.id = e.card_id WHERE e.card_id IN (${[...ids].map(() => "?").join(",")}) AND e.by = 'captain' AND e.kind IN ('decision', 'answer') ORDER BY e.created_at DESC LIMIT 15`).all(...ids) as Row[]).map((r) => ({
+  listPriorCaptainDecisions(cardId?: string): Array<{ readonly cardId: string; readonly title: string; readonly decision: string; readonly createdAt: number }> {
+    const ids = new Set<string>();
+    if (cardId) {
+      const card = this.get(cardId);
+      if (!card) return [];
+      for (const id of [cardId, ...card.needs, ...this.listDependents(cardId).map((d) => d.id)]) ids.add(id);
+      if (card.branchFrom) ids.add(card.branchFrom);
+      for (const child of this.db.query("SELECT id FROM cards WHERE branch_from = ?").all(cardId) as Array<{ id: string }>) ids.add(child.id);
+      if (card.initiativeId) for (const p of this.list({ initiativeId: card.initiativeId })) ids.add(p.id);
+      if (card.project) for (const r of this.db.query("SELECT id FROM cards WHERE project = ? ORDER BY updated_at DESC LIMIT 20").all(card.project) as Array<{ id: string }>) ids.add(r.id);
+    }
+    const scope = ids.size ? `AND e.card_id IN (${[...ids].map(() => "?").join(",")})` : "";
+    return (this.db.query(`SELECT e.card_id, c.title, e.text, e.created_at FROM entries e JOIN cards c ON c.id = e.card_id WHERE e.by = 'captain' AND e.kind IN ('decision', 'answer') ${scope} ORDER BY e.created_at DESC, e.rowid DESC LIMIT 15`).all(...ids) as Row[]).map((r) => ({
       cardId: r.card_id as string, title: r.title as string, decision: r.text as string, createdAt: r.created_at as number,
     }));
   }

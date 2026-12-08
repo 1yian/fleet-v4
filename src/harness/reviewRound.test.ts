@@ -38,7 +38,7 @@ function startReview(code: "blocked" | "findings" | "clear" | null = null, build
   const conv = {
     id: 42,
     submit: async ({ content }: { content: string }) => {
-      expect(content).toContain(`Commit: ${head}\nbun test: pass\nVerified the expected behavior`);
+      if (builder.state === "running") expect(content).toContain(`Commit: ${head}\nbun test: pass\nVerified the expected behavior`);
       expect(content).not.toContain("Untyped claim to ignore");
       const child = cards.list().find((c) => c.branchFrom === builder.id);
       expect(child).toMatchObject({ state: "held", holder: "reviewer", kindSource: "host:review", project: builder.project, conversationId: "42" });
@@ -72,7 +72,7 @@ test("starting a review is silent; a blocked verdict wakes only the mate", async
   holdVerificationFailure(cards, cards.get("c-1")!, { status: "failed", reviewRounds: 1, verdict: round.verdict, updatedAt: Date.now() }, round.verdict.note);
   expect(cards.list({ holder: "reviewer", state: "held" })).toHaveLength(1);
   expect(cards.pendingWakesByMate().map(({ mate }) => mate)).toEqual(["firstmate"]);
-  expect(cards.nextWakeBatch("firstmate")?.notes).toEqual(["c-1 review blocked at aaaaaaa · high risk"]);
+  expect(cards.nextWakeBatch("firstmate")?.notes).toEqual([expect.stringContaining("c-1 in-review: Patch ready"), "c-1 review blocked at aaaaaaa · high risk"]);
 });
 
 test("code clear awaiting the independent proof read is history only", async () => {
@@ -101,7 +101,7 @@ test("ask-user findings wake the mate once; the two-hour backstop never escalate
   expect(cards.get(builder.id)).toMatchObject({ state: "held", holder: "delivery" });
   expect(cards.pendingWakesByMate().map(({ mate }) => mate)).toEqual(["delivery"]);
   const wake = cards.nextWakeBatch("delivery")!;
-  expect(wake.notes).toEqual([expect.stringContaining(JSON.stringify(verdict.findings))]);
+  expect(wake.notes).toEqual([expect.stringContaining("c-1 in-review: Patch ready"), expect.stringContaining(JSON.stringify(verdict.findings))]);
   cards.acknowledgeWakeBatch("delivery", wake.id, wake.notes);
   const now = cards.listRecentWakes()[0]!.deliveredAt;
   expect(cards.enqueueStaleChases({ baseMs: 1, maxCount: 0, now: now + REVIEW_QUESTION_REMINDER_MS - 1 })).toBe(0);

@@ -7,7 +7,8 @@ import type { InputSubmissionDraft } from "@earendil-works/pi-durable";
 import { readEvidence } from "../board/types.ts";
 import { createFleetInstance } from "../cli.ts";
 import { RepoConfigSchema } from "../config/schema.ts";
-import { latestWorkerReport, type ReportStatus } from "../board/reports.ts";
+import type { DecisionQuestion } from "../decisions/decide.ts";
+import { latestWorkerReport, type ReportStatus, type WorkerReport } from "../board/reports.ts";
 import { installFauxE2eProviders } from "../../e2e/fauxModels.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { readReviewChange } from "../runner/reviewChange.ts";
@@ -162,6 +163,15 @@ function fixture(root: string) {
   return { path, worktreePath, baseBranch, branchName, base };
 }
 
+// Seed an already-delivered report without inducing a new wake in gate fixtures.
+function seedBuilderReport(cards: Awaited<ReturnType<typeof createFleetInstance>>["cards"], cardId: string, fields: Pick<WorkerReport, "commit" | "evidence"> = {}) {
+  const card = cards.get(cardId)!;
+  cards.addEntry(cardId, {
+    by: `worker:${cardId}`, kind: "report", text: "Builder checks completed",
+    meta: { report: { ...fields, status: "done", stateAfter: card.state, epoch: card.epoch, checks: [{ command: "git diff --check", result: "pass" }] } },
+  });
+}
+
 for (const scenario of ["code", "proof", "missing conversation"] as const) test(`restart during independent review: ${scenario}`, async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-parked-gate-"));
   const { path, worktreePath, branchName, baseBranch } = fixture(root);
@@ -175,7 +185,7 @@ for (const scenario of ["code", "proof", "missing conversation"] as const) test(
     const change = await readReviewChange(worktreePath, baseBranch);
     const verdict = { code: "clear", risk: "low", note: "OK", findings: [], head: change.head };
     if (scenario === "proof") rt.cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: "Code clear", meta: { round: { base: change.base, fingerprint: change.fingerprint, round: 1, model: "test/model", verdict } } });
-    rt.cards.addEntry(builder.id, { by: `worker:${builder.id}`, kind: "reply", text: `LIVE PROOF ${change.head}: ran live` });
+    seedBuilderReport(rt.cards, builder.id, { commit: change.head, evidence: "ran live" });
     const started = Promise.withResolvers<void>();
     const waiting = Promise.withResolvers<never>();
     const inputs: { requestId: string; content: string }[] = [];
@@ -251,7 +261,7 @@ test.each(["land", "landing failure", "missing proof"] as const)("careful merge 
     rt["harness"] = { createConversation: async () => conversation, conversation: async () => conversation } as never;
 
     expect(rt.cards.claimCard(builder.id)).not.toBeNull();
-    rt.cards.addEntry(builder.id, { by: `worker:${builder.id}`, kind: "reply", text: "Verified with git diff --check; no whitespace errors." });
+    seedBuilderReport(rt.cards, builder.id, { commit: head });
     expect(await rt["runMergeGate"](builder.id, { allowRunning: true })).toMatchObject({ status: "pending", message: expect.stringContaining("live proof") });
     expect(rt.cards.get(review.id)).toMatchObject({ state: "held", holder: "reviewer", kindSource: "host:review" });
     expect(rt.cards.get(builder.id)).toMatchObject({ state: "queued", holder: "worker", verify: { verdict: { code: "clear", head } } });
@@ -259,7 +269,7 @@ test.each(["land", "landing failure", "missing proof"] as const)("careful merge 
     expect(git(path, "rev-parse", baseBranch)).toBe(base);
 
     expect(rt.cards.claimCard(builder.id)).not.toBeNull();
-    if (outcome !== "missing proof") rt.cards.addEntry(builder.id, { by: `worker:${builder.id}`, kind: "reply", text: `LIVE PROOF ${head}: Opened change.txt and confirmed the builder's change.` });
+    seedBuilderReport(rt.cards, builder.id, { commit: head, ...(outcome !== "missing proof" ? { evidence: "Opened change.txt and confirmed the builder's change." } : {}) });
     if (outcome === "landing failure") writeFileSync(join(path, "change.txt"), "Local file blocks landing\n");
     const result = await rt["runMergeGate"](builder.id, { allowRunning: true });
     if (outcome === "land") {
@@ -436,7 +446,7 @@ test("stale live proof and same-head checks do not satisfy the live proof gate",
     expect(newHead).not.toBe(head);
     const prompts = fixtureReviewer(runtime, () => newHead, (round) => round === 2 ? "blocked" : "clear");
     expect((await runtime.executeAxi(mate, ["evidence", cardId, "--summary", "Tests passed", "--kind", "checks"])).exitCode).toBe(0);
-    expect((await runtime.executeAxi(worker, ["handoff", "--summary", "Checks passed; cannot run live proof in sandbox."])).exitCode).toBe(0);
+    expect((await runtime.executeAxi(worker, ["handoff", "--summary", "Checks passed; cannot run live proof in sandbox.", "--checks", "bun test=pass"])).exitCode).toBe(0);
     const merge = await runtime.executeAxi(mate, ["merge", cardId]);
     expect(merge.stdout).toContain("Awaiting live proof");
     expect(prompts).toHaveLength(1);
@@ -527,7 +537,7 @@ test("project queue reserves the builder's place, permits captain edits, and res
       round:1, model:"test/model", base:original.base, fingerprint:original.fingerprint, proofAccepted:true,
       verdict:{code:"clear",risk:"low",head:original.head,note:"OK",findings:[]}
     }}});
-    rt.cards.addEntry(head,{by:`worker:${head}`,kind:"reply",text:"Initial checks passed."});
+    seedBuilderReport(rt.cards, head, { commit: original.head });
     git(path,"commit","--allow-empty","-m","Local advance");
     expect((await rt["runMergeGate"](head)).status).toBe("pending");
     const add = async (name:string) => {
@@ -577,11 +587,12 @@ test("project queue reserves the builder's place, permits captain edits, and res
       return {status:"done"};
     }})};
     rt["harness"] = {createConversation:async()=>reviewer,conversation:async()=>reviewer} as never;
+    seedBuilderReport(rt.cards, head, { commit: reviewed });
     expect((await rt["runMergeGate"](head,{allowRunning:true})).status).toBe("pending");
     expect(prompts[0]).toContain(`Read changes since ${original.head}`);
     expect(ids()[0]).toBe(head);
     rt.cards.claimCard(head);
-    rt.cards.addEntry(head,{by:`worker:${head}`,kind:"reply",text:`LIVE PROOF ${reviewed}: exercised the resolution`});
+    seedBuilderReport(rt.cards, head, { commit: reviewed, evidence: "exercised the resolution" });
     expect((await rt["runMergeGate"](head,{allowRunning:true})).status).toBe("merged");
     expect(prompts[1]).toContain("Independent live-proof review");
     expect(rt.cards.get(second)?.holder).toBe("merge-queue");
@@ -645,7 +656,7 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
     const card = fleet.cards.create({ mate: "firstmate", title: "Builder task", body: "Update task.txt", project: repo.id });
     fleet.cards.updateExecution(card.id, { branchName, worktreePath, conversationId: "42" });
     fleet.cards.claimCard(card.id);
-    fleet.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: "Initial checks passed." });
+    seedBuilderReport(fleet.cards, card.id, { commit: before });
     if (careful) {
       fleet.cards.addEntry(card.id, { by: "system:review", kind: "verify", text: "Clear before base moved.", meta: {
         round: { verdict: { code: "clear", head: before, risk: "low", note: "Clear", findings: [] }, proofAccepted: true, round: 1, base: change.base, fingerprint: change.fingerprint, model: "fixture/reviewer" },
@@ -664,20 +675,23 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
       submit: async ({ content }: { content: string }) => {
         prompts.push(content);
         return { wait: async () => {
+          const running = fleet.cards.get(card.id)!;
+          const worker = fleet.mintAxiToken({ role: "worker", mateId: card.mate, cardId: card.id, convId: String(conversation.id), epoch: running.epoch });
           if (conflict) {
             expect(() => git(worktreePath, "rebase", advanced)).toThrow();
             git(worktreePath, "rebase", "--abort");
-            const running = fleet.cards.get(card.id)!;
-            const worker = fleet.mintAxiToken({ role: "worker", mateId: card.mate, cardId: card.id, convId: String(conversation.id), epoch: running.epoch });
-            expect((await fleet.executeAxi(worker, ["handoff", "--summary", "Cannot safely reconcile task.txt with upstream."])).exitCode).toBe(0);
-          } else if (!capped) {
-            git(worktreePath, "rebase", advanced);
-            git(worktreePath, "diff", "--check", advanced);
+            expect((await fleet.executeAxi(worker, ["report", "--status", "blocked", "--summary", "Cannot safely reconcile task.txt with upstream."])).exitCode).toBe(0);
+          } else {
+            if (!capped) {
+              git(worktreePath, "rebase", advanced);
+              git(worktreePath, "diff", "--check", advanced);
+            }
+            expect((await fleet.executeAxi(worker, ["report", "--status", "done", "--summary", "Checked candidate", "--commit", git(worktreePath, "rev-parse", "HEAD"), "--checks", "git diff --check=pass"])).exitCode).toBe(0);
           }
           return { status: "done", type: "input" };
         } };
       },
-      commit: async () => ({ model: [{ content: [{ type: "text", text: "Checks passed.\nFLEET_DONE" }] }] }),
+      commit: async () => ({ model: [{ content: [{ type: "text", text: "Checks passed." }] }] }),
     };
     const lookup = { conversation: async (id: number) => id === 42 && !missing ? conversation : undefined,
       createConversation: async ({ agent }: { agent: { cwd: string } }) => {
@@ -724,15 +738,14 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
       expect(prompt).toContain(`Rebase your branch onto the new base commit ${advanced}`);
       expect(prompt).toContain("Resolve any conflicts preserving both");
       expect(prompt).toContain("Re-run the relevant checks");
-      expect(prompt).toContain("fleet-worker handoff");
+      expect(prompt).toContain("fleet-worker report --status done");
     }
     if (missing) expect(prompts[0]).toContain(card.body);
     if (conflict || capped) {
       expect(fleet.cards.mergeQueue.list(repo.id)).toEqual([]);
       expect(fleet.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate });
       const wake = fleet.cards.nextWakeBatch(card.mate)!;
-      expect(wake.notes).toHaveLength(1);
-      expect(wake.notes[0]).toContain(conflict ? "Cannot safely reconcile task.txt" : "Builder could not reconcile the same base after 3 attempts");
+      expect(wake.notes).toContainEqual(expect.stringContaining(conflict ? "Cannot safely reconcile task.txt" : "Builder could not reconcile the same base after 3 attempts"));
       fleet.cards.acknowledgeWakeBatch(card.mate, wake.id, wake.notes);
       expect(fleet.cards.nextWakeBatch(card.mate)).toBeNull();
       expect(git(path, "rev-parse", baseBranch)).toBe(advanced);
@@ -742,6 +755,7 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
       expect(git(path, "rev-parse", `${landed}^`)).toBe(advanced);
       expect(git(path, "show", `${landed}:task.txt`)).toBe("Builder");
       expect(git(path, "show", `${landed}:upstream.txt`)).toBe("New base work");
+      expect(fleet.cards.nextWakeBatch(card.mate)).toBeNull();
       expect(fleet.cards.pendingWakesByMate()).toEqual([]);
       if (careful) expect(fleet.cards.listEntries(card.id).some((e) => e.text.includes("carried clear verdict"))).toBe(true);
     }
@@ -786,6 +800,60 @@ test("missing a report nudges the same conversation, then records a synthetic st
     rmSync(root, { recursive: true, force: true });
   }
 }, 15_000);
+
+test("worker decisions stay with their mate and First Mate gets the matched prior answer on emit", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-repeat-decision-"));
+  let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
+  try {
+    writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json") }));
+    runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
+    const { cards } = runtime;
+    const builder = cards.create({ mate: "engineering", project: "fixture", title: "Choose cache policy", body: "Apply an approved cache policy" });
+    const prior = cards.create({ mate: "firstmate", project: "fixture", branchFrom: builder.id, title: "Cache policy", body: "Should the cache be retained?", state: "done" });
+    cards.addEntry(prior.id, { by: "captain", kind: "decision", text: "Keep the cache" });
+    const other = cards.create({ mate: "firstmate", project: "fixture", title: "Release day", body: "Which day?", state: "done" });
+    cards.addEntry(other.id, { by: "captain", kind: "decision", text: "Release Tuesday" });
+    const claimed = cards.claimCard(builder.id)!;
+    const worker = runtime.mintAxiToken({ role: "worker", cardId: builder.id, mateId: builder.mate, convId: "decision-worker", epoch: claimed.epoch });
+    const lane = runtime.mintAxiToken({ role: "mate", mateId: builder.mate });
+    const firstmate = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+    const classify = spyOn(runtime.decisions, "decide").mockImplementation(async <T extends string>(q: DecisionQuestion<T>) => {
+      expect(q.id).toBe("repeat-decision");
+      expect(q.state.previousDecisions).toEqual([
+        expect.objectContaining({ key: "prior_1", cardId: other.id }),
+        expect.objectContaining({ key: "prior_2", cardId: prior.id }),
+      ]);
+      expect(q.criteria).toHaveProperty("prior_2");
+      return { value: "prior_2" as T, outcome: "answered", source: "test", latencyMs: 0 };
+    });
+    const report = await runtime.executeAxi(worker, ["report", "--status", "needs-decision", "--summary", "Choose a cache policy", "--needs", "Retain or remove the cache?"]);
+    expect(report.exitCode).toBe(0);
+    expect(cards.get(builder.id)).toMatchObject({ state: "held", holder: "engineering" });
+    expect(classify).not.toHaveBeenCalled();
+
+    const emit = ["emit", "--title", "Cache policy", "--summary", "Should we retain the cache?"];
+    expect((await runtime.executeAxi(lane, [...emit, "--card", builder.id])).stdout).toContain("Only First Mate emits");
+    expect((await runtime.executeAxi(lane, ["escalate", builder.id, "--summary", "Retain the cache?"])).exitCode).toBe(0);
+    expect(cards.get(builder.id)).toMatchObject({ state: "held", holder: "firstmate" });
+    expect(classify).not.toHaveBeenCalled();
+    for (const args of [emit, [...emit, "--card", builder.id]]) {
+      const response = await runtime.executeAxi(firstmate, args);
+      expect(response.stdout).toContain(`captain already decided this in ${prior.id}`);
+      expect(response.stdout).toContain("Keep the cache");
+      expect(response.stdout).not.toContain("Release Tuesday");
+    }
+    expect(classify).toHaveBeenCalledTimes(2);
+    expect(cards.list({ holder: "captain" })).toHaveLength(0);
+    expect(cards.get(builder.id)).toMatchObject({ state: "held", holder: "firstmate" });
+    const override = await runtime.executeAxi(firstmate, [...emit, "--card", builder.id, "--force-ask"]);
+    expect(override.stdout).toContain("surfaced to captain");
+    expect(classify).toHaveBeenCalledTimes(2);
+    expect(cards.get(builder.id)).toMatchObject({ state: "held", holder: "captain" });
+  } finally {
+    runtime?.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("reports map all statuses, batch quiet lines, and wake once when a pause expires", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-report-status-"));

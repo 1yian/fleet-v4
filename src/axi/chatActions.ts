@@ -271,7 +271,7 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
     }
     case "emit":
       tone = msg && !surfaced && r.status !== "surfaced" ? "error" : "normal";
-      text = tone === "error" ? item("Captain request held for", msg) : `Asked captain: ${line(string(r.title) ?? flag("title") ?? id ?? "Decision requested")}`;
+      text = tone === "error" ? item("Decision request held for", msg) : `Asked ${line(string(r.holder) ?? "captain")}: ${line(string(r.title) ?? flag("title") ?? id ?? "Decision requested")}`;
       break;
     case "return": text = item("Returned", string(r.holder)); break;
     case "escalate": text = item("Escalated", string(r.holder)); break;

@@ -759,7 +759,7 @@ async function runMateAxi(
   if (cmd === "emit" || cmd === "decide") {
     const flags: FlagMap = {
       title: { type: "string", required: true, desc: "Short decision or milestone title" },
-      summary: { type: "string", required: true, desc: "Concise summary for the captain" },
+      summary: { type: "string", required: true, desc: "Concise summary for the recipient" },
       card: { type: "string", desc: "Existing card id to update" },
       "review-finding": { type: "string", desc: "One pending review finding ID on the builder's --card" },
       project: { type: "string", desc: "Project id for the decision (inferred if omitted)" },
@@ -771,7 +771,7 @@ async function runMateAxi(
       html: { type: "string", desc: "Sandboxed HTML/SVG payload" },
       "force-ask": { type: "boolean", desc: "Bypass repeat-decision gate when facts materially changed" },
     };
-    const help = formatCommandHelp(`${bin} emit --title "..." --summary "..." [flags]`, "Surface a decision or proof card to the captain", flags, [
+    const help = formatCommandHelp(`${bin} emit --title "..." --summary "..." [flags]`, "Surface a decision or proof card to your parent", flags, [
       `${bin} emit --title "Deploy migration" --summary "Ready to apply" --actions '[{"id":"go","label":"Apply","style":"primary","isDefault":true}]'`,
     ]);
     const p = parseArgs(rest, flags, help, { "card-id": "card" });

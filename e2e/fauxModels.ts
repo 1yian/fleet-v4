@@ -81,7 +81,9 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>): 
   } else if (userText.includes("Captain answered: Use CSV")) {
     msg = toolResultsSinceUser === 0
       ? fauxAssistantMessage([fauxToolCall("bash", { command: "printf 'CSV\\n' > format.txt && git add format.txt && git commit -qm 'Choose CSV' && git diff --check HEAD^ HEAD" })], { stopReason: "toolUse" })
-      : fauxAssistantMessage("Committed CSV selection and checked diff whitespace.\nFLEET_DONE");
+      : fauxAssistantMessage([fauxToolCall("bash", {
+          command: 'fleet-worker report --status done --summary "Committed CSV selection" --commit "$(git rev-parse HEAD)" --checks "git diff --check HEAD^ HEAD=pass"',
+        })], { stopReason: "toolUse" });
   } else if (userText.includes("Call the codemode tool once")) {
     if (toolResultsSinceUser === 0) {
       msg = fauxAssistantMessage(
