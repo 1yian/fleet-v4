@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv, ExecutionError, Result, ShellExecOptions, ShellExecResult } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { FLEET_DREAMER_SHIM, FLEET_MATE_SHIM, FLEET_WORKER_SHIM } from "../axi/shims.ts";
 
 export const GH_SHIM_SCRIPT = `#!/bin/sh
 SHIMS_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -37,12 +38,29 @@ fi
 exec "$REAL_GIT" "$@"
 `;
 
+export function roleShimsDir(shimsDir: string, role: "mate" | "worker" | "dreamer"): string {
+  return join(shimsDir, role);
+}
+
 export function ensureMergeGuardShims(shimsDir: string): string {
   mkdirSync(shimsDir, { recursive: true });
-  for (const [name, script] of [["gh", GH_SHIM_SCRIPT], ["git", GIT_SHIM_SCRIPT]] as const) {
-    const p = join(shimsDir, name);
+  const write = (dir: string, name: string, script: string) => {
+    mkdirSync(dir, { recursive: true });
+    const p = join(dir, name);
     writeFileSync(p, script, { mode: 0o755 });
     chmodSync(p, 0o755);
+  };
+  write(shimsDir, "gh", GH_SHIM_SCRIPT);
+  write(shimsDir, "git", GIT_SHIM_SCRIPT);
+  for (const [role, bin, script] of [
+    ["mate", "fleet", FLEET_MATE_SHIM],
+    ["worker", "fleet-worker", FLEET_WORKER_SHIM],
+    ["dreamer", "fleet-dreamer", FLEET_DREAMER_SHIM],
+  ] as const) {
+    const dir = roleShimsDir(shimsDir, role);
+    write(dir, "gh", GH_SHIM_SCRIPT);
+    write(dir, "git", GIT_SHIM_SCRIPT);
+    write(dir, bin, script);
   }
   return shimsDir;
 }
@@ -98,7 +116,7 @@ export function buildCleanShellEnv(spec: SandboxSpec, extra?: Record<string, str
   return {
     HOME: homedir(),
     USER: process.env["USER"] ?? "",
-    PATH: `${spec.shimsDir}:${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}`,
+    PATH: `${roleShimsDir(spec.shimsDir, "worker")}:${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}`,
     TERM: "xterm-256color",
     LANG: process.env["LANG"] ?? "en_US.UTF-8",
     TMPDIR: process.env["TMPDIR"] ?? "/tmp",

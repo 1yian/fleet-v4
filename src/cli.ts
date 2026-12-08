@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
-import { mkdirSync, rmdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
+import { FLEET_AXI_VERSION } from "./axi/shims.ts";
 import { EventBus } from "./board/bus.ts";
 import { CardStore } from "./board/store.ts";
 import { ConfigStore, resolveFleetHome } from "./config/store.ts";
@@ -37,20 +38,63 @@ const flagVal = (args: string[], flag: string): string | undefined => {
   return idx >= 0 ? args[idx + 1] : undefined;
 };
 
+async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
+  const fleetHome = resolveFleetHome();
+  let apiUrl = process.env["FLEET_API_URL"] ?? "";
+  if (!apiUrl) {
+    const daemonJson = join(fleetHome, "daemon.json");
+    if (existsSync(daemonJson)) {
+      try {
+        const d = JSON.parse(readFileSync(daemonJson, "utf8")) as { host?: string; port?: number };
+        const h = !d.host || d.host === "0.0.0.0" ? "127.0.0.1" : d.host;
+        if (d.port) apiUrl = `http://${h}:${d.port}`;
+      } catch {}
+    }
+  }
+  apiUrl ||= "http://127.0.0.1:4100";
+  const tokenPath = join(fleetHome, "secrets", "axi.token");
+  const token = process.env["FLEET_AXI_TOKEN"] ?? (existsSync(tokenPath) ? readFileSync(tokenPath, "utf8").trim() : "");
+  try {
+    const res = await fetch(`${apiUrl}/api/axi`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ args }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    process.stdout.write(await res.text());
+    return res.status === 200 ? 0 : res.status === 400 ? 2 : 1;
+  } catch {
+    process.stdout.write(`error: Fleet daemon unreachable at ${apiUrl}\nhelp: Start Fleet with \`fleet daemon start\` or \`fleet up\`\n`);
+    return 1;
+  }
+}
+
+const AXI_COMMANDS = new Set(["cards", "card", "view", "dispatch", "needs", "emit", "decide", "merge", "close", "cancel", "setup", "ui", "status"]);
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === "-v" || args[0] === "-V" || args[0] === "--version")) {
+    console.log(FLEET_AXI_VERSION);
+    return;
+  }
   const cmd = args[0] ?? "up";
+
+  if (AXI_COMMANDS.has(cmd)) {
+    process.exitCode = await forwardAxiToDaemon(args);
+    return;
+  }
 
   if (cmd === "help" || cmd === "--help" || cmd === "-h") {
     console.log([
-      "Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate", "", "Commands:",
+      "Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate", "", "Lifecycle commands:",
       "  fleet up [--port 4100] [--host 127.0.0.1]  Start Fleet Server, Harness, and Web App",
       "  fleet daemon install [--host H] [--port P] Install and start background user daemon",
       "  fleet daemon status | start | stop | restart | logs [-f] | uninstall",
       "  fleet doctor                               Verify accounts, machines, repos, sandbox, and health",
-      "  fleet status                               Print live card pulse summary",
       "  fleet host list | discover | add <ssh> | probe <id> | bootstrap <id>",
       "  fleet lock --slots N -- <cmd...>           Run a heavy command under the host semaphore",
+      "", "AXI commands (against live daemon):",
+      "  fleet cards | card <id> | dispatch | needs | emit | merge | close | cancel | status | setup | ui",
     ].join("\n"));
     return;
   }

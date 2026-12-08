@@ -1,0 +1,804 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { encode as encodeToon } from "@toon-format/toon";
+import type { Card, CardAction, Entry, FleetPulse, GenerativeUiSpec } from "../board/types.ts";
+import { FLEET_AXI_VERSION } from "./shims.ts";
+
+const UI_GUIDE_PATH = resolve(import.meta.dirname, "../../prompts/ui-compose.md");
+const BODY_PREVIEW_CHARS = 1200;
+const ENTRY_PREVIEW_CHARS = 600;
+const DEFAULT_ENTRIES_LIMIT = 10;
+
+export type AxiPrincipal =
+  | { readonly role: "mate"; readonly mateId: string; readonly convId?: string }
+  | { readonly role: "worker"; readonly cardId: string; readonly mateId: string; readonly convId: string; readonly epoch: number }
+  | { readonly role: "dreamer"; readonly convId: string };
+
+export interface AxiSetupInput {
+  readonly action: string;
+  readonly id?: string;
+  readonly name?: string;
+  readonly source?: string;
+  readonly sshTarget?: string;
+  readonly hostId?: string;
+  readonly baseBranch?: string;
+  readonly mergePolicy?: string;
+  readonly sandbox?: boolean;
+  readonly verifyCommands?: readonly string[];
+  readonly cowPaths?: readonly string[];
+  readonly startupScript?: string;
+  readonly description?: string;
+  readonly allowedRepos?: readonly string[];
+  readonly charter?: string;
+  readonly searchPath?: string;
+  readonly maxConcurrentWorkers?: number;
+}
+
+export interface AxiBackend {
+  readonly getPulse: () => FleetPulse;
+  readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
+  readonly getCardDetail: (cardId: string) => { readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
+  readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
+  readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<string>;
+  readonly addNeeds: (cardId: string, needs: readonly string[]) => string;
+  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean }) => Promise<string>;
+  readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string };
+  readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string };
+  readonly requestMerge: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string) => Promise<string>;
+  readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<string>;
+  readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => string;
+  readonly workerHandoff: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, args: { readonly summary: string; readonly recommendation?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }) => Promise<string>;
+  readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
+}
+
+export interface AxiResult {
+  readonly exitCode: 0 | 1 | 2;
+  readonly stdout: string;
+}
+
+interface FlagSpec {
+  readonly type: "string" | "boolean" | "number" | "list";
+  readonly required?: boolean;
+  readonly desc: string;
+}
+
+type FlagMap = Record<string, FlagSpec>;
+
+interface ParsedArgs {
+  readonly positionals: string[];
+  readonly flags: Record<string, string | boolean | number | string[]>;
+  readonly help: boolean;
+}
+
+const ok = (data: Record<string, unknown> | string): AxiResult => ({
+  exitCode: 0,
+  stdout: `${typeof data === "string" ? data : encodeToon(data)}\n`,
+});
+
+const usageErr = (error: string, helpText: string): AxiResult => ({
+  exitCode: 2,
+  stdout: `${encodeToon({ error })}\n${helpText.trimEnd()}\n`,
+});
+
+const cmdErr = (error: string, suggestion?: string): AxiResult => ({
+  exitCode: 1,
+  stdout: `${encodeToon(suggestion ? { error, help: suggestion } : { error })}\n`,
+});
+
+function formatCommandHelp(usage: string, desc: string, flags: FlagMap, examples: readonly string[]): string {
+  const lines = [`usage: ${usage}`, `description: ${desc}`];
+  const entries = Object.entries(flags);
+  if (entries.length) {
+    lines.push("flags:");
+    for (const [name, spec] of entries) {
+      const req = spec.required ? " (required)" : "";
+      const kind = spec.type === "boolean" ? "" : spec.type === "list" ? " <val> (repeatable or csv)" : ` <${spec.type}>`;
+      lines.push(`  --${name}${kind}${req}  ${spec.desc}`);
+    }
+  }
+  if (examples.length) {
+    lines.push("examples:");
+    for (const ex of examples) lines.push(`  ${ex}`);
+  }
+  return lines.join("\n");
+}
+
+function parseArgs(
+  raw: readonly string[],
+  spec: FlagMap,
+  helpText: string,
+  renamed?: Readonly<Record<string, string>>,
+): { readonly ok: true; readonly parsed: ParsedArgs } | { readonly ok: false; readonly res: AxiResult } {
+  const positionals: string[] = [];
+  const flags: Record<string, string | boolean | number | string[]> = {};
+  let afterDoubleDash = false;
+  for (let i = 0; i < raw.length; i++) {
+    const tok = raw[i]!;
+    if (!afterDoubleDash && tok === "--") { afterDoubleDash = true; continue; }
+    if (!afterDoubleDash && (tok === "--help" || tok === "-h")) return { ok: true, parsed: { positionals, flags, help: true } };
+    if (!afterDoubleDash && tok.startsWith("--")) {
+      const eq = tok.indexOf("=");
+      const name = (eq >= 0 ? tok.slice(2, eq) : tok.slice(2)).replaceAll("_", "-");
+      const def = spec[name];
+      if (!def) {
+        const hint = renamed?.[name];
+        const valid = Object.keys(spec).map((k) => `--${k}`).join(", ");
+        const msg = hint
+          ? `unknown flag --${name}; use --${hint} instead`
+          : `unknown flag --${name} (valid: ${valid || "none"}; --help always allowed)`;
+        return { ok: false, res: usageErr(msg, helpText) };
+      }
+      if (def.type === "boolean") {
+        if (eq >= 0) {
+          const val = tok.slice(eq + 1).toLowerCase();
+          if (val !== "true" && val !== "false") return { ok: false, res: usageErr(`--${name} expects true or false`, helpText) };
+          flags[name] = val === "true";
+        } else {
+          flags[name] = true;
+        }
+        continue;
+      }
+      const val = eq >= 0 ? tok.slice(eq + 1) : raw[++i];
+      if (val === undefined) return { ok: false, res: usageErr(`--${name} requires a value`, helpText) };
+      if (def.type === "number") {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return { ok: false, res: usageErr(`--${name} must be a number`, helpText) };
+        flags[name] = n;
+      } else if (def.type === "list") {
+        const prev = (flags[name] as string[] | undefined) ?? [];
+        const parts = val.split(",").map((s) => s.trim()).filter(Boolean);
+        flags[name] = [...prev, ...parts];
+      } else {
+        flags[name] = val;
+      }
+      continue;
+    }
+    if (!afterDoubleDash && tok.startsWith("-") && tok.length > 1) {
+      return { ok: false, res: usageErr(`unknown flag ${tok}`, helpText) };
+    }
+    positionals.push(tok);
+  }
+  for (const [name, def] of Object.entries(spec)) {
+    if (def.required && flags[name] === undefined) {
+      return { ok: false, res: usageErr(`--${name} is required`, helpText) };
+    }
+  }
+  return { ok: true, parsed: { positionals, flags, help: false } };
+}
+
+function parseJsonArg<T>(raw: string | undefined, flagName: string, helpText: string): { readonly ok: true; readonly value: T | undefined } | { readonly ok: false; readonly res: AxiResult } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  try { return { ok: true, value: JSON.parse(raw) as T }; }
+  catch { return { ok: false, res: usageErr(`--${flagName} must be valid JSON`, helpText) }; }
+}
+
+function normalizeActions(raw?: ReadonlyArray<{ id?: string; label?: string; style?: string; isDefault?: boolean; declines?: boolean; effect?: string }>): CardAction[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((a) => typeof a?.id === "string" && typeof a?.label === "string").map((a) => ({
+    id: a.id!,
+    label: a.label!,
+    style: a.style === "primary" || a.style === "danger" ? a.style : "secondary",
+    isDefault: Boolean(a.isDefault),
+    declines: Boolean(a.declines),
+    effect: a.effect === "merge" || a.effect === "approve" || a.effect === "decline" || a.effect === "cancel" ? a.effect : "reply",
+  }));
+}
+
+function truncateText(text: string, limit: number, full: boolean): { readonly text: string; readonly truncated: boolean } {
+  if (full || text.length <= limit) return { text, truncated: false };
+  return { text: `${text.slice(0, limit)} ... (truncated, ${text.length} chars total)`, truncated: true };
+}
+
+function formatVerifySummary(card: Card): string {
+  if (!card.verify) return "none";
+  const passed = card.verify.checks.filter((c) => c.ok).length;
+  const total = card.verify.checks.length;
+  return total ? `${card.verify.status} (${passed}/${total} checks)` : card.verify.status;
+}
+
+function renderCardRow(card: Card, fields: readonly string[]): Record<string, unknown> {
+  const all: Record<string, unknown> = {
+    id: card.id,
+    state: card.state,
+    holder: card.holder,
+    title: card.title,
+    project: card.project ?? "",
+    mate: card.mate,
+    host: card.host ?? "",
+    needs: card.needs.join(","),
+    verify: formatVerifySummary(card),
+  };
+  const out: Record<string, unknown> = {};
+  for (const f of fields) if (f in all) out[f] = all[f];
+  return out;
+}
+
+function renderCardDetailOutput(
+  detail: NonNullable<ReturnType<AxiBackend["getCardDetail"]>>,
+  full: boolean,
+  fullCmd: string,
+): Record<string, unknown> {
+  const { card, entries, initiative, unblocks } = detail;
+  const body = truncateText(card.body, BODY_PREVIEW_CHARS, full);
+  const shownEntries = full ? entries : entries.slice(-DEFAULT_ENTRIES_LIMIT);
+  let truncated = body.truncated || shownEntries.length < entries.length;
+  const formattedEntries = shownEntries.map((e) => {
+    const t = truncateText(e.text, ENTRY_PREVIEW_CHARS, full);
+    if (t.truncated) truncated = true;
+    return { by: e.by, kind: e.kind, text: t.text };
+  });
+  const out: Record<string, unknown> = {
+    card: {
+      id: card.id,
+      title: card.title,
+      state: card.state,
+      holder: card.holder,
+      project: card.project ?? "none",
+      branch: card.branchName ?? "none",
+      verify: formatVerifySummary(card),
+      ...(card.needs.length ? { needs: card.needs.join(", ") } : {}),
+      ...(unblocks.length ? { unblocks: unblocks.map((u) => `${u.id} (${u.state})`).join(", ") } : {}),
+      ...(initiative ? { initiative: initiative.title } : {}),
+      ...(card.result ? { result: card.result } : {}),
+      entries_count: entries.length,
+    },
+    body: body.text,
+  };
+  if (formattedEntries.length) out["entries"] = formattedEntries;
+  if (truncated) out["help"] = [`Run \`${fullCmd}\` to see complete body and all ${entries.length} entries`];
+  return out;
+}
+
+function renderCardsList(
+  backend: AxiBackend,
+  bin: string,
+  args: readonly string[],
+  allowCreateHint: boolean,
+): AxiResult {
+  const flags: FlagMap = {
+    holder: { type: "string", desc: "Filter by current holder" },
+    mate: { type: "string", desc: "Filter by owning mate" },
+    all: { type: "boolean", desc: "Include done and canceled cards" },
+    limit: { type: "number", desc: "Max cards to return (default 100)" },
+    fields: { type: "string", desc: "Comma-separated fields: id,state,holder,title,project,mate,host,needs,verify" },
+  };
+  const help = formatCommandHelp(`${bin} cards [flags]`, "List Fleet cards", flags, [
+    `${bin} cards`,
+    `${bin} cards --holder captain`,
+    `${bin} cards --all --limit 50`,
+  ]);
+  const res = parseArgs(args, flags, help, { status: "all", owner: "holder" });
+  if (!res.ok) return res.res;
+  if (res.parsed.help) return ok(help);
+  const holder = res.parsed.flags["holder"] as string | undefined;
+  const mate = res.parsed.flags["mate"] as string | undefined;
+  const includeAll = Boolean(res.parsed.flags["all"]);
+  const limit = Math.max(1, Math.min(500, Number(res.parsed.flags["limit"] ?? 100) || 100));
+  const rawFields = res.parsed.flags["fields"] as string | undefined;
+  const fields = rawFields ? rawFields.split(",").map((s) => s.trim()).filter(Boolean) : ["id", "state", "holder", "title"];
+  const allMatched = backend.listCards({ holder, mate }).filter((c) => includeAll || (c.state !== "done" && c.state !== "canceled"));
+  if (!allMatched.length) {
+    const scope = [holder ? `holder=${holder}` : "", mate ? `mate=${mate}` : "", includeAll ? "" : "open"].filter(Boolean).join(", ");
+    const out: Record<string, unknown> = { cards: `0 ${scope ? `${scope} ` : ""}cards found` };
+    if (allowCreateHint) out["help"] = [`Run \`${bin} dispatch --body "<task>" --project <id>\` to create a card`, `Run \`${bin} cards --all\` to include closed cards`];
+    else if (!includeAll) out["help"] = [`Run \`${bin} cards --all\` to include closed cards`];
+    return ok(out);
+  }
+  const shown = allMatched.slice(0, limit);
+  const out: Record<string, unknown> = {
+    count: shown.length < allMatched.length ? `${shown.length} of ${allMatched.length} total` : `${allMatched.length} total`,
+    cards: shown.map((c) => renderCardRow(c, fields)),
+  };
+  const hints = [`Run \`${bin} card <id>\` to inspect a card`];
+  if (shown.length < allMatched.length) hints.push(`Run \`${bin} cards --limit ${allMatched.length}\` to list all ${allMatched.length} cards`);
+  out["help"] = hints;
+  return ok(out);
+}
+
+async function runWorkerAxi(
+  principal: Extract<AxiPrincipal, { readonly role: "worker" }>,
+  backend: AxiBackend,
+  args: readonly string[],
+): Promise<AxiResult> {
+  const bin = "fleet-worker";
+  const topHelp = [
+    `usage: ${bin} [command] [flags]`,
+    "description: Interact with your assigned task card",
+    "commands:",
+    "  card      View your assigned card and history (default)",
+    "  handoff   Hand your card back with evidence, options, and recommendation",
+    "  ui        Attach visual evidence to your card (or print schema with --guide)",
+    "examples:",
+    `  ${bin}`,
+    `  ${bin} card --full`,
+    `  ${bin} handoff --summary "Blocked on missing token" --recommendation "Provide API key"`,
+    `  ${bin} ui --guide`,
+  ].join("\n");
+
+  const cmd = args[0];
+  if (!cmd) {
+    const detail = backend.getCardDetail(principal.cardId);
+    if (!detail) return cmdErr(`Assigned card ${principal.cardId} not found.`);
+    const view = renderCardDetailOutput(detail, false, `${bin} card --full`);
+    const existingHelp = Array.isArray(view["help"]) ? (view["help"] as string[]) : [];
+    return ok({
+      bin: `~/.fleet-v4/shims/worker/${bin}`,
+      description: "Interact with your assigned task card",
+      ...view,
+      help: [
+        ...existingHelp,
+        `Run \`${bin} handoff --summary "<evidence>" [--recommendation "<choice>"]\` if blocked`,
+        `Run \`${bin} ui --guide\` before attaching structured visual evidence`,
+      ],
+    });
+  }
+  if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
+  if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
+
+  const rest = args.slice(1);
+  if (cmd === "card" || cmd === "view") {
+    const flags: FlagMap = { full: { type: "boolean", desc: "Show complete card body and all entries" } };
+    const help = formatCommandHelp(`${bin} card [--full]`, "View your assigned task card", flags, [`${bin} card`, `${bin} card --full`]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const detail = backend.getCardDetail(principal.cardId);
+    if (!detail) return cmdErr(`Assigned card ${principal.cardId} not found.`);
+    return ok(renderCardDetailOutput(detail, Boolean(p.parsed.flags["full"]), `${bin} card --full`));
+  }
+
+  if (cmd === "handoff") {
+    const flags: FlagMap = {
+      summary: { type: "string", required: true, desc: "Concrete evidence of what you tried and what blocks you" },
+      recommendation: { type: "string", desc: "Recommended path forward" },
+      actions: { type: "string", desc: "JSON array of 2-3 decision choices [{id,label,style,isDefault,declines,effect}]" },
+      spec: { type: "string", desc: "JSON Generative UI spec object with blocks array" },
+      html: { type: "string", desc: "Sandboxed HTML/SVG visual evidence" },
+    };
+    const help = formatCommandHelp(`${bin} handoff --summary "..." [flags]`, "Hand your card back and stop your run", flags, [
+      `${bin} handoff --summary "Missing Stripe test key" --recommendation "Add STRIPE_TEST_KEY secret"`,
+    ]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.parsed.flags["actions"] as string | undefined, "actions", help);
+    if (!actionsParsed.ok) return actionsParsed.res;
+    const specParsed = parseJsonArg<GenerativeUiSpec>(p.parsed.flags["spec"] as string | undefined, "spec", help);
+    if (!specParsed.ok) return specParsed.res;
+    const msg = await backend.workerHandoff(principal, {
+      summary: p.parsed.flags["summary"] as string,
+      recommendation: p.parsed.flags["recommendation"] as string | undefined,
+      actions: normalizeActions(actionsParsed.value as never),
+      spec: specParsed.value,
+      html: p.parsed.flags["html"] as string | undefined,
+    });
+    return ok({ status: "handed_off", card: principal.cardId, message: msg });
+  }
+
+  if (cmd === "ui") {
+    const flags: FlagMap = {
+      guide: { type: "boolean", desc: "Print the Generative UI component catalog and schema" },
+      spec: { type: "string", desc: "JSON Generative UI spec object with blocks array" },
+      html: { type: "string", desc: "Sandboxed HTML/SVG payload" },
+    };
+    const help = formatCommandHelp(`${bin} ui [--guide | --spec '<json>' | --html '<html>']`, "Attach visual evidence to your card", flags, [
+      `${bin} ui --guide`,
+      `${bin} ui --spec '{"blocks":[{"type":"metric","label":"Tests","value":"12 passed"}]}'`,
+    ]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    if (p.parsed.flags["guide"]) return ok(readFileSync(UI_GUIDE_PATH, "utf8").trimEnd());
+    const rawSpec = p.parsed.flags["spec"] as string | undefined;
+    const html = p.parsed.flags["html"] as string | undefined;
+    if (!rawSpec && !html) return usageErr("Provide --guide, --spec, or --html", help);
+    const specParsed = parseJsonArg<GenerativeUiSpec>(rawSpec, "spec", help);
+    if (!specParsed.ok) return specParsed.res;
+    if (specParsed.value && (!specParsed.value || typeof specParsed.value !== "object" || !Array.isArray((specParsed.value as { blocks?: unknown }).blocks))) {
+      return usageErr("--spec must be a JSON object with a blocks array", help);
+    }
+    const msg = backend.attachUi(principal, { spec: specParsed.value, html });
+    return ok({ status: "attached", card: principal.cardId, message: msg });
+  }
+
+  return usageErr(`unknown command '${cmd}' (valid: card, handoff, ui)`, topHelp);
+}
+
+async function runDreamerAxi(
+  principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>,
+  backend: AxiBackend,
+  args: readonly string[],
+): Promise<AxiResult> {
+  const bin = "fleet-dreamer";
+  const topHelp = [
+    `usage: ${bin} [command] [flags]`,
+    "description: Read-only Fleet inspection and First Mate alerting",
+    "commands:",
+    "  cards     List Fleet cards",
+    "  card <id> Inspect a card's details and entries",
+    "  status    Inspect live Fleet health, machines, projects, and issues",
+    "  alert     Send one prioritized research alert to First Mate",
+    "examples:",
+    `  ${bin}`,
+    `  ${bin} cards`,
+    `  ${bin} card c-12`,
+    `  ${bin} alert --prompt "2026-12-08 09:00:00 UTC\\nP1: ..."`,
+  ].join("\n");
+
+  const cmd = args[0];
+  if (!cmd) {
+    const pulse = backend.getPulse();
+    const open = backend.listCards().filter((c) => c.state !== "done" && c.state !== "canceled");
+    return ok({
+      bin: `~/.fleet-v4/shims/dreamer/${bin}`,
+      description: "Read-only Fleet inspection and First Mate alerting",
+      pulse,
+      count: `${Math.min(open.length, 20)} of ${open.length} open`,
+      ...(open.length ? { cards: open.slice(0, 20).map((c) => renderCardRow(c, ["id", "state", "holder", "title"])) } : { cards: "0 open cards" }),
+      help: [
+        `Run \`${bin} card <id>\` to inspect a card`,
+        `Run \`${bin} status\` to inspect machines, projects, and issues`,
+        `Run \`${bin} alert --prompt "<findings>"\` only if genuinely worth waking First Mate`,
+      ],
+    });
+  }
+  if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
+  if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
+
+  const rest = args.slice(1);
+  if (cmd === "cards") return renderCardsList(backend, bin, rest, false);
+
+  if (cmd === "card" || cmd === "view") {
+    const flags: FlagMap = { full: { type: "boolean", desc: "Show complete card body and all entries" } };
+    const help = formatCommandHelp(`${bin} card <id> [--full]`, "Read a card's details and entries", flags, [`${bin} card c-1`, `${bin} card c-1 --full`]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const id = p.parsed.positionals[0];
+    if (!id) return usageErr("card id is required", help);
+    const detail = backend.getCardDetail(id);
+    if (!detail) return cmdErr(`Card ${id} not found.`, `Run \`${bin} cards --all\` to list cards`);
+    return ok(renderCardDetailOutput(detail, Boolean(p.parsed.flags["full"]), `${bin} card ${id} --full`));
+  }
+
+  if (cmd === "status") {
+    const flags: FlagMap = { probe: { type: "boolean", desc: "Live-probe remote SSH machines" } };
+    const help = formatCommandHelp(`${bin} status [--probe]`, "Inspect live Fleet health and setup", flags, [`${bin} status`, `${bin} status --probe`]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    return ok(await backend.getStatus(Boolean(p.parsed.flags["probe"])));
+  }
+
+  if (cmd === "alert") {
+    const flags: FlagMap = { prompt: { type: "string", required: true, desc: "Prioritized research findings starting with UTC timestamp" } };
+    const help = formatCommandHelp(`${bin} alert --prompt "..."`, "Send at most one prioritized alert to First Mate", flags, [
+      `${bin} alert --prompt "2026-12-08 12:00:00 UTC\\nP1: ..."`,
+    ]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const msg = await backend.dreamerAlert(principal, p.parsed.flags["prompt"] as string);
+    return ok({ status: "ok", message: msg });
+  }
+
+  return usageErr(`unknown command '${cmd}' (valid: cards, card, status, alert)`, topHelp);
+}
+
+async function runMateAxi(
+  principal: Extract<AxiPrincipal, { readonly role: "mate" }>,
+  backend: AxiBackend,
+  args: readonly string[],
+): Promise<AxiResult> {
+  const bin = "fleet";
+  const topHelp = [
+    `usage: ${bin} [command] [flags]`,
+    "description: Operate Fleet cards, projects, machines, and lanes",
+    "commands:",
+    "  cards              List cards",
+    "  card <id>          Inspect a card's details, entries, and verification",
+    "  dispatch           Create a flat card and dispatch a worker or child lane",
+    "  needs <id>         Add prerequisite card IDs to an open card",
+    "  emit               Surface a decision or proof card to the captain",
+    "  merge <id>         Run verification and merge gate for a card branch",
+    "  close <id>         Mark a finished card done",
+    "  cancel <id>        Cancel an obsolete card",
+    "  status             Inspect live Fleet health, machines, projects, and issues",
+    "  setup <action>     Configure machines, projects, lanes, or charters",
+    "  ui                 Attach Generative UI to this turn (or print schema with --guide)",
+    "examples:",
+    `  ${bin}`,
+    `  ${bin} cards`,
+    `  ${bin} dispatch --project fleet-v4 --title "Fix diff retry" --body "..."`,
+    `  ${bin} setup scan-machines`,
+  ].join("\n");
+
+  const cmd = args[0];
+  if (!cmd) {
+    const pulse = backend.getPulse();
+    const open = backend.listCards().filter((c) => c.state !== "done" && c.state !== "canceled");
+    return ok({
+      bin: `~/.fleet-v4/shims/mate/${bin}`,
+      description: "Operate Fleet cards, projects, machines, and lanes",
+      pulse,
+      count: `${Math.min(open.length, 20)} of ${open.length} open`,
+      ...(open.length ? { cards: open.slice(0, 20).map((c) => renderCardRow(c, ["id", "state", "holder", "title"])) } : { cards: "0 open cards" }),
+      help: [
+        `Run \`${bin} card <id>\` to inspect a card`,
+        `Run \`${bin} dispatch --project <id> --body "<task>"\` to start work`,
+        `Run \`${bin} status\` to inspect machines, projects, and issues`,
+      ],
+    });
+  }
+  if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
+  if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
+
+  const rest = args.slice(1);
+  if (cmd === "cards") return renderCardsList(backend, bin, rest, true);
+
+  if (cmd === "card" || cmd === "view") {
+    const flags: FlagMap = { full: { type: "boolean", desc: "Show complete card body and all entries" } };
+    const help = formatCommandHelp(`${bin} card <id> [--full]`, "Read a card's details, entries, and verification status", flags, [`${bin} card c-1`, `${bin} card c-1 --full`]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const id = p.parsed.positionals[0];
+    if (!id) return usageErr("card id is required", help);
+    const detail = backend.getCardDetail(id);
+    if (!detail) return cmdErr(`Card ${id} not found.`, `Run \`${bin} cards --all\` to list cards`);
+    return ok(renderCardDetailOutput(detail, Boolean(p.parsed.flags["full"]), `${bin} card ${id} --full`));
+  }
+
+  if (cmd === "dispatch") {
+    const flags: FlagMap = {
+      body: { type: "string", required: true, desc: "Task specification for the worker or lane" },
+      title: { type: "string", desc: "Short card title" },
+      project: { type: "string", desc: "Configured project id for an isolated worker" },
+      mate: { type: "string", desc: "Target lane id (defaults to current mate)" },
+      "branch-from": { type: "string", desc: "Card id whose branch this worker should branch from" },
+      needs: { type: "list", desc: "Prerequisite card ids (comma-separated or repeatable)" },
+    };
+    const help = formatCommandHelp(`${bin} dispatch --body "..." [flags]`, "Create a flat card and dispatch a worker or lane", flags, [
+      `${bin} dispatch --project myapp --title "Fix auth" --body "Repair token refresh and run tests."`,
+      `${bin} dispatch --project myapp --needs c-1,c-2 --body "Wire new endpoint."`,
+    ]);
+    const p = parseArgs(rest, flags, help, { repo: "project", lane: "mate", need: "needs" });
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const msg = await backend.dispatchCard(principal, {
+      body: p.parsed.flags["body"] as string,
+      title: p.parsed.flags["title"] as string | undefined,
+      project: p.parsed.flags["project"] as string | undefined,
+      mate: p.parsed.flags["mate"] as string | undefined,
+      branchFrom: p.parsed.flags["branch-from"] as string | undefined,
+      needs: p.parsed.flags["needs"] as string[] | undefined,
+    });
+    if (msg.startsWith("Unknown project") || msg.startsWith("Blocked:")) return cmdErr(msg, `Run \`${bin} status\` to list configured projects`);
+    return ok({ status: "dispatched", message: msg });
+  }
+
+  if (cmd === "needs") {
+    const flags: FlagMap = { add: { type: "list", required: true, desc: "Prerequisite card ids (comma-separated or repeatable)" } };
+    const help = formatCommandHelp(`${bin} needs <card_id> --add <id1,id2>`, "Attach prerequisite cards to an open card", flags, [`${bin} needs c-5 --add c-3,c-4`]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const id = p.parsed.positionals[0];
+    if (!id) return usageErr("card id is required", help);
+    const msg = backend.addNeeds(id, p.parsed.flags["add"] as string[]);
+    if (msg.startsWith("Failed")) return cmdErr(msg);
+    return ok({ status: "updated", card: id, message: msg });
+  }
+
+  if (cmd === "emit" || cmd === "decide") {
+    const flags: FlagMap = {
+      title: { type: "string", required: true, desc: "Short decision or milestone title" },
+      summary: { type: "string", required: true, desc: "Concise summary for the captain" },
+      card: { type: "string", desc: "Existing card id to update" },
+      recommendation: { type: "string", desc: "Recommended option" },
+      consequences: { type: "string", desc: "Impact or risk" },
+      actions: { type: "string", desc: "JSON array of 2-3 choices [{id,label,style,isDefault,declines,effect}]" },
+      spec: { type: "string", desc: "JSON Generative UI spec object with blocks array" },
+      html: { type: "string", desc: "Sandboxed HTML/SVG payload" },
+      "force-ask": { type: "boolean", desc: "Bypass repeat-decision gate when facts materially changed" },
+    };
+    const help = formatCommandHelp(`${bin} emit --title "..." --summary "..." [flags]`, "Surface a decision or proof card to the captain", flags, [
+      `${bin} emit --title "Deploy migration" --summary "Ready to apply" --actions '[{"id":"go","label":"Apply","style":"primary","isDefault":true}]'`,
+    ]);
+    const p = parseArgs(rest, flags, help, { "card-id": "card" });
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.parsed.flags["actions"] as string | undefined, "actions", help);
+    if (!actionsParsed.ok) return actionsParsed.res;
+    const specParsed = parseJsonArg<GenerativeUiSpec>(p.parsed.flags["spec"] as string | undefined, "spec", help);
+    if (!specParsed.ok) return specParsed.res;
+    const msg = await backend.emitCard(principal, {
+      cardId: p.parsed.flags["card"] as string | undefined,
+      title: p.parsed.flags["title"] as string,
+      summary: p.parsed.flags["summary"] as string,
+      recommendation: p.parsed.flags["recommendation"] as string | undefined,
+      consequences: p.parsed.flags["consequences"] as string | undefined,
+      actions: normalizeActions(actionsParsed.value as never),
+      spec: specParsed.value,
+      html: p.parsed.flags["html"] as string | undefined,
+      forceAsk: Boolean(p.parsed.flags["force-ask"]),
+    });
+    return ok({ status: "ok", message: msg });
+  }
+
+  if (cmd === "merge") {
+    const help = formatCommandHelp(`${bin} merge <card_id>`, "Run verification and merge gate for a card branch", {}, [`${bin} merge c-12`]);
+    const p = parseArgs(rest, {}, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const id = p.parsed.positionals[0];
+    if (!id) return usageErr("card id is required", help);
+    const msg = await backend.requestMerge(principal, id);
+    return ok({ status: "ok", card: id, message: msg });
+  }
+
+  if (cmd === "close") {
+    const flags: FlagMap = { result: { type: "string", required: true, desc: "Concise final result" } };
+    const help = formatCommandHelp(`${bin} close <card_id> --result "..."`, "Mark a finished card done", flags, [`${bin} close c-12 --result "Landed and verified."`]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const id = p.parsed.positionals[0];
+    if (!id) return usageErr("card id is required", help);
+    const r = backend.closeCard(principal, id, p.parsed.flags["result"] as string);
+    if (r.status === "not_found") return cmdErr(r.message, `Run \`${bin} cards --all\` to list cards`);
+    return ok({ status: r.status, card: id, message: r.message });
+  }
+
+  if (cmd === "cancel") {
+    const flags: FlagMap = {
+      reason: { type: "string", required: true, desc: "Why this card is canceled" },
+      "cancel-exclusive-needs": { type: "boolean", desc: "Also cancel unmet prerequisites used only by this card" },
+    };
+    const help = formatCommandHelp(`${bin} cancel <card_id> --reason "..."`, "Cancel an obsolete card", flags, [`${bin} cancel c-12 --reason "Superseded by c-14"`]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const id = p.parsed.positionals[0];
+    if (!id) return usageErr("card id is required", help);
+    const r = backend.cancelCard(principal, id, p.parsed.flags["reason"] as string, Boolean(p.parsed.flags["cancel-exclusive-needs"]));
+    if (r.status === "not_found") return cmdErr(r.message, `Run \`${bin} cards --all\` to list cards`);
+    return ok({ status: r.status, card: id, message: r.message });
+  }
+
+  if (cmd === "status") {
+    const flags: FlagMap = { probe: { type: "boolean", desc: "Live-probe remote SSH machines" } };
+    const help = formatCommandHelp(`${bin} status [--probe]`, "Inspect live Fleet health, machines, projects, and issues", flags, [`${bin} status`, `${bin} status --probe`]);
+    const p = parseArgs(rest, flags, help, { "probe-machines": "probe" });
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    return ok(await backend.getStatus(Boolean(p.parsed.flags["probe"])));
+  }
+
+  if (cmd === "ui") {
+    const flags: FlagMap = {
+      guide: { type: "boolean", desc: "Print the Generative UI component catalog and schema" },
+      spec: { type: "string", desc: "JSON Generative UI spec object with blocks array" },
+      html: { type: "string", desc: "Sandboxed HTML/SVG payload" },
+    };
+    const help = formatCommandHelp(`${bin} ui [--guide | --spec '<json>' | --html '<html>']`, "Attach Generative UI to this chat turn", flags, [
+      `${bin} ui --guide`,
+      `${bin} ui --spec '{"blocks":[{"type":"metric","label":"Cards","value":"3"}]}'`,
+    ]);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    if (p.parsed.flags["guide"]) return ok(readFileSync(UI_GUIDE_PATH, "utf8").trimEnd());
+    const rawSpec = p.parsed.flags["spec"] as string | undefined;
+    const html = p.parsed.flags["html"] as string | undefined;
+    if (!rawSpec && !html) return usageErr("Provide --guide, --spec, or --html", help);
+    const specParsed = parseJsonArg<GenerativeUiSpec>(rawSpec, "spec", help);
+    if (!specParsed.ok) return specParsed.res;
+    if (specParsed.value && (!specParsed.value || typeof specParsed.value !== "object" || !Array.isArray((specParsed.value as { blocks?: unknown }).blocks))) {
+      return usageErr("--spec must be a JSON object with a blocks array", help);
+    }
+    const msg = backend.attachUi(principal, { spec: specParsed.value, html });
+    return ok({ status: "attached", message: msg });
+  }
+
+  if (cmd === "setup") {
+    const setupHelp = [
+      `usage: ${bin} setup <action> [flags]`,
+      "description: Configure machines, projects, lanes, or charters",
+      "actions:",
+      "  scan-machines   Discover SSH and Tailscale machines",
+      "  scan-repos      Scan a machine for git repositories",
+      "  add-machine     Add and bootstrap an SSH machine",
+      "  remove-machine  Remove a configured machine",
+      "  add-repo        Clone and register a project",
+      "  update-repo     Update project settings (security weakening requests approval)",
+      "  remove-repo     Remove a project",
+      "  add-lane        Add or update a lane",
+      "  remove-lane     Remove a lane",
+      "  update-charter  Update a mate charter",
+      "examples:",
+      `  ${bin} setup scan-machines`,
+      `  ${bin} setup add-repo --source ~/Projects/myapp --merge-policy ask_on_breaking`,
+    ].join("\n");
+    const rawAction = rest[0];
+    if (!rawAction || rawAction === "--help" || rawAction === "-h") return ok(setupHelp);
+    const action = rawAction.replaceAll("-", "_");
+    const actionSpecs: Record<string, { readonly desc: string; readonly flags: FlagMap; readonly examples: readonly string[] }> = {
+      scan_machines: { desc: "Discover SSH and Tailscale machines", flags: {}, examples: [`${bin} setup scan-machines`] },
+      scan_repos: { desc: "Scan a machine for git repositories", flags: { "host-id": { type: "string", desc: "Machine id" }, "search-path": { type: "string", desc: "Directory to scan" } }, examples: [`${bin} setup scan-repos --host-id frontera`] },
+      add_machine: { desc: "Add and bootstrap an SSH machine", flags: { "ssh-target": { type: "string", required: true, desc: "SSH host or user@host" }, id: { type: "string", desc: "Machine id" }, name: { type: "string", desc: "Display label" }, "max-concurrent-workers": { type: "number", desc: "Concurrent worker cap" } }, examples: [`${bin} setup add-machine --ssh-target frontera`] },
+      remove_machine: { desc: "Remove a machine", flags: { id: { type: "string", required: true, desc: "Machine id" } }, examples: [`${bin} setup remove-machine --id frontera`] },
+      add_repo: {
+        desc: "Clone and register a project",
+        flags: {
+          source: { type: "string", required: true, desc: "Git URL or path" }, id: { type: "string", desc: "Project id" }, name: { type: "string", desc: "Project name" },
+          "host-id": { type: "string", desc: "Machine id" }, "base-branch": { type: "string", desc: "Default base branch" },
+          "merge-policy": { type: "string", desc: "auto, ask_on_breaking, or ask_always" }, sandbox: { type: "boolean", desc: "Enable worker sandbox" },
+          "verify-commands": { type: "list", desc: "Verification commands" }, "cow-paths": { type: "list", desc: "Copy-on-write paths" }, "startup-script": { type: "string", desc: "Worktree startup script" },
+        },
+        examples: [`${bin} setup add-repo --source ~/Projects/app --verify-commands "bun test"`],
+      },
+      update_repo: {
+        desc: "Update project settings",
+        flags: {
+          id: { type: "string", required: true, desc: "Project id" }, name: { type: "string", desc: "Project name" }, "host-id": { type: "string", desc: "Machine id" },
+          "base-branch": { type: "string", desc: "Base branch" }, "merge-policy": { type: "string", desc: "auto, ask_on_breaking, or ask_always" },
+          sandbox: { type: "boolean", desc: "Enable worker sandbox" }, "verify-commands": { type: "list", desc: "Verification commands" },
+          "cow-paths": { type: "list", desc: "Copy-on-write paths" }, "startup-script": { type: "string", desc: "Worktree startup script" },
+        },
+        examples: [`${bin} setup update-repo --id app --verify-commands "bun test"`],
+      },
+      remove_repo: { desc: "Remove a project", flags: { id: { type: "string", required: true, desc: "Project id" } }, examples: [`${bin} setup remove-repo --id app`] },
+      add_lane: {
+        desc: "Add or update a lane",
+        flags: {
+          id: { type: "string", desc: "Lane id" }, name: { type: "string", required: true, desc: "Lane name" },
+          description: { type: "string", desc: "Lane description" }, "allowed-repos": { type: "list", desc: "Allowed project ids" }, charter: { type: "string", desc: "Lane charter markdown" },
+        },
+        examples: [`${bin} setup add-lane --id infra --name "Infra" --allowed-repos fleet-v4`],
+      },
+      remove_lane: { desc: "Remove a lane", flags: { id: { type: "string", required: true, desc: "Lane id" } }, examples: [`${bin} setup remove-lane --id infra`] },
+      update_charter: { desc: "Update a mate charter", flags: { id: { type: "string", desc: "Mate id (defaults to current mate)" }, charter: { type: "string", required: true, desc: "Charter markdown" } }, examples: [`${bin} setup update-charter --id firstmate --charter "..."`] },
+    };
+    const spec = actionSpecs[action];
+    if (!spec) return usageErr(`unknown setup action '${rawAction}'`, setupHelp);
+    const help = formatCommandHelp(`${bin} setup ${rawAction} [flags]`, spec.desc, spec.flags, spec.examples);
+    const p = parseArgs(rest.slice(1), spec.flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const f = p.parsed.flags;
+    const raw = await backend.runSetup(principal, {
+      action,
+      id: f["id"] as string | undefined,
+      name: f["name"] as string | undefined,
+      source: f["source"] as string | undefined,
+      sshTarget: f["ssh-target"] as string | undefined,
+      hostId: f["host-id"] as string | undefined,
+      baseBranch: f["base-branch"] as string | undefined,
+      mergePolicy: f["merge-policy"] as string | undefined,
+      sandbox: f["sandbox"] as boolean | undefined,
+      verifyCommands: f["verify-commands"] as string[] | undefined,
+      cowPaths: f["cow-paths"] as string[] | undefined,
+      startupScript: f["startup-script"] as string | undefined,
+      description: f["description"] as string | undefined,
+      allowedRepos: f["allowed-repos"] as string[] | undefined,
+      charter: f["charter"] as string | undefined,
+      searchPath: f["search-path"] as string | undefined,
+      maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined,
+    });
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      return ok(parsed);
+    } catch {
+      return ok({ status: "ok", message: raw });
+    }
+  }
+
+  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, needs, emit, merge, close, cancel, status, setup, ui)`, topHelp);
+}
+
+export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
+  if (principal.role === "worker") return runWorkerAxi(principal, backend, args);
+  if (principal.role === "dreamer") return runDreamerAxi(principal, backend, args);
+  return runMateAxi(principal, backend, args);
+}

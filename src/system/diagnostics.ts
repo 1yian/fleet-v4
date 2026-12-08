@@ -68,6 +68,23 @@ export class DiagnosticsEngine {
     this.serverAddress = { host, port };
   }
 
+  getLocalApiUrl(): string {
+    const cfg = this.deps.configStore.get();
+    const host = this.serverAddress?.host ?? cfg.host;
+    const port = this.serverAddress?.port ?? cfg.port;
+    return `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`;
+  }
+
+  getRemoteApiUrl(): string {
+    const cfg = this.deps.configStore.get();
+    const host = this.serverAddress?.host ?? cfg.host;
+    const port = this.serverAddress?.port ?? cfg.port;
+    const ts = getLocalTailscaleInfo();
+    if ((host === "0.0.0.0" || host === ts.ip) && ts.ip) return `http://${ts.ip}:${port}`;
+    if (host !== "127.0.0.1" && host !== "localhost" && host !== "0.0.0.0") return `http://${host}:${port}`;
+    return `http://127.0.0.1:${port}`;
+  }
+
   recordHostProbe(probe: HostProbeResult): void {
     this.hostProbes.set(probe.hostId, probe);
   }

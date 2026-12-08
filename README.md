@@ -21,7 +21,8 @@ bun run src/cli.ts lock --slots 2 -- <heavy command>
 
 ## Architecture
 
-- **Harness (`src/harness/`)**: `pi-durable` SQLite conversations, standard Pi coding tools (`read`, `write`, `edit`, `bash`) + durable `codemode`, OptChat lossless folding archive (`zoom`), and resumable worker runtime.
+- **Harness (`src/harness/`)**: `pi-durable` SQLite conversations with role-scoped Pi tools (`read`, `write`, `edit`, `bash`, `codemode`, `web_fetch`, and Mate-only `zoom` for folded history) and resumable worker runtime.
+- **AXI (`src/axi/`)**: Token-efficient TOON Agent eXperience Interfaces (`fleet` for Mates/operators, scoped `fleet-worker` for Workers, read-only `fleet-dreamer` for Proactive Dreamer) enforced server-side with per-role capability tokens.
 - **Board (`src/board/`)**: SQLite WAL Card store with 1-level parent/child cards, branch chaining (`branch_from`), dependency gates, silent captain deferral (`Not now`), and real-time SSE `EventBus`.
 - **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, xAI, TypeSafe) with sticky cache routing, cross-family code review, and bounded Jev decisions with abstention vs failure separation and cheap-model fallback.
 - **Sandbox, CoW Worktrees & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, macOS Seatbelt / Linux `bwrap` write-blacklist sandbox, `git`/`gh` merge guardrails, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).

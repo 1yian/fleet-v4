@@ -1,14 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { AssistantEntry, createRegistry, Harness, type Conversation, type ConversationId, type EntryId, type EntryRecord } from "@earendil-works/pi-durable";
+import { AssistantEntry, createRegistry, Harness, type Conversation, type ConversationId, type EntryId, type EntryRecord, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createCodingTools } from "@earendil-works/pi-durable/tools";
+import { encode as encodeToon } from "@toon-format/toon";
+import { runAxi, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput } from "../axi/engine.ts";
 import type { EventBus } from "../board/bus.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import type { Card, CardAction, GenerativeUiSpec, PendingRepoChange } from "../board/types.ts";
@@ -22,14 +25,14 @@ import {
   discoverNetworkPeers, inspectRepoOnHost, probeHost,
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult,
 } from "../runner/hosts.ts";
-import { createWorkerExecutionEnv, ensureMergeGuardShims, resolveGitCommonDir } from "../runner/sandbox.ts";
+import { createWorkerExecutionEnv, ensureMergeGuardShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
 import type { HostSemaphore } from "../runner/semaphore.ts";
 import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
-import { createFleetExtension, type ConversationMeta, type FleetSetupArgs } from "./fleetExtension.ts";
+import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { ChatTurnActivity, ChatTurnStream, generationSnapshot, MateTurns, type ChatTurnBlock } from "./turnState.ts";
 import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
@@ -63,12 +66,6 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
   if (name === "edit") return s("path") ? `Edit ${s("path").slice(0, 72)}` : "Edit file";
   if (name === "codemode") return "Run codemode script";
   if (name === "zoom") return `Zoom history #${String(args["id"] ?? "")}`;
-  if (name === "fleet_setup") return [s("action") || "configure", s("id") || s("ssh_target") || s("source")].filter(Boolean).join(" · ");
-  if (name === "fleet_status") return args["probe_machines"] ? "Check Fleet & probe machines" : "Check Fleet status";
-  if (name === "fleet_dispatch") return s("title") || (s("project") ? `Dispatch worker in ${s("project")}` : "Dispatch card");
-  if (name === "fleet_emit_card") return `Surface decision · ${s("title") || "card"}`;
-  if (name === "fleet_notify_firstmate") return "Alert First Mate";
-  if (name === "emit_ui") return "Render visual";
   if (name === "web_fetch") return s("url") ? `Fetch ${s("url").slice(0, 72)}` : "Fetch web page";
   return name.replaceAll("_", " ");
 }
@@ -108,7 +105,14 @@ export class FleetRuntime {
   private readonly mateTurns = new MateTurns();
   private harness!: Harness;
   private codemodeSandbox: CodemodeSandbox | null = null;
-  private registeredTools: string[] = [];
+  private mateExtensions: Extension[] = [];
+  private workerExtensions: Extension[] = [];
+  private dreamerRemovedTools: ToolRegistration[] = [];
+  private roleToolNames: Record<"mate" | "worker" | "dreamer", string[]> = { mate: [], worker: [], dreamer: [] };
+  private readonly axiTokens = new Map<string, AxiPrincipal>();
+  private readonly convAxiToken = new Map<string, string>();
+  private readonly terminateConvs = new Set<string>();
+  private operatorToken = "";
   private readonly mateConversations = new Map<string, ConversationId>();
   private readonly conversationMeta = new Map<string, ConversationMeta>();
   private readonly pendingUiByConv = new Map<string, { spec?: GenerativeUiSpec; html?: string }>();
@@ -276,6 +280,14 @@ export class FleetRuntime {
 
   async start(): Promise<void> {
     ensureMergeGuardShims(this.configStore.shimsDir);
+    const secretsDir = join(this.configStore.fleetHome, "secrets");
+    mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
+    this.operatorToken = `flt_${randomBytes(18).toString("base64url")}`;
+    const tokenPath = join(secretsDir, "axi.token");
+    writeFileSync(tokenPath, this.operatorToken, { mode: 0o600 });
+    chmodSync(tokenPath, 0o600);
+    this.axiTokens.set(this.operatorToken, { role: "mate", mateId: "firstmate" });
+
     const storage = await openNodeSqliteStorage(join(this.configStore.fleetHome, "harness", "durable.db"));
     const registry = createRegistry();
     const updateTools = (convId: string, mutate: (map: Map<string, ChatToolTrace>) => void) => {
@@ -287,20 +299,15 @@ export class FleetRuntime {
     };
 
     const images = await createNodePhotonImages().catch(() => undefined);
-    const codingExt = createCodingTools(images ? { images } : undefined);
-    this.codemodeSandbox = new CodemodeSandbox();
-    const codemodeExt = createCodemodeExtension({ sandbox: this.codemodeSandbox });
-    const fleetExt = createFleetExtension({
+    const baseExt = createPiBaseExtension({
       fleetHome: this.configStore.fleetHome,
-      scrubber: this.scrubber, optchat: this.optchat, matePrompt: PROMPT("mate.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
+      scrubber: this.scrubber,
+      matePrompt: PROMPT("mate.md"),
+      workerPrompt: PROMPT("worker.md"),
+      dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
         getMeta: (id) => this.conversationMeta.get(id),
         getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
-        onEmitUi: (convId, payload) => {
-          this.pendingUiByConv.set(convId, { ...this.pendingUiByConv.get(convId), ...payload });
-          const m = this.conversationMeta.get(convId);
-          if (m?.role === "worker" && m.cardId) this.cards.updateCardUi(m.cardId, { spec: payload.spec, html: payload.html });
-        },
         onToolStart: (convId, info) => {
           const m = this.conversationMeta.get(convId);
           if (m?.role === "worker" && m.cardId) this.workerLeaseRenewers.get(m.cardId)?.(WORKER_TOOL_LEASE_MS, true);
@@ -319,81 +326,58 @@ export class FleetRuntime {
             map.set(info.id, { id: info.id, name: info.name, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrubber.scrubText(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1 });
           });
         },
-        onStatusCheck: async (_id, probe) => {
-          const r = await this.diagnostics.run({ probeRemoteHosts: probe });
-          return JSON.stringify({
-            overallStatus: r.overallStatus, server: r.server, setupProgress: `${r.setupProgress.completed}/${r.setupProgress.total}`,
-            hosts: r.hosts.map((h) => ({ id: h.hostId, label: h.label, ssh: h.sshTarget, reachable: h.reachable, os: `${h.platform}/${h.arch}`, cpus: h.cpus, memoryGb: h.memoryGb, diskFree: h.diskFree, shimsInstalled: h.shimsInstalled, error: h.error })),
-            availablePeers: r.discoveredPeers.filter((p) => !p.alreadyConfigured && p.online).map((p) => ({ id: p.id, os: p.os, source: p.source, ip: p.ip })),
-            repos: r.repos, issues: r.issues,
-          }, null, 2);
-        },
-        onSetupAction: (id, args) => this.handleToolSetup(id, args),
-        onDispatchCard: (id, args) => this.handleToolDispatch(id, args),
-        onAddNeeds: async (_id, cardId, needs) => {
-          try { const u = this.cards.addNeeds(cardId, needs); return `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).`; }
-          catch (err) { return `Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}`; }
-        },
-        onEmitCard: (id, args) => this.handleToolEmitCard(id, args),
-        onListCards: (_id, holder) => {
-          const list = this.cards.list(holder ? { holder } : undefined);
-          return list.length ? list.slice(0, 30).map((c) => `[${c.id}] ${c.state} holder=${c.holder}${c.project ? ` project=${c.project}` : ""}${c.host ? ` machine=${c.host}` : ""}${c.needs.length ? ` needs=${c.needs.join(",")}` : ""}${c.initiativeId ? ` initiative=${c.initiativeId}` : ""} | ${c.title}`).join("\n") : "No cards found.";
-        },
-        onViewCard: (_id, cardId) => {
-          const c = this.cards.get(cardId);
-          if (!c) return `Card ${cardId} not found.`;
-          const init = c.initiativeId ? this.cards.getInitiative(c.initiativeId) : null;
-          return JSON.stringify({
-            card: { id: c.id, title: c.title, state: c.state, holder: c.holder, project: c.project, host: c.host, needs: c.needs, unblocks: this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state })), initiative: init ? { id: init.id, title: init.title } : null, branchName: c.branchName, result: c.result, verify: c.verify },
-            entries: this.cards.listEntries(cardId, true).slice(-15).map((e) => ({ by: e.by, kind: e.kind, text: e.text })),
-          }, null, 2);
-        },
-        onCloseCard: async (convId, cardId, result) => {
-          const closed = this.cards.closeCard(cardId, this.scrubber.scrubText(result), this.conversationMeta.get(convId)?.mateId ?? "firstmate");
-          if (!closed) return `Card ${cardId} not found.`;
-          this.cleanupCardWorktreeIfPresent(closed.card);
-          return `Card ${cardId} marked done.${closed.unlocked.length ? ` Unblocked: ${closed.unlocked.map((c) => c.id).join(", ")}.` : ""}`;
-        },
-        onCancelCard: async (convId, cardId, reason, cancelExclusiveNeeds) => {
-          const res = this.cards.cancelCard(cardId, this.scrubber.scrubText(reason), this.conversationMeta.get(convId)?.mateId ?? "firstmate", { cancelExclusiveNeeds });
-          if (!res) return `Card ${cardId} not found.`;
-          for (const c of [res.card, ...res.canceledDeps]) this.cleanupCardWorktreeIfPresent(c);
-          const notes = [res.canceledDeps.length ? `${res.canceledDeps.length} exclusive prerequisite(s) canceled` : "", res.impactedDependents.length ? `${res.impactedDependents.length} waiting dependent(s) woken for review` : ""].filter(Boolean);
-          return `Card ${cardId} canceled${notes.length ? ` (${notes.join("; ")})` : ""}.`;
-        },
-        onHandoff: (id, args) => this.handleWorkerHandoff(id, args),
-        onMergeRequest: (id, cardId) => this.handleMergeRequest(id, cardId),
-        onNotifyFirstMate: async (convId, prompt) => {
-          const clean = this.scrubber.scrubText(prompt.trim());
-          if (!clean) return "Skipped empty alert.";
-          const sent = this.dreamerAlerts.get(convId);
-          if (sent && sent.length > 0) return "Already notified First Mate during this run.";
-          sent?.push(clean);
-          if (!this.dreaming.shouldDeliverWake(clean)) return "Alert matched the previous proactive update; suppressed duplicate wake.";
-          this.cards.enqueueSystemWake("firstmate", "dream.alert", `Proactive Dreamer alert:\n${clean}`, { source: "dreamer" });
-          return "Notified First Mate via durable inbox.";
-        },
+        consumeTerminateTurn: (convId) => this.terminateConvs.delete(convId),
       },
     });
+    const codingExt = createCodingTools(images ? { images } : undefined);
+    const webExt = createWebFetchExtension(this.scrubber);
+    const historyExt = createHistoryExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id) });
+    this.codemodeSandbox = new CodemodeSandbox();
+    const codemodeExt = createCodemodeExtension({ sandbox: this.codemodeSandbox });
+
+    registry.install(baseExt);
     registry.install(codingExt);
     registry.install(codemodeExt);
-    registry.install(fleetExt);
-    this.registeredTools = [...(codingExt.tools ?? []), ...(codemodeExt.tools ?? []), ...(fleetExt.tools ?? [])].map((t) => t.name);
+    registry.install(webExt);
+    registry.install(historyExt);
+
+    this.mateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt];
+    this.workerExtensions = [baseExt, codingExt, codemodeExt, webExt];
+    this.dreamerRemovedTools = (codingExt.tools ?? []).filter((t) => t.name === "write" || t.name === "edit");
+    const toolNamesOf = (exts: readonly Extension[]) => exts.flatMap((e) => (e.tools ?? []).filter((t) => !t.name.startsWith("pi.codemode.")).map((t) => t.name));
+    this.roleToolNames = {
+      mate: toolNamesOf(this.mateExtensions),
+      worker: toolNamesOf(this.workerExtensions),
+      dreamer: toolNamesOf(this.workerExtensions).filter((n) => n !== "write" && n !== "edit"),
+    };
 
     this.harness = await Harness.open(storage, {
       models: this.router.models,
       registry,
       env: ({ conversationId, cwd }) => {
-        const m = this.conversationMeta.get(String(conversationId));
+        const convKey = String(conversationId);
+        const m = this.conversationMeta.get(convKey);
+        const axiToken = this.convAxiToken.get(convKey) ?? "";
         if (m?.role === "worker" && m.worktreePath) {
           const repo = m.repoId ? this.configStore.getRepo(m.repoId) : undefined;
           const host = this.configStore.getHost(repo?.hostId);
-          const extraEnv = { FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath, FLEET_BRANCH: m.branchName ?? "" };
+          const apiUrl = host.sshTarget ? this.diagnostics.getRemoteApiUrl() : this.diagnostics.getLocalApiUrl();
+          const extraEnv = { FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath, FLEET_BRANCH: m.branchName ?? "", FLEET_API_URL: apiUrl, FLEET_AXI_TOKEN: axiToken };
           return host.sshTarget
             ? createRemoteWorkerExecutionEnv({ host, worktreePath: m.worktreePath, baseBranch: repo?.baseBranch ?? "main", extraEnv })
             : createWorkerExecutionEnv({ enabled: repo?.sandbox ?? true, worktreePath: m.worktreePath, gitCommonDir: resolveGitCommonDir(m.worktreePath), mainRepoPath: repo?.path ?? null, fleetHome: this.configStore.fleetHome, workspacesRoot: this.configStore.workspacesDir, shimsDir: this.configStore.shimsDir, baseBranch: repo?.baseBranch ?? "main" }, extraEnv);
         }
-        return new NodeExecutionEnv({ cwd: cwd ?? homedir(), shellEnv: { ...process.env, PATH: `${this.configStore.shimsDir}:${process.env["PATH"] ?? ""}` } });
+        const role = m?.role === "dreamer" ? "dreamer" : "mate";
+        return new NodeExecutionEnv({
+          cwd: cwd ?? homedir(),
+          shellEnv: {
+            ...process.env,
+            PATH: `${roleShimsDir(this.configStore.shimsDir, role)}:${process.env["PATH"] ?? ""}`,
+            FLEET_HOME: this.configStore.fleetHome,
+            FLEET_API_URL: this.diagnostics.getLocalApiUrl(),
+            FLEET_AXI_TOKEN: axiToken || this.operatorToken,
+          },
+        });
       },
       settings: { stream: { timeoutMs: 120_000 }, retry: { maxRetries: 2 }, progress: { partialIntervalMs: 40, outputIntervalMs: 40, persistWithinMs: 1_000 }, toolExecution: "parallel" },
     }, BACKGROUND_CONTEXT);
@@ -404,7 +388,123 @@ export class FleetRuntime {
     this.pollTimer = setInterval(() => { void this.tick(); }, 1_000);
   }
 
-  getRegisteredTools(): readonly string[] { return this.registeredTools; }
+  getRegisteredTools(role: "mate" | "worker" | "dreamer" = "mate"): readonly string[] { return this.roleToolNames[role]; }
+
+  getOperatorToken(): string { return this.operatorToken; }
+
+  mintAxiToken(principal: AxiPrincipal): string {
+    const convId = principal.role === "mate" ? principal.convId : principal.convId;
+    if (convId) {
+      const prev = this.convAxiToken.get(convId);
+      if (prev) this.axiTokens.delete(prev);
+    }
+    const token = `flt_${randomBytes(18).toString("base64url")}`;
+    this.axiTokens.set(token, principal);
+    if (convId) this.convAxiToken.set(convId, token);
+    return token;
+  }
+
+  revokeConvAxiToken(convId: string): void {
+    const prev = this.convAxiToken.get(convId);
+    if (prev) this.axiTokens.delete(prev);
+    this.convAxiToken.delete(convId);
+  }
+
+  async executeAxi(token: string | null, args: readonly string[]): Promise<AxiResult> {
+    const principal = token ? this.axiTokens.get(token.trim()) : undefined;
+    if (!principal) {
+      return { exitCode: 1, stdout: `${encodeToon({ error: "Unauthorized: invalid or missing Fleet AXI token." })}\n` };
+    }
+    if (principal.role === "worker") {
+      const live = this.cards.get(principal.cardId);
+      if (!live || live.epoch !== principal.epoch) {
+        return { exitCode: 1, stdout: `${encodeToon({ error: "Worker token expired for this card epoch." })}\n` };
+      }
+    }
+    const res = await runAxi(principal, this.createAxiBackend(), args);
+    return { exitCode: res.exitCode, stdout: this.scrubber.scrubText(res.stdout) };
+  }
+
+  private createAxiBackend(): AxiBackend {
+    return {
+      getPulse: () => this.cards.getPulse(),
+      listCards: (filter) => this.cards.list(filter),
+      getCardDetail: (cardId) => {
+        const card = this.cards.get(cardId);
+        if (!card) return null;
+        const init = card.initiativeId ? this.cards.getInitiative(card.initiativeId) : null;
+        return {
+          card,
+          entries: this.cards.listEntries(cardId, false),
+          initiative: init ? { id: init.id, title: init.title } : null,
+          unblocks: this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state })),
+        };
+      },
+      getStatus: async (probe) => {
+        const r = await this.diagnostics.run({ probeRemoteHosts: probe });
+        return {
+          status: r.overallStatus,
+          server: r.server.url,
+          setup: `${r.setupProgress.completed}/${r.setupProgress.total}`,
+          hosts: r.hosts.map((h) => ({ id: h.hostId, ssh: h.sshTarget ?? "local", reachable: h.reachable, os: `${h.platform}/${h.arch}`, cpus: h.cpus, ram_gb: h.memoryGb })),
+          repos: r.repos.map((rp) => ({ id: rp.id, host: rp.hostId, branch: rp.baseBranch, merge: rp.mergePolicy, sandbox: rp.sandbox, cloned: rp.cloneExists })),
+          issues: r.issues.map((i) => ({ severity: i.severity, title: i.title, detail: i.detail })),
+        };
+      },
+      dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }),
+      addNeeds: (cardId, needs) => {
+        try { const u = this.cards.addNeeds(cardId, needs); return `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).`; }
+        catch (err) { return `Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}`; }
+      },
+      emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", { ...args, holder: "captain" }, p.mateId),
+      closeCard: (p, cardId, result) => {
+        const existing = this.cards.get(cardId);
+        if (!existing) return { status: "not_found", message: `Card ${cardId} not found.` };
+        if (existing.state === "done") return { status: "already_done", message: `Card ${cardId} already done (no-op).` };
+        const closed = this.cards.closeCard(cardId, this.scrubber.scrubText(result), p.mateId);
+        if (!closed) return { status: "not_found", message: `Card ${cardId} not found.` };
+        this.cleanupCardWorktreeIfPresent(closed.card);
+        return { status: "done", message: `Card ${cardId} marked done.${closed.unlocked.length ? ` Unblocked: ${closed.unlocked.map((c) => c.id).join(", ")}.` : ""}` };
+      },
+      cancelCard: (p, cardId, reason, cancelExclusiveNeeds) => {
+        const existing = this.cards.get(cardId);
+        if (!existing) return { status: "not_found", message: `Card ${cardId} not found.` };
+        if (existing.state === "canceled") return { status: "already_canceled", message: `Card ${cardId} already canceled (no-op).` };
+        const res = this.cards.cancelCard(cardId, this.scrubber.scrubText(reason), p.mateId, { cancelExclusiveNeeds });
+        if (!res) return { status: "not_found", message: `Card ${cardId} not found.` };
+        for (const c of [res.card, ...res.canceledDeps]) this.cleanupCardWorktreeIfPresent(c);
+        const notes = [res.canceledDeps.length ? `${res.canceledDeps.length} exclusive prerequisite(s) canceled` : "", res.impactedDependents.length ? `${res.impactedDependents.length} waiting dependent(s) woken for review` : ""].filter(Boolean);
+        return { status: "canceled", message: `Card ${cardId} canceled${notes.length ? ` (${notes.join("; ")})` : ""}.` };
+      },
+      requestMerge: (p, cardId) => this.runMergeGate(cardId, { initiatedBy: p.mateId }),
+      runSetup: (p, args) => this.handleToolSetup(p.convId ?? "", args, p.mateId),
+      attachUi: (p, payload) => {
+        const cleanSpec = payload.spec ? (JSON.parse(this.scrubber.scrubText(JSON.stringify(payload.spec))) as GenerativeUiSpec) : undefined;
+        const cleanHtml = payload.html ? this.scrubber.scrubText(payload.html) : undefined;
+        if (p.role === "worker") {
+          this.cards.updateCardUi(p.cardId, { spec: cleanSpec, html: cleanHtml });
+          return `Visual attached to card ${p.cardId}.`;
+        }
+        if (p.convId) this.pendingUiByConv.set(p.convId, { ...this.pendingUiByConv.get(p.convId), spec: cleanSpec, html: cleanHtml });
+        return "Generative UI attached to this turn.";
+      },
+      workerHandoff: async (p, args) => {
+        const msg = await this.handleWorkerHandoff(p.cardId, p.mateId, args);
+        this.terminateConvs.add(p.convId);
+        return msg;
+      },
+      dreamerAlert: async (p, prompt) => {
+        const clean = this.scrubber.scrubText(prompt.trim());
+        if (!clean) return "Skipped empty alert.";
+        const sent = this.dreamerAlerts.get(p.convId);
+        if (sent && sent.length > 0) return "Already notified First Mate during this run.";
+        sent?.push(clean);
+        if (!this.dreaming.shouldDeliverWake(clean)) return "Alert matched the previous proactive update; suppressed duplicate wake.";
+        this.cards.enqueueSystemWake("firstmate", "dream.alert", `Proactive Dreamer alert:\n${clean}`, { source: "dreamer" });
+        return "Notified First Mate via durable inbox.";
+      },
+    };
+  }
 
   async stop(): Promise<void> {
     if (this.stopped) return;
@@ -415,7 +515,7 @@ export class FleetRuntime {
     this.codemodeSandbox = null;
   }
 
-  private async handleToolSetup(convId: string, args: FleetSetupArgs): Promise<string> {
+  private async handleToolSetup(convId: string, args: AxiSetupInput, fallbackMateId = "firstmate"): Promise<string> {
     const action = args.action.trim().toLowerCase();
     const mp = MERGE_POLICIES.includes(args.mergePolicy as MergePolicy) ? (args.mergePolicy as MergePolicy) : undefined;
 
@@ -452,7 +552,7 @@ export class FleetRuntime {
           recommendation: "Approve only if this repo genuinely requires relaxed boundaries.",
           actions: [{ id: "approve", label: "Approve change", style: "primary", isDefault: true, declines: false, effect: "approve" }, { id: "decline", label: "Keep current policy", style: "secondary", isDefault: false, declines: true, effect: "decline" }],
           holder: "captain", pendingChange: { kind: "update_repo", repoId: existing.id, patch },
-        });
+        }, fallbackMateId);
         return `Surfaced captain confirmation card before relaxing safety settings on '${existing.id}'.`;
       }
       const updated = this.applyRepoPatch(existing, patch);
@@ -465,14 +565,14 @@ export class FleetRuntime {
       if (!name) return "Provide name or id for the lane.";
       const id = slugify(args.id?.trim() || name);
       const ex = this.configStore.get().lanes.find((l) => l.id === id);
-      const lane = this.configStore.upsertLane({ id, name, parentMateId: ex ? ex.parentMateId : this.conversationMeta.get(convId)?.mateId, description: args.description ?? "", allowedRepos: args.allowedRepos ? [...args.allowedRepos] : [], tier: "orchestrator" }, args.charter);
+      const lane = this.configStore.upsertLane({ id, name, parentMateId: ex ? ex.parentMateId : (this.conversationMeta.get(convId)?.mateId ?? fallbackMateId), description: args.description ?? "", allowedRepos: args.allowedRepos ? [...args.allowedRepos] : [], tier: "orchestrator" }, args.charter);
       await this.diagnostics.run();
       this.bus.publish("config.updated", { kind: "lane", id: lane.id });
       return `Lane '${lane.name}' (${lane.id}) is ready.`;
     }
     if (action === "update_charter") {
       if (!args.charter?.trim()) return "Provide charter markdown content.";
-      const target = args.id?.trim() || "firstmate";
+      const target = args.id?.trim() || fallbackMateId;
       this.configStore.saveCharter(target, args.charter);
       this.bus.publish("config.updated", { kind: "charter", id: target });
       return `Updated charter for '${target}'.`;
@@ -492,13 +592,14 @@ export class FleetRuntime {
     const existingId = this.mateConversations.get(mateId);
     let conv = existingId !== undefined ? await this.harness.conversation(existingId, BACKGROUND_CONTEXT) : undefined;
     if (!conv) {
-      conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), maxTurns: 20 } }, BACKGROUND_CONTEXT);
+      conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), maxTurns: 20, extensions: this.mateExtensions } }, BACKGROUND_CONTEXT);
       this.mateConversations.set(mateId, conv.id);
       this.saveConvMap();
     }
     const convKey = String(conv.id);
     this.conversationMeta.set(convKey, { role: "mate", mateId, parentId: mateId === "firstmate" ? "captain" : (lane?.parentMateId ?? "firstmate"), charter: this.configStore.getCharter(mateId), memorySummary: this.dreaming.getFrozenSummary(convKey, scope) });
-    await conv.configure({ model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir() }, BACKGROUND_CONTEXT);
+    if (!this.convAxiToken.has(convKey)) this.mintAxiToken({ role: "mate", mateId, convId: convKey });
+    await conv.configure({ model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), extensions: this.mateExtensions }, BACKGROUND_CONTEXT);
     return { conv, selectionLabel: `${sel.provider}/${sel.modelId}` };
   }
 
@@ -616,15 +717,16 @@ export class FleetRuntime {
     const startedAt = new Date();
     const conv = await this.harness.createConversation({
       ownership: { kind: "ownerless" },
-      agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), maxTurns: 15 },
+      agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), maxTurns: 15, extensions: this.workerExtensions, tools: { remove: this.dreamerRemovedTools } },
     }, BACKGROUND_CONTEXT);
     const convKey = String(conv.id);
     const alerts: string[] = [];
     this.dreamerAlerts.set(convKey, alerts);
+    this.mintAxiToken({ role: "dreamer", convId: convKey });
     this.conversationMeta.set(convKey, {
       role: "dreamer", mateId: "firstmate", parentId: "firstmate",
-      charter: this.configStore.getCharter("firstmate"),
-      memorySummary: this.dreaming.readScope("global").summary,
+      charter: "",
+      memorySummary: "",
     });
     try {
       const brief = this.dreaming.buildProactiveContext(kind, recentText);
@@ -639,6 +741,7 @@ export class FleetRuntime {
       const wakeSummary = alerts[0] ?? "";
       return await this.dreaming.saveProactiveCheckpoint(kind, checkpointMd, Boolean(wakeSummary), wakeSummary, startedAt);
     } finally {
+      this.revokeConvAxiToken(convKey);
       this.dreamerAlerts.delete(convKey);
       this.conversationMeta.delete(convKey);
     }
@@ -692,9 +795,9 @@ export class FleetRuntime {
     return `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${card.title}"${card.host ? `, machine=${card.host}` : ""}).`;
   }
 
-  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly holder?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange }): Promise<string> {
+  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly holder?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange }, fallbackMateId = "firstmate"): Promise<string> {
     const meta = this.conversationMeta.get(convId);
-    const mateId = meta?.mateId ?? "firstmate";
+    const mateId = meta?.mateId ?? fallbackMateId;
     const targetCardId = args.cardId ?? meta?.cardId;
 
     if (targetCardId && !args.forceAsk && args.actions?.length) {
@@ -724,24 +827,22 @@ export class FleetRuntime {
     return `Card ${card.id} surfaced to ${card.holder} ("${card.title}").`;
   }
 
-  private async handleWorkerHandoff(convId: string, args: { readonly summary: string; readonly recommendation?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }): Promise<string> {
-    const meta = this.conversationMeta.get(convId);
-    if (!meta?.cardId) return "No bound card for handoff.";
-    if (this.mergeGates.has(meta.cardId)) return `Merge gate in progress for ${meta.cardId}.`;
+  private async handleWorkerHandoff(cardId: string, mateId: string, args: { readonly summary: string; readonly recommendation?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }): Promise<string> {
+    if (this.mergeGates.has(cardId)) return `Merge gate in progress for ${cardId}.`;
     const clean = this.scrubber.scrubText(args.summary);
-    const card = this.cards.hold(meta.cardId, meta.mateId, {
+    const card = this.cards.hold(cardId, mateId, {
       cardUi: { summary: clean, recommendation: args.recommendation ? this.scrubber.scrubText(args.recommendation) : undefined, actions: [...(args.actions ?? [])], spec: args.spec, html: args.html, uiState: {} },
-      reason: clean, by: `worker:${meta.cardId}`,
+      reason: clean, by: `worker:${cardId}`,
     });
     if (card && args.actions?.length) {
       const prior = this.cards.listPriorCaptainDecisions(card.id);
       const bounced = prior.length > 0 && (await this.decisions.screenRepeatDecision({ title: card.title, summary: args.summary, actions: args.actions.map((a) => a.label) }, prior)).value === "already_decided";
       const cur = this.cards.get(card.id);
-      if (!bounced && cur?.state === "held" && cur.holder === meta.mateId && cur.cardUi?.promptId === card.cardUi?.promptId && !this.mergeGates.has(card.id)) {
-        this.cards.hold(card.id, "captain", { reason: `Escalated decision from worker ${card.id}: ${clean}`, by: meta.mateId });
+      if (!bounced && cur?.state === "held" && cur.holder === mateId && cur.cardUi?.promptId === card.cardUi?.promptId && !this.mergeGates.has(card.id)) {
+        this.cards.hold(card.id, "captain", { reason: `Escalated decision from worker ${card.id}: ${clean}`, by: mateId });
       }
     }
-    return `Card ${meta.cardId} handed off and worker hibernated.`;
+    return `Card ${cardId} handed off and worker hibernated.`;
   }
 
   handleMergeRequest(convId: string, cardId: string): Promise<string> {
@@ -928,6 +1029,7 @@ export class FleetRuntime {
     this.workerLeaseRenewers.set(card.id, renew);
     renew(WORKER_ACTIVE_LEASE_MS, true);
     let watch: Awaited<ReturnType<Conversation["watch"]>> | undefined;
+    let workerConvKey: string | undefined;
     try {
       const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!repo) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
@@ -952,11 +1054,15 @@ export class FleetRuntime {
       const hadConversation = Boolean(card.conversationId);
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
       if (!conv) {
-        conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, maxTurns: 25 } }, BACKGROUND_CONTEXT);
+        conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, maxTurns: 25, extensions: this.workerExtensions } }, BACKGROUND_CONTEXT);
         this.cards.updateExecution(card.id, { conversationId: String(conv.id) });
+      } else {
+        await conv.configure({ extensions: this.workerExtensions, cwd: worktreePath }, BACKGROUND_CONTEXT);
       }
       const convKey = String(conv.id);
-      this.conversationMeta.set(convKey, { role: "worker", mateId: card.mate, parentId: card.mate, cardId: card.id, repoId: repo.id, baseBranch: repo.baseBranch, worktreePath, branchName, charter: this.configStore.getCharter(card.mate), memorySummary: this.dreaming.readScope(card.mate === "firstmate" ? "global" : card.mate).summary });
+      workerConvKey = convKey;
+      this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
+      this.conversationMeta.set(convKey, { role: "worker", mateId: card.mate, parentId: card.mate, cardId: card.id, repoId: repo.id, baseBranch: repo.baseBranch, worktreePath, branchName, charter: "", memorySummary: "" });
       this.activeWorkerAborts.set(card.id, async () => { await conv!.abort(BACKGROUND_CONTEXT).catch(() => {}); });
 
       watch = await conv.watch(BACKGROUND_CONTEXT);
@@ -1007,6 +1113,10 @@ export class FleetRuntime {
         this.cards.hold(card.id, card.mate, { reason: `Worker error: ${this.scrubber.scrubText(err instanceof Error ? err.message : String(err))}`, by: "system:runner" });
       }
     } finally {
+      if (workerConvKey) {
+        this.revokeConvAxiToken(workerConvKey);
+        this.terminateConvs.delete(workerConvKey);
+      }
       await watch?.stop().catch(() => {});
       this.workerLeaseRenewers.delete(card.id);
       this.activeWorkerAborts.delete(card.id);

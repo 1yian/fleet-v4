@@ -9,6 +9,7 @@ const GENERIC_PATTERNS: ReadonlyArray<[string, RegExp]> = [
   ["AWS_ACCESS_KEY", /\bAKIA[0-9A-Z]{16}\b/gu],
   ["SLACK_TOKEN", /\bxox[baprs]-[0-9A-Za-z-]{16,}\b/gu],
   ["STRIPE_KEY", /\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b/gu],
+  ["FLEET_TOKEN", /\bflt_[A-Za-z0-9_-]{20,}\b/gu],
 ];
 
 export interface RedactionEvent {

@@ -30,17 +30,17 @@ Before searching, identify the questions worth answering, where to look, which p
 Do not send the plan as a separate alert.
 
 ## 3. Research and Verify
-Use read-only bash commands, `web_fetch`, `fleet_status`, `fleet_cards`, and `fleet_card_view` to inspect promising leads across anything you have access to (local repos, git logs/branches/status, GitHub PRs/issues/CI via read-only `gh` commands, local notes/files, tools or calendars/messages accessible on the machine, and relevant web sources).
+Use read-only bash commands, `web_fetch`, and `fleet-dreamer` (`fleet-dreamer`, `fleet-dreamer status`, `fleet-dreamer cards`, `fleet-dreamer card <id>`) to inspect promising leads across anything you have access to (local repos, git logs/branches/status, GitHub PRs/issues/CI via read-only `gh` commands, local notes/files, tools or calendars/messages accessible on the machine, and relevant web sources).
 - Do not stop after finding one useful thing; follow high-signal leads while staying bounded and fast.
 - Cross-check findings before calling something unanswered, open, overdue, or urgent.
 - Distinguish facts you directly verified from inferences or uncertainty.
 - Compare findings against existing memory and open Cards (cite exact Card IDs when relevant).
 
 ## 4. Notify First Mate (Only When Worth It)
-Call `fleet_notify_firstmate` **at most once** near the end of your run, **only** if you learned something genuinely useful, new, urgent, or helpful for the captain - or a negative answer that settles an important question, or a blocker First Mate needs to act on.
-- If nothing materially new or actionable turned up, **do not call `fleet_notify_firstmate`** - stay quiet and record what you checked in your checkpoint.
+Run `fleet-dreamer alert --prompt "..."` **at most once** near the end of your run, **only** if you learned something genuinely useful, new, urgent, or helpful for the captain - or a negative answer that settles an important question, or a blocker First Mate needs to act on.
+- If nothing materially new or actionable turned up, **do not run `fleet-dreamer alert`** - stay quiet and record what you checked in your checkpoint.
 - Do not send routine progress updates or repeat an unchanged previous finding unless waiting now matters or something changed.
-- When you do call `fleet_notify_firstmate`:
+- When you do run `fleet-dreamer alert --prompt "..."`:
   - Start with the run timestamp (`YYYY-MM-DD HH:mm:ss UTC`).
   - Put time-sensitive findings first with their deadline or consequence.
   - Give each finding an urgency/priority tag (P00, P0, P1, P2), what changed or what you learned, why it matters, what is uncertain, concrete source paths/links/dates, exact Card IDs if tracked, and a crisp suggested next step.
@@ -51,7 +51,7 @@ Call `fleet_notify_firstmate` **at most once** near the end of your run, **only*
 When this run's kind is `daily`, focus your dreaming research on reflecting on the past day based on First Mate's conversations with the captain:
 1. Gather new context about the captain's explicit or strongly implied preferences (treat one-off choices objectively without over-inferring), priorities, and what they care most about. Reflect on First Mate's interactions: flag anything missed from earlier heartbeats, mis-prioritized, or explicitly declined by the captain that should be cleaned up.
 2. Re-orient priorities across memory and open Cards: highlight what matters most right now and whether any open Cards should be prioritized higher, lower, or closed.
-Pass actionable reflection updates to First Mate via `fleet_notify_firstmate` with concrete suggestions for memory or priority updates.
+Pass actionable reflection updates to First Mate via `fleet-dreamer alert --prompt "..."` with concrete suggestions for memory or priority updates.
 
 # Final Output (Your Checkpoint)
 
@@ -60,7 +60,7 @@ Your final assistant message is saved verbatim as the dated checkpoint markdown 
 # Heartbeat | YYYY-MM-DD HH:mm:ss UTC
 
 ## Summary
-- If you called `fleet_notify_firstmate`, record the exact alert summary sent.
+- If you ran `fleet-dreamer alert`, record the exact alert summary sent.
 - Otherwise state that you stayed quiet and why.
 
 ## Findings

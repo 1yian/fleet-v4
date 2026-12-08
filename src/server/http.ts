@@ -7,7 +7,7 @@ import { checkSandboxReadiness } from "../runner/sandbox.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 
 const WEB_DIST_DIR = resolve(import.meta.dirname, "../../web/dist");
-const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" };
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".json": "application/json; charset=utf-8", ".woff2": "font/woff2" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
 const notFound = (what = "Not found") => json({ error: what }, 404);
@@ -48,6 +48,22 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
 
   type Ctx = { req: Request; url: URL; m: RegExpExecArray };
   const routes: Array<[string, RegExp, (ctx: Ctx) => Response | Promise<Response>]> = [
+    ["POST", /^\/api\/axi$/u, async ({ req }) => {
+      const auth = req.headers.get("authorization") ?? "";
+      const token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : null;
+      const ct = req.headers.get("content-type") ?? "";
+      let args: string[] = [];
+      if (ct.includes("application/json")) {
+        const b = await readJson<{ args?: string[] }>(req);
+        args = Array.isArray(b.args) ? b.args.map(String) : [];
+      } else {
+        const p = new URLSearchParams(await req.text());
+        args = p.getAll("a");
+      }
+      const res = await runtime.executeAxi(token, args);
+      const status = res.exitCode === 0 ? 200 : res.exitCode === 2 ? 400 : 422;
+      return new Response(res.stdout, { status, headers: { "Content-Type": "text/plain; charset=utf-8", ...CORS } });
+    }],
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);

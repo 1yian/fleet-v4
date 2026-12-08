@@ -16,6 +16,7 @@ import {
   type ShellExecResult,
 } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { FLEET_WORKER_SHIM } from "../axi/shims.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
 import { GH_SHIM_SCRIPT, GIT_SHIM_SCRIPT } from "./sandbox.ts";
@@ -124,7 +125,8 @@ export async function bootstrapRemoteHost(host: HostConfig): Promise<HostProbeRe
     'mkdir -p "$FLEET_DIR/workspaces" "$FLEET_DIR/shims"',
     `cat > "$FLEET_DIR/shims/gh" << 'FLEET_SHIM_EOF'\n${GH_SHIM_SCRIPT}FLEET_SHIM_EOF`,
     `cat > "$FLEET_DIR/shims/git" << 'FLEET_SHIM_EOF'\n${GIT_SHIM_SCRIPT}FLEET_SHIM_EOF`,
-    'chmod 755 "$FLEET_DIR/shims/gh" "$FLEET_DIR/shims/git"',
+    `cat > "$FLEET_DIR/shims/fleet-worker" << 'FLEET_SHIM_EOF'\n${FLEET_WORKER_SHIM}FLEET_SHIM_EOF`,
+    'chmod 755 "$FLEET_DIR/shims/gh" "$FLEET_DIR/shims/git" "$FLEET_DIR/shims/fleet-worker"',
   ].join("\n");
   const res = await runOnHost(host, script, { timeoutMs: 20_000 });
   const probed = await probeHost(host);
