@@ -438,11 +438,20 @@ export class CardStore {
     }));
   }
 
-  claimNextQueued(allowedHosts?: readonly string[] | null, leaseMs = WORKER_ACTIVE_LEASE_MS): Card | null {
+  claimNextQueued(allowedHosts?: readonly string[] | null, leaseMs = WORKER_ACTIVE_LEASE_MS, excludeIds?: readonly string[]): Card | null {
     const hosts = allowedHosts?.filter(Boolean) ?? [];
-    const row = (hosts.length
-      ? this.db.query(`SELECT id FROM cards WHERE state = 'queued' AND (host IS NULL OR host IN (${hosts.map(() => "?").join(",")})) ORDER BY created_at ASC LIMIT 1`).get(...hosts)
-      : this.db.query("SELECT id FROM cards WHERE state = 'queued' ORDER BY created_at ASC LIMIT 1").get()) as { id: string } | null;
+    const excluded = excludeIds?.filter(Boolean) ?? [];
+    const clauses = ["state = 'queued'"];
+    const params: string[] = [];
+    if (hosts.length) {
+      clauses.push(`(host IS NULL OR host IN (${hosts.map(() => "?").join(",")}))`);
+      params.push(...hosts);
+    }
+    if (excluded.length) {
+      clauses.push(`id NOT IN (${excluded.map(() => "?").join(",")})`);
+      params.push(...excluded);
+    }
+    const row = this.db.query(`SELECT id FROM cards WHERE ${clauses.join(" AND ")} ORDER BY created_at ASC LIMIT 1`).get(...params) as { id: string } | null;
     return row ? this.claimCard(row.id, leaseMs) : null;
   }
 
@@ -463,28 +472,17 @@ export class CardStore {
     return (this.db.query(`${CARD_SELECT} WHERE c.state = 'running' AND c.lease_until IS NOT NULL AND c.lease_until <= ?`).all(now) as Row[]).map((r) => this.mapCard(r));
   }
 
-  recoverOrphanedRunning(maxAttempts = MAX_WORKER_ATTEMPTS): { readonly requeued: Card[]; readonly held: Card[] } {
-    const requeued: Card[] = [];
-    const held: Card[] = [];
+  suspendWorker(id: string, epoch: number, summary?: string): void {
     this.db.transaction(() => {
-      for (const c of this.list({ state: "running" })) {
-        if (c.attempts < maxAttempts) {
-          const next = this.queue(c.id);
-          if (next) {
-            this.addEntry(c.id, { by: "system:recovery", kind: "status", text: `Recovered after daemon restart; re-queued worker (attempt ${c.attempts}/${maxAttempts}).` });
-            requeued.push(next);
-          }
-        } else {
-          const next = this.hold(c.id, c.mate, { by: "system:recovery", reason: `Worker interrupted by daemon restart after ${c.attempts} attempts; needs review.` });
-          if (next) held.push(next);
-        }
-      }
+      if (!this.db.query("UPDATE cards SET lease_until = NULL WHERE id = ? AND state = 'running' AND epoch = ?").run(id, epoch).changes) return;
+      this.addEntry(id, { by: "system:shutdown", kind: "status", text: "Worker suspended by daemon shutdown." + (summary ? "\nLast transcript update: " + summary : "") });
     })();
-    return { requeued, held };
   }
 
-  queue(id: string): Card | null {
-    const card = this.patchCard(id, { state: "queued", claim_by: null, lease_until: null, snooze_until: null });
+  queue(id: string, opts?: { readonly resetAttempts?: boolean }): Card | null {
+    const patch: Record<string, string | number | null> = { state: "queued", claim_by: null, lease_until: null, snooze_until: null };
+    if (opts?.resetAttempts) patch.attempts = 0;
+    const card = this.patchCard(id, patch);
     if (card) {
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
       this.emit("card.queued", id, { card });

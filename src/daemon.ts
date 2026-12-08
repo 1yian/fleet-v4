@@ -132,7 +132,6 @@ export async function installDaemon(opts: { readonly fleetHome: string; readonly
     run(["launchctl", "bootout", `${d}/${DAEMON_LABEL}`]);
     await waitUntil(5000, 150, () => { const l = readInstanceLock(opts.fleetHome); return !l || !isPidAlive(l.pid); });
     if (!run(["launchctl", "bootstrap", d, unitPath]).ok) { await sleep(400); must(["launchctl", "bootstrap", d, unitPath], "launchctl bootstrap"); }
-    must(["launchctl", "kickstart", "-k", `${d}/${DAEMON_LABEL}`], "launchctl kickstart");
   } else {
     must(["systemctl", "--user", "daemon-reload"], "systemctl daemon-reload");
     must(["systemctl", "--user", "enable", "--now", SYSTEMD_SERVICE], "systemctl enable");
@@ -148,8 +147,13 @@ export async function startDaemon(fleetHome: string, restart = false): Promise<D
   const { host, port } = parseUnitHostPort(unitPath);
   if (process.platform === "darwin") {
     const d = domain();
-    if (!run(["launchctl", "print", `${d}/${DAEMON_LABEL}`]).ok) must(["launchctl", "bootstrap", d, unitPath], "launchctl bootstrap");
-    must(["launchctl", "kickstart", ...(restart ? ["-k"] : []), `${d}/${DAEMON_LABEL}`], "launchctl kickstart");
+    const loaded = run(["launchctl", "print", `${d}/${DAEMON_LABEL}`]).ok;
+    if (loaded && restart) {
+      must(["launchctl", "bootout", `${d}/${DAEMON_LABEL}`], "launchctl bootout");
+      await waitUntil(10_000, 150, () => { const lock = readInstanceLock(fleetHome); return !lock || !isPidAlive(lock.pid); });
+    }
+    if (!loaded || restart) must(["launchctl", "bootstrap", d, unitPath], "launchctl bootstrap");
+    else must(["launchctl", "kickstart", `${d}/${DAEMON_LABEL}`], "launchctl kickstart");
   } else must(["systemctl", "--user", restart ? "restart" : "start", SYSTEMD_SERVICE], "systemctl");
   if (host && port) await waitUntil(10_000, 250, () => probeHealth(host, port, 1200));
   return getDaemonStatus(fleetHome);

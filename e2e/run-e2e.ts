@@ -638,8 +638,10 @@ async function run(): Promise<void> {
     assert(runtime.cards.get(remoteCard.id)?.state === "queued", "First expired lease should re-queue card");
     const claimed2 = runtime.cards.claimCard(remoteCard.id, 60_000)!;
     assert(claimed2.attempts === 2, "Second claim should increment attempts");
-    const rec = runtime.cards.recoverOrphanedRunning(3);
-    assert(rec.requeued.some((c) => c.id === remoteCard.id) && runtime.cards.get(remoteCard.id)?.state === "queued", "Startup recovery must re-queue orphaned running card");
+    runtime.cards.suspendWorker(remoteCard.id, claimed2.epoch);
+    assert(runtime.reapExpiredLeases(Date.now() + 86_400_000) === 0, "Suspended claim must survive downtime");
+    runtime.cards.renewLease(remoteCard.id, -1_000);
+    assert(runtime.reapExpiredLeases() === 1, "True lease expiry must still requeue");
     const claimed3 = runtime.cards.claimCard(remoteCard.id, -1_000)!;
     assert(claimed3.attempts === 3, "Third claim should reach MAX_WORKER_ATTEMPTS");
     assert(runtime.reapExpiredLeases() === 1, "Expired lease at attempt cap must be reaped");

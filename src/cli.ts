@@ -16,7 +16,7 @@ import { SecretScrubber } from "./security/secretScrubber.ts";
 import { SecretStore } from "./security/secretStore.ts";
 import { startFleetHttpServer } from "./server/http.ts";
 
-export async function createFleetInstance(opts?: { readonly fleetHome?: string }): Promise<FleetRuntime> {
+export async function createFleetInstance(opts?: { readonly fleetHome?: string; readonly startScheduler?: boolean }): Promise<FleetRuntime> {
   const fleetHome = resolveFleetHome(opts?.fleetHome);
   const configStore = new ConfigStore(fleetHome);
   const cfg = configStore.get();
@@ -29,7 +29,7 @@ export async function createFleetInstance(opts?: { readonly fleetHome?: string }
   const semaphore = new HostSemaphore(cfg.hosts[0]?.heavyCommandSlots ?? 2);
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
   const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, semaphore, dreaming });
-  await runtime.start();
+  if (opts?.startScheduler !== false) await runtime.start();
   return runtime;
 }
 
@@ -160,15 +160,13 @@ async function main(): Promise<void> {
     const releaseLock = acquireInstanceLock(fleetHome, { host, port });
     let runtime: FleetRuntime | null = null;
     try {
-      runtime = await createFleetInstance({ fleetHome });
-      const server = startFleetHttpServer(runtime, { host, port });
-      await runtime.runDiagnostics();
-      console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${runtime.configStore.fleetHome})`);
+      runtime = await createFleetInstance({ fleetHome, startScheduler: false });
+      let server: ReturnType<typeof startFleetHttpServer> | undefined;
       let closing = false;
       const shutdown = async () => {
         if (closing) return;
         closing = true;
-        server.stop();
+        server?.stop();
         await runtime?.stop();
         runtime?.cards.close();
         releaseLock();
@@ -177,6 +175,11 @@ async function main(): Promise<void> {
       process.on("SIGINT", () => void shutdown());
       process.on("SIGTERM", () => void shutdown());
       process.on("exit", () => releaseLock());
+      const instance = runtime;
+      await instance.start(() => {
+        server = startFleetHttpServer(instance, { host, port });
+        console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${fleetHome})`);
+      });
       return;
     } catch (err) {
       await runtime?.stop().catch(() => {});
@@ -186,7 +189,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const runtime = await createFleetInstance();
+  const runtime = await createFleetInstance({ startScheduler: false });
   try {
     if (cmd === "host") {
       const sub = args[1] ?? "list";
