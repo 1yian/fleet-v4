@@ -21,6 +21,7 @@ import { shellQuote } from "../src/runner/hosts.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
+import { verifyMateRestart } from "./mate-restart.ts";
 import { verifyPullRebase } from "./pr-delivery.ts";
 
 const LIVE = process.argv.includes("--live") || process.env["FLEET_E2E_LIVE"] === "1";
@@ -1252,8 +1253,10 @@ async function run(): Promise<void> {
 }
 
 try {
-  if (process.argv.includes("--host-evidence-only")) await verifyHostCheckGate();
+  if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
+  else if (process.argv.includes("--host-evidence-only")) await verifyHostCheckGate();
   else if (LIVE || process.argv.includes("--fixture-child")) {
+    await verifyMateRestart(E2E_ROOT);
     await verifyHostCheckGate();
     await run();
     await verifyPullRebase();
