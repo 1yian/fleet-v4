@@ -23,7 +23,7 @@ export async function applyUpstream(repo: RepoConfig, host: HostConfig | undefin
     if ! git merge-base --is-ancestor "$local_head" "$target"; then
       # Merge in the object database first. On conflict leave the checkout and index untouched.
       tree=$(git merge-tree --write-tree "$local_head" "$target") || exit 1
-      target=$(git -c user.name=Fleet -c user.email=fleet@localhost commit-tree "$tree" -p "$local_head" -p "$target" -m 'Integrate queued upstream changes') || exit 1
+      target=$(git commit-tree "$tree" -p "$local_head" -p "$target" -m 'Integrate queued upstream changes') || exit 1
     fi
     test "$(git symbolic-ref -q HEAD)" = refs/heads/${base} || git checkout -q --no-overwrite-ignore ${base} || exit 1
     git merge -q --ff-only --no-overwrite-ignore "$target"`, { cwd: repo.path, timeoutMs: 60_000 });
