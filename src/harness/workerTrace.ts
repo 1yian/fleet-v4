@@ -34,7 +34,7 @@ function row(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): ChatMe
     return [{ id: b.id, name: clean(b.name), summary: clean(summarizeTool(b.name, shell === undefined ? b.arguments : { command: shell })),
       input: shell ?? clean(JSON.stringify(b.arguments, null, 2)), output: "", status: "running", startedAt: msg.timestamp }];
   });
-  return [{ ...base, role: "assistant", text: clean(text), tools, thinking: clean(msg.content.flatMap((b) => (b.type === "thinking" ? [b.thinking] : [])).join("\n\n")) }];
+  return [{ ...base, startedAt: msg.timestamp, role: "assistant", text: clean(text), tools, thinking: clean(msg.content.flatMap((b) => (b.type === "thinking" ? [b.thinking] : [])).join("\n\n")) }];
 }
 
 export async function olderWorkerTrace(conv: Conversation, owner: Owner, through: number, scrubber: SecretScrubber) {
@@ -56,7 +56,7 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
       stream: {
         mateId: owner.mateId, busy: Boolean(live?.run || live?.generation),
         partialText: scrubber.scrubText(snapshot.partialText), partialThinking: scrubber.scrubText(snapshot.partialThinking),
-        thinkingActive: snapshot.thinkingActive,
+        thinkingActive: snapshot.thinkingActive, startedAt: live?.generation?.message?.timestamp,
         activeTools: [
           ...(live?.tools ?? []).filter((s) => s.status !== "done").map((s) => ({ id: s.callId, name: scrubber.scrubText(s.name), summary: scrubber.scrubText(s.name), status: "running" as const, startedAt: 0, input: "", output: scrubber.scrubText(s.output ?? "") })),
           ...(live?.nestedTools ?? []).flatMap((s): ChatToolTrace[] => {

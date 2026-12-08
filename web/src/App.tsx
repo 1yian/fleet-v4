@@ -110,7 +110,16 @@ export function App() {
           if (stream) setStreaming((p) => ({ ...p, [stream.mateId]: toBucket(stream) }));
           return;
         }
-        if (parsed.type === "chat.message" || parsed.type === "chat.ui_state") {
+        if (parsed.type === "chat.message") {
+          const msg = parsed.data["message"] as ChatMessage;
+          setChatHistory(prev => {
+            const rows = prev[msg.mateId] ?? [];
+            return { ...prev, [msg.mateId]: rows.some(row => row.id === msg.id)
+              ? rows.map(row => row.id === msg.id ? msg : row) : [...rows, msg] };
+          });
+          return;
+        }
+        if (parsed.type === "chat.ui_state") {
           void loadMateChat(String(parsed.data["mateId"] ?? "firstmate"));
           return;
         }
@@ -126,15 +135,9 @@ export function App() {
     return () => { setSseConnected(false); closed = true; window.clearTimeout(timer); es.close(); };
   }, [refreshBootstrap, loadMateChat]);
 
-  const handleSendChat = async (mateId: string, text: string) => {
-    setChatHistory((p) => ({ ...p, [mateId]: [...(p[mateId] ?? []), { id: `local-${Date.now()}`, mateId, role: "user", text, ts: Date.now() }] }));
-    setStreaming((p) => ({ ...p, [mateId]: { busy: true, text: "", thinking: "", tools: [], startedAt: Date.now() } }));
-    try {
-      await api.sendChat(mateId, text);
-      await Promise.all([loadMateChat(mateId), refreshBootstrap()]);
-    } finally {
-      setStreaming((p) => ({ ...p, [mateId]: { busy: false, text: "", thinking: "", tools: [] } }));
-    }
+  const handleSendChat = async (mateId: string, text: string, whenBusy?: "steer" | "followUp") => {
+    try { await api.sendChat(mateId, text, whenBusy); }
+    finally { await Promise.all([loadMateChat(mateId), refreshBootstrap()]); }
   };
 
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
@@ -214,7 +217,7 @@ export function App() {
               charter={charters[activeMateId] ?? ""} diagnostics={data.diagnostics}
               projectCount={data.config.repos.length} machineCount={data.config.hosts.length} workingCount={data.pulse.working}
               sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
-              onSend={(text) => handleSendChat(activeMateId, text)}
+              onSend={(text, mode) => handleSendChat(activeMateId, text, mode)}
               onSaveCharter={async (content) => { await api.saveCharter(activeMateId, content); setCharters((p) => ({ ...p, [activeMateId]: content })); }}
               onChatUiState={async (messageId, patch) => { await api.patchChatUiState(activeMateId, messageId, patch); }}
               onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard}

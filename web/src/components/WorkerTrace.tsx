@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { ArrowDown } from "lucide-react";
 import type { ChatMessage, ChatToolTrace, LiveStreamState } from "../types.ts";
-import { ChatMessages, LiveReply } from "./ChatView.tsx";
+import { ActivityTranscript, ChatMessages, LiveReply } from "./ChatView.tsx";
 import { Button } from "./ui.tsx";
 
 type Page = { cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null };
@@ -107,6 +107,7 @@ export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string
       >
         <div className="fleet-view-enter mx-auto max-w-[var(--chat-max-w)] py-7 space-y-8">
           {earlier !== null && <Button size="xs" disabled={loading} onClick={() => void loadEarlier()}>{loading ? "Loading..." : "Load earlier activity"}</Button>}
+          <ActivityTranscript key={conversationId}>
           <ChatMessages messages={messages} {...nav} />
           {stream && (
             <LiveReply
@@ -119,6 +120,7 @@ export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string
               streamingStartedAt={stream.startedAt}
             />
           )}
+          </ActivityTranscript>
           {(notice || (!messages.length && !stream?.busy)) && <p className="text-[14px] text-[var(--text-muted)]">{notice || "Waiting for worker activity..."}</p>}
         </div>
       </div>

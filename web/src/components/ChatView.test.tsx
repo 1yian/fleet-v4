@@ -25,9 +25,10 @@ test("history renders an inline card button with separate diagnostics, retaining
   expect(html.indexOf("Closed c-15")).toBeLessThan(html.indexOf("After action"));
 });
 
-test("live merge inside codemode renders at the parent call slot", () => {
+test("live merge chip stays visible while thinking is folded before any answer text", () => {
   const merge: ChatToolTrace = { ...close, id: "script/1", parentCallId: "script", status: "running", input: "fleet merge c-4", output: "" };
-  const html = renderToStaticMarkup(<LiveReply busy streamingText="Working on it" streamingThinking="" streamingTools={[merge]} streamingTurnContent={[{ type: "tools", callId: "script" }]} onOpenCard={openCard} />);
+  const html = renderToStaticMarkup(<LiveReply busy streamingText="" streamingThinking="Planning" streamingThinkingActive streamingTools={[merge]} streamingTurnContent={[{ type: "tools", callId: "script" }]} onOpenCard={openCard} />);
+  expect(html).toMatch(/aria-expanded="false"[^>]*>[\s\S]*?Thinking/i);
   expect(html).toContain("Merging c-4…</span></button>");
   expect(html).not.toContain("$ fleet merge");
 });

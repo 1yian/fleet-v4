@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileText, Loader2, SlidersHorizontal, Terminal, Wrench, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileText, SlidersHorizontal, Terminal, Wrench, X } from "lucide-react";
+import { api } from "../api.ts";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
 import { fleetToolActions, type FleetAction } from "../../../src/axi/chatActions.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
@@ -13,7 +14,7 @@ interface Props {
   streamingThinkingActive?: boolean; streamingTools: ChatToolTrace[]; streamingTurnContent?: ChatTurnBlock[];
   streamingStartedAt?: number; busy: boolean; heldCards: Card[]; charter: string; diagnostics?: DiagnosticsReport;
   projectCount: number; machineCount: number; workingCount: number; sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void; onSend: (text: string) => Promise<void>; onSaveCharter: (content: string) => Promise<void>;
+  onToggleSidebar?: () => void; onSend: (text: string, mode?: "steer" | "followUp") => Promise<void>; onSaveCharter: (content: string) => Promise<void>;
   onChatUiState: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onResolveCard: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -130,8 +131,23 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
   );
 }
 
-function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, startedAt, hasAnswerText, live }: { thinking?: string; thinkingActive?: boolean; tools?: ChatToolTrace[]; durationMs?: number; startedAt?: number; hasAnswerText?: boolean; live?: boolean }) {
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+// Live replies become transcript rows when committed. Keep the reader's choice
+// across that hand-off, scoped to this mounted transcript and this message.
+const ActivityChoices = createContext<Set<number> | null>(null);
+export function ActivityTranscript({ children }: { children: React.ReactNode }) {
+  const [choices] = useState(() => new Set<number>());
+  return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>;
+}
+
+function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, startedAt, live }: { thinking?: string; thinkingActive?: boolean; tools?: ChatToolTrace[]; durationMs?: number; startedAt?: number; live?: boolean }) {
+  const choices = useContext(ActivityChoices);
+  const [open, setOpen] = useState(() => startedAt !== undefined && !!choices?.has(startedAt));
+  const toggle = () => {
+    if (startedAt !== undefined && choices) {
+      if (open) choices.delete(startedAt); else choices.add(startedAt);
+    }
+    setOpen(!open);
+  };
   const [elapsed, setElapsed] = useState(0);
   const boxRef = useRef<HTMLDivElement>(null);
   const hasThinking = Boolean(thinking?.trim());
@@ -145,7 +161,6 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, star
     return () => window.clearInterval(t);
   }, [live, startedAt]);
 
-  const open = userOpen ?? Boolean(live && (hasThinking || hasTools) && !hasAnswerText);
   useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight; }, [live, open, thinking]);
   if (!hasThinking && !hasTools && !live) return null;
 
@@ -157,7 +172,7 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, star
 
   return (
     <div className="mb-2.5">
-      <button type="button" onClick={() => setUserOpen(!open)} aria-expanded={open} className="fleet-press inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-[13.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer">
+      <button type="button" onClick={toggle} aria-expanded={open} className="fleet-press inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-[13.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer">
         {live ? <StatusDot tone="brand" pulse /> : <Chevron open={open} />}
         <span className="truncate max-w-full">{live ? <ShimmerText>{label}</ShimmerText> : label}</span>
         {live && <Chevron open={open} />}
@@ -300,6 +315,10 @@ export function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard
       return (
         <div key={msg.id} className={`group flex flex-col items-end ${enter}`}>
           <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">{msg.text}</div>
+          {msg.delivery && <small className="text-[var(--text-muted)]">
+            {msg.delivery === "steer" ? "Queued · after this step" : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}
+            {(msg.delivery === "steer" || msg.delivery === "followUp") && <button type="button" className="ml-2 underline" onClick={() => void api.withdrawChat(msg.mateId, msg.id)}>Remove</button>}
+          </small>}
           <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
         </div>
       );
@@ -310,7 +329,7 @@ export function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard
     return (
       <div key={msg.id} className={`group space-y-3 ${enter}`}>
         <div>
-          <ActivityDrawer thinking={msg.thinking} tools={other} durationMs={msg.durationMs} />
+          <ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} durationMs={msg.durationMs} />
           <TurnContent fleet={fleet} blocks={msg.turnContent} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} />
         </div>
         {(msg.ui?.spec || msg.ui?.html) && <GenerativeUI spec={msg.ui.spec} html={msg.ui.html} uiState={msg.ui.uiState} onStateChange={(p) => void onChatUiState?.(msg.id, p)} />}
@@ -329,7 +348,7 @@ export function LiveReply({ busy, streamingText, streamingThinking, streamingThi
   const { fleet, other } = splitTools(streamingTools);
   return busy ? (
     <div className="space-y-2.5 fleet-msg-enter">
-      <ActivityDrawer thinking={streamingThinking} thinkingActive={streamingThinkingActive} tools={other} startedAt={streamingStartedAt} hasAnswerText={Boolean(streamingText?.trim())} live />
+      <ActivityDrawer thinking={streamingThinking} thinkingActive={streamingThinkingActive} tools={other} startedAt={streamingStartedAt} key={streamingStartedAt} live />
       <TurnContent fleet={fleet} blocks={streamingTurnContent} nav={{ onOpenCard, onOpenFleetSetup }} text={streamingText} live />
     </div>
   ) : null;
@@ -379,12 +398,12 @@ export function ChatView(p: Props) {
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [input]);
 
-  const handleSubmit = async (e?: React.FormEvent) => {
+  const handleSubmit = async (e?: React.FormEvent, mode: "steer" | "followUp" = "steer") => {
     e?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || p.busy) return;
+    if (!trimmed) return;
     setInput(""); pinned.current = true;
-    await p.onSend(trimmed);
+    await p.onSend(trimmed, mode);
   };
 
   const issues = (p.diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
@@ -396,7 +415,7 @@ export function ChatView(p: Props) {
     <form onSubmit={handleSubmit} className="fleet-composer mx-auto w-full max-w-[var(--chat-max-w)]">
       <textarea
         ref={textareaRef} value={input} onChange={(e) => setInput(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSubmit(); } }}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSubmit(undefined, e.altKey ? "followUp" : "steer"); } }}
         rows={1} placeholder={`Message ${p.mateName}...`}
         className="w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]"
       />
@@ -405,9 +424,14 @@ export function ChatView(p: Props) {
           <SlidersHorizontal className="h-3.5 w-3.5" />
           <span>{p.projectCount} {p.projectCount === 1 ? "project" : "projects"} · {p.machineCount} {p.machineCount === 1 ? "machine" : "machines"}</span>
         </button>
-        <button type="submit" disabled={p.busy || !input.trim()} aria-label="Send message" className={`fleet-press inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer ${input.trim() && !p.busy ? "scale-100" : "scale-95"}`}>
-          {p.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4.5 w-4.5" />}
-        </button>
+        <div className="flex items-center gap-3">
+          {p.busy && <>
+            <button type="button" onClick={() => void api.stopChat(p.mateId)}>Stop</button>
+            <button type="button" disabled={!input.trim()} title="Queue after this turn (Option/Alt+Enter)" onClick={() => void handleSubmit(undefined, "followUp")}>Queue</button>
+          </>}
+        <button type="submit" title={p.busy ? "Steer after the current step" : "Send"} disabled={!input.trim()} aria-label="Send message" className={`fleet-press inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer ${input.trim() ? "scale-100" : "scale-95"}`}>
+          <ArrowUp className="h-4.5 w-4.5" />
+        </button></div>
       </div>
     </form>
   );
@@ -495,6 +519,7 @@ export function ChatView(p: Props) {
             className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col"
           >
             <div className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
+              <ActivityTranscript key={p.mateId}>
               <ChatMessages messages={p.messages} animateFromIndex={initialCount.current ?? 0} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />
               {p.heldCards.length > 0 && (
                 <div className="space-y-3 pt-1">
@@ -504,6 +529,7 @@ export function ChatView(p: Props) {
                 </div>
               )}
               <LiveReply busy={p.busy} streamingText={p.streamingText} streamingThinking={p.streamingThinking} streamingThinkingActive={p.streamingThinkingActive} streamingTools={p.streamingTools} streamingTurnContent={p.streamingTurnContent} streamingStartedAt={p.streamingStartedAt} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
+              </ActivityTranscript>
               <div className="h-1" />
             </div>
           </div>

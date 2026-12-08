@@ -96,7 +96,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return !Number.isSafeInteger(t) || t < 1 ? json({ error: "Invalid transcript cursor" }, 400) : json(await runtime.olderWorkerTrace(dec(m), t));
     }],
     ["GET", /^\/api\/chats\/([^/]+)$/u, ({ m }) => { const id = dec(m); return json({ mateId: id, messages: runtime.getChatHistory(id), stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) }); }],
-    ["POST", /^\/api\/chats\/([^/]+)\/messages$/u, async ({ req, m }) => json({ message: await runtime.sendChatMessage(dec(m), (await readJson<{ text?: string }>(req)).text ?? "") })],
+    ["POST", /^\/api\/chats\/([^/]+)\/messages$/u, async ({ req, m }) => {
+      const { text, whenBusy } = await readJson<{ text?: string; whenBusy?: "steer" | "followUp" }>(req);
+      if (whenBusy !== undefined && whenBusy !== "steer" && whenBusy !== "followUp") return json({ error: "Invalid whenBusy mode" }, 400);
+      return json({ message: await runtime.sendChatMessage(dec(m), text ?? "", whenBusy) });
+    }],
+    ["POST", /^\/api\/chats\/([^/]+)\/stop$/u, async ({ m }) => { await runtime.stopChat(dec(m)); return json({ ok: true }); }],
+    ["DELETE", /^\/api\/chats\/([^/]+)\/messages\/([^/]+)$/u, async ({ m }) => json({ withdrawn: await runtime.withdrawChat(dec(m, 1), dec(m, 2)) })],
     ["PATCH", /^\/api\/chats\/([^/]+)\/messages\/([^/]+)\/ui-state$/u, async ({ req, m }) => {
       const updated = runtime.updateChatMessageUiState(dec(m, 1), dec(m, 2), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {});
       return updated ? json({ message: updated }) : notFound("Message not found");

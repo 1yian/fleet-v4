@@ -25,7 +25,9 @@ export const api = {
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
   getChat: (mateId: string) => req<{ mateId: string; messages: ChatMessage[]; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}`),
-  sendChat: (mateId: string, text: string) => send<{ message: ChatMessage }>("POST", `/api/chats/${enc(mateId)}/messages`, { text }),
+  stopChat: (mateId: string) => send("POST", `/api/chats/${enc(mateId)}/stop`),
+  withdrawChat: (mateId: string, id: string) => send("DELETE", `/api/chats/${enc(mateId)}/messages/${enc(id)}`),
+  sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp") => send<{ message: ChatMessage }>("POST", `/api/chats/${enc(mateId)}/messages`, { text, whenBusy }),
   patchChatUiState: (mateId: string, messageId: string, patch: Record<string, unknown>) =>
     send<{ message: ChatMessage }>("PATCH", `/api/chats/${enc(mateId)}/messages/${enc(messageId)}/ui-state`, { patch }),
   compactChat: (mateId: string) => send<{ message: ChatMessage }>("POST", `/api/chats/${enc(mateId)}/compact`),
