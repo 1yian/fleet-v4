@@ -92,7 +92,7 @@ export async function runInternalVerification(opts: {
     return failure("Verification evidence is required: report builder checks or attach same-head host live proof.");
   }
   let review: Partial<VerifySummary> = { reviewRounds: 0, reviewVerdict: "skipped" };
-  if (rigor === "careful") {
+  if (rigor === "careful" || opts.repo.delivery === "pr" || opts.card.prUrl) {
     let round: ReviewRound;
     try {
       if (opts.repo.maxReviewRounds === 0) return failure("Independent review disabled; no verdict.");
@@ -113,7 +113,7 @@ export async function runInternalVerification(opts: {
     if (verdict.code !== "clear") {
       return { ...failure(`Review ${verdict.code}: ${verdict.note}`), verify: { status: "failed", reviewRounds: round.round, ...review, updatedAt: Date.now() } };
     }
-    if (!round.proofAccepted) {
+    if (rigor === "careful" && !round.proofAccepted) {
       return {
         ...failure("Awaiting live proof and independent proof read."),
         needsProof: diffData.head,

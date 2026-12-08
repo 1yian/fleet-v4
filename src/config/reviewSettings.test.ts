@@ -18,6 +18,15 @@ test("merge's repo lookup observes an external increase from four to six", () =>
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test("delivery defaults to direct and setup forwards PR settings", async () => {
+  expect(RepoConfigSchema.parse({ id: "app", name: "App", path: "/app" })).toMatchObject({ delivery: "direct", mergeMethod: "squash" });
+  let settings: unknown;
+  const backend = { runSetup: async (_, args) => { settings = args; return { status: "ok", message: "updated" }; } } as AxiBackend;
+  const result = await runAxi({ role: "mate", mateId: "firstmate" }, backend, ["setup", "update-repo", "--id", "app", "--delivery", "pr", "--merge-method", "rebase"]);
+  expect(result.exitCode).toBe(0);
+  expect(settings).toMatchObject({ delivery: "pr", mergeMethod: "rebase" });
+});
+
 test("setup update-repo passes a numeric review cap", async () => {
   let cap: number | undefined;
   const backend = { runSetup: async (_, args) => { cap = args.maxReviewRounds; return { status: "ok", message: "updated" }; } } as AxiBackend;

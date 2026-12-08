@@ -376,6 +376,87 @@ function fixtureReviewer(runtime: Awaited<ReturnType<typeof createFleetInstance>
   return prompts;
 }
 
+test.each(["closed", "merged", "ci-fix"])("PR delivery uses reviewed branch and queue: %s", async scenario => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-pr-"));
+  const oldPath = process.env.PATH;
+  const { path, worktreePath, branchName, baseBranch, base } = fixture(root);
+  const rt = await createFleetInstance({ fleetHome: root, startScheduler: false });
+  try {
+    git(root, "init", "--bare", "origin");
+    git(join(root, "origin"), "config", "user.name", "Test GitHub");
+    git(join(root, "origin"), "config", "user.email", "test@example.invalid");
+    git(path, "remote", "add", "origin", join(root, "origin"));
+    git(path, "push", "origin", baseBranch);
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    const url = "https://github.com/example/fixture/pull/1";
+    // Fake GitHub's merger writes only to the isolated bare origin. The
+    // managed clone must learn about that commit through upstream sync.
+    writeFileSync(join(root, "gh"), `#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$*" in
+  "auth status") ;;
+  "repo view "*) echo example/fixture ;;
+  "pr --repo example/fixture list "*) ;;
+  "pr --repo example/fixture create "*) printf '%s' "$*" > body; echo ${url} ;;
+  "pr view "*) printf '{"headRefName":"${branchName}","baseRefName":"${baseBranch}","isCrossRepository":false,"headRefOid":"${head}","state":"%s","statusCheckRollup":[{"state":"%s","context":"build"}]}\\n' "$(cat state)" "$(cat ci)" ;;
+  "pr merge ${url} --squash --match-head-commit ${head}") squash=$(git --git-dir=origin commit-tree ${head}^{tree} -p ${base} -m 'GitHub squash'); git --git-dir=origin update-ref refs/heads/${baseBranch} "$squash" ${base}; echo MERGED > state ;;
+  *) exit 1 ;;
+esac\n`, { mode: 0o700 });
+    process.env.PATH = root + ":" + oldPath;
+    writeFileSync(join(root, "state"), "OPEN");
+    writeFileSync(join(root, "ci"), "PENDING");
+    const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, delivery: "pr", mergePolicy: scenario === "merged" ? "ask_always" : "auto", rigor: scenario === "merged" ? "careful" : "standard" });
+    rt.configStore.upsertRepo(repo);
+    const card = rt.cards.create({ mate: "firstmate", title: "Title", body: "Task summary", project: repo.id });
+    rt.cards.updateExecution(card.id, { branchName, worktreePath });
+    fixtureReviewer(rt, () => head);
+    rt.cards.claimCard(card.id);
+    rt.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: "Tests green" });
+    expect(await rt["runMergeGate"](card.id, { allowRunning: true })).toMatchObject({ status: "pending" });
+    if (scenario === "merged") {
+      expect(rt.cards.get(card.id)?.prUrl).toBeNull(); // waiting for careful live proof
+      rt.cards.claimCard(card.id);
+      rt.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: `LIVE PROOF ${head}: Tests green; exercised the fixture.` });
+      await rt["runMergeGate"](card.id, { allowRunning: true });
+      expect(rt.cards.get(card.id)).toMatchObject({ prUrl: url, holder: card.mate, verify: { proofAccepted: true } });
+      expect(rt.cards.mergeQueue.list(repo.id)).toHaveLength(0);
+      rt.cards.hold(card.id, "captain", { by: "firstmate" });
+      await rt.resolveCaptainCard(card.id, { actionId: "merge" });
+    }
+    const body = readFileSync(join(root, "body"), "utf8");
+    for (const s of ["Title", "Task summary", "Tests green", card.id]) expect(body).toContain(s);
+    expect(body).not.toContain("Fixture verdict");
+    expect(rt.cards.get(card.id)).toMatchObject({ prUrl: url, holder: "merge-queue", verify: { verdict: { code: "clear" }, pull: { ci: "pending" } } });
+    expect(git(path, "rev-parse", baseBranch)).toBe(base);
+    writeFileSync(join(root, "ci"), scenario === "ci-fix" ? "FAILURE" : "SUCCESS");
+    if (scenario === "closed") writeFileSync(join(root, "state"), "CLOSED");
+    await rt["drainQueue"](repo);
+    if (scenario === "merged") {
+      await rt["drainQueue"](repo);
+      expect(rt.cards.get(card.id)).toMatchObject({ state: "done", verify: { pull: { state: "merged" } } });
+      expect(git(path, "rev-parse", baseBranch)).not.toBe(head);
+      expect(git(path, "log", "-1", "--format=%s", baseBranch)).toBe("GitHub squash");
+      expect(git(path, "ls-remote", "origin", branchName)).toBe("");
+    } else if (scenario === "closed") {
+      expect(rt.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate, verify: { pull: { state: "closed" } } });
+    } else {
+      expect(rt.cards.get(card.id)).toMatchObject({ state: "queued", holder: "worker", verify: { pull: { ci: "failed" } } });
+      expect(rt.cards.listEntries(card.id)).toContainEqual(expect.objectContaining({ by: "system:review-fix", text: expect.stringContaining("build") }));
+      for (let i = 0; i < 2; i++) {
+        rt.cards.claimCard(card.id);
+        await rt["runMergeGate"](card.id, { allowRunning: true });
+      }
+      expect(rt.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate });
+      expect(rt.cards.listEntries(card.id)).toContainEqual(expect.objectContaining({ text: expect.stringContaining("CI fix limit reached") }));
+    }
+  } finally {
+    process.env.PATH = oldPath;
+    rt.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 async function evidenceFixture(run: (f: {
   root: string; worktreePath: string; cardId: string; head: string;
   git: ReturnType<typeof createGitFixture>["git"];

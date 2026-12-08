@@ -73,6 +73,8 @@ export const PendingRepoChangeSchema = z.object({
     name: z.string().optional(),
     hostId: z.string().optional(),
     baseBranch: z.string().optional(),
+    delivery: z.enum(["direct", "pr"]).optional(),
+    mergeMethod: z.enum(["squash", "merge", "rebase"]).optional(),
     mergePolicy: z.enum(["auto", "ask_on_breaking", "ask_always"]).optional(),
     rigor: z.enum(["quick", "standard", "careful"]).optional(),
     maxReviewRounds: z.number().int().nonnegative().optional(),
@@ -107,6 +109,7 @@ export interface WakeLogRecord {
 }
 
 export interface VerifySummary {
+  readonly pull?: { state: "open" | "merged" | "closed"; ci: "pending" | "failed" | "passed" };
   readonly verifiedHead?: string;
   readonly fingerprint?: string;
   readonly proofAccepted?: boolean;

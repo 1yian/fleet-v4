@@ -16,6 +16,7 @@ import type { EventBus } from "../board/bus.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import { checkVisualRefs, visualError } from "../board/visualCatalog.ts";
 import { turnTranscript } from "./turnState.ts";
+import { readEvidence } from "../board/types.ts";
 import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -31,6 +32,7 @@ import {
 } from "../runner/hosts.ts";
 import { createWorkerExecutionEnv, ensureRoleShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
 import { readReviewChange } from "../runner/reviewChange.ts";
+import { PullDelivery, pullBody } from "../runner/pullDelivery.ts";
 import type { MergeItem } from "../board/mergeQueue.ts";
 import { upstreamCandidate, applyUpstream } from "../runner/queueUpstream.ts";
 import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
@@ -162,6 +164,7 @@ export class FleetRuntime {
   private dreamingBusy = false;
   private readonly landingProjects = new Set<string>();
   private readonly upstreamScans = new Map<string, Promise<void>>();
+  private readonly nextPullPoll = new Map<string, number>();
   private lastUpstreamPoll = 0;
   private triggerTicks=new Set<Promise<void>>();
   private stopTriggerEvents?:()=>void;
@@ -286,6 +289,7 @@ export class FleetRuntime {
 
   async addOrCloneRepo(input: {
     readonly id?: string; readonly name?: string; readonly source: string; readonly hostId?: string;
+    readonly delivery?: RepoConfig["delivery"]; readonly mergeMethod?: RepoConfig["mergeMethod"];
     readonly baseBranch?: string; readonly mergePolicy?: MergePolicy; readonly rigor?: Rigor;
     readonly review_reviewer_per_round?: "same" | "fresh"; readonly sandbox?: boolean;
     readonly cowPaths?: readonly string[];
@@ -301,6 +305,7 @@ export class FleetRuntime {
 
     const draft = RepoConfigSchema.parse({
       id, name: input.name?.trim() || derivedName, source: rawSource, path: managedPath, hostId: host.id,
+      delivery: input.delivery, mergeMethod: input.mergeMethod,
       baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", mergePolicy: input.mergePolicy ?? "ask_on_breaking",
       rigor: input.rigor ?? "standard", review_reviewer_per_round: input.review_reviewer_per_round ?? "same", sandbox: input.sandbox ?? true,
       cowPaths: input.cowPaths?.length ? [...input.cowPaths] : insp?.suggestedCowPaths.length ? [...insp.suggestedCowPaths] : ["node_modules", ".venv", "target"],
@@ -687,8 +692,11 @@ export class FleetRuntime {
       if (args.maxReviewRounds !== undefined && (!Number.isSafeInteger(args.maxReviewRounds) || args.maxReviewRounds < 0)) return { status: "failed", message: "maxReviewRounds must be a nonnegative integer." };
       const cadence = args.reviewReviewerPerRound;
       if (cadence !== undefined && cadence !== "same" && cadence !== "fresh") return { status: "failed", message: "review_reviewer_per_round must be same or fresh." };
-      const patch: PendingRepoChange["patch"] = { rigor, maxReviewRounds: args.maxReviewRounds, review_reviewer_per_round: cadence, name: args.name, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, cowPaths: args.cowPaths ? [...args.cowPaths] : undefined, startupScript: args.startupScript };
-      const weakenings = [existing.sandbox && args.sandbox === false ? "disable OS sandbox" : "", existing.mergePolicy !== "auto" && args.mergePolicy === "auto" ? "change merge policy to auto" : ""].filter(Boolean);
+      const { delivery, mergeMethod } = args;
+      if (delivery !== undefined && delivery !== "direct" && delivery !== "pr") return { status: "failed", message: "Invalid delivery mode." };
+      if (mergeMethod !== undefined && mergeMethod !== "squash" && mergeMethod !== "merge" && mergeMethod !== "rebase") return { status: "failed", message: "Invalid PR merge method." };
+      const patch: PendingRepoChange["patch"] = { delivery, mergeMethod, rigor, maxReviewRounds: args.maxReviewRounds, review_reviewer_per_round: cadence, name: args.name, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, cowPaths: args.cowPaths ? [...args.cowPaths] : undefined, startupScript: args.startupScript };
+      const weakenings = [delivery && delivery !== existing.delivery ? "change delivery to " + delivery : "", existing.sandbox && args.sandbox === false ? "disable OS sandbox" : "", existing.mergePolicy !== "auto" && args.mergePolicy === "auto" ? "change merge policy to auto" : ""].filter(Boolean);
       if (weakenings.length) {
         const decision = await this.handleToolEmitCard(convId, {
           title: `Confirm safety change: ${existing.name}`, summary: `Requested to ${weakenings.join(" and ")} for ${existing.name}. Security policy changes require captain confirmation.`,
@@ -1172,7 +1180,7 @@ export class FleetRuntime {
     const rigor = card.rigor ?? repo.rigor;
     // Git and the board do not share a transaction. Reconcile a committed ff-only
     // landing before attempting to verify what would now be an empty diff.
-    if (recovering && (card.verify?.status === "landing" || card.verify?.status === "merged") && card.verify.verifiedHead) {
+    if (repo.delivery !== "pr" && !card.prUrl && recovering && (card.verify?.status === "landing" || card.verify?.status === "merged") && card.verify.verifiedHead) {
       const head = card.verify.verifiedHead;
       const change = await readReviewChange(card.worktreePath, repo.baseBranch, host);
       if (change.head === head && change.base === head) {
@@ -1223,7 +1231,7 @@ export class FleetRuntime {
     if (this.stopped) return parkedGate;
     const cur = this.cards.get(cardId);
     if (!cur || cur.state !== card.state || cur.holder !== card.holder || cur.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${cardId} changed during verification.` };
-    this.cards.updateExecution(card.id, { verify: { ...ver.verify, fingerprint: ver.fingerprint } });
+    this.cards.updateExecution(card.id, { verify: { ...ver.verify, fingerprint: ver.fingerprint, pull: cur.verify?.pull } });
 
     if (ver.needsProof) {
       yieldSlot();
@@ -1238,7 +1246,25 @@ export class FleetRuntime {
       }
       return { status: "failed", message: ver.reason };
     }
-    const captainApproved = (opts.captainApproved && (!recovering || opts.approvedHead === ver.verify.verifiedHead)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
+    if ((repo.delivery === "pr" || card.prUrl) && (ver.readyToMerge || ver.needsCaptainMerge)) {
+      const head = ver.verify.verifiedHead;
+      try {
+        if (!head || ver.verify.verdict?.head !== head || ver.verify.verdict.code !== "clear" || (rigor === "careful" && !ver.verify.proofAccepted)) throw Error("No clear review covers the PR head.");
+        const pull = new PullDelivery(repo, host, card.branchName);
+        const fleetUrl = this.diagnostics.getRemoteApiUrl();
+        const reports = [evidence, ...entries.flatMap(entry => {
+          const proof = readEvidence(entry);
+          return proof?.head === head ? [entry.text, ...proof.files.filter(f => f.mime.startsWith("image/")).map(f => `${fleetUrl}/api/cards/${card.id}/evidence/${f.id}`)] : [];
+        })].filter(Boolean).join("\n\n");
+        const prUrl = await pull.publish(head, card, this.scrubber.scrubText(pullBody(card, reports, fleetUrl)));
+        const live = this.cards.get(card.id);
+        if (live?.state !== card.state || live.epoch !== card.epoch || live.holder !== card.holder) return { status: "failed", message: "Card changed while publishing its PR." };
+        this.cards.updateExecution(card.id, { prUrl, verify: { ...ver.verify, pull: { state: "open", ci: "pending" } } });
+      } catch (error) {
+        return this.holdPull(card, String(error));
+      }
+    }
+    const captainApproved = (opts.captainApproved && ((!recovering && repo.delivery !== "pr" && !card.prUrl) || opts.approvedHead === ver.verify.verifiedHead)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
     if (ver.needsCaptainMerge && !captainApproved) {
       yieldSlot();
       if (ver.verify.verdict?.code === "clear") this.cards.enqueueSystemWake(card.mate, "review.ready", `${card.id} ${reviewSummary(ver.verify.verdict)}`, { cardId: card.id });
@@ -1380,7 +1406,7 @@ export class FleetRuntime {
         if (card.holder !== "merge-queue") { queue.remove(repo.id,item.id); continue; }
         const result = await this.landApproved(repo, item, card);
         if (!this.stopped && result.status === "failed") queue.remove(repo.id, item.id);
-        if (requested === item.id) return result;
+        if (requested === item.id || result.status === "pending") return result;
       }
       return pending;
     } finally { this.landingProjects.delete(repo.id); }
@@ -1393,6 +1419,7 @@ export class FleetRuntime {
       this.cards.hold(card.id, card.mate, { by: "system:landing", reason: "Queued approval no longer matches the card." });
       return { status: "failed", message: "Invalid queued approval." };
     }
+    if (repo.delivery === "pr" || card.prUrl) return this.advancePull(repo, card, verifiedHead, "merge");
     const rebases = this.cards.listEntries(card.id).filter(e => e.by === LANDING_REBASE);
     this.cards.updateExecution(card.id, { verify: { ...verify, status: "landing", updatedAt: Date.now() } });
     const landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
@@ -1430,6 +1457,53 @@ export class FleetRuntime {
     }
     this.cards.hold(card.id, card.mate, { reason: landing.message, by: "system:landing" });
     return { status: "failed", message: landing.message };
+  }
+
+  private holdPull(card: Card, message: string): ActionReply {
+    this.cards.updateCardUi(card.id, { actions: [] });
+    this.cards.hold(card.id, card.mate, { by: "system:landing", reason: message, failed: true });
+    return { status: "failed", message };
+  }
+
+  private async advancePull(repo: RepoConfig, card: Card, head: string, mode: "merge" | "checks" | "watch"): Promise<ActionReply> {
+    const pending = { status: "pending", message: "Waiting on GitHub PR." } as const;
+    const { prUrl, branchName, verify } = card;
+    if (!prUrl || !branchName || !verify) return this.holdPull(card, "Missing verified pull request.");
+    try {
+      const pull = new PullDelivery(repo, this.configStore.getHost(repo.hostId), branchName);
+      const status = await pull.inspect(prUrl);
+      const live = this.cards.get(card.id);
+      if (this.stopped || (mode !== "merge" && this.mergeGates.has(card.id)) || live?.holder !== card.holder || live.epoch !== card.epoch || live.state !== card.state) return pending;
+      const { state, ci } = status;
+      if (verify.pull?.state !== state || verify.pull.ci !== ci) this.cards.updateExecution(card.id, { verify: { ...verify, pull: { state, ci } } });
+      if (state === "closed") return this.holdPull(card, "GitHub PR closed without merging.");
+      if (mode === "watch" && state === "open") return pending;
+      if (status.head !== head) return this.holdPull(card, "GitHub PR head differs from the verified commit.");
+      if (state === "merged") {
+        await pull.deleteBranch(head);
+        await this.observeUpstream(repo);
+        const message = `Merged ${prUrl} via GitHub.`;
+        this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", pull: { state, ci }, landingMessage: message, updatedAt: Date.now() } });
+        const closed = this.cards.closeCard(card.id, message, "system:landing");
+        if (closed) this.cleanupCardWorktreeIfPresent(closed.card);
+        return { status: "merged", branch: repo.baseBranch, message };
+      }
+      if (ci === "failed") {
+        const message = this.scrubber.scrubText(`PR checks failed: ${status.failed.join(", ")}. Inspect ${prUrl}, add a fix commit to the same branch and report the checks.`);
+        const rounds = this.cards.listEntries(card.id).filter(e => e.by === "system:review-fix" && e.meta?.ciFix).length;
+        if (rounds >= 2) return this.holdPull(card, "CI fix limit reached. " + message);
+        this.cards.mergeQueue.remove(repo.id, card.id);
+        this.cards.updateCardUi(card.id, { actions: [] });
+        this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: message, meta: { ciFix: rounds + 1 } });
+        this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
+      } else if (ci === "passed" && mode === "merge" && !status.blocked) {
+        await pull.merge(prUrl, head);
+      }
+      return pending;
+    } catch (error) {
+      if (mode === "watch") return pending;
+      return this.holdPull(card, String(error));
+    }
   }
 
   async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown> }): Promise<Card | null> {
@@ -1557,6 +1631,22 @@ export class FleetRuntime {
     for (const repo of cfg.repos) {
       const work = (async () => {
         if (pollOrigin) await this.observeUpstream(repo).catch(() => this.bus.publish("merge_queue.fetch_failed", {project:repo.id}));
+        if (pollOrigin && !this.landingProjects.has(repo.id)) {
+          this.landingProjects.add(repo.id);
+          try {
+            const front = this.cards.mergeQueue.list(repo.id)[0]?.id;
+            for (const card of this.cards.list()) {
+              if (card.id === front || card.project !== repo.id || !card.prUrl || !card.verify?.verifiedHead || card.verify.pull?.state === "closed" || card.state === "done" || card.state === "canceled" || this.mergeGates.has(card.id)) continue;
+              const checking = card.holder === "merge-queue" || (card.state === "held" && card.cardUi?.actions.some(isMergeChoice));
+              await this.advancePull(repo, card, card.verify.verifiedHead, checking ? "checks" : "watch");
+            }
+          } finally { this.landingProjects.delete(repo.id); }
+        }
+        const first = this.cards.mergeQueue.list(repo.id)[0];
+        if (first?.kind === "card" && this.cards.get(first.id)?.prUrl) {
+          if (Date.now() < (this.nextPullPoll.get(repo.id) ?? 0)) return;
+          this.nextPullPoll.set(repo.id, Date.now() + 15_000);
+        }
         await this.drainQueue(repo);
       })().catch(() => { this.bus.publish("merge_queue.error",{project:repo.id}); });
       this.triggerTicks.add(work); void work.finally(() => this.triggerTicks.delete(work));

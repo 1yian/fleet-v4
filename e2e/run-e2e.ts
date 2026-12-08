@@ -512,7 +512,7 @@ async function run(): Promise<void> {
         path: REVIEW_REPO,
         hostId: runtime.configStore.getLocalHost().id,
         baseBranch: "main",
-        mergePolicy: "auto",
+        delivery: "direct", mergeMethod: "squash", mergePolicy: "auto",
         rigor: "careful",
         review_reviewer_per_round: "same",
         sandbox: SANDBOX,

@@ -23,6 +23,7 @@ export async function applyUpstream(repo: RepoConfig, host: HostConfig | undefin
     local_head=$(git rev-parse refs/heads/${base}) || exit 1
     target=${shellQuote(sha)}
     if ! git merge-base --is-ancestor "$local_head" "$target"; then
+      ${repo.delivery === "pr" ? "exit 1 # PR clones must fast-forward only" : ""}
       # Merge in the object database first. On conflict leave the checkout and index untouched.
       tree=$(git merge-tree --write-tree "$local_head" "$target") || exit 1
       target=$(git commit-tree "$tree" -p "$local_head" -p "$target" -m 'Integrate queued upstream changes') || exit 1

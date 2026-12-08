@@ -39,6 +39,12 @@ Fleet queues approved card commits in approval order per project. Inspect the or
 
 Fleet checks origin before verifying new candidates and once per minute. Incoming commits join the same queue: Fleet fast-forwards the project base or integrates cleanly diverged histories without pushing. Fleet checks out the base without forcing it. Unrelated working-tree changes need not block integration. If Git cannot check out or integrate safely, Fleet blocks the item and wakes the first mate once; reconcile the checkout and retry it in the project view. Mates can use `fleet queue <up|down|yield> <project> <id>` on their cards; First Mate can manage any entry. Yield sends a builder to pending or moves a ready entry to the back of the active queue. The captain has the same controls plus remove and upstream retry in the project view using the operator token. Fleet does not reorder an active landing.
 
+### Per-project delivery
+
+Existing projects use **direct** delivery. To use GitHub pull requests instead, choose **GitHub PR** in Settings → Projects, or request the change with `fleet setup update-repo --id app --delivery pr --merge-method squash`. The merge method can also be `merge` or `rebase`. Authenticate `gh` and configure Git push access to the project's origin **on its worker machine**.
+
+Fleet pushes the verified card branch after independent review (and live proof at careful rigor). The PR contains the task and evidence, not Fleet's private review. Fleet checks CI, returns failures to the worker for up to two fix rounds, and holds closed PRs or exhausted fixes to the mate. The normal project approval policy still applies. The queue merges the approved head through GitHub without overriding branch protection, deletes the remote worker branch, and queues the origin update. PR projects only fast-forward the managed base; they do not publish it.
+
 ## Triggers
 
 Mates can leave one-shot watches or repeating automations on the board, without keeping a turn alive. For example:

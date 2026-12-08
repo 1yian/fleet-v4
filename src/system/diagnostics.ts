@@ -4,7 +4,7 @@ import type { CardStore } from "../board/store.ts";
 import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import type { AccountStatus, ModelRouter } from "../router/modelRouter.ts";
-import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscaleStatus, type DiscoveredPeer, type PeerDiscovery, type HostProbeResult } from "../runner/hosts.ts";
+import { runOnHost, discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscaleStatus, type DiscoveredPeer, type PeerDiscovery, type HostProbeResult } from "../runner/hosts.ts";
 import { checkSandboxReadiness } from "../runner/sandbox.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 
@@ -174,6 +174,9 @@ export class DiagnosticsEngine {
     }
     for (const repo of cfg.repos) {
       const host = this.deps.configStore.getHost(repo.hostId);
+      if (repo.delivery === "pr" && !(await runOnHost(host, "gh auth status >/dev/null 2>&1", { timeoutMs: 10000 }).catch(() => ({ ok: false }))).ok) {
+        addIssue(`repo-gh-${repo.id}`, "error", "repo", `GitHub CLI unavailable for ${repo.name}`, `PR delivery requires authenticated gh on ${host.label}.`, "Install gh and run gh auth login on the project machine.");
+      }
       const isManaged = host.sshTarget
         ? repo.path.includes("/repos/")
         : expandHome(repo.path) === expandHome(this.deps.configStore.managedRepoPath(repo.id, host.id));

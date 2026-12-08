@@ -26,6 +26,8 @@ export interface AxiSetupInput {
   readonly sshTarget?: string;
   readonly hostId?: string;
   readonly baseBranch?: string;
+  readonly delivery?: string;
+  readonly mergeMethod?: string;
   readonly mergePolicy?: string;
   readonly rigor?: string;
   readonly reviewReviewerPerRound?: string;
@@ -956,6 +958,7 @@ async function runMateAxi(
           "max-review-rounds": { type: "number", desc: "Maximum consecutive reviews with findings (0 disables review)" },
           "review-reviewer-per-round": { type: "string", desc: "same or fresh reviewer session" },
           id: { type: "string", required: true, desc: "Project id" }, name: { type: "string", desc: "Project name" }, "host-id": { type: "string", desc: "Machine id" },
+          delivery: { type: "string", desc: "direct or pr" }, "merge-method": { type: "string", desc: "squash, merge, or rebase" },
           "base-branch": { type: "string", desc: "Base branch" }, "merge-policy": { type: "string", desc: "auto, ask_on_breaking, or ask_always" },
           sandbox: { type: "boolean", desc: "Enable worker sandbox" },
           "cow-paths": { type: "list", desc: "Copy-on-write paths" }, "startup-script": { type: "string", desc: "Worktree startup script" },
@@ -989,6 +992,7 @@ async function runMateAxi(
       sshTarget: f["ssh-target"] as string | undefined,
       hostId: f["host-id"] as string | undefined,
       baseBranch: f["base-branch"] as string | undefined,
+      delivery: f.delivery as string | undefined, mergeMethod: f["merge-method"] as string | undefined,
       mergePolicy: f["merge-policy"] as string | undefined,
       rigor: f["rigor"] as string | undefined,
       maxReviewRounds: f["max-review-rounds"] as number | undefined,
