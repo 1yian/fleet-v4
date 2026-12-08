@@ -29,6 +29,31 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, {recursive:true, force:true}));
 
+test('worker provisions from the local base when origin is unreachable', async () => {
+  const rt = await createFleetInstance({fleetHome: join(root, 'state'), startScheduler: false});
+  try {
+    // Stop after provisioning, without starting a model conversation.
+    repo = rt.configStore.upsertRepo({...repo, startupScript: 'exit 1'});
+    git(repo.path, 'remote', 'set-url', 'origin', join(root, 'missing-origin'));
+    const base = git(repo.path, 'rev-parse', 'main');
+    const card = rt.cards.create({project: repo.id, mate: 'firstmate', title: 'Offline worker', body: 'Change'});
+    await rt.runWorkerCard(rt.cards.claimCard(card.id)!);
+    const worker = rt.cards.get(card.id)!;
+    expect(worker.branchName).toBe(`fleet/${card.id}`);
+    expect(git(worker.worktreePath!, 'rev-parse', 'HEAD')).toBe(base);
+    expect(rt.configStore.getRepo(repo.id)?.lastSync?.state).toContain('STUCK:');
+    expect(rt.cards.mergeQueue.list(repo.id)).toEqual([]);
+  } finally { rt.cards.close(); }
+}, 30_000);
+
+test('reprovisioning a missing worktree retains its existing branch tip', async () => {
+  const worker = await start('resume');
+  const head = commit(worker.worktreePath, 'worker checkpoint');
+  rmSync(worker.worktreePath, {recursive: true});
+  const restored = await start('resume');
+  expect(git(restored.worktreePath, 'rev-parse', 'HEAD')).toBe(head);
+}, 30_000);
+
 test('worker starts at the managed base until the queued origin tip lands', async () => {
   const rt = await createFleetInstance({fleetHome: join(root, 'state'), startScheduler: false});
   try {

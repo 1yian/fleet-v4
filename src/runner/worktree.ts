@@ -135,6 +135,7 @@ export async function provisionWorktree(opts: {
     'mkdir -p "$WS_ROOT"',
     `WT="$WS_ROOT/${opts.cardId}"`,
     'if [ ! -d "$WT" ]; then',
+    '  git -C "$REPO" worktree prune',
     `  if git -C "$REPO" show-ref --verify --quiet ${shellQuote("refs/heads/" + branchName)}; then git -C "$REPO" worktree add -q "$WT" ${shellQuote(branchName)}; else git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)}; fi`,
     "fi",
     ...cowLines,

@@ -33,7 +33,7 @@ export interface RebaseOutcome {
 
 const repoLandingLocks = new Map<string, Promise<void>>();
 
-export async function withRepoLandingLock<T>(repoId: string, fn: () => Promise<T>): Promise<T> {
+async function withRepoLandingLock<T>(repoId: string, fn: () => Promise<T>): Promise<T> {
   const prev = repoLandingLocks.get(repoId) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((r) => {
