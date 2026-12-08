@@ -452,7 +452,7 @@ async function run(): Promise<void> {
         runShim("mate", "fleet", ["cards", "--bogus"], opTok),
         runShim("worker", "fleet-worker", [], workerTok),
         runShim("mate", "fleet", ["dispatch", "--body", "sneaky"], workerTok),
-        runShim("worker", "fleet-worker", ["ui", "--spec", JSON.stringify({ blocks: [{ type: "metric", label: "AXI", value: "OK" }] })], workerTok),
+        runShim("worker", "fleet-worker", ["ui", "--spec", JSON.stringify({ blocks: [{ type: "metrics", items: [{ label: "AXI", value: "OK" }] }] })], workerTok),
         runShim("dreamer", "fleet-dreamer", [], dreamerTok),
         runShim("dreamer", "fleet-dreamer", ["dispatch", "--body", "nope"], dreamerTok),
         runtime.runProactiveDreamer("heartbeat"),
@@ -900,7 +900,7 @@ async function run(): Promise<void> {
     await page.clickText(`${toggle}[aria-checked="false"]`, "Show closed cards");
     await page.waitFor(`${primary}.length === 10`, "closed cards visible again");
     const demoGroup = 'aside li:has(> div > button[title^="Demo App"])';
-    const traceRow = `${demoGroup} [data-card-id="${workerCardId}"] > button`;
+    const traceRow = `${demoGroup} [data-card-id="${workerCardId}"] button[title^="${workerCardId} ·"]`;
     const hasTrace = `Boolean(document.querySelector(${JSON.stringify(traceRow)}))`;
     const demoHistoryCount = runtime.cards.list().filter((card) => card.mate === "firstmate" && card.project === "demo-app" && (card.state === "done" || card.state === "canceled")).length;
     for (let shown = 10; shown < demoHistoryCount && !(await page.eval<boolean>(hasTrace)); shown += 10) {
