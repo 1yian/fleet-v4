@@ -14,7 +14,7 @@ interface Props {
   streamingThinkingActive?: boolean; streamingTools: ChatToolTrace[]; streamingTurnContent?: ChatTurnBlock[];
   streamingStartedAt?: number; busy: boolean; heldCards: Card[]; charter: string; diagnostics?: DiagnosticsReport;
   projectCount: number; machineCount: number; workingCount: number; sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void; onSend: (text: string, mode?: "steer" | "followUp") => Promise<void>; onSaveCharter: (content: string) => Promise<void>;
+  onToggleSidebar?: () => void; onSend: (text: string, mode?: "steer") => Promise<void>; onSaveCharter: (content: string) => Promise<void>;
   onChatUiState: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onResolveCard: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -357,6 +357,12 @@ export function LiveReply({ busy, streamingText, streamingThinking, streamingThi
   ) : null;
 }
 
+export function composerAction(busy: boolean, text: string, trigger: "button" | "enter" | "escape" = "button") {
+  if (trigger === "escape") return busy ? "stop" : "none";
+  if (text.trim()) return "send";
+  return busy && trigger === "button" ? "stop" : "none";
+}
+
 export function ChatView(p: Props) {
   const [input, setInput] = useState("");
   const [showCharter, setShowCharter] = useState(false);
@@ -368,6 +374,7 @@ export function ChatView(p: Props) {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const chatRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const snapped = useRef(false);
   const progScrollUntil = useRef(0);
@@ -401,12 +408,27 @@ export function ChatView(p: Props) {
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [input]);
 
-  const handleSubmit = async (e?: React.FormEvent, mode: "steer" | "followUp" = "steer") => {
-    e?.preventDefault();
+  const stopChat = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
+  const escapeStops = composerAction(p.busy, input, "escape") === "stop";
+  useEffect(() => {
+    if (!escapeStops) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
+      // Allow Escape after focus leaves the composer, but not in another UI surface.
+      if (e.target !== document.body && !(e.target instanceof Node && chatRef.current?.contains(e.target))) return;
+      e.preventDefault();
+      stopChat();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [escapeStops, stopChat]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     const trimmed = input.trim();
     if (!trimmed) return;
     setInput(""); pinned.current = true;
-    await p.onSend(trimmed, mode);
+    await p.onSend(trimmed, "steer");
   };
 
   const issues = (p.diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
@@ -414,11 +436,17 @@ export function ChatView(p: Props) {
     ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"]
     : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
 
+  const action = composerAction(p.busy, input);
+  const stopping = action === "stop";
   const composer = (
     <form onSubmit={handleSubmit} className="fleet-composer mx-auto w-full max-w-[var(--chat-max-w)]">
       <textarea
         ref={textareaRef} value={input} onChange={(e) => setInput(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSubmit(undefined, e.altKey ? "followUp" : "steer"); } }}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          if (composerAction(p.busy, input, "enter") === "send") e.currentTarget.form?.requestSubmit();
+        }}
         rows={1} placeholder={`Message ${p.mateName}...`}
         className="w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]"
       />
@@ -427,17 +455,24 @@ export function ChatView(p: Props) {
           <SlidersHorizontal className="h-3.5 w-3.5" />
           <span>{p.projectCount} {p.projectCount === 1 ? "project" : "projects"} · {p.machineCount} {p.machineCount === 1 ? "machine" : "machines"}</span>
         </button>
-        <div className="flex items-center gap-3">
-          {p.busy && <button type="button" onClick={() => void api.stopChat(p.mateId)}>Stop</button>}
-        <button type="submit" title={p.busy ? "Steer after the current step" : "Send"} disabled={!input.trim()} aria-label="Send message" className={`fleet-press inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer ${input.trim() ? "scale-100" : "scale-95"}`}>
-          <ArrowUp className="h-4.5 w-4.5" />
-        </button></div>
+        <button
+          type={stopping ? "button" : "submit"}
+          onClick={stopping ? stopChat : undefined}
+          disabled={action === "none"}
+          aria-label={stopping ? "Stop" : "Send message"}
+          aria-keyshortcuts={stopping ? "Escape" : "Enter"}
+          title={stopping ? "Stop (Esc)" : p.busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"}
+          className="fleet-press grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+        >
+          <ArrowUp aria-hidden="true" className={`col-start-1 row-start-1 h-4.5 w-4.5 transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-0" : "opacity-100"}`} />
+          <span aria-hidden="true" className={`col-start-1 row-start-1 h-3 w-3 rounded-[2px] bg-current transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-100" : "opacity-0"}`} />
+        </button>
       </div>
     </form>
   );
 
   return (
-    <div className="fleet-chat relative flex flex-col h-full min-w-0">
+    <div ref={chatRef} className="fleet-chat relative flex flex-col h-full min-w-0">
       <header className={`h-14 shrink-0 px-4 sm:px-6 flex items-center justify-between gap-3 border-b transition-colors duration-200 ${scrolled || showCharter ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
           <SidebarOpenButton show={p.sidebarCollapsed} onClick={p.onToggleSidebar} />

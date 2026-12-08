@@ -1,8 +1,20 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ChatMessage, ChatToolTrace } from "../types.ts";
-import { ChatMessages, LiveReply } from "./ChatView.tsx";
+import { ChatMessages, composerAction, LiveReply } from "./ChatView.tsx";
 import { joinToolResults } from "./WorkerTrace.tsx";
+
+test.each([
+  { busy: false, input: "", button: "none", enter: "none", escape: "none" },
+  { busy: false, input: "Hello", button: "send", enter: "send", escape: "none" },
+  { busy: true, input: "", button: "stop", enter: "none", escape: "stop" },
+  { busy: true, input: "Change course", button: "send", enter: "send", escape: "stop" },
+  { busy: true, input: " \n ", button: "stop", enter: "none", escape: "stop" },
+])("composer actions (busy=$busy, input=$input)", ({ busy, input, button, enter, escape }) => {
+  expect(composerAction(busy, input)).toBe(button);
+  expect(composerAction(busy, input, "enter")).toBe(enter);
+  expect(composerAction(busy, input, "escape")).toBe(escape);
+});
 
 const close: ChatToolTrace = {
   id: "call-close", name: "bash", status: "done", startedAt: 1,
