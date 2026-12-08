@@ -277,12 +277,15 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           id: typeof b["id"] === "string" ? b["id"] : undefined, name: typeof b["name"] === "string" ? b["name"] : undefined, source,
           hostId: typeof b["hostId"] === "string" ? b["hostId"] : undefined, baseBranch: typeof b["baseBranch"] === "string" ? b["baseBranch"] : undefined,
           delivery: RepoConfigSchema.shape.delivery.parse(b.delivery), mergeMethod: RepoConfigSchema.shape.mergeMethod.parse(b.mergeMethod),
-          mergePolicy: mp, rigor, review_reviewer_per_round: reviewCadence, sandbox: typeof b["sandbox"] === "boolean" ? b["sandbox"] : true,
+          publishToOrigin: b["publishToOrigin"] === true, mergePolicy: mp, rigor, review_reviewer_per_round: reviewCadence, sandbox: typeof b["sandbox"] === "boolean" ? b["sandbox"] : true,
           cowPaths: Array.isArray(b["cowPaths"]) ? (b["cowPaths"] as string[]) : undefined,
           startupScript: typeof b["startupScript"] === "string" ? b["startupScript"] : "", maxReviewRounds: typeof b["maxReviewRounds"] === "number" ? b["maxReviewRounds"] : 2,
         }), 201);
       }
-      const repo = runtime.configStore.upsertRepo(RepoConfigSchema.parse(b));
+      const input = RepoConfigSchema.parse(b);
+      const previous = runtime.configStore.getRepo(input.id);
+      const lastSync = previous && previous.path === input.path && previous.baseBranch === input.baseBranch && previous.hostId === (input.hostId || runtime.configStore.getLocalHost().id) ? previous.lastSync : undefined;
+      const repo = runtime.configStore.upsertRepo({ ...input, lastSync });
       await notifyCfg("repo", repo.id);
       return json({ repo });
     }],

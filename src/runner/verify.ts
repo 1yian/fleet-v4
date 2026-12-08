@@ -33,7 +33,7 @@ export interface RebaseOutcome {
 
 const repoLandingLocks = new Map<string, Promise<void>>();
 
-async function withRepoLandingLock<T>(repoId: string, fn: () => Promise<T>): Promise<T> {
+export async function withRepoLandingLock<T>(repoId: string, fn: () => Promise<T>): Promise<T> {
   const prev = repoLandingLocks.get(repoId) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((r) => {
@@ -223,6 +223,13 @@ function readGitRefLocal(repoPath: string, ref: string): string | null {
   }
 }
 
+export async function publishLandedBase(repo: RepoConfig, host?: HostConfig): Promise<string | null> {
+  if (!repo.publishToOrigin) return null;
+  const ref = `refs/heads/${repo.baseBranch}`;
+  const pushed = await runOnHost(host, `GIT_TERMINAL_PROMPT=0 git -C ${resolveRemotePathExpr(repo.path)} push origin ${shellQuote(ref + ":" + ref)}`, {timeoutMs: 60_000});
+  return pushed.ok ? null : `Landed locally on ${repo.baseBranch}, but push to origin failed. Inspect the remote and publish the local base before continuing.`;
+}
+
 export async function landBranchOnBase(opts: {
   readonly repo: RepoConfig;
   readonly host?: HostConfig;
@@ -257,6 +264,7 @@ export async function landBranchOnBase(opts: {
     const res = await runOnHost(opts.host, script, { timeoutMs: 60_000 });
     const kv = parseKeyValues(res.stdout);
     const rawStatus = kv["LAND_STATUS"];
+
     const status: LandingOutcome["status"] = rawStatus === "merged" || rawStatus === "behind" || rawStatus === "conflict" ? rawStatus : "failed";
     return {
       status,

@@ -53,7 +53,9 @@ function buildRemoteScript(command: string, opts?: { readonly cwd?: string; read
   const parts = ['export PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"'];
   for (const [k, v] of Object.entries(opts?.env ?? {})) if (/^[A-Za-z_][A-Za-z0-9_]*$/u.test(k)) parts.push(`export ${k}=${shellQuote(v)}`);
   if (opts?.cwd) parts.push(`cd ${resolveRemotePathExpr(opts.cwd)}`);
-  return [...parts, command].join(" && ");
+  // Guard the whole (possibly multiline) script: if cd fails, none of its
+  // commands should run in the remote login directory.
+  return [...parts, `{\n${command}\n}`].join(" && ");
 }
 
 // A check is host-side, not a worker: do not source project setup, login profiles,
@@ -87,7 +89,7 @@ export async function runOnHost(host: HostConfig | undefined, command: string, o
   if(opts?.isolatedCheck) return runHostCheck(host,command,opts.timeoutMs??30000);
   const started = Date.now();
   const proc = host?.sshTarget
-    ? Bun.spawn(["ssh", ...SSH_ARGS, host.sshTarget, "/bin/sh", "-lc", buildRemoteScript(command, opts)], { stdout: "pipe", stderr: "pipe" })
+    ? Bun.spawn(["ssh", ...SSH_ARGS, host.sshTarget, "/bin/sh", "-lc", shellQuote(buildRemoteScript(command, opts))], { stdout: "pipe", stderr: "pipe" })
     : Bun.spawn(["/bin/sh", "-c", command], { cwd: opts?.cwd ? expandHome(opts.cwd) : process.cwd(), env: { ...process.env, ...opts?.env }, stdout: "pipe", stderr: "pipe" });
   const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, opts?.timeoutMs ?? 60_000);
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -98,7 +100,7 @@ export async function runOnHost(host: HostConfig | undefined, command: string, o
 export function runOnHostSync(host: HostConfig | undefined, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string> }): HostCommandResult {
   const started = Date.now();
   const res = host?.sshTarget
-    ? Bun.spawnSync(["ssh", ...SSH_ARGS, host.sshTarget, "/bin/sh", "-lc", buildRemoteScript(command, opts)])
+    ? Bun.spawnSync(["ssh", ...SSH_ARGS, host.sshTarget, "/bin/sh", "-lc", shellQuote(buildRemoteScript(command, opts))])
     : Bun.spawnSync(["/bin/sh", "-c", command], { cwd: opts?.cwd ? expandHome(opts.cwd) : process.cwd(), env: { ...process.env, ...opts?.env } });
   return { ok: res.exitCode === 0, exitCode: res.exitCode, stdout: res.stdout.toString(), stderr: res.stderr.toString(), durationMs: Date.now() - started };
 }

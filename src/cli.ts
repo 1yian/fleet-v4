@@ -232,7 +232,7 @@ async function main(): Promise<void> {
         jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), pulse: runtime.cards.getPulse(), diagnostics,
       }, null, 2));
     } else if (cmd === "status") {
-      console.log(JSON.stringify({ pulse: runtime.cards.getPulse(), cards: runtime.cards.list().slice(0, 20) }, null, 2));
+      console.log(JSON.stringify({ projects: runtime.configStore.get().repos.map(r => ({ id: r.id, lastSync: r.lastSync ?? null })), pulse: runtime.cards.getPulse(), cards: runtime.cards.list().slice(0, 20) }, null, 2));
     } else {
       console.error(`Unknown command: ${cmd}`);
       process.exitCode = 1;
