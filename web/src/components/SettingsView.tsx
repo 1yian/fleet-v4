@@ -99,10 +99,10 @@ function GeneralSection({ data, theme, onToggleTheme, charterRevision, onRefresh
   );
 }
 
-interface RepoForm { delivery: RepoConfig["delivery"]; mergeMethod: RepoConfig["mergeMethod"]; selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; maxReviewRounds: string; reviewCadence: "same" | "fresh"; publishToOrigin: boolean; sandbox: boolean; cowText: string; startupScript: string; }
+interface RepoForm { delivery: RepoConfig["delivery"]; mergeMethod: RepoConfig["mergeMethod"]; prCiTimeoutMinutes: string; selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; maxReviewRounds: string; reviewCadence: "same" | "fresh"; publishToOrigin: boolean; sandbox: boolean; cowText: string; startupScript: string; }
 const repoToForm = (r: RepoConfig | null | undefined, localHostId: string): RepoForm => ({
   selectedId: r?.id ?? "__new__", id: r?.id ?? "", name: r?.name ?? "", source: r?.source || r?.path || "",
-  delivery: r?.delivery ?? "direct", mergeMethod: r?.mergeMethod ?? "squash",
+  delivery: r?.delivery ?? "direct", mergeMethod: r?.mergeMethod ?? "squash", prCiTimeoutMinutes: String((r?.prCiTimeoutMs ?? 30 * 60_000) / 60_000),
   hostId: r?.hostId || localHostId, baseBranch: r?.baseBranch ?? "main", mergePolicy: r?.mergePolicy ?? "ask_on_breaking",
   maxReviewRounds: String(r?.maxReviewRounds ?? 2), rigor: r?.rigor ?? "standard", reviewCadence: r?.review_reviewer_per_round ?? "same",
   publishToOrigin: r?.publishToOrigin ?? false,
@@ -180,7 +180,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           void runSave({
             id: form.id.trim() || undefined, name: form.name.trim() || undefined, source: form.source.trim(),
             path: selectedRepo ? selectedRepo.path : form.source.trim(), hostId: form.hostId, baseBranch: form.baseBranch.trim() || "main",
-            delivery: form.delivery, mergeMethod: form.mergeMethod, mergePolicy: form.mergePolicy, maxReviewRounds: Number(form.maxReviewRounds), rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox, publishToOrigin: form.publishToOrigin,
+            delivery: form.delivery, mergeMethod: form.mergeMethod, prCiTimeoutMs: Math.round(Number(form.prCiTimeoutMinutes) * 60_000), mergePolicy: form.mergePolicy, maxReviewRounds: Number(form.maxReviewRounds), rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox, publishToOrigin: form.publishToOrigin,
             cowPaths: form.cowText.split(",").map((l) => l.trim()).filter(Boolean), startupScript: form.startupScript, cloneManaged: isNew,
           }, (r) => (isNew ? `Cloned ${r.name} into Fleet.` : "Project updated."));
         }}
@@ -220,6 +220,9 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           </SettingRow>
           {form.delivery === "pr" && <SettingRow label="Merge method" description="Method used to merge the pull request.">
             <Select aria-label="Merge method" value={form.mergeMethod} onChange={e => patch({ mergeMethod: e.target.value as RepoForm["mergeMethod"] })}>{["squash","merge","rebase"].map(m => <option key={m}>{m}</option>)}</Select>
+          </SettingRow>}
+          {form.delivery === "pr" && <SettingRow label="PR CI timeout" description="Minutes before Fleet alerts First Mate about pending GitHub checks.">
+            <Input aria-label="PR CI timeout in minutes" type="number" min="0.01" step="any" required value={form.prCiTimeoutMinutes} onChange={e => patch({ prCiTimeoutMinutes: e.target.value })} className="w-full sm:w-24" />
           </SettingRow>}
           <SettingRow label="Merge policy" description="When Fleet asks you before landing verified work.">
             <Select value={form.mergePolicy} onChange={(e) => patch({ mergePolicy: e.target.value as MergePolicy })} className="w-full sm:w-64">

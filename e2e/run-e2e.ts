@@ -23,7 +23,7 @@ import { shellQuote } from "../src/runner/hosts.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
-import { verifyPullRebase } from "./pr-delivery.ts";
+import { verifyPullBlockers, verifyPullRebase } from "./pr-delivery.ts";
 
 const LIVE = process.argv.includes("--live") || process.env["FLEET_E2E_LIVE"] === "1";
 const SHOTS = process.argv.includes("--shots") || process.env["FLEET_E2E_SHOTS"] === "1";
@@ -1301,6 +1301,7 @@ try {
   else if (LIVE || process.argv.includes("--fixture-child")) {
     await verifyHostCheckGate();
     await run();
+    await verifyPullBlockers();
     await verifyPullRebase();
   } else await launchFastFixture();
 } catch (err) {

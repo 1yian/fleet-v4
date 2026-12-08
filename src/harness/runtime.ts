@@ -318,7 +318,7 @@ export class FleetRuntime {
 
   async addOrCloneRepo(input: {
     readonly id?: string; readonly name?: string; readonly source: string; readonly hostId?: string;
-    readonly delivery?: RepoConfig["delivery"]; readonly mergeMethod?: RepoConfig["mergeMethod"];
+    readonly delivery?: RepoConfig["delivery"]; readonly mergeMethod?: RepoConfig["mergeMethod"]; readonly prCiTimeoutMs?: number;
     readonly baseBranch?: string; readonly mergePolicy?: MergePolicy; readonly rigor?: Rigor;
     readonly review_reviewer_per_round?: "same" | "fresh"; readonly sandbox?: boolean;
     readonly cowPaths?: readonly string[];
@@ -335,7 +335,7 @@ export class FleetRuntime {
     const draft = RepoConfigSchema.parse({
       publishToOrigin: input.publishToOrigin,
       id, name: input.name?.trim() || derivedName, source: rawSource, path: managedPath, hostId: host.id,
-      delivery: input.delivery, mergeMethod: input.mergeMethod,
+      delivery: input.delivery, mergeMethod: input.mergeMethod, prCiTimeoutMs: input.prCiTimeoutMs,
       baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", mergePolicy: input.mergePolicy ?? "ask_on_breaking",
       rigor: input.rigor ?? "standard", review_reviewer_per_round: input.review_reviewer_per_round ?? "same", sandbox: input.sandbox ?? true,
       cowPaths: input.cowPaths?.length ? [...input.cowPaths] : insp?.suggestedCowPaths.length ? [...insp.suggestedCowPaths] : ["node_modules", ".venv", "target"],
@@ -1521,8 +1521,6 @@ export class FleetRuntime {
   }
 
   private nextLanding(repo: RepoConfig, rows = this.cards.mergeQueue.list(repo.id)) {
-    // PR delivery never lands locally. Refresh the managed base even when
-    // the next GitHub PR must wait indefinitely on protection or checks.
     return (repo.delivery === "pr" && rows.find(r => r.kind === "upstream")) || rows.find(row => row.phase !== "pending");
   }
 
@@ -1532,6 +1530,7 @@ export class FleetRuntime {
     this.landingProjects.add(repo.id);
     try {
       const queue = this.cards.mergeQueue;
+      let requestedResult: ActionReply | undefined;
       while (!this.stopped) {
         const rows = queue.list(repo.id);
         for (const row of rows) {
@@ -1571,9 +1570,14 @@ export class FleetRuntime {
         if (card.holder !== "merge-queue") { queue.remove(repo.id,item.id); continue; }
         const result = await this.landApproved(repo, item, card);
         if (!this.stopped && result.status === "failed") queue.remove(repo.id, item.id);
-        if (requested === item.id || (result.status === "pending" && (repo.delivery === "pr" || card.verify?.pull))) return result;
+        const prDelivery = repo.delivery === "pr" || Boolean(card.verify?.pull);
+        if (requested === item.id) {
+          if (!prDelivery) return result;
+          requestedResult = result;
+        }
+        if (result.status === "pending" && prDelivery && queue.list(repo.id).some(row => row.id === item.id && row.phase === "ready")) break;
       }
-      return pending;
+      return requestedResult ?? pending;
     } finally { this.landingProjects.delete(repo.id); }
   }
 
@@ -1607,6 +1611,7 @@ export class FleetRuntime {
       return { status: "failed", message: "Invalid queued approval." };
     }
     const prDelivery = repo.delivery === "pr" || Boolean(verify.pull);
+    let rebaseKey = "";
     let landing: LandingOutcome;
     if (verify.pendingRebase) {
       landing = { status: "behind", message: verify.landingMessage ?? "Resuming mechanical rebase checks.", rebaseTarget: verify.pendingRebase.target };
@@ -1622,11 +1627,16 @@ export class FleetRuntime {
           return this.holdPull(card, String(error));
         }
       }
-      const result = await this.advancePull(repo, { ...card, verify }, verifiedHead, "merge");
+      const result = await this.advancePull(repo, { ...card, verify }, verifiedHead, item);
       if (result.status !== "rebase") return result;
+      rebaseKey = result.key;
       verify = this.cards.get(card.id)?.verify ?? verify;
-      const target = (await fetchOriginBase(repo, host).catch(() => null))?.originHead;
-      if (!target) return this.holdPull(card, `${result.message} Cannot confirm origin base.`);
+      const base = await fetchOriginBase(repo, host).catch(() => null);
+      const live = this.cards.get(card.id);
+      if (this.stopped) return parkedGate;
+      if (live?.holder !== card.holder || live.state !== card.state || live.epoch !== card.epoch) return { status: "failed", message: "Card changed while fetching the PR base." };
+      const target = base?.originHead;
+      if (!target) return this.parkPull(item, card, rebaseKey, `${result.message} Cannot confirm origin base.${base ? ` ${base.state}` : ""}`);
       landing = { status: "behind", message: result.message, rebaseTarget: target };
     } else {
       this.cards.updateExecution(card.id, { verify: { ...verify, status: "landing", updatedAt: Date.now() } });
@@ -1654,6 +1664,7 @@ export class FleetRuntime {
       const rebases = this.cards.listEntries(card.id).filter(e => e.by === LANDING_REBASE);
       if (landing.rebaseTarget && rebases.filter(e => e.meta?.rebaseTarget === landing.rebaseTarget).length >= MAX_SAME_BASE_ATTEMPTS) {
         const reason = `Builder could not reconcile the same base after ${MAX_SAME_BASE_ATTEMPTS} attempts. ${landing.message}`;
+        if (prDelivery) return this.parkPull(item, card, rebaseKey, reason);
         this.cards.updateExecution(card.id, { verify: { ...verify, status: "failed", landingMessage: reason, updatedAt: Date.now() } });
         this.cards.hold(card.id, card.mate, { reason, by: "system:landing" });
         return { status: "failed", message: reason };
@@ -1669,6 +1680,7 @@ export class FleetRuntime {
         } catch (err) {
           if (this.stopped) return parkedGate;
           const reason = this.scrubber.scrubText(String(err));
+          if (prDelivery) return this.parkPull(item, card, rebaseKey, `${landing.message} ${reason}`);
           this.cards.hold(card.id, card.mate, { reason, by: "system:landing" });
           return { status: "failed", message: reason };
         }
@@ -1679,14 +1691,14 @@ export class FleetRuntime {
           const { before, after } = rb;
           const reason = prDelivery ? `${landing.message} ` : "";
           if (prDelivery && after.head === before.head) {
-            this.cards.updateExecution(card.id, { verify: { ...verify, pendingRebase: undefined, landingMessage: landing.message, updatedAt: Date.now() } });
-            return { status: "pending", message: `${landing.message} Branch already contains the fetched base; waiting for GitHub to refresh.` };
+            return this.parkPull(item, card, rebaseKey, `${landing.message} Branch already contains the fetched base; waiting for GitHub to refresh.`);
           }
           if (after.fingerprint === (verify.fingerprint ?? before.fingerprint)) {
             if (process.platform === "linux" && !host.sshTarget) {
               try { await publishPrivateBranch(repo.path, card.worktreePath, card.branchName, after.head); }
               catch (error) {
                 const reason = this.scrubber.scrubText(String(error));
+                if (prDelivery) return this.parkPull(item, card, rebaseKey, `${landing.message} Rebased locally, but could not publish the rebased branch: ${reason}`);
                 this.cards.hold(card.id, card.mate, { reason, by: "system:landing" });
                 return { status: "failed", message: reason };
               }
@@ -1696,10 +1708,12 @@ export class FleetRuntime {
             queue.admit(next, () => {
               this.cards.updateExecution(card.id, { verify: carried });
               this.cards.addEntry(card.id, { by: "system:landing", kind: "verify", text: `${reason}Identical change: carried clear verdict from ${before.head} to ${after.head}.` });
+              if (prDelivery) this.notifyPull(card, `${landing.message} Rebased in place onto ${target}.`);
             });
             return this.stopped ? parkedGate : this.landApproved(repo, next, this.cards.get(card.id)!);
           }
           this.cards.addEntry(card.id, { by: "system:landing-delta", kind: "verify", text: `${reason}Patch changed after mechanical rebase; reviewing delta at ${after.head}.`, meta: { head: after.head, previous: before.head, base: before.base, target: after.base } });
+          if (prDelivery) this.notifyPull(card, `${landing.message} Rebased in place onto ${target}; reviewing the changed patch.`);
           return this.reviewLandingDelta(repo, item, after.head);
         }
         const issue = this.scrubber.scrubText(rb.issue);
@@ -1707,12 +1721,16 @@ export class FleetRuntime {
       }
       const onto = target ? `the new base commit ${target} (${repo.baseBranch})` : `the latest ${repo.baseBranch} base (fetch it from origin if configured)`;
       const instruction = `${landing.message} Rebase your branch onto ${onto} in this worktree. Resolve any conflicts preserving both the upstream changes and the task's intent; do not overwrite or push the base branch. Re-run the relevant checks, leave the rebased commits on the card branch with a clean worktree, and use fleet-worker report --status done with the new HEAD and check results so the gate can re-review and land. If you cannot safely resolve the rebase, report blocked with concrete evidence and stop.`;
+      const record = () => this.cards.addEntry(card.id, {
+        by: LANDING_REBASE, kind: "status", text: instruction,
+        meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined, candidateFingerprint: verify.fingerprint, mechanical: false },
+      });
+      if (prDelivery) {
+        record();
+        return this.parkPull(item, card, rebaseKey, landing.message);
+      }
       queue.remove(repo.id, item.id, () => {
-        this.cards.addEntry(card.id, {
-          by: LANDING_REBASE, kind: "status", text: instruction,
-          // Only an unchanged patch can retain its captain approval.
-          meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined, candidateFingerprint: verify.fingerprint, mechanical: false },
-        });
+        record();
         this.cards.updateExecution(card.id, { verify: { status: "running", reviewRounds: verify.reviewRounds, pull: verify.pull, landingMessage: landing.message, updatedAt: Date.now() } });
         this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
       });
@@ -1734,40 +1752,62 @@ export class FleetRuntime {
     return pull.publish(head, card, this.scrubber.scrubText(pullBody(card, reports, fleetUrl)));
   }
 
-  private holdPull(card: Card, message: string): ActionReply {
-    this.cards.updateCardUi(card.id, { actions: [] });
-    this.cards.hold(card.id, card.mate, { by: "system:landing", reason: message, failed: true });
-    return { status: "failed", message };
+  private notifyPull(card: Card, message: string): void {
+    const url = card.verify?.pull?.url ?? card.prUrl;
+    this.cards.enqueueSystemWake("firstmate", "pr.blocked", `${card.id}${url ? " " + url : ""}: ${message}`, { cardId: card.id, reason: message });
   }
 
-  private async advancePull(repo: RepoConfig, card: Card, head: string, mode: "merge" | "checks" | "watch", mergeFailure?: string): Promise<ActionReply | { status: "rebase"; message: string }> {
+  private holdPull(card: Card, reason: string) {
+    const message = this.scrubber.scrubText(reason);
+    const verify = this.cards.get(card.id)?.verify;
+    if (verify) this.cards.updateExecution(card.id, { verify: { ...verify, pendingRebase: undefined, pull: verify.pull && { ...verify.pull, hold: undefined }, status: "failed", landingMessage: message, updatedAt: Date.now() } });
+    this.cards.updateCardUi(card.id, { actions: [] });
+    this.cards.hold(card.id, card.mate, { by: "system:landing", reason: message, failed: true, initiatedBy: "firstmate" });
+    this.notifyPull(card, message);
+    return { status: "failed", message } as const;
+  }
+
+  private parkPull(item: MergeItem, card: Card, key: string, reason: string, kind: "approval" | "blocked" | "pending" = "blocked") {
+    const message = this.scrubber.scrubText(reason);
+    const verify = this.cards.get(card.id)!.verify!;
+    this.cards.mergeQueue.remove(item.project, item.id, () => {
+      const pull = { ...verify.pull!, hold: { kind, key, approval: item.approval } };
+      this.cards.updateExecution(card.id, { verify: { ...verify, pull, pendingRebase: undefined, landingMessage: message, updatedAt: Date.now() } });
+      this.cards.updateCardUi(card.id, { actions: [] });
+      this.cards.hold(card.id, kind === "approval" ? "captain" : card.mate, { by: "system:landing", reason: message, initiatedBy: kind === "pending" ? card.mate : "firstmate" });
+      if (kind !== "pending") this.notifyPull(card, message);
+    });
+    return { status: "pending", message } as const;
+  }
+
+  private async advancePull(repo: RepoConfig, card: Card, head: string, mode: MergeItem | "checks" | "watch", attempt?: { refusal: string | null }): Promise<{ status: "pending" | "failed" | "merged"; message: string; branch?: string } | { status: "rebase"; message: string; key: string }> {
     const pending = { status: "pending", message: "Waiting on GitHub PR." } as const;
-    const { branchName, verify } = card;
+    const item = typeof mode === "object" ? mode : undefined;
+    const verify = card.verify;
     const saved = verify?.pull;
+    const branchName = card.branchName;
     if (!saved || !branchName || !verify) return this.holdPull(card, "Missing verified pull request.");
     const prUrl = saved.url;
+    const current = () => {
+      const live = this.cards.get(card.id);
+      return !this.stopped && (!!item || !this.mergeGates.has(card.id)) && live?.holder === card.holder && live.epoch === card.epoch && live.state === card.state;
+    };
     try {
       const pull = new PullDelivery(repo, this.configStore.getHost(repo.hostId), branchName);
-      const status = await pull.inspect(prUrl, saved.publishedAt ?? verify.updatedAt).catch(error => {
-        if (error instanceof InvalidPull) throw error;
-        return null; // A read failure says nothing about the verified PR. Retry on the next poll.
-      });
-      if (!status) return pending;
-      const live = this.cards.get(card.id);
-      if (this.stopped || (mode !== "merge" && this.mergeGates.has(card.id)) || live?.holder !== card.holder || live.epoch !== card.epoch || live.state !== card.state) return pending;
+      const status = await pull.inspect(prUrl, saved.publishedAt ?? verify.updatedAt);
+      if (!current()) return pending;
       const { state, ci } = status;
-      const waitingForApproval = state === "open" && ci === "passed" && Boolean(status.blocked);
-      const observed = { ...saved, state, ci, waitingForApproval };
-      if (saved.state !== state || saved.ci !== ci || Boolean(saved.waitingForApproval) !== waitingForApproval) {
+      const pendingSince = state === "open" && (ci === "pending" || status.calculating) ? saved.pendingSince ?? Date.now() : undefined;
+      const observed = { ...saved, state, ci, pendingSince };
+      if (saved.state !== state || saved.ci !== ci || saved.pendingSince !== pendingSince) {
         this.cards.updateExecution(card.id, { verify: { ...verify, pull: observed } });
-        if (waitingForApproval && !saved.waitingForApproval) this.cards.enqueueSystemWake(card.mate, "pr.blocked", `${card.id} blocked by ${status.blocked}: ${prUrl}`, { cardId: card.id });
       }
       if (state === "closed") return this.holdPull(card, "GitHub PR closed without merging.");
       if (mode === "watch" && state === "open") return pending;
       if (status.head !== head) return this.holdPull(card, "GitHub PR head differs from the verified commit.");
       if (state === "merged") {
         const message = `Merged ${prUrl} via GitHub.`;
-        this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", pull: observed, landingMessage: message, updatedAt: Date.now() } });
+        this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", pull: { ...observed, hold: undefined }, landingMessage: message, updatedAt: Date.now() } });
         const closed = this.cards.closeCard(card.id, message, "system:landing");
         const warn = (reason: string) => {
           this.cards.addEntry(card.id, { by: "system:landing", kind: "status", text: reason });
@@ -1781,29 +1821,62 @@ export class FleetRuntime {
         }
         return { status: "merged", branch: repo.baseBranch, message };
       }
-      if (status.rebase) return { status: mode === "merge" ? "rebase" : "pending", message: status.rebase };
-      if (ci === "failed") {
-        const message = this.scrubber.scrubText(`PR checks failed: ${status.failed.join(", ")}. Inspect ${prUrl}, add a fix commit to the same branch and report the checks.`);
-        const rounds = this.cards.listEntries(card.id).filter(e => e.by === "system:review-fix" && e.meta?.ciFix).length;
-        if (rounds >= 2) return this.holdPull(card, "CI fix limit reached. " + message);
-        this.cards.mergeQueue.remove(repo.id, card.id);
-        this.cards.updateCardUi(card.id, { actions: [] });
-        this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: message, meta: { ciFix: rounds + 1 } });
-        this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
-      } else if (ci === "passed" && mode === "merge" && !status.blocked && !status.calculating) {
-        if (mergeFailure) return this.holdPull(card, mergeFailure);
-        try { await pull.merge(prUrl, head); }
-        catch (error) { return this.advancePull(repo, { ...card, verify: { ...verify, pull: observed } }, head, mode, String(error)); }
+      const pendingReason = ci === "pending" ? "GitHub CI is still pending." : "GitHub has not finished calculating mergeability.";
+      const timedOut = pendingSince !== undefined && Date.now() - pendingSince >= (repo.prCiTimeoutMs ?? 30 * 60_000);
+      const timeoutReason = pendingReason + " Wait timed out; Fleet will retry when the PR state changes.";
+      if (!item && saved.hold) {
+        if (saved.hold.key !== status.key) {
+          this.cards.mergeQueue.admit({ project: repo.id, id: card.id, kind: "card", phase: "ready", head, approval: saved.hold.approval }, () => {
+            this.cards.updateExecution(card.id, { verify: { ...verify, pull: { ...observed, hold: undefined }, landingMessage: undefined } });
+            this.cards.parkForLanding(card.id);
+          });
+        } else if (saved.hold.kind === "pending" && timedOut) {
+          this.cards.updateExecution(card.id, { verify: { ...verify, pull: { ...observed, hold: { ...saved.hold, kind: "blocked" } }, landingMessage: timeoutReason, updatedAt: Date.now() } });
+          this.cards.addEntry(card.id, { by: "system:landing", kind: "status", text: timeoutReason });
+          this.notifyPull(card, timeoutReason);
+        }
+        return pending;
       }
-      return status.blocked && waitingForApproval ? { status: "pending", message: `PR blocked by ${status.blocked}.` } : pending;
+      if (status.rebase) return item ? { status: "rebase", message: status.rebase, key: status.key } : pending;
+      if (ci === "failed") {
+        const checks = status.failed.map(check => `${check.name} (${check.link || prUrl + "/checks"})`);
+        const message = this.scrubber.scrubText(`Required GitHub checks failed: ${checks.join(", ")}. Fix them on the same branch and report the checks.`);
+        const rounds = this.cards.listEntries(card.id).filter(e => e.by === "system:review-fix" && e.meta?.ciFix).length;
+        if (rounds >= 2) return item ? this.parkPull(item, card, status.key, "CI fix limit reached. " + message) : this.holdPull(card, "CI fix limit reached. " + message);
+        const route = () => {
+          this.cards.updateExecution(card.id, { verify: { ...verify, pull: observed, landingMessage: message, updatedAt: Date.now() } });
+          this.cards.updateCardUi(card.id, { actions: [] });
+          this.cards.hold(card.id, card.mate, { by: "system:landing", reason: message, initiatedBy: "firstmate" });
+          this.notifyPull(card, message);
+          this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: message, meta: { ciFix: rounds + 1 } });
+          this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
+        };
+        if (this.cards.mergeQueue.list(repo.id).some(row => row.id === card.id)) this.cards.mergeQueue.remove(repo.id, card.id, route);
+        else route();
+        return { status: "pending", message };
+      }
+      if (!item) return pending;
+      if (status.approval) return this.parkPull(item, card, status.key, status.approval, "approval");
+      if (attempt?.refusal) return this.parkPull(item, card, status.key, attempt.refusal);
+      if (pendingSince !== undefined) {
+        return timedOut ? this.parkPull(item, card, status.key, timeoutReason) : this.parkPull(item, card, status.key, pendingReason, "pending");
+      }
+      if (attempt) return this.parkPull(item, card, status.key, "GitHub accepted the merge request; waiting for it to complete.", "pending");
+      const refusal = await pull.merge(prUrl, head);
+      return current() ? this.advancePull(repo, { ...card, verify: { ...verify, pull: observed } }, head, item, { refusal }) : pending;
     } catch (error) {
-      return this.holdPull(card, String(error));
+      if (!current()) return pending;
+      if (item && !(error instanceof InvalidPull)) {
+        return this.parkPull(item, card, "", attempt?.refusal ?? (error instanceof Error ? error.message : String(error)));
+      }
+      if (error instanceof InvalidPull) return this.holdPull(card, error.message);
+      return pending;
     }
   }
 
   async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown> }): Promise<Card | null> {
     const card = this.cards.get(cardId);
-    if (!card || card.state !== "held" || card.holder !== "captain") return card;
+    if (!card || card.state !== "held" || card.holder !== "captain" || card.verify?.pull?.hold?.kind === "approval") return card;
     if (card.cardUi?.promptId && input.promptId !== undefined && input.promptId !== card.cardUi.promptId) return card;
     const action = card.cardUi?.actions.find((a) => a.id === input.actionId);
     const defaultBtn = !card.cardUi?.actions.length && (input.actionId === "approve" || input.actionId === "decline");
@@ -1925,6 +1998,21 @@ export class FleetRuntime {
     this.bus.publish("config.updated", { kind: "repo", id: repo.id });
   }
 
+  private async pollPulls(repo: RepoConfig): Promise<void> {
+    if (this.landingProjects.has(repo.id)) return;
+    this.landingProjects.add(repo.id);
+    try {
+      const front = this.nextLanding(repo)?.id;
+      for (const card of this.cards.list()) {
+        const pull = card.verify?.pull;
+        if (card.id === front || card.project !== repo.id || !pull || pull.state === "closed" || card.state === "done" || card.state === "canceled" || this.mergeGates.has(card.id)) continue;
+        const parked = pull.hold && card.state === "held" && card.holder === (pull.hold.kind === "approval" ? "captain" : card.mate);
+        const checking = parked || card.holder === "merge-queue" || (card.state === "held" && card.cardUi?.actions.some(isMergeChoice));
+        await this.advancePull(repo, card, card.verify?.verifiedHead ?? pull.head, checking ? "checks" : "watch");
+      }
+    } finally { this.landingProjects.delete(repo.id); }
+  }
+
   private async tick(): Promise<void> {
     this.cleanOldAttachments();
     if (this.stopped) return;
@@ -1934,17 +2022,7 @@ export class FleetRuntime {
     for (const repo of cfg.repos) {
       const work = (async () => {
         if (pollOrigin) await this.observeUpstream(repo).catch(() => this.bus.publish("merge_queue.fetch_failed", {project:repo.id}));
-        if (pollOrigin && !this.landingProjects.has(repo.id)) {
-          this.landingProjects.add(repo.id);
-          try {
-            const front = this.nextLanding(repo)?.id;
-            for (const card of this.cards.list()) {
-              if (card.id === front || card.project !== repo.id || !card.verify?.pull || card.verify.pull.state === "closed" || card.state === "done" || card.state === "canceled" || this.mergeGates.has(card.id)) continue;
-              const checking = card.holder === "merge-queue" || (card.state === "held" && card.cardUi?.actions.some(isMergeChoice));
-              await this.advancePull(repo, card, card.verify.verifiedHead ?? card.verify.pull.head, checking ? "checks" : "watch");
-            }
-          } finally { this.landingProjects.delete(repo.id); }
-        }
+        if (pollOrigin) await this.pollPulls(repo);
         const first = this.nextLanding(repo);
         if (first?.kind === "card" && this.cards.get(first.id)?.verify?.pull) {
           if (Date.now() < (this.nextPullPoll.get(repo.id) ?? 0)) return;

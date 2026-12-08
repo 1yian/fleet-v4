@@ -47,6 +47,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
   const isCaptainHeld = card.state === "held" && card.holder === "captain";
   const isSnoozed = cardStatus(card) === "snoozed";
   const actions = card.cardUi?.actions ?? [];
+  const githubApproval = card.verify?.pull?.hold?.kind === "approval" ? card.verify.pull.url : undefined;
 
   const handleAction = async (actionId?: string) => {
     if (busy || (!compact && draft.uploading)) return;
@@ -92,9 +93,9 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
       </div>
 
       <div className="p-5 space-y-4">
-        <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{card.cardUi?.summary || card.body}</p>
+        <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{(githubApproval && card.verify?.landingMessage) || card.cardUi?.summary || card.body}</p>
 
-        {(card.cardUi?.recommendation || card.cardUi?.consequences) && (
+        {!githubApproval && (card.cardUi?.recommendation || card.cardUi?.consequences) && (
           <dl className="grid grid-cols-1 gap-x-6 gap-y-3 border-l-2 border-[var(--border-strong)] pl-3 sm:grid-cols-2">
             {card.cardUi.recommendation && (
               <div>
@@ -111,7 +112,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
           </dl>
         )}
 
-        {(card.cardUi?.spec || card.cardUi?.html) && (
+        {!githubApproval && (card.cardUi?.spec || card.cardUi?.html) && (
           <GenerativeUI
             spec={card.cardUi.spec}
             html={card.cardUi.html}
@@ -141,7 +142,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-center gap-2 flex-wrap">
-                {(actions.length ? actions : [
+                {githubApproval ? <a href={githubApproval} target="_blank" rel="noreferrer" className="fleet-press inline-flex items-center gap-1 rounded-lg bg-[var(--accent-bg)] px-3.5 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]">Review on GitHub <ArrowUpRight className="h-3.5 w-3.5" /></a> : (actions.length ? actions : [
                   { id: "approve", label: "Approve", style: "primary" as const, isDefault: true },
                   { id: "decline", label: "Decline", style: "danger" as const, declines: true },
                 ]).map((action) => (
@@ -185,7 +186,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
                 )}
               </div>
             </div>
-            {!compact && (
+            {!compact && !githubApproval && (
               <form {...attachmentEvents(composer.upload)}
                 onSubmit={(e) => {
                   e.preventDefault();

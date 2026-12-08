@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
 import { createPrivateWorktree } from "../src/runner/privateRefs.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
+import { PullDelivery } from "../src/runner/pullDelivery.ts";
 
 export async function verifyPullRebase() {
   for (const scenario of ["dirty", "behind", "delta", "merge-race"] as const) {
@@ -62,9 +63,8 @@ case "$*" in
         merge-race) if test -f raced; then mergeable=CONFLICTING; fi ;;
       esac
     fi
-    review=
-    if test -f review-required; then merge_state=BLOCKED; review=REVIEW_REQUIRED; fi
-    printf '{"headRefName":"${branchName}","baseRefName":"main","isCrossRepository":false,"headRefOid":"%s","state":"%s","mergeable":"%s","mergeStateStatus":"%s","reviewDecision":"%s","statusCheckRollup":[{"state":"%s","context":"build"}]}\\n' "$(remote rev-parse "$ref")" "$state" "$mergeable" "$merge_state" "$review" "$ci" ;;
+    printf '{"headRefName":"${branchName}","baseRefName":"main","baseRefOid":"%s","isCrossRepository":false,"headRefOid":"%s","state":"%s","mergeable":"%s","mergeStateStatus":"%s","reviewDecision":"","statusCheckRollup":[{"state":"%s","context":"build"}]}\\n' "$(remote rev-parse main)" "$(remote rev-parse "$ref")" "$state" "$mergeable" "$merge_state" "$ci" ;;
+  "pr checks ${url} --required --json name,bucket,link") echo '[{"name":"build","bucket":"pending","link":"${url}/checks"}]' ;;
   "pr merge ${url} --squash --match-head-commit "*)
     test "$6" = "$(remote rev-parse "$ref")"
     if ! remote merge-base --is-ancestor main "$ref"; then touch raced; exit 1; fi
@@ -112,19 +112,10 @@ esac
       await report();
       const initial = await merge();
       assert.equal(runtime.cards.get(card.id)?.prUrl, url, initial.stdout);
-      assert.equal(runtime.cards.get(card.id)?.holder, "merge-queue", initial.stdout);
+      assert.equal(runtime.cards.get(card.id)?.holder, "firstmate", initial.stdout);
+      assert.match(initial.stdout, /GitHub CI is still pending/u);
       assert.equal(readFileSync(state, "utf8").trim(), "OPEN");
       assert.equal(git(origin, "rev-parse", branchName), original);
-
-      if (scenario === "behind") {
-        const required = join(root, "review-required");
-        writeFileSync(required, "");
-        writeFileSync(ci, "SUCCESS\n");
-        const blocked = await runtime["drainQueue"](repo);
-        assert.match(blocked.message, /required GitHub approval/u);
-        assert.equal(readFileSync(state, "utf8").trim(), "OPEN");
-        rmSync(required);
-      }
       const conflict = scenario === "dirty" || scenario === "merge-race";
       if (conflict) commitFile(upstream, "shared", shared("upstream", "base tail"));
       else if (scenario === "delta") commitFile(upstream, "shared", shared("base", "upstream tail"));
@@ -132,10 +123,14 @@ esac
       git(upstream, "push", "origin", "main");
       const advanced = git(origin, "rev-parse", "main");
       writeFileSync(ci, "SUCCESS\n");
-      const landing = await runtime["drainQueue"](repo);
+      await runtime["pollPulls"](repo);
+      const landing = await runtime["drainQueue"](repo, card.id);
       if (conflict) {
-        assert.match(landing.message, /GitHub PR conflicts with main.*Rebase conflicts: shared.*Builder queued for rebase/u);
-        assert.equal(runtime.cards.get(card.id)?.holder, "worker");
+        assert.match(landing.message, /GitHub PR conflicts with main.*Rebase conflicts: shared/u);
+        assert.equal(runtime.cards.get(card.id)?.state, "held");
+        assert.equal(runtime.cards.get(card.id)?.holder, "firstmate");
+        assert.deepEqual(runtime.cards.mergeQueue.list(repo.id), []);
+        assert.ok(runtime.cards.nextWakeBatch("firstmate")?.notes.some(note => note.includes(url) && note.includes("Rebase conflicts: shared")));
         assert.equal(git(origin, "rev-parse", branchName), original);
         assert.equal(git(worktreePath, "status", "--porcelain"), "");
         assert.throws(() => git(worktreePath, "rebase", advanced));
@@ -143,11 +138,13 @@ esac
         writeFileSync(join(worktreePath, "shared"), shared("upstream\nbuilder", "base tail"));
         git(worktreePath, "add", "shared");
         git(worktreePath, "-c", "core.editor=true", "rebase", "--continue");
+        runtime.cards.queue(card.id, { holder: "worker" });
         await report();
         const updated = await merge();
-        assert.equal(runtime.cards.get(card.id)?.holder, "merge-queue", updated.stdout);
+        assert.equal(runtime.cards.get(card.id)?.state, "done", updated.stdout);
       }
-      const rebased = git(origin, "rev-parse", branchName);
+      const rebased = runtime.cards.get(card.id)?.verify?.pull?.head;
+      assert.ok(rebased);
       assert.notEqual(rebased, original);
       assert.equal(git(origin, "rev-parse", `${rebased}^`), advanced);
       if (scenario === "behind") assert.equal(reviewBases.length, 1);
@@ -155,8 +152,7 @@ esac
       assert.equal(readFileSync(join(root, "updated-head"), "utf8").trim(), rebased);
       assert.equal(runtime.cards.get(card.id)?.prUrl, url);
       assert.equal(runtime.cards.get(card.id)?.verify?.pull?.head, rebased);
-      assert.equal(runtime.cards.get(card.id)?.verify?.pull?.waitingForApproval, false);
-      await runtime["drainQueue"](repo);
+      assert.equal(runtime.cards.get(card.id)?.verify?.pull?.hold, undefined);
       assert.equal(runtime.cards.get(card.id)?.state, "done");
       assert.equal(runtime.cards.get(card.id)?.verify?.pull?.state, "merged");
       assert.equal(readFileSync(state, "utf8").trim(), "MERGED");
@@ -176,4 +172,172 @@ esac
   }
 }
 
-if (import.meta.main) await verifyPullRebase();
+export async function verifyPullBlockers() {
+  const protect = "GraphQL: Required conversation resolution is not satisfied (mergePullRequest)";
+  const refusal = "GraphQL: Repository rules require a signed commit (mergePullRequest)";
+  const cases = [
+    { name: "review required", review: "REVIEW_REQUIRED", state: "BLOCKED", ci: "SUCCESS", error: "", reason: "This PR needs your approval on GitHub." },
+    { name: "changes requested", review: "CHANGES_REQUESTED", state: "CLEAN", ci: "SUCCESS", error: "", reason: "GitHub requested changes. This PR needs your approval after the changes are addressed." },
+    { name: "required CI failure", review: "", state: "BLOCKED", ci: "FAILURE", error: "", reason: "Required GitHub checks failed: build (https://github.com/example/fixture/actions/runs/9), lint (https://github.com/example/fixture/actions/runs/10). Fix them on the same branch and report the checks." },
+    { name: "blocked", review: "", state: "BLOCKED", ci: "SUCCESS", error: protect, reason: protect },
+    { name: "merge refused", review: "", state: "CLEAN", ci: "SUCCESS", error: refusal, reason: refusal },
+    { name: "CI timeout", review: "", state: "BLOCKED", ci: "PENDING", error: "", reason: "GitHub CI is still pending. Wait timed out; Fleet will retry when the PR state changes." },
+    { name: "rebase conflict", review: "", state: "DIRTY", ci: "SUCCESS", error: "", reason: "GitHub PR conflicts with main. Rebase conflicts: change-1" },
+  ];
+  for (const scenario of cases) {
+    const fixture = createGitFixture();
+    const { root, git } = fixture;
+    const path = join(root, "managed");
+    const origin = join(root, "origin");
+    const url = "https://github.com/example/fixture/pull";
+    const oldPath = process.env.PATH;
+    const runtime = await createFleetInstance({ fleetHome: join(root, "fleet"), startScheduler: false });
+    try {
+      mkdirSync(path);
+      fixture.init(path);
+      writeFileSync(join(path, "change-1"), "base\n");
+      git(path, "add", "change-1");
+      git(path, "commit", "-qm", "Initial commit");
+      git(path, "clone", "--bare", ".", origin);
+      git(path, "remote", "add", "origin", origin);
+      writeFileSync(join(root, "gh"), `#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+remote() { git --git-dir=origin "$@"; }
+case "$*" in
+  "auth status") ;;
+  "repo view "*) echo example/fixture ;;
+  "pr --repo example/fixture list "*) ;;
+  "pr --repo example/fixture create "*) echo "${url}/$(basename "$8")" ;;
+  "pr --repo example/fixture edit "*) ;;
+  "pr view ${url}/"*)
+    id=$(basename "$3")
+    head=$(remote rev-parse "refs/heads/fleet/$id")
+    merge_state=$(cat "$id.merge")
+    if test "$merge_state" = BEHIND && remote merge-base --is-ancestor main "$head"; then merge_state=CLEAN; fi
+    printf '{"headRefName":"fleet/%s","baseRefName":"main","baseRefOid":"%s","isCrossRepository":false,"headRefOid":"%s","state":"%s","mergeable":"MERGEABLE","mergeStateStatus":"%s","reviewDecision":"%s","statusCheckRollup":[{"state":"%s","context":"build"}]}\\n' "$id" "$(remote rev-parse main)" "$head" "$(cat "$id.state")" "$merge_state" "$(cat "$id.review")" "$(cat "$id.ci")" ;;
+  "pr checks ${url}/"*" --required --json name,bucket,link")
+    id=$(basename "$3")
+    case "$(cat "$id.ci"):$id" in
+      FAILURE:1) echo '[{"name":"build","bucket":"fail","link":"https://github.com/example/fixture/actions/runs/9"},{"name":"lint","bucket":"fail","link":"https://github.com/example/fixture/actions/runs/10"}]' ;;
+      PENDING:1) echo '[{"name":"build","bucket":"pending","link":"https://github.com/example/fixture/actions/runs/9"}]' ;;
+      *) echo "no required checks reported on the 'fleet/$id' branch" >&2; exit 1 ;;
+    esac ;;
+  "pr merge ${url}/"*" --squash --match-head-commit "*)
+    id=$(basename "$3")
+    test "$6" = "$(remote rev-parse "refs/heads/fleet/$id")"
+    if test -s "$id.error"; then cat "$id.error" >&2; exit 1; fi
+    case "$(cat "$id.merge")" in
+      CLEAN) ;;
+      BEHIND) remote merge-base --is-ancestor main "$6" ;;
+      *) exit 1 ;;
+    esac
+    test -z "$(cat "$id.review")"
+    base=$(remote rev-parse main)
+    tree=$(remote merge-tree --write-tree "$base" "$6")
+    squash=$(remote commit-tree "$tree" -p "$base" -m 'GitHub squash')
+    remote update-ref refs/heads/main "$squash" "$base"
+    printf '%s\\n' MERGED > "$id.state" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+      process.env.PATH = `${root}:${oldPath}`;
+      const host = runtime.configStore.getLocalHost();
+      const repo = runtime.configStore.upsertRepo({
+        id: "pr-blockers", name: "PR blockers", source: path, path, hostId: host.id, baseBranch: "main",
+        delivery: "pr", mergeMethod: "squash", mergePolicy: "auto", rigor: "standard", review_reviewer_per_round: "same",
+        maxReviewRounds: 3, sandbox: false, cowPaths: [], startupScript: "",
+      });
+      const write = (id: number, status: Record<string, string>) => {
+        for (const [field, value] of Object.entries(status)) writeFileSync(join(root, `${id}.${field}`), value);
+      };
+      write(1, { state: "OPEN", review: scenario.review, merge: scenario.state, ci: scenario.ci, error: scenario.error });
+      write(2, { state: "OPEN", review: "", merge: "CLEAN", ci: "FAILURE", error: "" });
+      const publish = async (id: number) => {
+        const worktreePath = join(root, `builder-${id}`);
+        const branchName = `fleet/${id}`;
+        fixture.worktree(path, worktreePath, branchName);
+        const name = `change-${id}`;
+        writeFileSync(join(worktreePath, name), `${name}\n`);
+        git(worktreePath, "add", name);
+        git(worktreePath, "commit", "-qm", name);
+        const head = git(worktreePath, "rev-parse", "HEAD");
+        const card = runtime.cards.create({ mate: "firstmate", title: name, body: name, project: repo.id });
+        const pull = await new PullDelivery(repo, host, branchName).publish(head, card, name);
+        assert.equal(pull.url, `${url}/${id}`);
+        runtime.cards.updateExecution(card.id, { branchName, worktreePath, prUrl: pull.url, verify: { status: "passed", reviewRounds: 1, verifiedHead: head, pull, updatedAt: Date.now() } });
+        runtime.cards.mergeQueue.admit({ project: repo.id, kind: "card", id: card.id, head, approval: null, phase: "ready" }, () => runtime.cards.parkForLanding(card.id));
+        return card.id;
+      };
+      const first = await publish(1);
+      const follower = await publish(2);
+      let conflictingBase: string | undefined;
+      if (scenario.state === "DIRTY") {
+        writeFileSync(join(path, "change-1"), "upstream\n");
+        git(path, "commit", "-qam", "Conflicting upstream change");
+        git(path, "push", "origin", "main");
+        conflictingBase = git(path, "rev-parse", "HEAD");
+      }
+      const wakes = () => runtime.cards.recentEvents(200).filter(event => event.type === "pr.blocked" && event.cardId === first);
+      const landing = await runtime["drainQueue"](repo, first);
+      assert.equal(readFileSync(join(root, "2.state"), "utf8").trim(), "MERGED", "Follower must merge in the same drain, despite its optional failed check");
+      assert.equal(runtime.cards.get(follower)?.state, "done");
+      assert.equal(readFileSync(join(root, "1.state"), "utf8").trim(), "OPEN");
+      assert.deepEqual(runtime.cards.mergeQueue.list(repo.id), []);
+      assert.equal(landing.message, scenario.ci === "PENDING" ? "GitHub CI is still pending." : scenario.reason);
+      assert.equal(runtime.cards.get(first)?.state, scenario.ci === "FAILURE" ? "queued" : "held");
+      assert.equal(runtime.cards.get(first)?.holder, scenario.review ? "captain" : scenario.ci === "FAILURE" ? "worker" : "firstmate");
+      if (scenario.review) {
+        const inbox = runtime.cards.listInbox().find(card => card.id === first);
+        assert.equal(inbox?.prUrl, `${url}/1`);
+        assert.equal(inbox?.verify?.landingMessage, scenario.reason);
+      } else assert.deepEqual(runtime.cards.listInbox(), []);
+      let pollingRepo = repo;
+      if (scenario.ci === "PENDING") {
+        assert.equal(wakes().length, 0);
+        pollingRepo = runtime.configStore.upsertRepo({ ...repo, prCiTimeoutMs: 1 });
+        await runtime["pollPulls"](pollingRepo);
+      }
+      assert.equal(runtime.cards.get(first)?.verify?.landingMessage, scenario.reason);
+      const batch = runtime.cards.nextWakeBatch("firstmate");
+      assert.ok(batch?.notes.some(note => note.startsWith(`${first} ${url}/1: ${scenario.reason.split(". ")[0]}`)));
+      assert.equal(wakes().length, 1);
+      assert.equal(wakes()[0]?.payload.reason, scenario.reason);
+      if (!conflictingBase) {
+        await runtime["pollPulls"](pollingRepo);
+        assert.deepEqual(runtime.cards.mergeQueue.list(repo.id), []);
+        assert.equal(wakes().length, 1, "Same GitHub state must not send another alert");
+      }
+      if (scenario.ci === "FAILURE") {
+        const builder = runtime.cards.claimCard(first);
+        assert.equal(builder?.holder, "worker");
+        assert.ok(runtime.cards.listEntries(first).some(entry => entry.by === "system:review-fix" && entry.text === scenario.reason));
+      } else {
+        if (conflictingBase) {
+          git(path, "revert", "--no-edit", conflictingBase);
+          git(path, "push", "origin", "main");
+        }
+        write(1, { review: "", merge: conflictingBase ? "BEHIND" : scenario.error === refusal ? "UNSTABLE" : "CLEAN", ci: "SUCCESS", error: "" });
+        await runtime["pollPulls"](repo);
+        assert.deepEqual(runtime.cards.mergeQueue.list(repo.id).map(item => item.id), [first]);
+        if (scenario.error === refusal) write(1, { merge: "CLEAN" });
+        await runtime["drainQueue"](repo);
+        assert.equal(runtime.cards.get(first)?.state, "done");
+        assert.deepEqual(runtime.cards.listInbox(), []);
+        assert.equal(git(origin, "show", "main:change-1"), "change-1");
+      }
+      assert.equal(git(origin, "show", "main:change-2"), "change-2");
+      console.log(`PASS: GitHub ${scenario.name} releases the queue with the expected board alert.`);
+    } finally {
+      await runtime.stop();
+      runtime.cards.close();
+      process.env.PATH = oldPath;
+      fixture.close();
+    }
+  }
+}
+
+if (import.meta.main) {
+  await verifyPullBlockers();
+  await verifyPullRebase();
+}
