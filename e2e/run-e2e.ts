@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { decode } from "@toon-format/toon";
@@ -35,7 +35,10 @@ const fixtureChild = process.argv.includes("--fixture-child");
 const linuxHost = process.platform === "linux" && !fixtureChild && process.env.FLEET_WORKER_SANDBOX !== "1";
 const fixture = createGitFixture(linuxHost && /^\/tmp(?:\/|$)/u.test(realpathSync(tmpdir())) ? "/var/tmp" : tmpdir());
 const E2E_ROOT = fixture.root;
-const workerCommit = ["bun", resolve(import.meta.dirname, "../test-support/gitFixture.ts"), E2E_ROOT, "feat: add multiply helper"].map(shellQuote).join(" ");
+const gitHelper = join(E2E_ROOT, "gitFixture.ts");
+copyFileSync(resolve(import.meta.dirname, "../test-support/gitFixture.ts"), gitHelper);
+const fixtureCommit = (message: string) => [process.execPath, gitHelper, E2E_ROOT, message].map(shellQuote).join(" ");
+const workerCommit = fixtureCommit("feat: add multiply helper");
 const multiplyTask = {
   title: "Add multiply helper with test",
   body: `In src/math.ts, export a new function multiply(a: number, b: number): number that returns a * b. Add a test for multiply in src/math.test.ts, run bun test to confirm it passes, and commit with: ${workerCommit}. Keep it minimal.`,
@@ -176,8 +179,7 @@ async function verifyHostCheckGate(): Promise<void> {
           if (!systemText.includes("A sandbox limitation on verification is not a blocker for implementation.")) {
             return bash(`fleet-worker report --status blocked --summary ${shellQuote(unavailable)} --needs "Run host verification"`);
           }
-          const save = ["bun", resolve(import.meta.dirname, "../test-support/gitFixture.ts"), E2E_ROOT, "Add change"].map(shellQuote).join(" ");
-          return bash(`printf 'change\\n' > change.txt && ${save} && ${localCheck} && printf 'Local check passed\\n'`);
+          return bash(`printf 'change\\n' > change.txt && ${fixtureCommit("Add change")} && ${localCheck} && printf 'Local check passed\\n'`);
         }
         if (round === 2 && lastToolResult.includes("Local check passed")) {
           const checks = `${localCheck}=pass; ${hostChecks[0]}=not-runnable-in-sandbox; ${hostChecks[1]}`;
