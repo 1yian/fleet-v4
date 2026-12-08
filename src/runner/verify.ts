@@ -13,7 +13,8 @@ import { readReviewChange } from "./reviewChange.ts";
 export interface VerificationOutcome {
   readonly verify: VerifySummary;
   readonly needsProof?: string;
-  readonly needsHostChecks?: boolean;
+  readonly failedHostCheck?: { head: string; command: string };
+  readonly needsHostChecks?: { head: string; commands: string[] };
   readonly readyToMerge: boolean;
   readonly needsCaptainMerge: boolean;
   readonly reason: string;
@@ -118,14 +119,14 @@ export async function runInternalVerification(opts: {
     if (check.result === "pass") continue;
     const result = host?.checks.get(check.command)?.result;
     if (result === "pass") continue;
-    if (result === "fail") return failure(`Host reported a failing check: ${check.command}.`);
+    if (result === "fail") return { ...failure(`Host reported a failing check: ${check.command}.`), failedHostCheck: { head: diffData.head, command: check.command } };
     if (!isUnrunCheck(check)) return failure(`Builder reported a failing check: ${check.command}.`);
     blocked.add(check.command);
   }
   if (blocked.size) {
     return {
       verify: { status: "running", reviewRounds: 0, updatedAt: Date.now() },
-      needsHostChecks: true, readyToMerge: false, needsCaptainMerge: false,
+      needsHostChecks: { head: diffData.head, commands: [...blocked] }, readyToMerge: false, needsCaptainMerge: false,
       reason: `Awaiting mate host checks at ${diffData.head}: ${Array.from(blocked).join("; ")}. Attach each result with fleet evidence ${opts.card.id} --command "<exact command>" --result <pass-or-fail> --summary "<observed result>", then retry fleet merge.`,
     };
   }

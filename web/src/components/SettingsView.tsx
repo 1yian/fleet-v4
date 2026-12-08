@@ -99,7 +99,7 @@ function GeneralSection({ data, theme, onToggleTheme, charterRevision, onRefresh
   );
 }
 
-interface RepoForm { delivery: RepoConfig["delivery"]; mergeMethod: RepoConfig["mergeMethod"]; prCiTimeoutMinutes: string; selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; maxReviewRounds: string; reviewCadence: "same" | "fresh"; publishToOrigin: boolean; sandbox: boolean; cowText: string; startupScript: string; }
+interface RepoForm { delivery: RepoConfig["delivery"]; mergeMethod: RepoConfig["mergeMethod"]; prCiTimeoutMinutes: string; selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; maxReviewRounds: string; reviewCadence: "same" | "fresh"; publishToOrigin: boolean; sandbox: boolean; hostChecks: NonNullable<RepoConfig["hostChecks"]>; cowText: string; startupScript: string; }
 const repoToForm = (r: RepoConfig | null | undefined): RepoForm => ({
   selectedId: r?.id ?? "__new__", id: r?.id ?? "", name: r?.name ?? "", source: r?.source || r?.path || "",
   delivery: r?.delivery ?? "direct", mergeMethod: r?.mergeMethod ?? "squash", prCiTimeoutMinutes: String((r?.prCiTimeoutMs ?? 30 * 60_000) / 60_000),
@@ -107,7 +107,7 @@ const repoToForm = (r: RepoConfig | null | undefined): RepoForm => ({
   maxReviewRounds: String(r?.maxReviewRounds ?? 2), rigor: r?.rigor ?? "standard", reviewCadence: r?.review_reviewer_per_round ?? "same",
   publishToOrigin: r?.publishToOrigin ?? false,
   sandbox: r?.sandbox ?? true,
-  cowText: (r?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "), startupScript: r?.startupScript ?? "",
+  hostChecks: r?.hostChecks ?? [], cowText: (r?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "), startupScript: r?.startupScript ?? "",
 });
 
 function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayload; projectId?: string; onRefresh: () => Promise<void> }) {
@@ -181,7 +181,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
             id: form.id.trim() || undefined, name: form.name.trim() || undefined, source: form.source.trim(),
             path: selectedRepo ? selectedRepo.path : form.source.trim(), hostId: form.hostId, baseBranch: form.baseBranch.trim() || "main",
             delivery: form.delivery, mergeMethod: form.mergeMethod, prCiTimeoutMs: Math.round(Number(form.prCiTimeoutMinutes) * 60_000), mergePolicy: form.mergePolicy, maxReviewRounds: Number(form.maxReviewRounds), rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox, publishToOrigin: form.publishToOrigin,
-            cowPaths: form.cowText.split(",").map((l) => l.trim()).filter(Boolean), startupScript: form.startupScript, cloneManaged: isNew,
+            hostChecks: form.hostChecks.filter(check => check.command.trim()), cowPaths: form.cowText.split(",").map((l) => l.trim()).filter(Boolean), startupScript: form.startupScript, cloneManaged: isNew,
           }, (r) => (isNew ? `Cloned ${r.name} into Fleet.` : "Project updated."));
         }}
         className="space-y-6"
@@ -258,6 +258,18 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           </SettingRow>
           <SettingRow label="Copy-on-Write cache paths" description="Comma-separated folders cloned instantly into each worktree.">
             <Input value={form.cowText} onChange={(e) => patch({ cowText: e.target.value })} className="w-full sm:w-72 font-mono text-[12px]" />
+          </SettingRow>
+          <SettingRow label="Automatic host checks" description="Only exact command matches run outside the sandbox. Other checks go to First Mate." vertical>
+            {form.hostChecks.map((check, i) => {
+              const update = (values: Partial<typeof check>) => patch({ hostChecks: form.hostChecks.map((v, n) => n === i ? { ...v, ...values } : v) });
+              return <div key={i} className="flex flex-wrap gap-2">
+                <Input aria-label="Command" placeholder="bun run e2e" value={check.command} onChange={e => update({ command: e.target.value })} />
+                <Input aria-label="Machine" placeholder="Card machine" value={check.machine ?? ""} onChange={e => update({ machine: e.target.value || undefined })} />
+                <label>Minutes <input className="w-16" type="number" min="1" max="1440" value={check.timeoutMinutes ?? 60} onChange={e => update({ timeoutMinutes: Number(e.target.value) })} /></label>
+                <Button type="button" variant="ghost" onClick={() => patch({ hostChecks: form.hostChecks.filter((_, n) => n !== i) })}>Remove</Button>
+              </div>;
+            })}
+            <Button type="button" variant="secondary" onClick={() => patch({ hostChecks: [...form.hostChecks, { command: "" }] })}>Add command</Button>
           </SettingRow>
           <SettingRow label="Worktree startup script" description="Runs before the Worker starts with this project's secrets injected." vertical>
             <div className="space-y-2">

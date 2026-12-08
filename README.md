@@ -19,11 +19,17 @@ bun run src/cli.ts status
 bun run src/cli.ts lock --slots 2 -- <heavy command>
 ```
 
-## Attach host evidence
+## Bundled skills
 
 Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `lane`, `worker`, and `reviewer`. The bundled `principles` skill is available to all four roles. Mates and workers can run `fleet skill principles [file]`; reviewers read the path listed in their prompt. SSH hosts use rsync to make the bundled files available to worker and reviewer tools.
 
-When a worker cannot run a live check in its sandbox, a mate or the captain can run it at the card's committed HEAD and attach the result:
+## Run host checks and attach evidence
+
+In Settings > Projects, add an exact command under Automatic host checks to let Fleet run it when a builder reports it blocked. For example, allow `bun run e2e` for Fleet or `cleo-cli golden rebuild --full` for Cleo. Each command can specify a machine and timeout (default: the card machine and 60 minutes). Nothing is allow-listed by default. Commands run outside the sandbox with project secrets: only list commands you trust to run at a builder's head.
+
+Each host uses its heavy-command slots. Jobs run the project startup script and then the command in a fresh detached checkout. Use startup to install any dependencies the check needs. When targeting another machine, that machine must be able to clone the worktree from the project machine over SSH. Fleet reconnects to the job after restart and attaches the scrubbed log, exit code, duration, and verdict to the card. On failure, First Mate receives the log tail and the builder gets the card back.
+
+For a command not on the list, a mate or the captain can run it at the card's committed HEAD and attach the result:
 
 ```bash
 fleet evidence c-42 --summary "Opened the settings page; saved the change and confirmed it persisted." \
@@ -31,7 +37,7 @@ fleet evidence c-42 --summary "Opened the settings page; saved the change and co
 fleet merge c-42
 ```
 
-Workers can report an unrun check with `--checks 'bun run e2e=blocked'` (also `not-run` or `not-runnable-in-sandbox`). The merge gate waits for the mate to run it. For a failed or unrun worker check, the latest explicit host result (`--result pass` or `--result fail`) for the exact same `--command` and commit takes precedence. Both results stay in the card history. Older attachments without a typed result remain proof but must be reattached with `--result` to override a check.
+Workers can report an unrun check with `--checks 'bun run e2e=blocked'` (also `not-run` or `not-runnable-in-sandbox`). The merge gate waits for the runner or a matching manual result. For a failed or unrun worker check, the latest explicit host result (`--result pass` or `--result fail`) for the exact same `--command` and commit takes precedence. Both results stay in the card history. Older attachments without a typed result remain proof but must be reattached with `--result` to override a check.
 
 `live-proof` is the default kind; `checks` and `screenshots` are recorded but do not satisfy the live-proof step. The reviewer still decides whether the submitted proof covers the behavior. Fleet shows the author, host, exact commit, and attachments in the card timeline and in `fleet card <id> --full`.
 
