@@ -47,7 +47,7 @@ import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
 import { runProjectCheck } from "../runner/projectCheck.ts";
-import { hostCheckResults, liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
+import { hostCheckGate, liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { restoreReviewTools, runReviewRound } from "./reviewRound.ts";
 import { formatReportEvidence, latestWorkerReport, readReport, REPORT_EFFECTS, reportAdvice, reportWaitError, type WorkerReport } from "../board/reports.ts";
@@ -1444,7 +1444,7 @@ export class FleetRuntime {
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
       hostEvidence: (head) => {
         const entries = this.cards.listEntries(card.id);
-        return { liveProof: liveHostEvidence(entries, head)?.entry.text, checks: hostCheckResults(entries, head) };
+        return { liveProof: liveHostEvidence(entries, head)?.entry.text, ...hostCheckGate(entries, head) };
       },
       onMateRebase: range => {
         deltaRange = range;
@@ -1562,9 +1562,7 @@ export class FleetRuntime {
     const report = latestWorkerReport(entries, card.epoch)?.report;
     const reportedChecks = !report?.commit || report.commit === head ? report?.checks : undefined;
     const checks = new Map(reportedChecks?.map(check => [check.command, check.result]));
-    for (const [command, check] of hostCheckResults(entries, head)) {
-      if (checks.get(command) !== "pass") checks.set(command, check.result);
-    }
+    for (const [command, check] of hostCheckGate(entries, head).checks) checks.set(command, check.result);
     const verdict = verify.verdict;
     const review = verdict ? `Clear · ${verdict.risk} risk` : "Independent review not run · risk not assessed by a reviewer";
     const breaking = verify.breakingVerdict === "breaking" ? " Potential breaking change." : verify.breakingVerdict === "unclear" ? " Breaking-change risk is unclear." : "";
@@ -1728,7 +1726,7 @@ export class FleetRuntime {
     const next = queue.list(repo.id).find(row => row.id === item.id);
     const current = this.cards.get(item.id);
     if (this.stopped) return parkedGate;
-    if (next && (next.head !== item.head || next.approval !== item.approval) && current?.holder === "merge-queue") {
+    if (result.status === "pending" && next?.phase === "ready" && current?.holder === "merge-queue" && current.verify?.status === "passed" && current.verify.verifiedHead === next.head) {
       return queue.list(repo.id)[0]?.id === item.id ? this.landApproved(repo, next, current) : result;
     }
     queue.remove(repo.id, item.id);
@@ -1748,6 +1746,8 @@ export class FleetRuntime {
       this.cards.hold(card.id, card.mate, { by: "system:landing", reason: "Queued approval no longer matches the card." });
       return { status: "failed", message: "Invalid queued approval." };
     }
+    const gate = hostCheckGate(this.cards.listEntries(card.id), verifiedHead);
+    if (gate.failed || gate.missing.length) return this.reverifyQueuedHead(repo, item);
     if (item.approval && !verify.pendingRebase) {
       const candidate = await runOnHost(owner, 'git rev-parse --verify HEAD && git status --porcelain', { cwd: card.worktreePath });
       const current = this.cards.get(card.id);
@@ -1844,7 +1844,8 @@ export class FleetRuntime {
           if (prDelivery && after.head === before.head) {
             return this.parkPull(item, card, rebaseKey, `${landing.message} Branch already contains the fetched base; waiting for GitHub to refresh.`);
           }
-          if (after.fingerprint === (verify.fingerprint ?? before.fingerprint)) {
+          const rebasedGate = hostCheckGate(this.cards.listEntries(card.id), after.head);
+          if (!rebasedGate.failed && !rebasedGate.missing.length && after.fingerprint === (verify.fingerprint ?? before.fingerprint)) {
             if (!prDelivery && process.platform === "linux" && !owner.sshTarget) {
               try { await publishPrivateBranch(replica.path, card.worktreePath, card.branchName, after.head); }
               catch (error) {
@@ -1872,8 +1873,8 @@ export class FleetRuntime {
             queue.admit(next, carryVerification);
             return this.stopped ? parkedGate : this.landApproved(repo, next, this.cards.get(card.id)!);
           }
-          this.cards.addEntry(card.id, { by: "system:landing-delta", kind: "verify", text: `${reason}Patch changed after mechanical rebase; reviewing delta at ${after.head}.`, meta: { head: after.head, previous: before.head, base: before.base, target: after.base } });
-          if (prDelivery) this.notifyPull(card, `${landing.message} Rebased in place onto ${target}; reviewing the changed patch.`);
+          this.cards.addEntry(card.id, { by: "system:landing-delta", kind: "verify", text: `${reason}Rechecking mechanical rebase at ${after.head}.`, meta: { head: after.head, previous: before.head, base: before.base, target: after.base } });
+          if (prDelivery) this.notifyPull(card, `${landing.message} Rebased in place onto ${target}; rechecking the candidate.`);
           return this.reverifyQueuedHead(repo, item, after.head);
         }
         const issue = this.scrubber.scrubText(rb.issue);

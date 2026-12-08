@@ -62,6 +62,8 @@ export async function runInternalVerification(opts: {
   readonly rebaseTarget?: string;
   readonly hostEvidence?: (head: string) => {
     readonly liveProof?: string;
+    readonly missing: readonly string[];
+    readonly failed?: string;
     readonly checks: ReadonlyMap<string, { readonly result: "pass" | "fail"; readonly text: string; readonly by: string }>;
   };
   readonly onMateRebase?: (range: { candidate: string; head: string; base: string }) => void;
@@ -114,12 +116,12 @@ export async function runInternalVerification(opts: {
     delta = true;
   }
   const hostChecks = Array.from(host?.checks.values() ?? []);
-  const blocked = new Set<string>();
+  if (host?.failed) return { ...failure(`Host reported a failing check: ${host.failed}.`), failedHostCheck: { head: diffData.head, command: host.failed } };
+  const blocked = new Set(host?.missing);
   for (const check of checks ?? []) {
     if (check.result === "pass") continue;
     const result = host?.checks.get(check.command)?.result;
     if (result === "pass") continue;
-    if (result === "fail") return { ...failure(`Host reported a failing check: ${check.command}.`), failedHostCheck: { head: diffData.head, command: check.command } };
     if (!isUnrunCheck(check)) return failure(`Builder reported a failing check: ${check.command}.`);
     blocked.add(check.command);
   }
