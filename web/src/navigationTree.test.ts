@@ -8,7 +8,7 @@ const lane = (id: string, parentMateId?: string): LaneConfig => ({
 });
 const card = (state: Card["state"], holder = "ship", mate = "ship", snoozeUntil: number | null = null, project: string | null = null) => ({
   id: `${state}-${holder}`, initiativeId: "release", title: state, mate, state, holder, snoozeUntil, wait: null,
-  needs: [] as string[], project, host: null, runningSince: null, createdAt: 0, updatedAt: 0, verify: null,
+  needs: [] as string[], project, host: null, runningSince: null, createdAt: 0, updatedAt: 0, verify: null, createdBy: mate, branchFrom: null as string | null,
 });
 const release = { id: "release", mate: "ship", title: "Release", summary: "", createdAt: 0, updatedAt: 0 };
 const fleet = { id: "fleet-v4", name: "Fleet", hostId: "laptop" };
@@ -194,10 +194,45 @@ describe("sidebar dependencies", () => {
 
 describe("card status rollups", () => {
   test("distinguishes mate handback, captain attention, and an active snooze", () => {
-    expect(cardStatus(card("held"), 10)).toBe("held");
+    expect(cardStatus(card("held"), 10, new Set(["ship"]))).toBe("held");
     expect(cardStatus(card("held", "captain", "ship", 20), 10)).toBe("snoozed");
     expect(cardStatus(card("held", "captain", "ship", 20), 20)).toBe("captain");
     expect(cardStatus(card("held", "captain"), 10)).toBe("captain");
+  });
+
+  test("only First Mate and actual lane holders can need mate attention", () => {
+    const lanes = new Set(["ship", "parent"]);
+    expect(cardStatus(card("held", "firstmate"), 10, lanes)).toBe("held");
+    expect(cardStatus(card("held", "parent"), 10, lanes)).toBe("held");
+    for (const holder of ["reviewer", "worker", "merge-queue", "unknown"]) {
+      expect(cardStatus(card("held", holder, holder), 10, lanes)).toBe("on-hold");
+    }
+  });
+
+  test("nested review statuses follow round progress and only flag pending questions with a mate", () => {
+    const builder = { ...card("running", "worker", "ship", null, fleet.id), id: "c-85" };
+    const review = { ...card("held", "reviewer", "ship", null, fleet.id), id: "c-105", createdBy: "system:review", branchFrom: builder.id };
+    const verify: NonNullable<Card["verify"]> = { status: "running", updatedAt: 1, reviewRounds: 1, awaitingReviewAnswers: true,
+      verdict: { code: "findings", head: "a".repeat(40), risk: "low", note: "Decision needed", findings: [
+        { id: "f1", action: "ask-user", severity: "warning", file: "build.ts", line: 1, text: "Which default?" },
+      ] } };
+    const lanes = new Set(["ship"]);
+    const withMate = { state: "held", holder: "ship", verify } as const;
+    expect(cardStatus(review, 10, lanes, withMate)).toBe("review-mate");
+    expect(cardStatus(review, 10, lanes, withMate, "reviewing")).toBe("reviewing");
+    expect(cardStatus(review, 10, lanes, withMate, "clear")).toBe("review-passed");
+    expect(cardStatus(review, 10, lanes, { ...withMate, verify: { ...verify, awaitingReviewAnswers: false } })).toBe("review-builder");
+    expect(cardStatus(review, 10, lanes, { ...withMate, holder: "worker" })).toBe("review-builder");
+    expect(cardStatus({ ...review, state: "done" }, 10, lanes, withMate)).toBe("done");
+    expect(cardStatus({ ...review, state: "canceled" }, 10, lanes, withMate)).toBe("canceled");
+
+    const tree = navigationTree([lane("ship")], [review, builder], [release], [fleet], false, { [review.id]: "reviewing" });
+    const project = tree.children[0]!.children[0]!;
+    const [row] = project.children;
+    expect(row?.card?.id).toBe(builder.id); // The review does not create a phantom initiative.
+    expect(row?.status).toBe("running");
+    expect(row?.children.map((child) => [child.card?.id, child.status])).toEqual([[review.id, "reviewing"]]);
+    expect(project.cardCount).toBe(2);
   });
 
   test("propagates the most urgent card through initiatives and nested lanes", () => {

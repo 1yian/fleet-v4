@@ -9,7 +9,9 @@ export function reviewBuilderId(card: Pick<Card, "createdBy" | "branchFrom">): s
 
 // A review tracking card stays held by the reviewer across rounds. Expose only
 // the current phase, not its transcript or earlier verdicts, in the board payload.
-export function boardReviewProgress(cards: readonly Card[], listEntries: (id: string) => readonly Entry[]): Record<string, ReviewProgress> {
+export function boardReviewProgress(
+  cards: readonly Pick<Card, "id" | "createdBy" | "branchFrom" | "state">[], listEntries: (id: string) => readonly Entry[],
+): Record<string, ReviewProgress> {
   const progress: Record<string, ReviewProgress> = {};
   for (const card of cards) {
     const builderId = reviewBuilderId(card);

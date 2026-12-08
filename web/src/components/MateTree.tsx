@@ -188,17 +188,17 @@ export const MateTree = memo(function MateTree({
         <li
           key={n.key}
           data-card-id={card.id}
-          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"} ${isClosed(card) ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""}`}
+          className={`relative flex flex-col text-[var(--text-secondary)] ${isClosed(card) ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""}`}
         >
           {n.railFrom && <span aria-hidden data-dependency-rail="from" className="pointer-events-none absolute left-[10.5px] top-0 h-[9px] w-px bg-[var(--border-strong)]" />}
           {n.railTo && <span aria-hidden data-dependency-rail="to" className="pointer-events-none absolute left-[10.5px] top-[21px] -bottom-0.5 w-px bg-[var(--border-strong)]" />}
-          <div className="flex items-center">
+          <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : ""}`}>
           <button
             type="button"
             aria-current={active ? "page" : undefined}
             onClick={() => onSelect({ kind: "card", cardId: card.id })}
             title={tooltip}
-            className="flex min-w-0 flex-1 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
+            className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
           >
             <CardStatusGlyph status={status} className="mt-0.5" />
             <span className="min-w-0 flex-1">

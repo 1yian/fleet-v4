@@ -1,5 +1,6 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, Server, Terminal, XCircle } from "lucide-react";
+import { reviewBuilderId } from "../../../src/board/reviewPresentation.ts";
 import { readEvidence } from "../../../src/board/types.ts";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
@@ -11,7 +12,7 @@ import { WorkerTrace } from "./WorkerTrace.tsx";
 import { Badge, Button, SegmentedControl, SidebarOpenButton } from "./ui.tsx";
 
 interface Props {
-  queuePosition?:number; waitingOnTriggers?:string[]; cardId: string; initialCard?: Card; initiatives?: Initiative[]; refreshTick: number;
+  queuePosition?:number; waitingOnTriggers?:string[]; cardId: string; initialCard?: Card; initiatives?: Initiative[]; boardCards?: Card[]; refreshTick: number;
   sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onBack: () => void;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -67,7 +68,7 @@ function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply
   );
 }
 
-export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, initialCard, initiatives = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
+export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, initialCard, initiatives = [], boardCards = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const [tab, setTab] = useState<"trace" | "summary">(
     !initialCard?.conversationId || (initialCard.state === "held" && initialCard.holder === "captain") ? "summary" : "trace",
   );
@@ -97,6 +98,9 @@ export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, 
   const isCaptainHeld = card.state === "held" && card.holder === "captain";
   const isOpen = card.state !== "done" && card.state !== "canceled";
   const mateInitiatives = initiatives.filter((i) => i.mate === card.mate);
+  const builderId = reviewBuilderId(card);
+  const reviewLinks = builderId ? [{ id: builderId, label: "Builder" }] :
+    boardCards.filter((child) => reviewBuilderId(child) === card.id).map((child) => ({ id: child.id, label: "Review" }));
 
   const runAction = async (fn: () => Promise<void>) => {
     setBusy(true); setFeedback(null);
@@ -126,6 +130,16 @@ export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, 
       </header>
 
       {feedback && <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--text-secondary)]">{feedback}</div>}
+
+      {reviewLinks.length > 0 && (
+        <nav aria-label="Related review cards" className="flex flex-wrap items-center gap-3 px-5 sm:px-7 py-2 border-b border-[var(--border-hairline)]">
+          {reviewLinks.map(({ id, label }) => (
+            <button key={id} type="button" onClick={() => onOpenCard(id)} className="inline-flex items-center gap-1.5 cursor-pointer text-[12px] text-[var(--text-secondary)] underline decoration-current/40 underline-offset-2 hover:text-[var(--text-primary)]">
+              <Link2 className="h-3.5 w-3.5" aria-hidden /> {label}: {id}
+            </button>
+          ))}
+        </nav>
+      )}
 
       {hasWorker && (
         <nav aria-label="Card views" className="flex items-center gap-3 px-5 sm:px-7 py-2 border-b border-[var(--border-hairline)]">

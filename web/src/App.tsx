@@ -11,6 +11,8 @@ import { ChatView } from "./components/ChatView.tsx";
 import { InboxView } from "./components/InboxView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
 import { patchBoard } from "./boardPatch.ts";
+import { boardCardStatus } from "./cardStatus.ts";
+import { BoardCardStatus } from "./cardStatusContext.ts";
 import { publishStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { usePresence } from "./components/ui.tsx";
@@ -208,7 +210,7 @@ export function App() {
 
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const sharedSidebarProps = {
-    view, onSelect: selectView, pulse: data.pulse, mergeQueue:data.mergeQueue, triggers: data.triggers, lanes: data.config.lanes, cards: data.cards, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
+    view, onSelect: selectView, pulse: data.pulse, mergeQueue:data.mergeQueue, triggers: data.triggers, lanes: data.config.lanes, cards: data.cards, reviewProgress: data.reviewProgress, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
     diagnostics: data.diagnostics, theme, sseConnected,
     onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
     onCreateLane: handleCreateLane,
@@ -217,6 +219,7 @@ export function App() {
   };
 
   return (
+    <BoardCardStatus.Provider value={boardCardStatus(data.cards, new Set(data.config.lanes.map((lane) => lane.id)), data.reviewProgress)}>
     <div className="h-screen w-screen overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
       <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
@@ -275,7 +278,7 @@ export function App() {
           )}
           {view.kind === "card" && (
             <CardDetailView
-              key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives}
+              key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives} boardCards={data.cards}
               queuePosition={(data.mergeQueue?.filter(r=>r.project===data.cards.find(c=>c.id===view.cardId)?.project).findIndex(r=>r.id===view.cardId) ?? -1)+1}
               waitingOnTriggers={data.triggers.filter(t=>t.state==='active' && !t.fires && t.spec.link.includes(view.cardId)).map(t=>t.id)}
               cardId={view.cardId} refreshTick={refreshTick} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
@@ -296,5 +299,6 @@ export function App() {
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} lanes={data.config.lanes} cards={data.cards} theme={theme} onSelect={selectView} onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />
     </div>
+    </BoardCardStatus.Provider>
   );
 }

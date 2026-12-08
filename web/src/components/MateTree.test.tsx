@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../../../src/config/schema.ts";
-import type { Card, Initiative } from "../types.ts";
+import type { BootstrapPayload, Card, Initiative } from "../types.ts";
+import { CardDetailView } from "./CardDetailView.tsx";
 import { MateTree } from "./MateTree.tsx";
 
 const card = (id: string, project: string | null, state: Card["state"], updatedAt: number, needs: string[] = []): Card => ({
@@ -12,9 +13,9 @@ const card = (id: string, project: string | null, state: Card["state"], updatedA
   result: "", createdBy: "firstmate", kindSource: null, entryCount: 0, wait: null,
 });
 
-function render(cards: Card[], showClosed: boolean, initiatives: Initiative[] = []) {
+function render(cards: Card[], showClosed: boolean, initiatives: Initiative[] = [], prefs: Record<string, boolean> = {}, reviewProgress?: BootstrapPayload["reviewProgress"]) {
   return renderToStaticMarkup(<MateTree cards={cards} lanes={[]} repos={[]} hosts={[]} localHostId="" initiatives={initiatives} triggers={[]}
-    prefs={{}} save={() => {}} view={{ kind: "inbox" }} onSelect={() => {}} showClosed={showClosed} />);
+    reviewProgress={reviewProgress} prefs={prefs} save={() => {}} view={{ kind: "inbox" }} onSelect={() => {}} showClosed={showClosed} />);
 }
 
 test("renders the workspace rows without a First Mate wrapper or its saved collapse state", () => {
@@ -132,6 +133,43 @@ test("a held card with a verification failure shows the error on a second line",
   const markup = render([held], false);
   expect(markup).toMatch(/>c-52<\/span><\/span><span [^>]*>Verification failed<\/span>/);
   expect(markup).toContain('title="c-52 · c-52 · Needs mate attention · Verification failed"');
+});
+
+const builder = card("c-85", "one", "queued", 0);
+const review = { ...card("c-105", "old project", "held", 0), createdBy: "system:review", branchFrom: builder.id, holder: "reviewer" };
+
+test("review row uses the working glyph and collapses inside its builder, not its own project", () => {
+  const markup = render([review, builder], false);
+  expect(markup.match(/data-card-id="[^"]+"/g)).toEqual(['data-card-id="c-85"', 'data-card-id="c-105"']);
+  expect(markup).not.toContain("old project");
+  expect(markup).not.toContain("Needs mate attention");
+  expect(markup).toMatch(/aria-label="Reviewing"><title>Reviewing<\/title><circle[^>]*><\/circle><path d="M7 2/);
+  expect(markup).toMatch(/aria-label="Collapse c-85".*?<ul class="ml-2 pl-1[^>]+><li data-card-id="c-105"/);
+
+  const waiting = render([review, builder], false, [], {}, { [review.id]: "findings" });
+  expect(waiting).toContain('aria-label="Waiting on builder"><title>Waiting on builder</title><circle cx="7" cy="7" r="5"></circle></svg>');
+
+  const collapsed = render([review, builder], false, [], { "card:c-85": false });
+  expect(collapsed).toMatch(/aria-label="Expand c-85".*?<ul inert=""[^>]+><li data-card-id="c-105"/);
+});
+
+test("completed nested reviews respect project history without using up its page size", () => {
+  const closedReview = { ...review, state: "done" } as const;
+  expect(render([builder, closedReview], false)).not.toContain('data-card-id="c-105"');
+  const markup = render([builder, closedReview, ...history], true);
+  expect(markup).toMatch(/data-card-id="c-105".*?aria-label="Done"/);
+  expect(markup).not.toContain('data-card-id="one-0"');
+  expect(markup).toContain('data-card-id="one-1"');
+});
+
+test("card details expose builder and review navigation even for closed review rows", () => {
+  const closedReview = { ...review, state: "done" } as const;
+  const detail = (initialCard: Card) => renderToStaticMarkup(<CardDetailView cardId={initialCard.id} initialCard={initialCard}
+    boardCards={[builder, closedReview, { ...review, id: "c-106", createdBy: "firstmate" }]} refreshTick={0} onBack={() => {}} onOpenCard={() => {}} onOpenFleetSetup={() => {}}
+    onResolve={async () => {}} onSnooze={async () => {}} onUnsnooze={async () => {}} onUiStateChange={async () => {}} onRefresh={async () => {}} />);
+  expect(detail(builder)).toMatch(/aria-label="Related review cards".*?Review: c-105/);
+  expect(detail(builder)).not.toContain("Review: c-106");
+  expect(detail(closedReview)).toMatch(/aria-label="Related review cards".*?Builder: c-85/);
 });
 
 const lane = LaneConfigSchema.parse({ id: "ship", name: "Shipping" });

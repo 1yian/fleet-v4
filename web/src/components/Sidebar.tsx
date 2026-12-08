@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import { House, Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun } from "lucide-react";
-import { cardStatus } from "../cardStatus.ts";
+import { BoardCardStatus } from "../cardStatusContext.ts";
 import { useMateStream } from "../liveStream.ts";
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
@@ -23,6 +23,7 @@ interface Props {
   pulse: FleetPulse;
   lanes: LaneConfig[];
   cards: Card[];
+  reviewProgress?: import("../types.ts").BootstrapPayload["reviewProgress"];
   repos: RepoConfig[];
   hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
@@ -128,7 +129,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
 }
 
 export function Sidebar({
-  view, onSelect, pulse, lanes, cards, triggers, mergeQueue, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
+  view, onSelect, pulse, lanes, cards, reviewProgress, triggers, mergeQueue, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
   onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
@@ -136,8 +137,9 @@ export function Sidebar({
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const homeActive = view.kind === "chat" && view.mateId === "firstmate";
   const inboxActive = view.kind === "inbox";
-  const needsAttention = cards.some((card) => card.mate === "firstmate" && card.state === "held" && cardStatus(card) !== "snoozed");
-  const hasRunningCards = cards.some((card) => card.mate === "firstmate" && card.state === "running");
+  const statusOf = useContext(BoardCardStatus);
+  const needsAttention = cards.some((card) => card.holder === "firstmate" && statusOf(card) === "held");
+  const hasRunningCards = cards.some((card) => card.mate === "firstmate" && ["running", "reviewing"].includes(statusOf(card)));
   const issues = (diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
 
   const navBtn = (active: boolean) =>
@@ -214,7 +216,7 @@ export function Sidebar({
               />
             </form>
           </Collapsible>
-          <MateTree mergeQueue={mergeQueue} triggers={triggers} view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
+          <MateTree mergeQueue={mergeQueue} triggers={triggers} view={view} onSelect={onSelect} lanes={lanes} cards={cards} reviewProgress={reviewProgress} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
         </div>
       </div>
 

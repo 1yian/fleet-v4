@@ -22,14 +22,14 @@ export const CARD_STATUS_LABELS: Record<CardStatus, string> = {
   "review-blocked": "Review blocked",
 };
 
-type StatusCard = Pick<Card, "state" | "holder" | "snoozeUntil"> & Partial<Pick<Card, "createdBy" | "branchFrom">>;
+type StatusCard = Pick<Card, "state" | "holder" | "snoozeUntil" | "createdBy" | "branchFrom">;
 type Builder = Pick<Card, "state" | "holder" | "verify">;
 
 export const isMateHolder = (holder: string, laneIds?: ReadonlySet<string>) => holder === "firstmate" || laneIds?.has(holder) === true;
 
 export function cardStatus(card: StatusCard, now = Date.now(), laneIds?: ReadonlySet<string>, builder?: Builder, progress?: ReviewProgress): CardStatus {
   if (card.state === "done" || card.state === "canceled") return card.state;
-  if (card.createdBy === "system:review" && card.branchFrom) {
+  if (reviewBuilderId(card)) {
     const verdict = builder?.verify?.verdict;
     const phase = progress ?? verdict?.code;
     if (phase === "clear") return "review-passed";

@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Cpu, FolderGit2, House, Inbox, Layers, Moon, Search, Server, Settings, Sun } from "lucide-react";
 import type { Card, LaneConfig } from "../types.ts";
-import { CARD_STATUS_LABELS, cardStatus } from "../cardStatus.ts";
+import { CARD_STATUS_LABELS } from "../cardStatus.ts";
+import { BoardCardStatus } from "../cardStatusContext.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { usePresence } from "./ui.tsx";
@@ -17,6 +18,7 @@ interface Props {
 }
 
 export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, onToggleTheme }: Props) {
+  const statusOf = useContext(BoardCardStatus);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const { mounted, state } = usePresence(open, 170);
@@ -37,7 +39,7 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
     { id: "s-models", label: "Settings: Models & Safety", meta: "Settings", icon: <Cpu className={ic} />, run: () => onSelect({ kind: "settings", tab: "models" }) },
     { id: "theme", label: theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode", meta: "Appearance", icon: theme === "dark" ? <Sun className={ic} /> : <Moon className={ic} />, run: onToggleTheme },
     ...cards.slice(0, 30).map((c) => {
-      const status = cardStatus(c);
+      const status = statusOf(c);
       return {
         id: `card:${c.id}`, label: `${c.id} · ${c.title}`, meta: `${CARD_STATUS_LABELS[status]} · ${c.mate}`,
         icon: <CardStatusGlyph status={status} decorative />,
