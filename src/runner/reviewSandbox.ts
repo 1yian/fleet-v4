@@ -30,7 +30,8 @@ export function reviewLaunchArgs({ os, copy, gitDir, scratch, protectedPaths, da
       "(deny job-creation)", "(deny appleevent-send)", "(deny file-link)",
       '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd") (global-name-prefix "com.apple.securityd.") (global-name "com.apple.security.agent"))',
       '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.coreservices.appleevents") (global-name-prefix "com.apple.lsd."))',
-      '(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))',
+      // Block execution and executable mappings of the installed launcher binaries.
+      '(deny process-exec* file-map-executable file-read-data (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))',
       `(deny file-read* ${protectedPaths.map(sub).join(" ")})`,
       "(deny file-write*)", `(allow file-write* ${sub(scratch)} (literal "/dev/null"))`,
       `(deny file-write* ${sub(copy)} ${sub(gitDir)})`].join("\n");

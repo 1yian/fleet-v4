@@ -33,10 +33,14 @@ try {
       export GIT_TERMINAL_PROMPT=0
       printf 'protocol=https\\nhost=review.invalid\\n\\n' | denied git credential fill
       ${launch.os === "Darwin" ? `test -x /usr/bin/security; denied /usr/bin/security find-generic-password
-      for tool in /usr/bin/open /bin/launchctl /usr/bin/osascript; do
-        rc=0; "$tool" --help >/dev/null 2>&1 || rc=$?
-        test "$rc" = 126 || { echo "Expected exec denial: $tool (status $rc)" >&2; exit 1; }
-      done` : ""}`);
+      # Only an exec error counts, never a launched tool's exit status.
+      /usr/bin/perl -e '
+        for my $tool (@ARGV) {
+          my $status = system { $tool } $tool, "--help";
+          next if $status == -1 && ($!{EPERM} || $!{EACCES});
+          die "Expected exec denial: $tool (" . ($status == -1 ? "$!" : "wait status $status") . ")\\n";
+        }
+      ' /usr/bin/open /bin/launchctl /usr/bin/osascript` : ""}`);
     if (!res.ok) throw new Error(`Reviewer proof failed (exit ${res.exitCode}): ${res.stderr}`);
     await run(`test ! -e ${q(`${copy}/forbidden`)} && ! git -C ${q(repo)} show-ref --verify --quiet refs/heads/forbidden`);
     console.log(`PASS ${launch.os}: read file and detached HEAD, wrote scratch, denied credential read/link, Git credential lookup, network and checkout/git-ref writes.${launch.os === "Darwin" ? " Keychain and launcher probes denied." : ""}`);
