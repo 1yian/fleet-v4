@@ -23,6 +23,12 @@ export type Block = z.infer<typeof VisualBlock>;
 export const VisualSpec = obj({title:s.optional(),subtitle:s.optional(),layout:z.enum(["stack","grid"]).optional(),blocks:list(VisualBlock)});
 
 export function visualError(input: unknown): string | undefined {
+  let count = 0;
+  function bounded(v: unknown, depth: number): boolean {
+    if (++count > 4096 || depth > 16) return false;
+    return !v || typeof v !== "object" || Object.values(v).every(child => bounded(child, depth + 1));
+  }
+  if (!bounded(input, 0) || new TextEncoder().encode(JSON.stringify(input)).length > 65536) return "Visual exceeds size, depth or item limit";
   const result = VisualSpec.safeParse(input);
   if (result.success) return;
   const issue = result.error.issues[0]!;

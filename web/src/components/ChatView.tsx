@@ -271,7 +271,7 @@ export function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: 
   );
 }
 
-function TurnContent({ blocks = [], fleet, nav, text, live }: { blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean }) {
+function TurnContent({ blocks = [], fleet, nav, text, live, state, patch }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean }) {
   const refs = new Set(blocks.flatMap((b) => b.type === "tools" ? [b.callId] : []));
   const anchor = (t: ChatToolTrace) => t.parentCallId ?? t.id;
   const chips = (tools: FleetTool[]) => tools.map((f) => <FleetToolChips key={f.tool.id} {...f} {...nav} />);
@@ -284,8 +284,10 @@ function TurnContent({ blocks = [], fleet, nav, text, live }: { blocks?: ChatTur
       {chips(fleet.filter(({ tool }) => !refs.has(anchor(tool))))}
       {blocks.map((b, i) => b.type === "tools"
         ? chipBlock(b.callId)
+        : b.type === "visual"
+          ? <GenerativeUI key={b.partId} spec={b.payload} uiState={Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(b.partId + "/")).map(([k,v]) => [k.slice(b.partId.length + 1),v]))} onStateChange={p => patch?.(Object.fromEntries(Object.entries(p).map(([k,v]) => [b.partId + "/" + k,v])))} />
         // Legacy card blocks were dispatch pills, not captain decision cards.
-        : b.type === "text" ? <MarkdownProse key={i} text={b.text} /> : null)}
+        : b.type === "text" ? <MarkdownProse key={b.partId ?? i} text={b.text} /> : null)}
       {text && <MarkdownProse text={text} streaming={live} />}
     </div>
   );
@@ -331,7 +333,7 @@ const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, on
       <div key={msg.id} className={`group space-y-3 ${enter}`}>
         <div>
           <ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} />
-          <TurnContent fleet={fleet} blocks={msg.turnContent} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} />
+          <TurnContent fleet={fleet} blocks={msg.turnContent} state={msg.ui?.uiState} patch={p => void onChatUiState?.(msg.id,p)} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} />
         </div>
         {(msg.ui?.spec || msg.ui?.html) && <GenerativeUI spec={msg.ui.spec} html={msg.ui.html} uiState={msg.ui.uiState} onStateChange={(p) => void onChatUiState?.(msg.id, p)} />}
         {copy && (

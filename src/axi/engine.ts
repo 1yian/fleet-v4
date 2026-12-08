@@ -869,9 +869,8 @@ async function runMateAxi(
     const flags: FlagMap = {
       guide: { type: "boolean", desc: "Print the Generative UI component catalog and schema" },
       spec: { type: "string", desc: "JSON Generative UI spec object with blocks array" },
-      html: { type: "string", desc: "Sandboxed HTML/SVG payload" },
     };
-    const help = formatCommandHelp(`${bin} ui [--guide | --spec '<json>' | --html '<html>']`, "Attach Generative UI to this chat turn", flags, [
+    const help = formatCommandHelp(`${bin} ui [--guide | --spec '<json>']`, "Insert a native visual into this chat turn", flags, [
       `${bin} ui --guide`,
       `${bin} ui --spec '{"blocks":[{"type":"metrics","items":[{"label":"Cards","value":"3"}]}]}'`,
     ]);
@@ -880,13 +879,12 @@ async function runMateAxi(
     if (p.parsed.help) return ok(help);
     if (p.parsed.flags["guide"]) return ok(readFileSync(UI_GUIDE_PATH, "utf8").trimEnd());
     const rawSpec = p.parsed.flags["spec"] as string | undefined;
-    const html = p.parsed.flags["html"] as string | undefined;
-    if (!rawSpec && !html) return usageErr("Provide --guide, --spec, or --html", help);
+    if (!rawSpec) return usageErr("Provide --guide or --spec", help);
     const specParsed = parseJsonArg<GenerativeUiSpec>(rawSpec, "spec", help);
     if (!specParsed.ok) return specParsed.res;
-    const invalid = rawSpec !== undefined ? visualError(specParsed.value) : undefined;
+    const invalid = visualError(specParsed.value);
     if (invalid) return usageErr(invalid, help);
-    const msg = backend.attachUi(principal, { spec: specParsed.value, html });
+    const msg = backend.attachUi(principal, { spec: specParsed.value });
     return ok({ status: "attached", message: msg });
   }
 

@@ -1,11 +1,13 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, type ConversationView, type EntryId, type EntryRecord, type LiveState } from "@earendil-works/pi-durable";
+import type { GenerativeUiSpec } from "../board/types.ts";
 import type { CardStore } from "../board/store.ts";
 import { hasFleetInvocation } from "../axi/chatActions.ts";
 import type { ChatToolTrace } from "./runtime.ts";
 
 export type ChatTurnBlock =
-  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "text"; readonly text: string; readonly version?: 1; readonly turnId?: string; readonly partId?: string; readonly seq?: number; readonly kind?: "text"; readonly payload?: string; readonly fallbackText?: string }
+  | { readonly type: "visual"; version: 1; turnId: string; partId: string; seq: number; kind: "visual"; payload: GenerativeUiSpec; fallbackText: string }
   | { readonly type: "card"; readonly text: string; readonly cardId: string }
   | { readonly type: "tools"; readonly callId: string };
 
@@ -70,9 +72,40 @@ export class ChatTurnStream {
   }
 }
 
+function visualFallback(spec: GenerativeUiSpec): string {
+  function describe(value: unknown): string {
+    if (value === null) return "missing";
+    if (Array.isArray(value)) return value.map(describe).join("; ");
+    if (typeof value === "object") return Object.entries(value).filter(([k]) => !["stateKey","type","layout"].includes(k)).map(([k,v]) => k + ": " + describe(v)).join(", ");
+    return String(value);
+  }
+  return describe(spec);
+}
+
+export function turnTranscript(blocks?: ChatTurnBlock[]): string {
+  return blocks?.flatMap(b => b.type === "visual" ? [b.fallbackText] : b.type === "text" ? [b.text] : []).join("\n\n") ?? "";
+}
+
 export class ChatTurnActivity {
   private latestEntry: EntryId | undefined;
   private readonly rounds = new Map<EntryId, ChatTurnBlock[]>();
+
+  private readonly ordered: ChatTurnBlock[] = [];
+  private readonly turnId = crypto.randomUUID();
+  private visualCount = 0;
+
+  private textPart(text: string, seq: number): ChatTurnBlock {
+    return { type: "text", text, version: 1, turnId: this.turnId, partId: this.turnId + ":" + seq,
+      seq, kind: "text", payload: text, fallbackText: text };
+  }
+
+  visual(spec: GenerativeUiSpec): void {
+    if (this.visualCount >= 12) throw new Error("At most 12 visuals per turn");
+    const seq = this.ordered.length;
+    this.ordered.push({ type: "visual", kind: "visual", version: 1, turnId: this.turnId,
+      partId: this.turnId + ":" + seq, seq, payload: spec, fallbackText: visualFallback(spec) });
+    this.visualCount++;
+  }
 
   constructor(lastEntry: EntryId | undefined, private readonly clean: (text: string) => string) {
     this.latestEntry = lastEntry;
@@ -86,18 +119,19 @@ export class ChatTurnActivity {
       if (msg?.role !== "assistant" || !msg.content.some((b) => b.type === "toolCall")) continue;
       const blocks: ChatTurnBlock[] = [];
       for (const b of msg.content) {
-        if (b.type === "text" && b.text.trim()) blocks.push({ type: "text", text: this.clean(b.text) });
+        if (b.type === "text" && b.text.trim()) blocks.push(this.textPart(this.clean(b.text), this.ordered.length + blocks.length));
         if (b.type === "toolCall" && (b.name === "bash" || b.name === "codemode")) blocks.push({ type: "tools", callId: b.id });
       }
       this.rounds.set(entry.id, blocks);
+      this.ordered.push(...blocks);
     }
   }
 
   blocks(tools: ChatToolTrace[], answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
     const active = new Set(tools.filter((tool) => tool.name === "bash" && hasFleetInvocation(tool.input)).map((tool) => tool.parentCallId ?? tool.id));
-    if (!active.size) return undefined;
-    const out = [...this.rounds.values()].flat().filter((b) => b.type !== "tools" || active.has(b.callId));
-    if (answer?.text && (answer.id === undefined || !this.rounds.has(answer.id))) out.push({ type: "text", text: answer.text });
+    if (!active.size && !this.visualCount) return undefined;
+    const out = this.ordered.filter((b) => b.type !== "tools" || active.has(b.callId));
+    if (answer?.text && (answer.id === undefined || !this.rounds.has(answer.id))) out.push(this.textPart(answer.text, this.ordered.length));
     return out;
   }
 }

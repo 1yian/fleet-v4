@@ -1,6 +1,6 @@
 # Generative UI guide
 
-Use `fleet ui --guide` for supported shapes and `fleet ui --spec` for a visual attached to this turn. Pick the smallest view that answers the question. Metrics summarize independent counts; use a table for exact values on the same dimensions; use bars for comparable quantities with the same unit and scale. A checklist is for tracking steps, not for certifying checks passed. An option picker explores alternatives; it does not authorize a merge. Identify the sample and time window when comparing results. Keep critical facts legible without color or interaction.
+Use `fleet ui --guide` for supported shapes and `fleet ui --spec` for a native visual immediately after the claim it explains. Pick the smallest view that answers the question. Metrics summarize independent counts; use a table for exact values on the same dimensions; use bars for comparable quantities with the same unit and scale. A checklist is for tracking steps, not for certifying checks passed. An option picker explores alternatives; it does not authorize a merge. Identify the sample and time window when comparing results. Keep critical facts legible without color or interaction.
 
 “Which lane is waiting longest?” With three comparable queue-age readings, show the chart below and say why Review needs attention. If all you know is that one job is waiting, say that instead. For a retry fix, show a diff only when you have the actual patch and that detail helps. Don't generate HTML to bypass a missing component.
 

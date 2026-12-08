@@ -14,6 +14,8 @@ import { encode as encodeToon } from "@toon-format/toon";
 import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput } from "../axi/engine.ts";
 import type { EventBus } from "../board/bus.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
+import { visualError } from "../board/visualCatalog.ts";
+import { turnTranscript } from "./turnState.ts";
 import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -140,7 +142,7 @@ export class FleetRuntime {
   private readonly mateConversations = new Map<string, ConversationId>();
   private readonly conversationMeta = new Map<string, ConversationMeta>();
   private readonly recentMateCards = new Map<string, string[]>();
-  private readonly pendingUiByConv = new Map<string, { spec?: GenerativeUiSpec; html?: string }>();
+  private readonly visualSink = new Map<string, (spec: GenerativeUiSpec) => void>();
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>();
   private readonly chatMessages = new Map<string, ChatMessage[]>();
   private readonly liveStreams = new Map<string, LiveStreamState>();
@@ -584,7 +586,11 @@ export class FleetRuntime {
           this.cards.updateCardUi(p.cardId, { spec: cleanSpec, html: cleanHtml });
           return `Visual attached to card ${p.cardId}.`;
         }
-        if (p.convId) this.pendingUiByConv.set(p.convId, { ...this.pendingUiByConv.get(p.convId), spec: cleanSpec, html: cleanHtml });
+        const sink = p.convId && this.visualSink.get(p.convId);
+        if (!sink || !cleanSpec || cleanHtml) throw new Error("Native visuals require an active mate turn");
+        const invalid = visualError(cleanSpec);
+        if (invalid) throw new Error(invalid);
+        sink(cleanSpec);
         return "Generative UI attached to this turn.";
       },
       workerReport: (p, report, ui) => {
@@ -781,7 +787,6 @@ export class FleetRuntime {
 
     const { conv, selectionLabel } = await this.ensureMateConversation(mateId);
     const convKey = String(conv.id);
-    this.pendingUiByConv.delete(convKey);
     let startedAt = Date.now();
     const liveTools = new Map<string, ChatToolTrace>();
     this.activeTurnTools.set(convKey, liveTools);
@@ -790,8 +795,14 @@ export class FleetRuntime {
     const watch = await conv.watch(BACKGROUND_CONTEXT);
     let stream = new ChatTurnStream(watch.value);
     let activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, (t) => this.scrubber.scrubText(t));
+    this.visualSink.set(convKey, spec => {
+      activity.observe(watch.value.entries);
+      activity.visual(spec);
+      this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks([...liveTools.values()]) });
+    });
     watch.start(async (call) => {
       if (call.kind !== "value") return;
+      activity.observe(call.value.entries);
       const { partialText, partialThinking, thinkingActive } = stream.update(call.value);
       this.setLiveStream({ mateId, busy: true, partialText: this.scrubber.scrubText(partialText), turnContent: activity.blocks([...liveTools.values()]), partialThinking: this.scrubber.scrubText(partialThinking), thinkingActive, activeTools: [...liveTools.values()], model: selectionLabel, startedAt });
     });
@@ -828,17 +839,17 @@ export class FleetRuntime {
         } else if (settled.status === "unanswered") finalText = `Turn ended unanswered (${settled.reason}).`;
 
         const cleanText = this.scrubber.scrubText(finalText || "Done.");
-        const attachedUi = this.pendingUiByConv.get(convKey);
-        this.pendingUiByConv.delete(convKey);
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
+        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText });
+        const transcript = turnContent?.some(b => b.type === "visual") ? turnTranscript(turnContent) : cleanText;
         const msg = this.appendChatMessage(mateId, {
-          id: wakeRequest ? `${wakeRequest}-a` : `m-${crypto.randomUUID()}-a`, mateId, role: "assistant", text: cleanText,
-          turnContent: activity.blocks(toolsList, { id: answerId, text: cleanText }), ts: Date.now(), startedAt, model: selectionLabel,
+          id: wakeRequest ? `${wakeRequest}-a` : `m-${crypto.randomUUID()}-a`, mateId, role: "assistant", text: transcript,
+          turnContent, ts: Date.now(), startedAt, model: selectionLabel,
           thinking: this.scrubber.scrubText(stream.finish(answer)) || undefined, durationMs: Math.max(1, Date.now() - startedAt),
-          tools: toolsList.length ? toolsList : undefined, ui: attachedUi ? { ...attachedUi, uiState: {} } : undefined,
+          tools: toolsList.length ? toolsList : undefined,
         });
         assistantSaved = true;
-        this.optchat.append(mateId, "assistant", cleanText);
+        this.optchat.append(mateId, "assistant", transcript);
         if (answerId !== undefined) seen.add(answerId);
         stream = new ChatTurnStream(watch.value);
         activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, t => this.scrubber.scrubText(t));
@@ -862,10 +873,11 @@ export class FleetRuntime {
     } catch (error) {
       const tools = [...liveTools.values()].map((t) => t.status === "running" ? { ...t, status: "error" as const } : t);
       const turnContent = activity.blocks(tools);
-      if (tools.length && !assistantSaved) this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-a`, mateId, role: "assistant", text: "", ts: Date.now(), turnContent, tools });
+      if (turnContent?.some(b => b.type === "visual") || (tools.length && !assistantSaved)) this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-a`, mateId, role: "assistant", text: turnTranscript(turnContent), ts: Date.now(), turnContent, tools });
       throw error;
     } finally {
       this.captainInboxes.delete(mateId); // Close admission before asynchronous watcher teardown.
+      this.visualSink.delete(convKey);
       detachActivity?.();
       this.activeTurnTools.delete(convKey);
       await watch.stop().catch(() => {});
