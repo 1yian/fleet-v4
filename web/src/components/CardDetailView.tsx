@@ -176,7 +176,7 @@ export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, ini
 
             {!isCaptainHeld && (card.cardUi?.spec || card.cardUi?.html) && <GenerativeUI spec={card.cardUi.spec} html={card.cardUi.html} uiState={card.cardUi.uiState} onStateChange={(p) => void onUiStateChange(card.id, p)} />}
 
-            {card.prUrl && <a href={card.prUrl} target="_blank" rel="noreferrer">GitHub PR {card.verify?.pull?.state} · CI {card.verify?.pull?.ci ?? "pending"}</a>}
+            {card.prUrl && <a href={card.verify?.pull?.url ?? card.prUrl} target="_blank" rel="noreferrer">GitHub PR {card.verify?.pull?.state} · CI {card.verify?.pull?.ci ?? "pending"}</a>}
             {card.verify && (
               <Box title="Verification" right={<Badge tone={card.verify.status === "failed" ? "danger" : card.verify.status === "running" ? "warn" : "ok"}>{card.verify.status}{card.verify.breakingVerdict ? ` · ${card.verify.breakingVerdict}` : ""}</Badge>}>
                 <div className="p-4 space-y-2.5">

@@ -45,7 +45,7 @@ import { liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { reviewSummary } from "../runner/reviewVerdict.ts";
 import { restoreReviewTools, runReviewRound } from "./reviewRound.ts";
-import { latestWorkerReport, REPORT_EFFECTS, reportAdvice, reportWaitError, type WorkerReport } from "../board/reports.ts";
+import { formatReportEvidence, latestWorkerReport, REPORT_EFFECTS, reportAdvice, reportWaitError, type WorkerReport } from "../board/reports.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { CaptainInbox, type BusyMode } from "./captainInbox.ts";
@@ -1180,7 +1180,7 @@ export class FleetRuntime {
     const rigor = card.rigor ?? repo.rigor;
     // Git and the board do not share a transaction. Reconcile a committed ff-only
     // landing before attempting to verify what would now be an empty diff.
-    if (repo.delivery !== "pr" && !card.prUrl && recovering && (card.verify?.status === "landing" || card.verify?.status === "merged") && card.verify.verifiedHead) {
+    if (repo.delivery !== "pr" && !card.verify?.pull && recovering && (card.verify?.status === "landing" || card.verify?.status === "merged") && card.verify.verifiedHead) {
       const head = card.verify.verifiedHead;
       const change = await readReviewChange(card.worktreePath, repo.baseBranch, host);
       if (change.head === head && change.base === head) {
@@ -1246,25 +1246,25 @@ export class FleetRuntime {
       }
       return { status: "failed", message: ver.reason };
     }
-    if ((repo.delivery === "pr" || card.prUrl) && (ver.readyToMerge || ver.needsCaptainMerge)) {
+    if ((repo.delivery === "pr" || card.verify?.pull) && (ver.readyToMerge || ver.needsCaptainMerge)) {
       const head = ver.verify.verifiedHead;
       try {
         if (!head || ver.verify.verdict?.head !== head || ver.verify.verdict.code !== "clear" || (rigor === "careful" && !ver.verify.proofAccepted)) throw Error("No clear review covers the PR head.");
         const pull = new PullDelivery(repo, host, card.branchName);
         const fleetUrl = this.diagnostics.getRemoteApiUrl();
-        const reports = [evidence, ...entries.flatMap(entry => {
+        const reports = [report && formatReportEvidence(report), ...entries.flatMap(entry => {
           const proof = readEvidence(entry);
           return proof?.head === head ? [entry.text, ...proof.files.filter(f => f.mime.startsWith("image/")).map(f => `${fleetUrl}/api/cards/${card.id}/evidence/${f.id}`)] : [];
         })].filter(Boolean).join("\n\n");
         const prUrl = await pull.publish(head, card, this.scrubber.scrubText(pullBody(card, reports, fleetUrl)));
         const live = this.cards.get(card.id);
         if (live?.state !== card.state || live.epoch !== card.epoch || live.holder !== card.holder) return { status: "failed", message: "Card changed while publishing its PR." };
-        this.cards.updateExecution(card.id, { prUrl, verify: { ...ver.verify, pull: { state: "open", ci: "pending" } } });
+        this.cards.updateExecution(card.id, { prUrl, verify: { ...ver.verify, pull: { url: prUrl, state: "open", ci: "pending" } } });
       } catch (error) {
         return this.holdPull(card, String(error));
       }
     }
-    const captainApproved = (opts.captainApproved && ((!recovering && repo.delivery !== "pr" && !card.prUrl) || opts.approvedHead === ver.verify.verifiedHead)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
+    const captainApproved = (opts.captainApproved && ((!recovering && repo.delivery !== "pr" && !card.verify?.pull) || opts.approvedHead === ver.verify.verifiedHead)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
     if (ver.needsCaptainMerge && !captainApproved) {
       yieldSlot();
       if (ver.verify.verdict?.code === "clear") this.cards.enqueueSystemWake(card.mate, "review.ready", `${card.id} ${reviewSummary(ver.verify.verdict)}`, { cardId: card.id });
@@ -1419,7 +1419,7 @@ export class FleetRuntime {
       this.cards.hold(card.id, card.mate, { by: "system:landing", reason: "Queued approval no longer matches the card." });
       return { status: "failed", message: "Invalid queued approval." };
     }
-    if (repo.delivery === "pr" || card.prUrl) return this.advancePull(repo, card, verifiedHead, "merge");
+    if (repo.delivery === "pr" || verify.pull) return this.advancePull(repo, card, verifiedHead, "merge");
     const rebases = this.cards.listEntries(card.id).filter(e => e.by === LANDING_REBASE);
     this.cards.updateExecution(card.id, { verify: { ...verify, status: "landing", updatedAt: Date.now() } });
     const landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
@@ -1467,7 +1467,8 @@ export class FleetRuntime {
 
   private async advancePull(repo: RepoConfig, card: Card, head: string, mode: "merge" | "checks" | "watch"): Promise<ActionReply> {
     const pending = { status: "pending", message: "Waiting on GitHub PR." } as const;
-    const { prUrl, branchName, verify } = card;
+    const { branchName, verify } = card;
+    const prUrl = verify?.pull?.url;
     if (!prUrl || !branchName || !verify) return this.holdPull(card, "Missing verified pull request.");
     try {
       const pull = new PullDelivery(repo, this.configStore.getHost(repo.hostId), branchName);
@@ -1475,7 +1476,7 @@ export class FleetRuntime {
       const live = this.cards.get(card.id);
       if (this.stopped || (mode !== "merge" && this.mergeGates.has(card.id)) || live?.holder !== card.holder || live.epoch !== card.epoch || live.state !== card.state) return pending;
       const { state, ci } = status;
-      if (verify.pull?.state !== state || verify.pull.ci !== ci) this.cards.updateExecution(card.id, { verify: { ...verify, pull: { state, ci } } });
+      if (verify.pull?.state !== state || verify.pull.ci !== ci) this.cards.updateExecution(card.id, { verify: { ...verify, pull: { url: prUrl, state, ci } } });
       if (state === "closed") return this.holdPull(card, "GitHub PR closed without merging.");
       if (mode === "watch" && state === "open") return pending;
       if (status.head !== head) return this.holdPull(card, "GitHub PR head differs from the verified commit.");
@@ -1483,7 +1484,7 @@ export class FleetRuntime {
         await pull.deleteBranch(head);
         await this.observeUpstream(repo);
         const message = `Merged ${prUrl} via GitHub.`;
-        this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", pull: { state, ci }, landingMessage: message, updatedAt: Date.now() } });
+        this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", pull: { url: prUrl, state, ci }, landingMessage: message, updatedAt: Date.now() } });
         const closed = this.cards.closeCard(card.id, message, "system:landing");
         if (closed) this.cleanupCardWorktreeIfPresent(closed.card);
         return { status: "merged", branch: repo.baseBranch, message };
@@ -1636,14 +1637,14 @@ export class FleetRuntime {
           try {
             const front = this.cards.mergeQueue.list(repo.id)[0]?.id;
             for (const card of this.cards.list()) {
-              if (card.id === front || card.project !== repo.id || !card.prUrl || !card.verify?.verifiedHead || card.verify.pull?.state === "closed" || card.state === "done" || card.state === "canceled" || this.mergeGates.has(card.id)) continue;
+              if (card.id === front || card.project !== repo.id || !card.verify?.pull || !card.verify.verifiedHead || card.verify.pull?.state === "closed" || card.state === "done" || card.state === "canceled" || this.mergeGates.has(card.id)) continue;
               const checking = card.holder === "merge-queue" || (card.state === "held" && card.cardUi?.actions.some(isMergeChoice));
               await this.advancePull(repo, card, card.verify.verifiedHead, checking ? "checks" : "watch");
             }
           } finally { this.landingProjects.delete(repo.id); }
         }
         const first = this.cards.mergeQueue.list(repo.id)[0];
-        if (first?.kind === "card" && this.cards.get(first.id)?.prUrl) {
+        if (first?.kind === "card" && this.cards.get(first.id)?.verify?.pull) {
           if (Date.now() < (this.nextPullPoll.get(repo.id) ?? 0)) return;
           this.nextPullPoll.set(repo.id, Date.now() + 15_000);
         }

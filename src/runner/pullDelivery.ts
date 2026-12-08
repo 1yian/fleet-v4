@@ -26,7 +26,7 @@ export class PullDelivery {
     const target = await this.run('gh repo view "$(git remote get-url origin)" --json nameWithOwner --jq .nameWithOwner', "Cannot identify GitHub origin.");
     const gh = `gh pr --repo ${q(target)}`;
     // Recover a create whose response was lost; never replace a closed PR.
-    const existing = card.prUrl || await this.run(`${gh} list --state all --head ${q(this.branch)} --base ${q(this.repo.baseBranch)} --json url,isCrossRepository --jq ${q('map(select(.isCrossRepository == false))[0].url // empty')}`, "Cannot look up pull request.");
+    const existing = card.verify?.pull?.url || await this.run(`${gh} list --state all --head ${q(this.branch)} --base ${q(this.repo.baseBranch)} --json url,isCrossRepository --jq ${q('map(select(.isCrossRepository == false))[0].url // empty')}`, "Cannot look up pull request.");
     if (existing && new URL(existing).pathname.split("/").slice(1, 3).join("/").toLowerCase() !== target.toLowerCase()) throw Error("PR does not belong to this origin.");
     const prior = existing ? await this.inspect(existing) : undefined;
     if (prior && prior.state !== "open") return existing;
@@ -50,7 +50,7 @@ export class PullDelivery {
       if (["FAILURE","ERROR","TIMED_OUT","CANCELLED","ACTION_REQUIRED","STARTUP_FAILURE","STALE"].includes(result)) failed.push(check.name || check.context || "CI check");
       else if (!["SUCCESS","NEUTRAL","SKIPPED"].includes(result)) pending = true;
     }
-    return { state: p.state.toLowerCase(), head: p.headRefOid, failed, blocked: p.mergeStateStatus === "BLOCKED" || ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(p.reviewDecision), ci: failed.length ? "failed" : pending ? "pending" : "passed" };
+    return { url, state: p.state.toLowerCase(), head: p.headRefOid, failed, blocked: p.mergeStateStatus === "BLOCKED" || ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(p.reviewDecision), ci: failed.length ? "failed" : pending ? "pending" : "passed" };
   }
 
   async merge(url: string, head: string) {

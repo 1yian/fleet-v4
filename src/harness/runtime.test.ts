@@ -412,12 +412,12 @@ esac\n`, { mode: 0o700 });
     rt.cards.updateExecution(card.id, { branchName, worktreePath });
     fixtureReviewer(rt, () => head);
     rt.cards.claimCard(card.id);
-    rt.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: "Tests green" });
+    seedBuilderReport(rt.cards, card.id, { commit: head, evidence: "Tests green" });
     expect(await rt["runMergeGate"](card.id, { allowRunning: true })).toMatchObject({ status: "pending" });
     if (scenario === "merged") {
       expect(rt.cards.get(card.id)?.prUrl).toBeNull(); // waiting for careful live proof
       rt.cards.claimCard(card.id);
-      rt.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: `LIVE PROOF ${head}: Tests green; exercised the fixture.` });
+      seedBuilderReport(rt.cards, card.id, { commit: head, evidence: "Tests green; exercised the fixture." });
       await rt["runMergeGate"](card.id, { allowRunning: true });
       expect(rt.cards.get(card.id)).toMatchObject({ prUrl: url, holder: card.mate, verify: { proofAccepted: true } });
       expect(rt.cards.mergeQueue.list(repo.id)).toHaveLength(0);
@@ -445,6 +445,7 @@ esac\n`, { mode: 0o700 });
       expect(rt.cards.listEntries(card.id)).toContainEqual(expect.objectContaining({ by: "system:review-fix", text: expect.stringContaining("build") }));
       for (let i = 0; i < 2; i++) {
         rt.cards.claimCard(card.id);
+        seedBuilderReport(rt.cards, card.id, { commit: head, evidence: "Tests green" });
         await rt["runMergeGate"](card.id, { allowRunning: true });
       }
       expect(rt.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate });

@@ -109,7 +109,7 @@ export interface WakeLogRecord {
 }
 
 export interface VerifySummary {
-  readonly pull?: { state: "open" | "merged" | "closed"; ci: "pending" | "failed" | "passed" };
+  readonly pull?: { url: string; state: "open" | "merged" | "closed"; ci: "pending" | "failed" | "passed" };
   readonly verifiedHead?: string;
   readonly fingerprint?: string;
   readonly proofAccepted?: boolean;
