@@ -141,6 +141,7 @@ esac
       const landing = await runtime["drainQueue"](repo, card.id);
       if (conflict) {
         assert.match(landing.message, /GitHub PR conflicts with main.*Rebase conflicts: shared/u);
+        assert.deepEqual(runtime.cards.mergeQueue.list(repo.id), []);
         const routed = runtime.cards.get(card.id)!;
         if (scenario === "dirty") {
           assert.equal(routed.state, "queued");
@@ -156,7 +157,6 @@ esac
           assert.equal(routed.holder, "firstmate");
           assert.ok(runtime.cards.nextWakeBatch("firstmate")?.notes.some(note => note.includes(url) && note.includes("Rebase conflicts: shared")));
         }
-        assert.deepEqual(runtime.cards.mergeQueue.list(repo.id), []);
         assert.equal(git(origin, "rev-parse", branchName), original);
         assert.equal(git(worktreePath, "status", "--porcelain"), "");
         if (scenario === "merge-race") {
