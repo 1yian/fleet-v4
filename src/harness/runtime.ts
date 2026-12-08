@@ -1553,7 +1553,9 @@ export class FleetRuntime {
     if (repo.delivery === "pr" || verify.pull) return this.advancePull(repo, card, verifiedHead, "merge");
     const rebases = this.cards.listEntries(card.id).filter(e => e.by === LANDING_REBASE);
     this.cards.updateExecution(card.id, { verify: { ...verify, status: "landing", updatedAt: Date.now() } });
-    let landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
+    let landing = verify.pendingRebase
+      ? { status: "behind" as const, message: "Resuming mechanical rebase checks.", rebaseTarget: verify.pendingRebase.target }
+      : await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
     if (landing.status === "merged") {
       this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", landingMessage: landing.message, updatedAt: Date.now() } });
       const closed = this.cards.closeCard(card.id, landing.message, "system:landing");
@@ -1576,18 +1578,22 @@ export class FleetRuntime {
       if (landing.status === "behind" && target) {
         let rb: Awaited<ReturnType<typeof mechanicalRebase>>;
         try {
-          rb = await mechanicalRebase(repo, host, card.worktreePath, card.branchName, verifiedHead, target);
+          rb = await mechanicalRebase(repo, host, card.worktreePath, card.branchName, verifiedHead, target, verify.pendingRebase, pendingRebase => {
+            this.cards.updateExecution(card.id, { verify: { ...verify, pendingRebase, status: "landing", updatedAt: Date.now() } });
+          });
         } catch (err) {
+          if (this.stopped) return parkedGate;
           const reason = this.scrubber.scrubText(String(err));
           this.cards.hold(card.id, card.mate, { reason, by: "system:landing" });
           return { status: "failed", message: reason };
         }
+        if (this.stopped) return parkedGate;
         const currentCard = this.cards.get(card.id);
         if (!currentCard || currentCard.epoch !== card.epoch || currentCard.holder !== card.holder || currentCard.state !== card.state) return { status: "failed", message: "Card changed during mechanical rebase." };
         if (rb.after) {
           const { before, after } = rb;
           if (after.fingerprint === (verify.fingerprint ?? before.fingerprint)) {
-            const carried = { ...verify, verifiedHead: after.head, verdict: verify.verdict && { ...verify.verdict, head: after.head }, updatedAt: Date.now() };
+            const carried = { ...verify, pendingRebase: undefined, verifiedHead: after.head, verdict: verify.verdict && { ...verify.verdict, head: after.head }, updatedAt: Date.now() };
             const next = { ...item, head: after.head };
             queue.admit(next, () => {
               this.cards.updateExecution(card.id, { verify: carried });
