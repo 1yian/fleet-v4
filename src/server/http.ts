@@ -13,7 +13,6 @@ import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 import { AccountSignIn } from '../router/signIn.ts';
 import { z } from 'zod';
 
-const WEB_DIST_DIR = resolve(import.meta.dirname, "../../web/dist");
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
 import { attachedText } from "../attachments.ts";
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
@@ -49,7 +48,8 @@ function sseStream(runtime: FleetRuntime, cardId: string | null): Response {
   return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive", "Access-Control-Allow-Origin": "*" } });
 }
 
-export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly host?: string; readonly port?: number }): ReturnType<typeof Bun.serve> {
+export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly host?: string; readonly port?: number; readonly webDistDir?: string }): ReturnType<typeof Bun.serve> {
+  const webDistDir = opts?.webDistDir ?? resolve(import.meta.dirname, "../../web/dist");
   const cfg = runtime.configStore.get();
   const hostname = opts?.host ?? cfg.host ?? "127.0.0.1";
   const port = opts?.port ?? cfg.port ?? 4100;
@@ -360,10 +360,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           }
         }
         if (privateAccountRoute) return Response.json({ error: "Not found" }, { status: 404 });
-        if (existsSync(WEB_DIST_DIR)) {
-          const candidate = resolve(WEB_DIST_DIR, url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/u, ""));
-          if (candidate.startsWith(WEB_DIST_DIR) && existsSync(candidate)) return new Response(Bun.file(candidate), { headers: { "Content-Type": MIME[extname(candidate)] ?? "application/octet-stream" } });
-          const indexFile = join(WEB_DIST_DIR, "index.html");
+        if (existsSync(webDistDir)) {
+          const candidate = resolve(webDistDir, url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/u, ""));
+          if (candidate.startsWith(webDistDir) && existsSync(candidate)) return new Response(Bun.file(candidate), { headers: { "Content-Type": MIME[extname(candidate)] ?? "application/octet-stream" } });
+          const indexFile = join(webDistDir, "index.html");
           if (existsSync(indexFile)) return new Response(Bun.file(indexFile), { headers: { "Content-Type": "text/html; charset=utf-8" } });
         }
         return notFound();

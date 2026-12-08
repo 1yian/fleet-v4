@@ -385,6 +385,9 @@ async function run(): Promise<void> {
   }
 
   console.log(`[1/8] Booting demo repos, Fleet v4 server & Chrome (${LIVE ? "live" : "fast"}${SHOTS ? "+shots" : ""}${SANDBOX ? "" : ", unsandboxed fixtures"})...`);
+  const webDistDir = join(E2E_ROOT, "web-dist");
+  const build = await runCmd([process.execPath, "run", "build:web", "--outDir", webDistDir], resolve(import.meta.dirname, ".."));
+  assert(build.exitCode === 0, `Web build failed (${build.exitCode}):\n${build.stdout}${build.stderr}`);
   const demoRepoReady = setupDemoRepo();
   const reviewRepoReady = setupReviewRepo();
   const skillDir = realpathSync(resolve(import.meta.dirname, "../prompts/skills/principles"));
@@ -409,7 +412,7 @@ async function run(): Promise<void> {
       });
     },
   });
-  const server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0 });
+  const server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0, webDistDir });
   baseUrl = `http://${LOOPBACK}:${server.port}`;
   runtime.configStore.update({ host: LOOPBACK, port: server.port });
   const pagePromise = CdpPage.launch({ userDataDir: CHROME_PROFILE, captureShots: SHOTS, sandbox: SANDBOX }).then(async (page) => {
