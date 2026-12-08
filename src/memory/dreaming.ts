@@ -8,6 +8,8 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 
 export const PROACTIVE_INTERVAL_MS = 3 * 60 * 60_000;
 export const NIGHTLY_DREAM_HOUR = 3;
+export const DREAM_EVERY_N_TURNS = 8;
+export const DREAM_EVERY_N_CARDS = 5;
 
 const promptPath = (file: string) => resolve(import.meta.dirname, "../../prompts", file);
 const localDateKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -16,6 +18,8 @@ export interface DreamScheduleState {
   readonly lastHeartbeatAt: number;
   readonly lastNightlyDate: string | null;
   readonly lastWakeHash: string | null;
+  readonly turnsSinceDream: Record<string, number>;
+  readonly cardsSinceDream: Record<string, number>;
 }
 
 export interface MemorySnapshot {
@@ -147,17 +151,57 @@ export class DreamingService {
 
   getScheduleState(): DreamScheduleState {
     const p = this.schedulePath();
-    if (!existsSync(p)) return { lastHeartbeatAt: 0, lastNightlyDate: null, lastWakeHash: null };
+    const empty: DreamScheduleState = { lastHeartbeatAt: 0, lastNightlyDate: null, lastWakeHash: null, turnsSinceDream: {}, cardsSinceDream: {} };
+    if (!existsSync(p)) return empty;
     try {
       const parsed = JSON.parse(readFileSync(p, "utf8")) as Partial<DreamScheduleState>;
+      const cleanCounts = (raw: unknown): Record<string, number> => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+        return Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter(([, v]) => typeof v === "number" && Number.isFinite(v) && v >= 0) as Array<[string, number]>);
+      };
       return {
         lastHeartbeatAt: typeof parsed.lastHeartbeatAt === "number" ? parsed.lastHeartbeatAt : 0,
         lastNightlyDate: typeof parsed.lastNightlyDate === "string" ? parsed.lastNightlyDate : null,
         lastWakeHash: typeof parsed.lastWakeHash === "string" ? parsed.lastWakeHash : null,
+        turnsSinceDream: cleanCounts(parsed.turnsSinceDream),
+        cardsSinceDream: cleanCounts(parsed.cardsSinceDream),
       };
     } catch {
-      return { lastHeartbeatAt: 0, lastNightlyDate: null, lastWakeHash: null };
+      return empty;
     }
+  }
+
+  recordMateTurn(mateId: string, everyNTurns = DREAM_EVERY_N_TURNS): boolean {
+    const s = this.getScheduleState();
+    const next = (s.turnsSinceDream[mateId] ?? 0) + 1;
+    this.updateScheduleState({ turnsSinceDream: { ...s.turnsSinceDream, [mateId]: next } });
+    return everyNTurns > 0 && next >= everyNTurns;
+  }
+
+  recordCardClosed(mateId: string, everyNCards = DREAM_EVERY_N_CARDS): boolean {
+    const s = this.getScheduleState();
+    const next = (s.cardsSinceDream[mateId] ?? 0) + 1;
+    this.updateScheduleState({ cardsSinceDream: { ...s.cardsSinceDream, [mateId]: next } });
+    return everyNCards > 0 && next >= everyNCards;
+  }
+
+  resetMateCounters(mateId: string): void {
+    const s = this.getScheduleState();
+    this.updateScheduleState({
+      turnsSinceDream: { ...s.turnsSinceDream, [mateId]: 0 },
+      cardsSinceDream: { ...s.cardsSinceDream, [mateId]: 0 },
+    });
+  }
+
+  buildRolloutExcerpt(mateId: string, recentMessages: readonly { readonly role: string; readonly text: string }[]): string {
+    const chatPart = recentMessages.map((m) => `${m.role}: ${m.text}`).join("\n");
+    const recentCards = this.opts.cards
+      .list({ mate: mateId })
+      .filter((c) => c.createdBy !== "system:review")
+      .slice(0, 12)
+      .map((c) => `- [${c.id}] ${c.state}${c.project ? ` (${c.project})` : ""}: ${c.title}${c.result ? ` -> ${c.result.slice(0, 160)}` : ""}`)
+      .join("\n");
+    return [chatPart, recentCards ? `Recent cards for ${mateId}:\n${recentCards}` : ""].filter(Boolean).join("\n\n");
   }
 
   updateScheduleState(patch: Partial<DreamScheduleState>): DreamScheduleState {

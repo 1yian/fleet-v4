@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
@@ -90,6 +91,31 @@ const isInside = (target: string, root: string): boolean => {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 };
 
+const readAgentsFile = (filePath: string, scrubber: SecretScrubber): string | undefined => {
+  if (!existsSync(filePath)) return undefined;
+  try {
+    const text = scrubber.scrubText(readFileSync(filePath, "utf8")).trim();
+    return text ? text.slice(0, 8_000) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const loadAgentInstructions = (worktreePath: string | undefined, scrubber: SecretScrubber): string | undefined => {
+  const parts: string[] = [];
+  const globalPath = join(homedir(), ".pi", "agent", "AGENTS.md");
+  const globalText = readAgentsFile(globalPath, scrubber);
+  if (globalText) parts.push(`Global instructions (${globalPath}):\n${globalText}`);
+  if (worktreePath) {
+    const repoPath = join(worktreePath, "AGENTS.md");
+    if (resolve(repoPath) !== resolve(globalPath)) {
+      const repoText = readAgentsFile(repoPath, scrubber);
+      if (repoText) parts.push(`Repository instructions (${repoPath}):\n${repoText}`);
+    }
+  }
+  return parts.length ? parts.join("\n\n") : undefined;
+};
+
 export function createPiBaseExtension(opts: {
   readonly router?: ModelRouter;
   readonly fleetHome: string;
@@ -118,6 +144,11 @@ export function createPiBaseExtension(opts: {
         : opts.matePrompt.replaceAll("$FLEET_MATE", m.mateId).replaceAll("$FLEET_PARENT", m.parentId);
     }),
     section("skills", (i) => skillPrompt(callbacks.getMeta(String(i.conversationId)))),
+    section("agents", (i) => {
+      const m = callbacks.getMeta(String(i.conversationId));
+      if (!m || m.role === "dreamer") return undefined;
+      return loadAgentInstructions(m.worktreePath, scrubber);
+    }),
     section("ecosystem", (i) => {
       if (callbacks.getMeta(String(i.conversationId))?.role !== "mate") return undefined;
       const snap = callbacks.getEcosystemSnapshot().trim();

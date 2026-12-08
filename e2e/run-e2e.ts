@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { visualError } from "../src/board/visualCatalog.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { routeFindings } from "../src/harness/reviewHandoff.ts";
 import { runReviewRound } from "../src/harness/reviewRound.ts";
 import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
 import { MateTurns } from "../src/harness/turnState.ts";
+import { restoreCheckpointCommit } from "../src/harness/workerWorktree.ts";
 import { readReviewChange } from "../src/runner/reviewChange.ts";
 import { validateVerdict } from "../src/runner/reviewVerdict.ts";
 import { landBranchOnBase, rebaseWorktreeOntoBase, runInternalVerification } from "../src/runner/verify.ts";
@@ -490,6 +492,27 @@ async function run(): Promise<void> {
       assert(dirtyFailed, "readReviewChange must reject uncommitted worktree changes");
       rmSync(join(REVIEW_WT, "dirty.tmp"));
 
+      writeFileSync(join(REVIEW_WT, "wip.tmp"), "wip\n", "utf8");
+      fixture.git(REVIEW_WT, "add", "wip.tmp");
+      fixture.git(REVIEW_WT, "commit", "-m", "WIP: checkpoint fleet/review-builder");
+      let wipFailed = false;
+      try { await readReviewChange(REVIEW_WT, "main"); } catch (err) { wipFailed = String(err).includes("WIP checkpoint"); }
+      assert(wipFailed, "readReviewChange must reject branches containing WIP checkpoint commits");
+      assert(await restoreCheckpointCommit(undefined, REVIEW_WT, "fleet/review-builder"), "restoreCheckpointCommit must unwrap HEAD WIP checkpoint");
+      assert(existsSync(join(REVIEW_WT, "wip.tmp")), "restoreCheckpointCommit must preserve rescued working files");
+      rmSync(join(REVIEW_WT, "wip.tmp"));
+
+      assert(visualError({ blocks: [{ type: "diagram", nodes: ["a"], edges: [] }] }), "visualError must reject removed diagram block");
+      assert(visualError({ blocks: [{ type: "entity", kind: "card", id: "c-1" }] }), "visualError must reject removed entity block");
+      assert(!visualError({ blocks: [
+        { type: "metrics", items: [{ label: "Open", value: 2, tone: "good" }] },
+        { type: "table", columns: ["A"], rows: [["1"]] },
+        { type: "chart", items: [{ label: "A", value: 1 }] },
+        { type: "code", code: "ok()" },
+        { type: "diff", hunks: "+ok()" },
+        { type: "options", options: [{ id: "a", label: "A" }] },
+      ] }), "visualError must accept the 6 core visual primitives");
+
       const sampleFinding = { id: "F1", severity: "warning" as const, action: "auto-fix" as const, file: "feature.ts", line: 1, text: "Trim payload size." };
       const clearSample = { head: fullChange.head, code: "clear" as const, risk: "low" as const, note: "Verified full diff.", findings: [] };
       for (const bad of [
@@ -640,6 +663,38 @@ async function run(): Promise<void> {
       });
       const round3 = await runMockReview(fixChange);
       assert(round3.verdict.code === "clear" && round3.proofAccepted === true, "Round 3 must accept head-bound live proof");
+
+      const singlePassCard = runtime.cards.create({
+        mate: "firstmate",
+        title: "Single-pass review with builder proof",
+        body: "Verify review + proof completes in one round when builder reports evidence.",
+        project: carefulRepo.id,
+        rigor: "careful",
+        state: "queued",
+      });
+      const claimedSingle = runtime.cards.claimCard(singlePassCard.id)!;
+      runtime.cards.updateExecution(claimedSingle.id, { worktreePath: REVIEW_WT, branchName: "fleet/review-builder" });
+      runtime.cards.recordWorkerReport(claimedSingle.id, claimedSingle.epoch, {
+        status: "done",
+        summary: "Implemented and verified",
+        commit: fixChange.head,
+        checks: [{ command: "bun run e2e", result: "pass" }],
+        evidence: "Verified feature.ts output directly.",
+      });
+      const singleRound = await runReviewRound({
+        cards: runtime.cards,
+        builder: runtime.cards.get(claimedSingle.id)!,
+        tools: rTools,
+        fresh: false,
+        maxRounds: 3,
+        host: runtime.configStore.getLocalHost(),
+        router: { resolveReviewer: async () => ({ provider: "test", modelId: "reviewer-1", thinkingLevel: "low" }) } as never,
+        harness: mockHarness as never,
+        scrub: (s) => s,
+        change: fixChange,
+      });
+      assert(singleRound.round === 1 && singleRound.verdict.code === "clear" && singleRound.proofAccepted === true, "Careful review with builder proof must clear and accept proof in a single round");
+      runtime.cards.closeCard(singlePassCard.id, "Verified single-pass review", "system:landing");
 
       const badLand = await landBranchOnBase({ repo: carefulRepo, worktreePath: REVIEW_WT, branchName: "fleet/review-builder", verifiedHead: "0".repeat(40) });
       assert(badLand.status === "failed" && badLand.message.includes("changed"), `landBranchOnBase must refuse unverified head: ${JSON.stringify(badLand)}`);
@@ -957,6 +1012,40 @@ async function run(): Promise<void> {
     if (sysBatch) runtime.cards.acknowledgeWakeBatch("firstmate", sysBatch.id, sysBatch.notes);
 
     await runtime.stop();
+
+    if (!LIVE) {
+      const autoHome = join(E2E_ROOT, "auto-compact-dream-home");
+      const autoEvents: Array<{ type: string; data: Record<string, unknown> }> = [];
+      const autoRt = await createFleetInstance({
+        fleetHome: autoHome,
+        peerDiscovery: false,
+        startScheduler: false,
+        cacheColdMs: 25,
+        coldCompactMinTokens: 24_000,
+        dreamEveryNTurns: 2,
+        dreamEveryNCards: 2,
+        beforeStart: (inst) => {
+          installFauxE2eProviders(inst.router.models, { workerCommit });
+          inst.bus.subscribe((e) => { autoEvents.push({ type: e.type, data: e.data }); });
+        },
+      });
+      await autoRt.start();
+      await autoRt.sendChatMessage("firstmate", "Trigger high-context compaction");
+      assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "tokens"), "256K+ context must auto-compact mate conversation");
+      assert(autoRt.optchat.getSummary("firstmate").foldedThrough > 0 || autoRt.optchat.getSummary("firstmate").totalRecords > 0, "OptChat archive must track folded records");
+      await autoRt.sendChatMessage("firstmate", "Trigger cold-cache compaction");
+      await new Promise((r) => setTimeout(r, 35));
+      await autoRt.sendChatMessage("firstmate", "Follow-up after cache went cold");
+      assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "cache_cold"), "Cold cache must auto-compact mate conversation");
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline && !autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests")) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert(autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests"), "Continuous dreaming must populate memory_summary.md automatically");
+      assert(autoRt.dreaming.readScope("global").handbook.includes("Prefer E2E tests"), "Continuous dreaming must populate MEMORY.md automatically");
+      await autoRt.stop();
+      console.log("   PASS: Auto-compaction (256K + cache-cold) & continuous Dreaming verified.");
+    }
 
     const remoteCard = runtime.cards.create({ mate: "firstmate", title: "Remote host task", body: "Runs on build-box", project: "demo-app", host: "build-box", state: "queued" });
     const claimedRemote = runtime.cards.claimNextQueued([runtime.configStore.getLocalHost().id, "build-box"], 1_000);
