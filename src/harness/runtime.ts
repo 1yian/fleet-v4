@@ -505,9 +505,13 @@ export class FleetRuntime {
         try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; }
         catch (err) { return { status: "failed", message: `Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}` }; }
       },
-      escalate: (id, mate, summary) => {
+      routeHold: (id, mate, command, summary) => {
         const card = this.cards.get(id);
-        if (card?.state !== "held" || card.holder !== mate || this.mergeGates.has(id)) throw new Error("Only the current holder may escalate.");
+        if (card?.state !== "held" || card.holder !== mate || this.mergeGates.has(id)) throw new Error("Only the current holder may route this hold.");
+        if (command === "return") {
+          if (mate === card.mate || !summary?.trim()) throw new Error("Return an escalated card with a guidance summary.");
+          return this.cards.hold(id, card.mate, { by: mate, reason: this.scrubber.scrubText(summary) })!;
+        }
         const parent = this.cards.parentMate(mate);
         if (!parent) throw new Error("First Mate uses fleet emit to reach the captain.");
         return this.cards.hold(id, parent, { by: mate, reason: this.scrubber.scrubText(summary || "Needs your judgment.") })!;

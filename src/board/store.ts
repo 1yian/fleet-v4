@@ -686,7 +686,7 @@ export class CardStore {
     if (target === "captain" && by !== "firstmate" && by !== "captain") {
       throw new Error("Only First Mate may emit to the captain; escalate it one level at a time.");
     }
-    if (current === "captain" && target === mate && by === "captain") return; // Answer, not escalation.
+    if (target === mate && by === current) return; // Answer, not escalation.
     if (current === target) return;
     if (current === "firstmate" && target === "captain") return;
     if (current !== "captain" && target !== "captain" && this.parentMate(current) === target) return;

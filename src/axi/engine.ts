@@ -48,7 +48,7 @@ export interface AxiBackend {
   readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly rigor?: Card["rigor"]; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<ActionReply>;
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
-  readonly escalate: (id: string, mate: string, summary?: string) => Card;
+  readonly routeHold: (id: string, mate: string, command: "return" | "escalate", summary?: string) => Card;
   readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly reviewFindingId?: string }) => Promise<ActionReply>;
   readonly settleReview: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, findingId: string, declined: boolean, answer: string) => ActionReply;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
@@ -512,6 +512,7 @@ async function runMateAxi(
     "  initiative <id>    Assign an initiative ID or none (manual override)",
     "  wait <id>          Declare or clear an external wait (default backstop: 4h)",
     "  needs <id>         Add prerequisite card IDs to an open card",
+    "  return             Return a held card to its owning mate with guidance",
     "  escalate           Pass a held card to your parent mate",
     "  emit               Surface a decision or proof card to the captain",
     "  review <id>        Settle a pending review question without asking the captain",
@@ -655,17 +656,18 @@ async function runMateAxi(
     return reply.status === "failed" ? cmdErr(reply.message) : ok(reply);
   }
 
-  if (cmd === "escalate") {
-    const flags: FlagMap = { summary: { type: "string", desc: "Decision and context for the parent mate" } };
-    const help = formatCommandHelp(`${bin} escalate <card_id> [--summary "..."]`, "Pass your hold one level up", flags, []);
+  if (cmd === "escalate" || cmd === "return") {
+    const returning = cmd === "return";
+    const flags: FlagMap = { summary: { type: "string", required: returning, desc: "Decision and context for the receiving mate" } };
+    const help = formatCommandHelp(`${bin} ${cmd} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return your resolution to the owning mate" : "Pass your hold one level up", flags, []);
     const p = parseArgs(rest, flags, help);
     if (!p.ok) return p.res;
     if (p.parsed.help) return ok(help);
     const [id] = p.parsed.positionals;
     if (!id || p.parsed.positionals.length !== 1) return usageErr("Expected one card ID", help);
     try {
-      const card = backend.escalate(id, principal.mateId, p.parsed.flags["summary"] as string | undefined);
-      return ok({ status: "escalated", card: id, holder: card.holder });
+      const card = backend.routeHold(id, principal.mateId, cmd, p.parsed.flags["summary"] as string | undefined);
+      return ok({ status: returning ? "returned" : "escalated", card: id, holder: card.holder });
     } catch (error) { return cmdErr(String(error)); }
   }
 
@@ -900,7 +902,7 @@ async function runMateAxi(
     return ok({ ...reply, action });
   }
 
-  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, wait, needs, escalate, emit, review, merge, close, cancel, status, skill, setup, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, wait, needs, escalate, return, emit, review, merge, close, cancel, status, skill, setup, ui)`, topHelp);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {

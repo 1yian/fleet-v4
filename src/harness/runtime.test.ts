@@ -11,6 +11,34 @@ import type { VerifySummary } from "../board/types.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
 
+test("a legacy captain parent chases to First Mate, who can return the decision with guidance", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-return-"));
+  let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
+  try {
+    writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json"),
+      lanes: [{ id: "delivery", name: "Delivery", parentMateId: "captain" }],
+    }));
+    runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
+    const { cards } = runtime;
+    const card = cards.create({ mate: "delivery", title: "Export format", body: "" });
+    cards.enqueueStaleChases({ maxCount: 0, baseMs: 1, now: Date.now() + 1000 });
+    expect(cards.get(card.id)?.holder).toBe("firstmate");
+    const owner = runtime.mintAxiToken({ role: "mate", mateId: card.mate });
+    const parent = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+    const guidance = "Keep spreadsheet downloads.";
+    const args = ["return", card.id, "--summary", guidance];
+    expect((await runtime.executeAxi(owner, args)).exitCode).not.toBe(0);
+    expect((await runtime.executeAxi(parent, ["return", card.id])).exitCode).not.toBe(0);
+    expect((await runtime.executeAxi(parent, args)).exitCode).toBe(0);
+    expect(cards.get(card.id)?.holder).toBe(card.mate);
+    expect(cards.nextWakeBatch(card.mate)?.notes).toContainEqual(expect.stringContaining(guidance));
+    expect(cards.listEntries(card.id)).toContainEqual(expect.objectContaining({ by: "firstmate", text: guidance }));
+  } finally {
+    runtime?.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the mate can surface a single review choice and settle the rest without re-asking", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-mate-review-"));
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;

@@ -38,8 +38,10 @@ test("decisions move from lane to parent to First Mate; only First Mate emits", 
   expect(() => cards.hold(id, mate, { by: "build" })).toThrow("one level");
   cards.enqueueStaleChases({ baseMs: 1, maxCount: 0, now: Date.now() + 1000 });
   expect(cards.get(id)?.holder).toBe("delivery");
-  expect(() => cards.hold(id, "build", { by: "delivery" })).toThrow("never down");
+  expect(cards.hold(id, "build", { by: "delivery" })?.holder).toBe("build");
+  cards.hold(id, "delivery", { by: "build" });
   cards.hold(id, mate, { by: "delivery" });
+  expect(() => cards.hold(id, "delivery", { by: mate })).toThrow("never down");
   expect(() => cards.hold(id, "captain", { by: "system:chase" })).toThrow("Only First Mate");
   expect(cards.hold(id, "captain", { by: mate })?.mate).toBe("build");
 });
