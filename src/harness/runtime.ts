@@ -34,7 +34,7 @@ import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
 import { resolveReviewQuestion, reviewDecision, routeFindings } from "./reviewHandoff.ts";
-import { runReviewRound } from "./reviewRound.ts";
+import { latestBuilderReport, runReviewRound } from "./reviewRound.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { CaptainInbox, type BusyMode } from "./captainInbox.ts";
@@ -963,7 +963,7 @@ export class FleetRuntime {
     const host = this.configStore.getHost(repo.hostId);
 
     const rigor = card.rigor ?? repo.rigor;
-    const evidence = this.cards.listEntries(card.id).filter((e) => e.by === `worker:${card.id}` && e.kind === "reply").at(-1)?.text;
+    const evidence = latestBuilderReport(this.cards.listEntries(card.id), card.id)?.text;
     const maxRebaseRetries = 3;
 
     for (let rebaseCycle = 0; rebaseCycle <= maxRebaseRetries; rebaseCycle++) {

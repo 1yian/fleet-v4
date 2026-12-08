@@ -1,12 +1,17 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { CardStore } from "../board/store.ts";
-import type { Card } from "../board/types.ts";
+import type { Card, Entry } from "../board/types.ts";
 import type { HostConfig } from "../config/schema.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import type { ReviewChange, ReviewRound } from "../runner/verify.ts";
 import type { ReviewAssignment, ReviewWorkerTools } from "./reviewWorker.ts";
+
+export function latestBuilderReport(entries: readonly Entry[], builderId: string): Entry | undefined {
+  // Worker handoffs are recorded as escalations by CardStore.hold.
+  return entries.findLast((e) => e.by === `worker:${builderId}` && (e.kind === "reply" || e.kind === "escalation"));
+}
 
 function extractLiveProof(entries: ReturnType<CardStore["listEntries"]>, builderId: string, head: string): string | undefined {
   const re = new RegExp(`^(?:[#>*_\\s])*LIVE PROOF ${head}:\\s*(.*)$`, "im");
@@ -61,6 +66,7 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
       if (!delta.ok) throw new Error("Cannot read changed-file checklist since last review.");
       files = delta.stdout.split("\0").filter(Boolean);
     }
+    const report = latestBuilderReport(entries, builder.id);
     const promptParts = proof
       ? [
           `Independent live-proof review of ${builder.title}. Assigned head: ${change.head}. Base: ${change.base}.`,
@@ -74,7 +80,8 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
           "Independently inspect the committed change.",
           `Changed-file checklist: ${JSON.stringify(files)}`,
           assignment.previous ? `Read changes since ${assignment.previous} with diff and range-diff. Include fixes and regressions, not resolved issues.` : "Read the full patch by file with fleet-review read diff.",
-          `Builder report, captain instructions and review history:\n${entries.filter((e) => !e.internal || e.by === "captain").map((e) => `${e.by}: ${e.text}`).join("\n")}`,
+          `Latest builder report:\n${report?.text ?? "(none)"}`,
+          `Captain instructions and review history:\n${entries.filter((e) => e.id !== report?.id && (!e.internal || e.by === "captain")).map((e) => `${e.by}: ${e.text}`).join("\n")}`,
           "Respect all previous captain decisions. Submit a verdict with stable finding IDs, file and line; do not ask answered questions again.",
         ];
     const prompt = opts.scrub(promptParts.join("\n\n"));
