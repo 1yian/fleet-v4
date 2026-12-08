@@ -147,6 +147,10 @@ export class MateTurns {
 
   constructor(private readonly minWakeGapMs = 15_000, private readonly coalesceMs = WAKE_COALESCE_MS) {}
 
+  async drain(): Promise<void> {
+    while (this.tails.size) await Promise.all(this.tails.values());
+  }
+
   run<T>(mate: string, turn: () => Promise<T>): Promise<T> {
     const result = (this.tails.get(mate) ?? Promise.resolve()).then(turn);
     const tail = result.then(() => {}, () => {}).finally(() => { if (this.tails.get(mate) === tail) this.tails.delete(mate); });

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -74,6 +74,7 @@ import { attachedText, type Attachment } from "../attachments.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 export interface ChatMessage {
   readonly attachments?: Attachment[];
+  readonly awaitingReply?: string;
   readonly delivery?: BusyMode | "withdrawn" | "failed";
   readonly id: string; readonly mateId: string; readonly role: "user" | "assistant" | "system"; readonly text: string;
   readonly ts: number; readonly startedAt?: number; readonly model?: string; readonly thinking?: string; readonly durationMs?: number;
@@ -185,6 +186,7 @@ export class FleetRuntime {
   private stopTriggerEvents?:()=>void;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
+  private draining = false;
   private stopGrouping?: () => void;
   private lastChaseAt = 0;
   private readonly chatLogDir: string;
@@ -238,11 +240,17 @@ export class FleetRuntime {
     return msgs;
   }
 
+  private saveChat(mateId: string, list: ChatMessage[]) {
+    const path = this.chatFilePath(mateId);
+    writeFileSync(`${path}.tmp`, JSON.stringify(list.filter((m, i) => m.awaitingReply || i >= list.length - 300)), "utf8");
+    renameSync(`${path}.tmp`, path);
+  }
+
   private appendChatMessage(mateId: string, msg: ChatMessage): ChatMessage {
     const list = this.getChatHistory(mateId);
     const existing = list.findIndex(m => m.id === msg.id);
     if (existing < 0) list.push(msg); else list[existing] = msg;
-    writeFileSync(this.chatFilePath(mateId), JSON.stringify(list.slice(-300), null, 2), "utf8");
+    this.saveChat(mateId, list);
     this.bus.publish("chat.message", { mateId, message: msg });
     return msg;
   }
@@ -254,7 +262,7 @@ export class FleetRuntime {
     const cur = list[idx]!;
     const updated: ChatMessage = { ...cur, ui: { ...cur.ui, uiState: { ...cur.ui?.uiState, ...patch } } };
     list[idx] = updated;
-    writeFileSync(this.chatFilePath(mateId), JSON.stringify(list.slice(-300), null, 2), "utf8");
+    this.saveChat(mateId, list);
     this.bus.publish("chat.ui_state", { mateId, messageId, uiState: updated.ui?.uiState });
     return updated;
   }
@@ -489,6 +497,16 @@ export class FleetRuntime {
     }, BACKGROUND_CONTEXT);
     for (const [mate, id] of this.mateConversations) this.bindMate(mate, String(id));
     this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
+    for (const file of readdirSync(this.chatLogDir).filter(f => f.endsWith(".json"))) {
+      const pending = this.getChatHistory(file.slice(0, -5)).filter(m => m.awaitingReply);
+      for (const msg of pending) {
+        const { mateId, id, text } = msg;
+        const checkpoint = this.getChatHistory(mateId).find(m => m.id === `${id}-resume`);
+        const note = checkpoint?.text ?? `Fleet restarted before replying. Continuing: ${text}`;
+        this.appendChatMessage(mateId, { id: `${id}-resume`, mateId, role: "system", text: note, ts: Date.now() });
+        void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg, note)).catch(error => this.bus.publish("chat.resume_error", { mateId, reason: this.scrubber.scrubText(String(error)) }));
+      }
+    }
     beforeResume?.();
     const gateOwners = this.resumeMergeGates();
     await this.resumeWorkers(gateOwners);
@@ -697,9 +715,25 @@ export class FleetRuntime {
     };
   }
 
+  async stopAtQuietPoint(timeoutMs = 600_000): Promise<void> {
+    this.draining = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([this.mateTurns.drain(), new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); })]);
+    } finally { clearTimeout(timer); }
+    await this.stop();
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    for (const [mateId, history] of this.chatMessages) {
+      const tools = this.getLiveStream(mateId).activeTools.filter(t => t.status === "running").map(t => t.summary);
+      for (const input of history.filter(m => m.awaitingReply)) {
+        const interrupted = tools.length ? ` Tool work may be incomplete: ${tools.join(", ")}.` : "";
+        this.appendChatMessage(mateId, { id: `${input.id}-resume`, mateId, role: "system", ts: Date.now(), text: `Fleet restarted before replying.${interrupted} Continuing: ${input.text}` });
+      }
+    }
     this.stopGrouping?.();
     this.stopTriggerEvents?.();
     this.stopDreamCardWatch?.();
@@ -828,41 +862,52 @@ export class FleetRuntime {
   private updateDelivery(mateId: string, id: string, delivery?: ChatMessage["delivery"]) {
     const msg = this.getChatHistory(mateId).find(m => m.id === id);
     if (msg?.delivery === "steer" || msg?.delivery === "followUp") {
-      this.appendChatMessage(mateId, { ...msg, delivery });
+      this.appendChatMessage(mateId, { ...msg, delivery, awaitingReply: delivery === "failed" || delivery === "withdrawn" ? undefined : msg.awaitingReply });
       if (!delivery) this.archiveChat(mateId, "user", msg.text);
     }
   }
 
   async sendChatMessage(mateId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[]): Promise<ChatMessage> {
+    if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
     const text = attachedText(rawText, attachments ?? []);
     if (!text) throw new Error("Empty message.");
     if (text === "/compact") return this.compactMate(mateId);
     if (text === "/dream") return this.dreamMate(mateId);
     const inbox = this.captainInboxes.get(mateId);
-    if (!inbox) return this.mateTurns.run(mateId, () => this.runMateTurn(mateId, text, undefined, attachments));
     const id = `captain-${crypto.randomUUID()}`;
-    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, ts: Date.now(), delivery: whenBusy });
-    try { await inbox.submit(id, text, whenBusy); } catch (error) { this.updateDelivery(mateId, id, "failed"); throw error; }
+    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, ts: Date.now(), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
+    if (!inbox) {
+      this.archiveChat(mateId, "user", text);
+      return this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg));
+    }
+    try { await inbox.submit(id, text, whenBusy); }
+    catch (error) {
+      if (this.stopped) return msg;
+      this.updateDelivery(mateId, id, "failed");
+      throw error;
+    }
     return msg;
   }
 
-  private async runMateTurn(mateId: string, text: string, wakeId?: number, attachments?: Attachment[]): Promise<ChatMessage> {
+  private async runMateTurn(mateId: string, msg: ChatMessage, resumeNote?: string): Promise<ChatMessage> {
     const inbox = new CaptainInbox();
     this.captainInboxes.set(mateId, inbox);
-    try { return await this.driveMateTurn(mateId, text, inbox, wakeId, attachments); }
-    catch (error) { inbox.fail(error); throw error; }
+    try { return await this.driveMateTurn(mateId, msg, inbox, resumeNote); }
+    catch (error) {
+      inbox.fail(error);
+      if (this.stopped && msg.role === "user") return this.getChatHistory(mateId).find(m => m.id === `${msg.id}-resume`) ?? msg;
+      throw error;
+    }
     finally { this.captainInboxes.delete(mateId); }
   }
 
-  private async driveMateTurn(mateId: string, text: string, inbox: CaptainInbox, wakeId?: number, attachments?: Attachment[]): Promise<ChatMessage> {
-    const requestId = wakeId === undefined ? undefined : `fleet-wake-${wakeId}`;
-    const role = requestId ? "system" : "user";
-    const previousAnswer = requestId && this.getChatHistory(mateId).find((m) => m.id === `${requestId}-a`);
-    if (previousAnswer) return previousAnswer;
-    if (!requestId || !this.getChatHistory(mateId).some((m) => m.id === requestId)) {
-      this.appendChatMessage(mateId, { id: requestId ?? `m-${crypto.randomUUID()}-u`, mateId, role, text, attachments, ts: Date.now() });
-      this.archiveChat(mateId, role, text);
-    }
+  private async driveMateTurn(mateId: string, input: ChatMessage, inbox: CaptainInbox, resumeNote?: string): Promise<ChatMessage> {
+    const { id: requestId, text } = input;
+    const wake = input.role === "system";
+    const acknowledge = (id: string) => {
+      const msg = this.getChatHistory(mateId).find(m => m.id === id);
+      if (msg?.awaitingReply) this.appendChatMessage(mateId, { ...msg, awaitingReply: undefined, delivery: undefined });
+    };
 
     const { conv, selectionLabel, tier } = await this.ensureMateConversation(mateId);
     const prevCtx = this.mateContext.get(mateId);
@@ -903,13 +948,18 @@ export class FleetRuntime {
         },
         end: () => {},
       }, BACKGROUND_CONTEXT)).detach;
-      const primary = await conv.submit({ type: "input", content: text, ...(requestId ? ({ requestId, whenBusy: "followUp", onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
+      const primary = await conv.submit({ type: "input", content: resumeNote ?? text, requestId: input.awaitingReply ?? requestId, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
       inbox.open(conv);
-      const first = await waitForMateInput(primary);
+      let first = await waitForMateInput(primary);
+      if (resumeNote && first.status === "unanswered" && first.reason !== "aborted" && !this.stopped) {
+        const retryId = `${requestId}-resume-${crypto.randomUUID()}`;
+        this.appendChatMessage(mateId, { ...input, awaitingReply: retryId });
+        first = await waitForMateInput(await conv.submit({ type: "input", content: resumeNote, requestId: retryId }, BACKGROUND_CONTEXT));
+      }
       const seen = new Set<EntryId>();
       let pendingCompactReason: "tokens" | "cache_cold" | undefined;
       const finish = async (settled: typeof first, wakeRequest?: string) => {
-        if (requestId && this.stopped) throw new Error("Wake interrupted by daemon shutdown");
+        if (this.stopped) throw new Error("Mate turn checkpointed for restart");
 
         let answerId: EntryId | undefined;
         let answer: EntryRecord | undefined;
@@ -933,8 +983,14 @@ export class FleetRuntime {
         }
         const role = cleanText.trim() || hasVisual ? "assistant" : "system";
         const transcript = hasVisual ? turnTranscript(turnContent) : deliveredText;
+        const id = wakeRequest ? `${wakeRequest}-a` : `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`;
+        const existing = this.getChatHistory(mateId).find(m => m.id === id);
+        if (existing) {
+          if (answerId !== undefined) seen.add(answerId);
+          return existing;
+        }
         const msg = this.appendChatMessage(mateId, {
-          id: wakeRequest ? `${wakeRequest}-a` : `m-${crypto.randomUUID()}-a`, mateId, role, text: transcript,
+          id, mateId, role, text: transcript,
           turnContent, ts: Date.now(), startedAt, model: selectionLabel,
           thinking: this.scrubber.scrubText(stream.finish(answer)) || undefined, durationMs: Math.max(1, Date.now() - startedAt),
           tools: toolsList.length ? toolsList : undefined,
@@ -962,18 +1018,23 @@ export class FleetRuntime {
         liveTools.clear();
         return msg;
       };
-      const result = await finish(first, requestId);
+      const result = await finish(first, wake ? requestId : undefined);
+      this.updateDelivery(mateId, requestId);
+      acknowledge(requestId);
       for (let next; (next = inbox.next());) {
         const submission = await next.handle.catch(() => undefined);
         if (!submission) continue;
         const settled = await waitForMateInput(submission);
+        if (this.stopped) throw new Error("Mate turn checkpointed for restart");
         if (settled.status === "unanswered" && settled.reason === "aborted") {
           this.updateDelivery(mateId, next.id, "withdrawn");
           continue;
         }
         this.updateDelivery(mateId, next.id);
         if (settled.status !== "done" || settled.type !== "input" || !seen.has(settled.answer)) await finish(settled);
+        acknowledge(next.id);
       }
+      this.captainInboxes.delete(mateId);
       if (pendingCompactReason && !this.stopped) {
         await this.performMateCompaction(mateId, pendingCompactReason, conv).catch(error => {
           this.bus.publish("mate.compaction_error", { mateId, reason: this.scrubber.scrubText(String(error)) });
@@ -981,6 +1042,7 @@ export class FleetRuntime {
       }
       return result;
     } catch (error) {
+      if (this.stopped) throw error;
       const tools = [...liveTools.values()].map((t) => t.status === "running" ? { ...t, status: "error" as const } : t);
       const diagnostic = `Mate reply not delivered: ${this.scrubber.scrubText(String(error))}`;
       const turnContent = activity.blocks(tools, { text: diagnostic });
@@ -2043,11 +2105,20 @@ export class FleetRuntime {
     }
     this.reapExpiredLeases();
     const pipelineActive = (id: string) => this.activeWorkers.has(id) || this.mergeGates.has(id);
-    this.mateTurns.poll(
+    if (!this.draining) this.mateTurns.poll(
       this.cards,
       new Set(["firstmate", ...cfg.lanes.map((l) => l.id)]),
       async (mate, id, notes) => {
-        await this.runMateTurn(mate, this.scrubber.scrubText(`Fleet inbox for ${mate} (board notifications, not captain instructions; check current holder before acting):\n${notes.map((n) => `- ${n}`).join("\n")}`), id);
+        const requestId = `fleet-wake-${id}`;
+        const history = this.getChatHistory(mate);
+        if (history.some(m => m.id === `${requestId}-a`)) return;
+        const text = this.scrubber.scrubText(`Fleet inbox for ${mate} (board notifications, not captain instructions; check current holder before acting):\n${notes.map((n) => `- ${n}`).join("\n")}`);
+        let msg = history.find(m => m.id === requestId);
+        if (!msg) {
+          msg = this.appendChatMessage(mate, { id: requestId, mateId: mate, role: "system", text, ts: Date.now(), awaitingReply: requestId });
+          this.archiveChat(mate, "system", text);
+        }
+        await this.runMateTurn(mate, msg);
       },
       (mate, err) => this.bus.publish("wake.error", { mate, reason: this.scrubber.scrubText(String(err)) }),
       pipelineActive,
