@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { readReport } from "../src/board/reports.ts";
+import type { Entry } from "../src/board/types.ts";
 import { visualError } from "../src/board/visualCatalog.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
@@ -389,6 +391,7 @@ async function run(): Promise<void> {
       });
       const workerCardId = created.card.id;
       let finalCardState = runtime.cards.get(workerCardId)?.state ?? "";
+      let notesAtDoneReport: string[] | undefined;
       const workerDonePromise = finalCardState === "done"
         ? Promise.resolve()
         : new Promise<void>((resolveDone, rejectDone) => {
@@ -406,7 +409,12 @@ async function run(): Promise<void> {
                 resolveDone();
               }
             };
-            const unsub = runtime.bus.subscribe(() => check());
+            const unsub = runtime.bus.subscribe(({ type, data }) => {
+              if (type === "entry.posted" && data.cardId === workerCardId && readReport(data.entry as Entry)?.status === "done") {
+                notesAtDoneReport = runtime.cards.nextWakeBatch("firstmate")?.notes ?? [];
+              }
+              check();
+            });
             check();
           });
 
@@ -430,6 +438,10 @@ async function run(): Promise<void> {
       assert(detailAfter.card.verify !== null && (detailAfter.card.verify.status === "passed" || detailAfter.card.verify.status === "merged"), `Verification must pass, got ${JSON.stringify(detailAfter.card.verify)}`);
       assert(detailAfter.card.conversationId !== null, "Worker card should have durable conversationId");
       assert(finalCardState === "done", `Expected worker card done, got ${finalCardState}`);
+      assert(notesAtDoneReport && !notesAtDoneReport.some(note => note.includes(`${workerCardId} done:`)), "The worker's done report must not wake First Mate");
+      const mate = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+      const merge = await runtime.executeAxi(mate, ["merge", workerCardId]);
+      assert(merge.exitCode === 0 && merge.stdout.includes("already landed (no-op)"), `Manual merge after automatic landing should be a no-op: ${merge.stdout}`);
       assert(readFileSync(join(managedPath, "src", "math.ts"), "utf8").includes("multiply"), "Fleet managed clone should contain landed multiply()");
       assert(!readFileSync(join(E2E_REPO, "src", "math.ts"), "utf8").includes("multiply"), "Personal checkout MUST remain untouched!");
       assert(existsSync(join(E2E_REPO, "UNCOMMITTED_PERSONAL_FILE.txt")), "Personal uncommitted file MUST remain intact!");
