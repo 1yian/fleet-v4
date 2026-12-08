@@ -302,6 +302,7 @@ async function run(): Promise<void> {
       assert(!readFileSync(join(E2E_REPO, "src", "math.ts"), "utf8").includes("multiply"), "Personal checkout MUST remain untouched!");
       assert(existsSync(join(E2E_REPO, "UNCOMMITTED_PERSONAL_FILE.txt")), "Personal uncommitted file MUST remain intact!");
       console.log(`   PASS: Worker landed onto managed clone (summary ${summaryMs.toFixed(2)}ms) with personal checkout untouched.`);
+      return workerCardId;
     })();
 
     const dagAndInitiativesPromise = (async () => {
@@ -776,27 +777,45 @@ async function run(): Promise<void> {
     await page.waitForText("Connected model accounts");
     await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
 
-    await repoAndWorkerPromise;
-    const history = 'aside nav[aria-label^="Mate, project"] > ul > li > .fleet-collapse > div > ul > li:last-child:has(> button[aria-expanded])';
-    const closedButton = `${history} > button`;
-    const closedState = await page.waitFor<string>(`[...document.querySelectorAll(${JSON.stringify(closedButton)})]
-      .find((button) => button.textContent.startsWith("Closed · "))?.getAttribute("aria-expanded")`, "sidebar Closed section");
-    assert(closedState === "false", "Sidebar history should start collapsed");
-    const closedLabels = await page.eval<string[]>(`[...document.querySelectorAll('aside nav button')]
-      .map((button) => button.textContent).filter((label) => label.startsWith("Closed · "))`);
-    assert(closedLabels.length === 1, "Sidebar should have exactly one Closed section");
-    await page.clickText(closedButton, /^Closed · /);
-    const traceRow = `${history} li[data-card-id] > button`;
-    const hasTrace = `[...document.querySelectorAll(${JSON.stringify(traceRow)})].some((button) => button.textContent.includes('Add multiply helper'))`;
-    const closedRows = () => page!.eval<number>(`document.querySelectorAll(${JSON.stringify(traceRow)}).length`);
-    const initialRows = await closedRows();
-    const closedTotal = Number(closedLabels[0]!.split(" · ")[1]);
-    assert(initialRows === Math.min(10, closedTotal), "Closed should render at most ten cards initially");
-    for (let rows = initialRows; !(await page.eval<boolean>(hasTrace)) && rows < closedTotal; rows += 10) {
-      await page.clickText(`${history} button`, "Show older…");
-      await page.waitFor(`document.querySelectorAll(${JSON.stringify(traceRow)}).length >= ${Math.min(rows + 10, closedTotal)}`, "next history page");
+    const workerCardId = await repoAndWorkerPromise;
+    const history = (project: string) => Array.from({ length: 11 }, (_, i) => runtime.cards.create({
+      mate: "firstmate", project, title: `${project} closed ${i}`, body: "Sidebar history fixture", state: i % 2 ? "canceled" : "done",
+    }));
+    const primaryHistory = history("sidebar-primary");
+    const secondaryHistory = history("sidebar-secondary");
+    const prerequisite = primaryHistory[0]!;
+    const open = runtime.cards.create({ mate: "firstmate", project: prerequisite.project, title: "Sidebar open task", body: "Sidebar dependency fixture", state: "held", needs: [prerequisite.id] });
+    const rows = (ids: string[]) => `document.querySelectorAll(${JSON.stringify(ids.map((id) => `aside [data-card-id="${id}"]`).join(","))})`;
+    const primary = rows(primaryHistory.map((card) => card.id));
+    const secondary = rows(secondaryHistory.map((card) => card.id));
+    const options = 'aside button[aria-label="Workspace options"]';
+    const toggle = 'aside [role="menuitemcheckbox"]';
+    await page.waitForSelector(`aside [data-card-id="${open.id}"]`);
+    assert(await page.eval(`${primary}.length === 0 && ${secondary}.length === 0`), "Closed cards must be hidden by default");
+    await page.clickSelector(`aside [data-card-id="${open.id}"] button[aria-label^="Open prerequisite ${prerequisite.id}:"]`);
+    await page.waitForText(prerequisite.title);
+    await page.clickSelector(options);
+    await page.clickText(`${toggle}[aria-checked="false"]`, "Show closed cards");
+    await page.waitFor(`${primary}.length === 10 && ${secondary}.length === 10`, "ten closed cards per project");
+    await page.clickText(`aside [data-card-id="${open.id}"] ~ li button`, "Show older…");
+    await page.waitFor(`${primary}.length === 11 && ${secondary}.length === 10`, "older history only in the selected project");
+    await page.eval("window.sidebarBeforeReload = true");
+    await page.reload();
+    await page.waitFor(`!window.sidebarBeforeReload && ${primary}.length === 10`, "closed cards preference restored after reload");
+    await page.clickSelector(options);
+    await page.clickText(`${toggle}[aria-checked="true"]`, "Show closed cards");
+    await page.waitFor(`${primary}.length === 0 && ${secondary}.length === 0`, "closed cards hidden again");
+    await page.clickSelector(options);
+    await page.clickText(`${toggle}[aria-checked="false"]`, "Show closed cards");
+    await page.waitFor(`${primary}.length === 10`, "closed cards visible again");
+    const demoGroup = 'aside li:has(> div > button[title^="Demo App"])';
+    const traceRow = `${demoGroup} [data-card-id="${workerCardId}"] > button`;
+    const hasTrace = `Boolean(document.querySelector(${JSON.stringify(traceRow)}))`;
+    const demoHistoryCount = runtime.cards.list().filter((card) => card.mate === "firstmate" && card.project === "demo-app" && (card.state === "done" || card.state === "canceled")).length;
+    for (let shown = 10; shown < demoHistoryCount && !(await page.eval<boolean>(hasTrace)); shown += 10) {
+      await page.clickText(`${demoGroup} button`, "Show older…");
     }
-    await page.clickText(traceRow, /Add multiply helper.*Demo App/);
+    await page.clickSelector(traceRow);
     await page.waitForText("Worker trace");
     await page.screenshot(join(SHOTS_DIR, "02b-worker-trace.png"));
 

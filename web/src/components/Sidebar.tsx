@@ -3,6 +3,7 @@ import { Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun } from "lucide
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
+import { SidebarOptionsMenu } from "./SidebarOptionsMenu.tsx";
 import { Collapsible, StatusDot } from "./ui.tsx";
 
 export type NavView =
@@ -121,6 +122,7 @@ export function Sidebar({
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
   const [newLaneName, setNewLaneName] = useState("");
+  const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const issues = (diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
 
   const navBtn = (active: boolean) =>
@@ -161,9 +163,12 @@ export function Sidebar({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between px-3">
             <span className="text-[12px] font-medium text-[var(--text-muted)]">Workspace</span>
-            <button type="button" onClick={() => setAddingLane((v) => !v)} title="New Lane" className={`fleet-press rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-transform ${addingLane ? "rotate-45 text-[var(--text-primary)]" : ""}`}>
-              <Plus className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => setAddingLane((v) => !v)} title="New Lane" className={`fleet-press rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-transform ${addingLane ? "rotate-45 text-[var(--text-primary)]" : ""}`}>
+                <Plus className="h-4 w-4" />
+              </button>
+              <SidebarOptionsMenu options={[{ label: "Show closed cards", checked: showClosed, onSelect: () => setShowClosed(!showClosed) }]} />
+            </div>
           </div>
           <Collapsible open={addingLane}>
             <form
@@ -186,7 +191,7 @@ export function Sidebar({
               />
             </form>
           </Collapsible>
-          <MateTree triggers={triggers} view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} {...navigationPrefs} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
+          <MateTree triggers={triggers} view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
         </div>
       </div>
 

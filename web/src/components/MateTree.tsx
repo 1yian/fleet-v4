@@ -1,27 +1,31 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Hourglass, Layers, MessageSquare, Pencil, X } from "lucide-react";
 import type { Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
-import { isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
+import { navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { Collapsible } from "./ui.tsx";
 
 const STORAGE_KEY = "fleet-navigation-v1";
+const SHOW_CLOSED_KEY = "show-closed-cards";
 const CLOSED_PAGE_SIZE = 10;
+
 export function useNavigationPrefs() {
   const [prefs, setPrefs] = useState<Record<string, boolean>>(() => {
     try {
       const stored: Record<string, boolean> = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") ?? {};
-      // Keep open-tree preferences, but discard the old per-project history toggles.
-      return Object.fromEntries(Object.entries(stored).filter(([key]) => !key.startsWith("project:") || !key.endsWith("]:closed")));
+      // Keep open-tree preferences, but drop the old global and per-project history keys.
+      return Object.fromEntries(Object.entries(stored).filter(([key]) =>
+        key !== "closed" && !(key.startsWith("project:") && key.endsWith("]:closed"))));
     } catch { return {}; }
   });
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); } catch {}
   }, [prefs]);
   const save = useCallback((key: string, value: boolean) => setPrefs((prev) => ({ ...prev, [key]: value })), []);
-  return { prefs, save };
+  const setShowClosed = useCallback((value: boolean) => save(SHOW_CLOSED_KEY, value), [save]);
+  return { prefs, save, showClosed: prefs[SHOW_CLOSED_KEY] === true, setShowClosed };
 }
 
 const Now = createContext(0);
@@ -55,7 +59,6 @@ function RunningElapsed({ since }: { since: number }) {
 }
 
 function isExpanded(n: NavNode, prefs: Record<string, boolean>) {
-  if (n.closedSection) return prefs[n.key] === true;
   return (prefs[n.key] ?? (n.initiative ? prefs[`initiative:${n.initiative.id}`] : undefined)) !== false;
 }
 
@@ -79,7 +82,7 @@ function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequ
 }
 
 export const MateTree = memo(function MateTree({
-  triggers, lanes, cards, repos, hosts, localHostId, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save,
+  triggers, lanes, cards, repos, hosts, localHostId, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed,
 }: {
   lanes: LaneConfig[];
   triggers:import("../types.ts").Trigger[];
@@ -90,6 +93,7 @@ export const MateTree = memo(function MateTree({
   initiatives: Initiative[];
   prefs: Record<string, boolean>;
   save: (key: string, value: boolean) => void;
+  showClosed: boolean;
   view: NavView;
   onSelect: (v: NavView) => void;
   onRenameInitiative?: (id: string, title: string) => Promise<void>;
@@ -99,11 +103,11 @@ export const MateTree = memo(function MateTree({
   const [editTitle, setEditTitle] = useState("");
   const [hoveredCard, setHoveredCard] = useState<string | null>(null);
   const [focusedCard, setFocusedCard] = useState<string | null>(null);
-  const [closedLimit, setClosedLimit] = useState(CLOSED_PAGE_SIZE);
-  const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos), [lanes, cards, initiatives, repos]);
-  const shownChildren = useCallback((n: NavNode) => n.closedSection
-    ? n.children.slice(0, closedLimit)
-    : n.children, [closedLimit]);
+  const [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
+  const shownChildren = useCallback((n: NavNode) => n.project && n.closedCount
+    ? n.children.slice(0, n.children.length - n.closedCount + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE))
+    : n.children, [closedLimits]);
+  const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed), [lanes, cards, initiatives, repos, showClosed]);
   const projectHosts = useMemo(() => new Map(repos.map(({ id, hostId }) => [id, hostId || localHostId])), [repos, localHostId]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const clockActive = useMemo(() => cards.some((card) => card.state === "running" || card.wait), [cards]);
@@ -133,7 +137,7 @@ export const MateTree = memo(function MateTree({
           {children.map(row)}
           {children.length < n.children.length && (
             <li>
-              <button type="button" onClick={() => setClosedLimit((prev) => prev + CLOSED_PAGE_SIZE)}
+              <button type="button" onClick={() => setClosedLimits((prev) => ({ ...prev, [n.key]: (prev[n.key] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))}
                 className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">
                 Show older…
               </button>
@@ -162,21 +166,7 @@ export const MateTree = memo(function MateTree({
     const { card, lane, project, initiative } = n;
     const expanded = isExpanded(n, prefs);
 
-    if (n.closedSection) {
-      return (
-        <li key={n.key}>
-          <button type="button" aria-expanded={expanded} onClick={() => save(n.key, !expanded)}
-            className="flex w-full items-center gap-1.5 rounded-lg px-1 py-1.5 text-left text-[12.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">
-            <ChevronRight size={14} aria-hidden className={`shrink-0 transition-transform duration-200 ${expanded ? "rotate-90" : ""}`} />
-            <span>Closed · {n.closedCount}</span>
-          </button>
-          {renderChildren(n, expanded)}
-        </li>
-      );
-    }
-
     if (card) {
-      const closed = isClosed(card);
       const active = view.kind === "card" && view.cardId === card.id;
       const status = n.status!;
       const needs = n.prerequisites ?? [];
@@ -197,7 +187,7 @@ export const MateTree = memo(function MateTree({
           onMouseLeave={() => setHoveredCard(null)}
           onFocus={() => setFocusedCard(card.id)}
           onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocusedCard(null); }}
-          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : closed ? "text-[var(--text-muted)] hover:text-[var(--text-secondary)]" : "text-[var(--text-secondary)]"} ${highlighted ? "bg-[var(--bg-hover)] ring-1 ring-inset ring-[var(--border-strong)]" : ""} ${dimmed ? "opacity-50" : ""}`}
+          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"} ${highlighted ? "bg-[var(--bg-hover)] ring-1 ring-inset ring-[var(--border-strong)]" : ""} ${dimmed ? "opacity-50" : n.closedCount ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""}`}
         >
           {n.railFrom && <span aria-hidden data-dependency-rail="from" className="pointer-events-none absolute left-[10.5px] top-0 h-[9px] w-px bg-[var(--border-strong)]" />}
           {n.railTo && <span aria-hidden data-dependency-rail="to" className="pointer-events-none absolute left-[10.5px] top-[21px] -bottom-0.5 w-px bg-[var(--border-strong)]" />}
@@ -205,15 +195,14 @@ export const MateTree = memo(function MateTree({
             type="button"
             aria-current={active ? "page" : undefined}
             onClick={() => onSelect({ kind: "card", cardId: card.id })}
-            title={[card.id, n.title, CARD_STATUS_LABELS[status], n.closedProjectLabel, location, waiting ?? (card.needs.length ? `needs ${card.needs.join(", ")}` : null)].filter(Boolean).join(" · ")}
+            title={[card.id, n.title, CARD_STATUS_LABELS[status], location, waiting ?? (card.needs.length ? `needs ${card.needs.join(", ")}` : null)].filter(Boolean).join(" · ")}
             className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
           >
             <CardStatusGlyph status={status} className="mt-0.5" />
             <span className="min-w-0 flex-1">
               <span className="line-clamp-2 leading-snug [overflow-wrap:anywhere]">{n.title}</span>
-              {(closed || waiting || location || runningSince != null) && (
+              {(waiting || location || runningSince != null) && (
                 <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight font-normal text-[var(--text-muted)]">
-                  {closed && <span className="truncate">{n.closedProjectLabel}</span>}
                   {waiting && <span className="truncate">{waiting}{card.wait && <> · <TimeLeft until={card.wait.until} /></>}</span>}
                   {location && <span className="truncate">{location}</span>}
                   {runningSince != null && <RunningElapsed since={runningSince} />}
