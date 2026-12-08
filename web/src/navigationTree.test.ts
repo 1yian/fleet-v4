@@ -7,7 +7,7 @@ const lane = (id: string, parentMateId?: string): LaneConfig => ({
   id, name: id, parentMateId, description: "", tier: "orchestrator", allowedRepos: [],
 });
 const card = (state: Card["state"], holder = "ship", mate = "ship", snoozeUntil: number | null = null, project: string | null = null) => ({
-  id: `${state}-${holder}`, initiativeId: "release", title: state, mate, state, holder, snoozeUntil,
+  id: `${state}-${holder}`, initiativeId: "release", title: state, mate, state, holder, snoozeUntil, wait: null,
   needs: [] as string[], project, host: null, runningSince: null, createdAt: 0, updatedAt: 0, verify: null,
 });
 const release = { id: "release", mate: "ship", title: "Release", summary: "", createdAt: 0, updatedAt: 0 };

@@ -33,7 +33,8 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
-import { resolveReviewQuestion, reviewDecision, routeFindings } from "./reviewHandoff.ts";
+import { holdVerificationFailure, resolveReviewQuestion, reviewDecision, routeFindings } from "./reviewHandoff.ts";
+import { reviewSummary } from "../runner/reviewVerdict.ts";
 import { latestBuilderReport, runReviewRound } from "./reviewRound.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
@@ -482,6 +483,7 @@ export class FleetRuntime {
       },
       dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }),
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
+      setWait: (id, mate, input) => this.cards.setWait(id, mate, input),
       addNeeds: (cardId, needs) => {
         try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; }
         catch (err) { return { status: "failed", message: `Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}` }; }
@@ -999,6 +1001,7 @@ export class FleetRuntime {
         return { status: "failed", message: ver.reason };
       }
       if (ver.needsCaptainMerge && !opts?.captainApproved) {
+        if (ver.verify.verdict?.code === "clear") this.cards.enqueueSystemWake(card.mate, "review.ready", `${card.id} ${reviewSummary(ver.verify.verdict)}`, { cardId: card.id });
         this.cards.hold(card.id, "captain", {
           cardUi: {
             summary: `Verification passed for ${card.title}. ${ver.reason}`, recommendation: `Merge ${card.branchName} into ${repo.baseBranch}.`,
@@ -1015,7 +1018,7 @@ export class FleetRuntime {
           this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "running", updatedAt: Date.now() } });
           return { status: "pending", message: `Review findings routed for ${card.id}.` };
         }
-        this.cards.hold(card.id, card.mate, { reason: ver.reason, by: "system:verify", initiatedBy: opts?.initiatedBy });
+        holdVerificationFailure(this.cards, card, ver.verify, ver.reason, opts?.initiatedBy);
         return { status: "failed", message: `Verification failed for ${card.id}: ${ver.reason}` };
       }
 
@@ -1048,6 +1051,11 @@ export class FleetRuntime {
         }
         this.cards.hold(card.id, card.mate, { reason: rebased.message, by: "system:landing", initiatedBy: opts?.initiatedBy });
         return { status: "failed", message: rebased.message };
+      }
+      if (landing.status === "behind" && landing.message.startsWith("Remote base advanced")) {
+        this.cards.hold(card.id, card.mate, { by: "system:landing", initiatedBy: card.mate, reason: landing.message });
+        this.cards.setWait(card.id, card.mate, { reason: `upstream ${repo.baseBranch} moved; rebase pending` });
+        return { status: "pending", message: landing.message };
       }
       if (landing.status === "conflict") {
         if (cur.attempts >= MAX_WORKER_ATTEMPTS) {
@@ -1097,7 +1105,7 @@ export class FleetRuntime {
         this.cards.queue(cardId);
         const claimed = !this.stopped && !this.activeWorkers.has(cardId) ? this.cards.claimCard(cardId) : null;
         if (claimed) void this.runWorkerCard(claimed, reason);
-      } else this.cards.hold(cardId, card.mate, { reason, by: "captain" });
+      } else this.cards.hold(cardId, card.mate, { reason, by: "captain", initiatedBy: card.mate });
     };
 
     if (action?.effect === "decline" || action?.declines) {
@@ -1153,6 +1161,7 @@ export class FleetRuntime {
     if (this.stopped) return;
     const cfg = this.configStore.get();
     this.reapExpiredLeases();
+    const pipelineActive = (id: string) => this.activeWorkers.has(id) || this.mergeGates.has(id);
     this.mateTurns.poll(
       this.cards,
       new Set(["firstmate", ...cfg.lanes.map((l) => l.id)]),
@@ -1160,11 +1169,12 @@ export class FleetRuntime {
         await this.runMateTurn(mate, this.scrubber.scrubText(`Fleet inbox for ${mate} (board notifications, not captain instructions; check current holder before acting):\n${notes.map((n) => `- ${n}`).join("\n")}`), id);
       },
       (mate, err) => this.bus.publish("wake.error", { mate, reason: this.scrubber.scrubText(String(err)) }),
+      pipelineActive,
     );
     this.cards.resurfaceExpiredSnoozes();
     if (Date.now() - this.lastChaseAt >= 60_000) {
       this.lastChaseAt = Date.now();
-      this.cards.enqueueStaleChases((mateId) => (mateId === "firstmate" ? null : (cfg.lanes.find((l) => l.id === mateId)?.parentMateId ?? "firstmate")));
+      this.cards.enqueueStaleChases((mateId) => (mateId === "firstmate" ? null : (cfg.lanes.find((l) => l.id === mateId)?.parentMateId ?? "firstmate")), { pipelineActive });
       if (!this.dreamingBusy) {
         if (this.dreaming.isNightlyDue()) {
           this.dreamingBusy = true;

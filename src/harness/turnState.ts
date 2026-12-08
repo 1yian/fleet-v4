@@ -119,7 +119,7 @@ export class MateTurns {
     return result;
   }
 
-  poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, id: number, notes: string[]) => Promise<void>, onError: (mate: string, err: unknown) => void): void {
+  poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, id: number, notes: string[]) => Promise<void>, onError: (mate: string, err: unknown) => void, pipelineActive?: (id: string) => boolean): void {
     const now = Date.now();
     for (const { mate, earliestAt, hasBatch } of store.pendingWakesByMate()) {
       if (!mates.has(mate) || this.scheduled.has(mate) || (this.retryAfter.get(mate) ?? 0) > now) continue;
@@ -128,7 +128,7 @@ export class MateTurns {
       if (last !== undefined && now - last < this.minWakeGapMs) continue;
       this.scheduled.add(mate);
       void this.run(mate, async () => {
-        const batch = store.nextWakeBatch(mate);
+        const batch = store.nextWakeBatch(mate, pipelineActive);
         if (!batch) return;
         await deliver(mate, batch.id, batch.notes);
         store.acknowledgeWakeBatch(mate, batch.id, batch.notes);

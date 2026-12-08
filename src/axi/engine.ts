@@ -52,6 +52,7 @@ export interface AxiBackend {
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly requestMerge: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string) => Promise<ActionReply>;
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
+  readonly setWait: (cardId: string, mate: string, input: { reason: string; until?: number; trigger?: string } | null) => Card;
   readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => string;
   readonly workerHandoff: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, args: { readonly summary: string; readonly recommendation?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }) => Promise<string>;
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
@@ -240,6 +241,7 @@ function renderCardDetailOutput(
       project: card.project ?? "none",
       branch: card.branchName ?? "none",
       verify: formatVerifySummary(card),
+      ...(card.wait ? { wait: card.wait } : {}),
       ...(card.needs.length ? { needs: card.needs.join(", ") } : {}),
       ...(unblocks.length ? { unblocks: unblocks.map((u) => `${u.id} (${u.state})`).join(", ") } : {}),
       ...(initiative ? { initiative: initiative.title } : {}),
@@ -503,6 +505,7 @@ async function runMateAxi(
     "  card <id>          Inspect a card's details, entries, and verification",
     "  dispatch           Create a flat card and dispatch a worker or child lane",
     "  initiative <id>    Assign an initiative ID or none (manual override)",
+    "  wait <id>          Declare or clear an external wait (default backstop: 4h)",
     "  needs <id>         Add prerequisite card IDs to an open card",
     "  emit               Surface a decision or proof card to the captain",
     "  merge <id>         Run verification and merge gate for a card branch",
@@ -597,6 +600,30 @@ async function runMateAxi(
     try {
       const card = backend.assignInitiative(cardId, initiativeId === "none" ? null : initiativeId);
       return card ? ok({ card: card.id, initiative: card.initiativeId ?? "none" }) : cmdErr("Card not found");
+    } catch (err) { return cmdErr(String(err)); }
+  }
+
+  if (cmd === "wait") {
+    const flags: FlagMap = { on: { type: "string", desc: "Reason for waiting" }, until: { type: "string", desc: "Duration (s/m/h/d) or ISO timestamp; defaults to 4h" }, trigger: { type: "string", desc: "Linked trigger ID" }, clear: { type: "boolean", desc: "Clear the wait" } };
+    const help = formatCommandHelp(`${bin} wait <card> --on <reason> [--until <duration|time>] [--trigger <id>] | --clear`, "Pause stale reminders", flags, []);
+    const parsed = parseArgs(rest, flags, help);
+    if (!parsed.ok) return parsed.res;
+    const { positionals, flags: f } = parsed.parsed;
+    if (parsed.parsed.help) return ok(help);
+    const id = positionals[0];
+    if (!id || positionals.length !== 1) return usageErr("Expected one card ID", help);
+    const reason = (f["on"] as string | undefined)?.trim();
+    if (f["clear"] ? Object.keys(f).length !== 1 : !reason) return usageErr("Specify --on or --clear", help);
+    let until: number | undefined;
+    if (f["until"] !== undefined) {
+      const value = String(f["until"]);
+      const duration = /^(\d+(?:\.\d+)?)([smhd])$/u.exec(value);
+      until = duration ? Date.now() + Number(duration[1]) * ({ s: 1000, m: 60000, h: 3600000, d: 86400000 }[duration[2]!]!) : Date.parse(value);
+      if (!Number.isFinite(until) || until <= Date.now()) return usageErr("Expected a future deadline", help);
+    }
+    try {
+      const card = backend.setWait(id, principal.mateId, reason ? { reason, until, trigger: f["trigger"] as string | undefined } : null);
+      return ok({ card: id, wait: card.wait ?? "cleared" });
     } catch (err) { return cmdErr(String(err)); }
   }
 
@@ -823,7 +850,7 @@ async function runMateAxi(
     return ok({ ...reply, action });
   }
 
-  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, needs, emit, merge, close, cancel, status, skill, setup, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, wait, needs, emit, merge, close, cancel, status, skill, setup, ui)`, topHelp);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {

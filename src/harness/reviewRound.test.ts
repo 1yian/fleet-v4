@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { EventBus } from "../board/bus.ts";
 import { CardStore } from "../board/store.ts";
 import { HostConfigSchema } from "../config/schema.ts";
+import { holdVerificationFailure } from "./reviewHandoff.ts";
 import { runReviewRound } from "./reviewRound.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 
@@ -23,7 +24,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function startReview(submitBlockedVerdict: boolean) {
+function startReview(code: "blocked" | "clear" | null) {
   const builder = cards.create({ mate: "firstmate", title: "Builder", body: "Implement change", project: "fleet-v4", state: "running" });
   const head = "a".repeat(40);
   const tools = new ReviewWorkerTools((s) => s);
@@ -37,8 +38,8 @@ function startReview(submitBlockedVerdict: boolean) {
       expect(cards.pendingWakesByMate()).toEqual([]);
       return {
         wait: async () => {
-          if (submitBlockedVerdict) {
-            const result = await tools.execute("42", ["verdict", JSON.stringify({ head, code: "blocked", risk: "high", note: "Missing evidence", findings: [] })]);
+          if (code) {
+            const result = await tools.execute("42", ["verdict", JSON.stringify({ head, code, risk: "high", note: "Missing evidence", findings: [] })]);
             expect(result.exitCode).toBe(0);
           }
           return { status: "done" };
@@ -56,15 +57,26 @@ function startReview(submitBlockedVerdict: boolean) {
 }
 
 test("starting a review is silent; a blocked verdict wakes only the mate", async () => {
-  const round = await startReview(true);
-  expect(round.verdict.code).toBe("blocked");
+  const round = await startReview("blocked");
+  expect(cards.pendingWakesByMate()).toEqual([]);
+  holdVerificationFailure(cards, cards.get("c-1")!, { status: "failed", reviewRounds: 1, verdict: round.verdict, updatedAt: Date.now() }, round.verdict.note);
   expect(cards.list({ holder: "reviewer", state: "held" })).toHaveLength(1);
   expect(cards.pendingWakesByMate().map(({ mate }) => mate)).toEqual(["firstmate"]);
-  expect(cards.nextWakeBatch("firstmate")?.notes).toEqual([expect.stringContaining("c-1: Review blocked")]);
+  expect(cards.nextWakeBatch("firstmate")?.notes).toEqual(["c-1 review blocked at aaaaaaa · high risk"]);
+});
+
+test("code clear awaiting the independent proof read is history only", async () => {
+  const round = await startReview("clear");
+  expect(round.proofAccepted).toBe(false);
+  expect(cards.listEntries("c-1").at(-1)?.meta?.round).toEqual(round);
+  expect(cards.nextWakeBatch("firstmate")).toBeNull();
 });
 
 test("a review turn without a verdict still wakes only the mate", async () => {
-  await expect(startReview(false)).rejects.toThrow("Review turn ended without a completed typed verdict");
+  await expect(startReview(null).catch((err: Error) => {
+    holdVerificationFailure(cards, cards.get("c-1")!, { status: "failed", reviewRounds: 0, updatedAt: Date.now() }, err.message);
+    throw err;
+  })).rejects.toThrow("Review turn ended without a completed typed verdict");
   expect(cards.list({ holder: "reviewer", state: "held" })).toHaveLength(1);
   expect(cards.pendingWakesByMate().map(({ mate }) => mate)).toEqual(["firstmate"]);
   expect(cards.nextWakeBatch("firstmate")?.notes).toEqual([expect.stringContaining("Review turn ended without a completed typed verdict")]);

@@ -113,12 +113,10 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
     cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: message, meta: { round } });
     if (round.proofAccepted) cards.closeCard(child.id, message, "system:review");
     else cards.hold(child.id, "reviewer", { by: "system:review", reason: message });
-    cards.enqueueSystemWake(builder.mate, "review.verdict", `${builder.id}: ${message}`, { cardId: builder.id });
     return round;
   } catch (err) {
     const message = opts.scrub(`Review open: ${String(err)}`);
     cards.hold(child.id, "reviewer", { by: "system:review", reason: message });
-    cards.enqueueSystemWake(builder.mate, "review.incomplete", `${builder.id}: ${message}`, { cardId: builder.id });
     throw err;
   } finally { clearTimeout(timer); if (key) opts.tools.assignments.delete(key); }
 }

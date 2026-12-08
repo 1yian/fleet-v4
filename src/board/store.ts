@@ -50,6 +50,11 @@ CREATE INDEX IF NOT EXISTS idx_wake_log_delivered ON wake_log(delivered_at DESC)
 CREATE TABLE IF NOT EXISTS card_chases (card_id TEXT NOT NULL, mate TEXT NOT NULL, last_chased_at INTEGER NOT NULL, chase_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (card_id, mate));
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);`;
 
+const CHASE_ELIGIBLE = `c.state = 'held' AND c.holder != 'captain' AND c.claim_by IS NULL AND c.wait_json IS NULL
+  AND c.kind_source IS NOT 'host:review' AND c.created_by != 'system:review-question'
+  AND NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done')
+  AND NOT EXISTS (SELECT 1 FROM cards q WHERE q.branch_from = c.id AND q.state = 'held' AND q.holder = 'captain')
+  AND (c.snooze_until IS NULL OR c.snooze_until <= ?)`;
 const CARD_SELECT = "SELECT c.*, (SELECT COUNT(*) FROM entries e WHERE e.card_id = c.id) AS entry_count FROM cards c";
 const parseJson = <T>(raw: unknown, fb: T): T => {
   if (typeof raw !== "string" || !raw) return fb;
@@ -89,6 +94,7 @@ export class CardStore {
         project = (SELECT builder.project FROM cards builder WHERE builder.id = review.branch_from)
         WHERE review.created_by = 'system:review'`);
     })();
+    if (!cols.some((c) => c.name === "wait_json")) this.db.run("ALTER TABLE cards ADD COLUMN wait_json TEXT");
     const chaseCols = this.db.query("PRAGMA table_info(card_chases)").all() as Array<{ name: string }>;
     if (!chaseCols.some((c) => c.name === "chase_count")) this.db.run("ALTER TABLE card_chases ADD COLUMN chase_count INTEGER NOT NULL DEFAULT 0");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_cards_initiative ON cards(initiative_id)");
@@ -112,18 +118,21 @@ export class CardStore {
     const { lastInsertRowid } = this.db.query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)").run(type, cardId, JSON.stringify(payload), Date.now());
     // Tracking cards are bookkeeping; review outcomes notify the builder's mate explicitly.
     if (wake && wake.mate !== "captain" && (!cardId || !this.db.query("SELECT 1 FROM cards WHERE id = ? AND kind_source = 'host:review'").get(cardId))) {
-      const coalesceType = wake.coalesceKind ?? (type === "card.held" ? "card.held" : null);
+      // A later actionable result supersedes the generic activity that released a wait.
+      if (cardId && type !== "card.wait_activity") this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND seq IN (SELECT seq FROM events WHERE card_id = ? AND type = 'card.wait_activity')").run(wake.mate, cardId);
+      const coalesceType = wake.coalesceKind;
       if (coalesceType) {
         if (cardId) this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND card_id = ?)").run(wake.mate, coalesceType, cardId);
         else this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND card_id IS NULL)").run(wake.mate, coalesceType);
       }
-      this.db.query("INSERT INTO mate_inbox(seq, mate, note) VALUES (?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.replaceAll(/\s+/gu, " ").slice(0, 1200));
+      this.db.query("INSERT INTO mate_inbox(seq, mate, note) VALUES (?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.replaceAll(/\s+/gu, " ").slice(0, 240));
     }
     this.bus.publish(type, { cardId, ...payload });
   }
 
   enqueueSystemWake(mate: string, type: string, note: string, payload: Record<string, unknown> = {}): void {
-    this.emit(type, null, payload, { mate, note, coalesceKind: type });
+    const cardId = typeof payload["cardId"] === "string" ? payload["cardId"] : null;
+    this.emit(type, cardId, payload, { mate, note, coalesceKind: cardId ? undefined : type });
   }
 
   pendingWakesByMate(): Array<{ readonly mate: string; readonly earliestAt: number; readonly hasBatch: boolean }> {
@@ -132,13 +141,22 @@ export class CardStore {
     ).map((r) => ({ mate: r.mate, earliestAt: r.earliest_at, hasBatch: r.has_batch === 1 }));
   }
 
-  nextWakeBatch(mate: string): { readonly id: number; readonly notes: string[] } | null {
+  nextWakeBatch(mate: string, pipelineActive?: (id: string) => boolean): { readonly id: number; readonly notes: string[] } | null {
     return this.db.transaction(() => {
+      this.db.query(`DELETE FROM mate_inbox WHERE mate = ? AND seq IN (
+        SELECT m.seq FROM mate_inbox m JOIN events e ON e.seq = m.seq JOIN cards c ON c.id = COALESCE(e.card_id, json_extract(e.payload_json, '$.cardId'))
+        WHERE (c.state IN ('done','canceled') AND e.type != 'card.reopened')
+          OR (e.type IN ('card.chased','card.stalled_child') AND NOT (${CHASE_ELIGIBLE}))
+      )`).run(mate, Date.now());
+      if (pipelineActive) {
+        const chases = this.db.query("SELECT m.seq, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.type IN ('card.chased','card.stalled_child')").all(mate) as { seq: number; card_id: string }[];
+        for (const chase of chases) if (pipelineActive(chase.card_id)) this.db.query("DELETE FROM mate_inbox WHERE seq = ?").run(chase.seq);
+      }
       const first = this.db.query("SELECT seq, batch FROM mate_inbox WHERE mate = ? ORDER BY seq LIMIT 1").get(mate) as { seq: number; batch: number | null } | null;
       if (!first) return null;
       const id = first.batch ?? first.seq;
       if (first.batch === null) this.db.query("UPDATE mate_inbox SET batch = ? WHERE seq IN (SELECT seq FROM mate_inbox WHERE mate = ? ORDER BY seq LIMIT 50)").run(id, mate);
-      return { id, notes: (this.db.query("SELECT note FROM mate_inbox WHERE batch = ? ORDER BY seq").all(id) as Array<{ note: string }>).map((r) => r.note) };
+      return { id, notes: (this.db.query("SELECT m.note FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE batch = ? GROUP BY e.card_id, e.type, m.note ORDER BY MIN(m.seq)").all(id) as Array<{ note: string }>).map((r) => r.note) };
     })();
   }
 
@@ -160,21 +178,58 @@ export class CardStore {
     }));
   }
 
+  setWait(id: string, declaredBy: string, input: { reason: string; until?: number; trigger?: string } | null): Card {
+    const card = this.get(id);
+    if (!card || card.state === "done" || card.state === "canceled") throw new Error("Expected an open card.");
+    if (!input) return this.clearWait(id, "cleared") ?? card;
+    const at = Date.now();
+    const wait = { ...input, declaredBy, at, until: input.until ?? at + 4 * 3_600_000 };
+    const updated = this.patchCard(id, { wait_json: JSON.stringify(wait) })!;
+    this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
+    this.db.query("DELETE FROM mate_inbox WHERE seq IN (SELECT seq FROM events WHERE card_id = ? AND type IN ('card.chased','card.stalled_child','card.wait_cleared'))").run(id);
+    this.emit("card.wait_declared", id, { card: updated });
+    return updated;
+  }
+
+  private clearWait(id: string, cause: string, now = Date.now()): Card | null {
+    return this.db.transaction(() => this.releaseWait(id, cause, now))();
+  }
+
+  private releaseWait(id: string, cause: string, now: number): Card | null {
+    const wait = this.get(id)?.wait;
+    if (!wait) return null;
+    const card = this.patchCard(id, { wait_json: null })!;
+    const minutes = Math.max(1, Math.round((now - wait.at) / 60_000));
+    const elapsed = minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+    this.emit(cause === "verification updated" ? "card.wait_activity" : "card.wait_cleared", id, { card, cause }, {
+      mate: wait.declaredBy, note: cause === "expired" ? `${id} still waiting on ${wait.reason} after ${elapsed}` : `${id} wait cleared (${cause}): ${wait.reason}`,
+    });
+    return card;
+  }
+
+  // Trigger dispatchers call this once with the fired trigger ID.
+  fireWaitTrigger(trigger: string): void {
+    const rows = this.db.query("SELECT id FROM cards WHERE json_extract(wait_json, '$.trigger') = ?").all(trigger) as { id: string }[];
+    for (const { id } of rows) this.clearWait(id, "trigger fired");
+  }
+
   enqueueStaleChases(
     parentOfMate: (mateId: string) => string | null,
-    opts?: { readonly baseMs?: number; readonly maxIntervalMs?: number; readonly maxCount?: number; readonly now?: number },
+    opts?: { readonly pipelineActive?: (id: string) => boolean; readonly baseMs?: number; readonly maxIntervalMs?: number; readonly maxCount?: number; readonly now?: number },
   ): number {
     const now = opts?.now ?? Date.now();
     const baseMs = opts?.baseMs ?? CHASE_BASE_MS;
     const maxIntervalMs = opts?.maxIntervalMs ?? CHASE_MAX_INTERVAL_MS;
     const maxCount = opts?.maxCount ?? CHASE_MAX_COUNT;
-    const rows = this.db.query("SELECT id, title, holder, updated_at FROM cards WHERE state = 'held' AND holder != 'captain' AND kind_source IS NOT 'host:review' AND NOT EXISTS (SELECT 1 FROM cards q WHERE q.branch_from = cards.id AND q.created_by = 'system:review-question' AND q.state = 'held' AND q.holder = 'captain') AND (snooze_until IS NULL OR snooze_until <= ?) AND updated_at <= ?").all(now, now - baseMs) as Array<{ id: string; title: string; holder: string; updated_at: number }>;
+    const expired = this.db.query("SELECT id FROM cards WHERE json_extract(wait_json, '$.until') <= ?").all(now) as { id: string }[];
+    for (const { id } of expired) this.clearWait(id, "expired", now);
+    const rows = this.db.query(`SELECT c.id, c.title, c.holder, c.updated_at FROM cards c WHERE ${CHASE_ELIGIBLE} AND c.updated_at <= ?`).all(now, now - baseMs) as Array<{ id: string; title: string; holder: string; updated_at: number }>;
     const hasPendingWake = (cardId: string, mate: string) =>
       Boolean(this.db.query("SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.card_id = ? LIMIT 1").get(mate, cardId));
     let count = 0;
     this.db.transaction(() => {
       for (const r of rows) {
-        if (hasPendingWake(r.id, r.holder)) continue;
+        if (opts?.pipelineActive?.(r.id) || hasPendingWake(r.id, r.holder)) continue;
         const ageMs = now - r.updated_at;
         const mins = Math.max(1, Math.round(ageMs / 60_000));
         const prev = this.db.query("SELECT last_chased_at, chase_count FROM card_chases WHERE card_id = ? AND mate = ?").get(r.id, r.holder) as { last_chased_at: number; chase_count: number } | null;
@@ -233,6 +288,7 @@ export class CardStore {
       worktreePath: r.worktree_path as string | null, branchName: r.branch_name as string | null, prUrl: r.pr_url as string | null,
       directResume: r.direct_resume === 1, cardUi: parsedUi?.success ? parsedUi.data : null,
       attachments: parseJson<CardAttachment[]>(r.attachments_json, []), verify: parseJson<VerifySummary | null>(r.verify_json, null),
+      wait: parseJson<Card["wait"]>(r.wait_json, null),
       snoozeUntil: r.snooze_until as number | null, epoch: r.epoch as number, attempts: r.attempts as number,
       leaseUntil: r.lease_until as number | null,
       runningSince: r.state === "running" ? (r.running_since ?? r.created_at) as number : null,
@@ -349,7 +405,7 @@ export class CardStore {
         cardUiJson, JSON.stringify(input.attachments ?? []), input.createdBy ?? input.mate, now, now, input.rigor ?? null, input.kindSource ?? null,
       );
       const card = this.get(id)!;
-      this.emit("card.created", id, { card }, state === "held" && holder !== card.createdBy ? { mate: holder, note: `${id} ${card.title} - delegated by ${card.createdBy}: ${card.body}` } : undefined);
+      this.emit("card.created", id, { card }, state === "held" && card.createdBy !== "system:review-question" && holder !== card.createdBy ? { mate: holder, note: `${id} ${card.title} - delegated by ${card.createdBy}: ${card.body}` } : undefined);
       return card;
     })();
   }
@@ -421,6 +477,7 @@ export class CardStore {
     if (patch.branchName !== undefined) cols.branch_name = patch.branchName;
     if (patch.prUrl !== undefined) cols.pr_url = patch.prUrl;
     if (patch.rigor !== undefined) cols.rigor = patch.rigor;
+    if (patch.verify !== undefined) this.clearWait(id, "verification updated");
     if (patch.verify !== undefined) cols.verify_json = patch.verify ? JSON.stringify(patch.verify) : null;
     const card = this.patchCard(id, cols)!;
     this.emit("card.updated", id, { card });
@@ -443,10 +500,18 @@ export class CardStore {
     if (!input.internal) this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(cardId);
     const entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
     const card = this.get(cardId);
-    const wake = !input.internal && input.by === "captain" && (input.kind === "reply" || input.kind === "answer") && card && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain"
+    const wake = !input.internal && input.by === "captain" && input.kind === "decision" && card
+      ? { mate: card.mate, note: `${card.id} captain decision: ${input.text}` }
+      : !input.internal && input.by === "captain" && (input.kind === "reply" || input.kind === "answer") && card && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain"
       ? { mate: card.holder, note: `${card.id} ${card.title} - captain replied: ${input.text}` }
       : undefined;
+    const wait = card?.wait;
     this.emit("entry.posted", cardId, { entry }, wake);
+    if (wait && !input.internal) {
+      const updated = this.patchCard(cardId, { wait_json: null });
+      this.emit("card.wait_activity", cardId, { card: updated }, wake ? undefined :
+        { mate: wait.declaredBy, note: `${cardId} ${input.kind} from ${input.by}; wait cleared.` });
+    }
     return entry;
   }
 
@@ -521,7 +586,7 @@ export class CardStore {
     return card;
   }
 
-  hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string }): Card | null {
+  hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string; readonly wakeNote?: string }): Card | null {
     return this.db.transaction(() => {
       const existing = this.get(id);
       if (!existing) return null;
@@ -534,7 +599,7 @@ export class CardStore {
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;
-      this.emit("card.held", id, { card, holder }, by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}` } : undefined);
+      this.emit("card.held", id, { card, holder }, by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}` } : undefined);
       return card;
     })();
   }
@@ -569,14 +634,14 @@ export class CardStore {
   closeCard(id: string, result: string, by = "firstmate"): { readonly card: Card; readonly unlocked: Card[] } | null {
     return this.db.transaction(() => {
       if (!this.get(id)) return null;
-      this.patchCard(id, { state: "done", result, claim_by: null, lease_until: null, snooze_until: null });
+      this.patchCard(id, { wait_json: null, state: "done", result, claim_by: null, lease_until: null, snooze_until: null });
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
       if (result) this.addEntry(id, { by, kind: "status", text: result });
       const card = this.get(id)!;
       this.emit("card.done", id, { card, result });
       const reviewChildren = this.db.query("SELECT id FROM cards WHERE branch_from = ? AND created_by IN ('system:review', 'system:review-question') AND state NOT IN ('done', 'canceled')").all(id) as Array<{ id: string }>;
       for (const child of reviewChildren) {
-        this.patchCard(child.id, { state: "done", result: `Parent card ${id} completed.`, claim_by: null, lease_until: null, snooze_until: null });
+        this.patchCard(child.id, { wait_json: null, state: "done", result: `Parent card ${id} completed.`, claim_by: null, lease_until: null, snooze_until: null });
         this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(child.id);
         const closedChild = this.get(child.id)!;
         this.emit("card.done", child.id, { card: closedChild, result: closedChild.result });
@@ -598,12 +663,12 @@ export class CardStore {
   private cancelInTx(id: string, reason: string, by: string, opts?: { readonly cancelExclusiveNeeds?: boolean }): { readonly card: Card; readonly canceledDeps: Card[]; readonly impactedDependents: Card[] } | null {
     const existing = this.get(id);
     if (!existing) return null;
-    this.patchCard(id, { state: "canceled", result: reason, claim_by: null, lease_until: null, snooze_until: null });
+    this.patchCard(id, { wait_json: null, state: "canceled", result: reason, claim_by: null, lease_until: null, snooze_until: null });
     this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
     if (reason) this.addEntry(id, { by, kind: "status", text: `Canceled: ${reason}` });
     const reviewChildren = this.db.query("SELECT id FROM cards WHERE branch_from = ? AND created_by IN ('system:review', 'system:review-question') AND state NOT IN ('done', 'canceled')").all(id) as Array<{ id: string }>;
     for (const child of reviewChildren) {
-      this.patchCard(child.id, { state: "canceled", result: `Parent card ${id} canceled.`, claim_by: null, lease_until: null, snooze_until: null });
+      this.patchCard(child.id, { wait_json: null, state: "canceled", result: `Parent card ${id} canceled.`, claim_by: null, lease_until: null, snooze_until: null });
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(child.id);
       const canceledChild = this.get(child.id)!;
       this.emit("card.canceled", child.id, { card: canceledChild, reason: canceledChild.result });

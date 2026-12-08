@@ -130,6 +130,7 @@ export interface Card {
   readonly cardUi: CardUiPayload | null;
   readonly attachments: readonly CardAttachment[];
   readonly verify: VerifySummary | null;
+  readonly wait: { readonly reason: string; readonly until: number; readonly trigger?: string; readonly declaredBy: string; readonly at: number } | null;
   readonly snoozeUntil: number | null;
   readonly epoch: number;
   readonly attempts: number;

@@ -42,6 +42,10 @@ function formatElapsed(ms: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+function TimeLeft({ until }: { until: number }) {
+  return <>{formatElapsed(until - useContext(Now))} left</>;
+}
+
 function RunningElapsed({ since }: { since: number }) {
   return <span className="ml-auto shrink-0 tabular-nums"><span className="sr-only">Running for </span>{formatElapsed(useContext(Now) - since)}</span>;
 }
@@ -97,7 +101,7 @@ export const MateTree = memo(function MateTree({
     : n.children, [closedLimits]);
   const projectHosts = useMemo(() => new Map(repos.map(({ id, hostId }) => [id, hostId || localHostId])), [repos, localHostId]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
-  const hasRunning = useMemo(() => cards.some((card) => card.state === "running"), [cards]);
+  const clockActive = useMemo(() => cards.some((card) => card.state === "running" || card.wait), [cards]);
   const visibleCards = useMemo(() => {
     const visible = new Map<string, NavNode>();
     const visit = (n: NavNode) => {
@@ -173,7 +177,7 @@ export const MateTree = memo(function MateTree({
       const needs = n.prerequisites ?? [];
       const pending = needs.filter((need) => !need.satisfied);
       const blocked = pending.filter((need) => need.problem);
-      const waiting = pending.length && card.state === "waiting"
+      const waiting = card.wait ? `waiting: ${card.wait.reason}` : pending.length && card.state === "waiting"
         ? `${blocked.length ? "Blocked by" : "Starts after"} ${(blocked.length ? blocked : pending).map((need) => need.title).join(", ")}` : null;
       const badgeNeeds = n.railFrom ? needs.filter((need) => need.satisfied) : needs;
       const location = card.host && card.host !== (card.project ? projectHosts.get(card.project) : undefined) ? hostLabel(card.host) : null;
@@ -204,7 +208,7 @@ export const MateTree = memo(function MateTree({
               <span className="line-clamp-2 leading-snug [overflow-wrap:anywhere]">{n.title}</span>
               {(waiting || location || runningSince != null) && (
                 <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight font-normal text-[var(--text-muted)]">
-                  {waiting && <span className="truncate">{waiting}</span>}
+                  {waiting && <span className="truncate">{waiting}{card.wait && <> · <TimeLeft until={card.wait.until} /></>}</span>}
                   {location && <span className="truncate">{location}</span>}
                   {runningSince != null && <RunningElapsed since={runningSince} />}
                 </span>
@@ -311,7 +315,7 @@ export const MateTree = memo(function MateTree({
 
   return (
     <nav aria-label="Mate, project, initiative, and card hierarchy">
-      <RunningClock active={hasRunning}><ul className="space-y-0.5">{row(root)}</ul></RunningClock>
+      <RunningClock active={clockActive}><ul className="space-y-0.5">{row(root)}</ul></RunningClock>
     </nav>
   );
 });

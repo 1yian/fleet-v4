@@ -1,6 +1,15 @@
 import type { CardStore } from "../board/store.ts";
 import type { Card, VerifySummary } from "../board/types.ts";
 
+import { reviewSummary } from "../runner/reviewVerdict.ts";
+
+// Only hold (and notify) once automatic findings/proof routing is exhausted.
+export function holdVerificationFailure(cards: CardStore, builder: Card, verify: VerifySummary, reason: string, initiatedBy?: string) {
+  cards.hold(builder.id, builder.mate, { by: "system:verify", reason, initiatedBy,
+    wakeNote: `${builder.id} ${verify.verdict ? reviewSummary(verify.verdict) : reason}`,
+  });
+}
+
 const RULES = "Double-check each finding against actual callers before fixing it. Check sibling sites for the same broken invariant. Make the smallest correction to the defect class, not new machinery. Verify the changed area, commit, and report the new head. Respect captain decisions; never implement declined findings or re-ask answered questions.";
 const BY = "system:review-fix";
 
