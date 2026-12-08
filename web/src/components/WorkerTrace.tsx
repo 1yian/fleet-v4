@@ -3,7 +3,7 @@ import { ArrowDown } from "lucide-react";
 import type { ChatMessage, ChatToolTrace, LiveStreamState } from "../types.ts";
 import { ActivityTranscript, ActivityDrawer, MarkdownProse, type FleetNav } from "./ChatView.tsx";
 import { TraceStep } from "./TraceStep.tsx";
-import { elapsed, groupTitle, transcript } from "../workerTranscript.ts";
+import { elapsed, groupTitle, liveLabel, transcript } from "../workerTranscript.ts";
 import { Button } from "./ui.tsx";
 
 type Page = { cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null };
@@ -97,10 +97,10 @@ export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string
   }, [stream?.busy]);
   const first = messages[0]?.ts;
   const end = stream?.busy ? now : rows.at(-1)?.ts;
-  const active = steps.findLast((s) => stream?.activeTools.some((t) => t.id === s.tool.id));
+  const active = steps.findLast((s) => s.tool.status === "running" && stream?.activeTools.some((t) => t.id === s.tool.id));
   const current = active
-    ? `${active.verb} ${active.target}`
-    : stream?.activeTools[0]?.name ||
+    ? liveLabel(active)
+    : stream?.activeTools.find((t) => t.status === "running")?.name ||
       (stream?.thinkingActive ? "Thinking" : stream?.partialText ? "Writing" : stream?.busy ? "Working" : "Idle");
   const fileCount = (kinds: string[]) =>
     new Set(steps.filter((s) => kinds.includes(s.kind) && s.tool.status === "done" && s.target).map((s) => s.target)).size;
@@ -188,9 +188,11 @@ export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string
             )}
             {stream?.partialThinking && (
               <ActivityDrawer
+                key={stream.startedAt}
                 startedAt={stream.startedAt}
                 thinking={stream.partialThinking}
-                durationMs={stream.startedAt ? now - stream.startedAt : undefined}
+                thinkingActive={stream.thinkingActive}
+                live
               />
             )}
           </ActivityTranscript>

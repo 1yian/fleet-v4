@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatMessage, ChatToolTrace } from "./types.ts";
-import { groupTitle, summarize, transcript } from "./workerTranscript.ts";
+import { groupTitle, liveLabel, summarize, transcript } from "./workerTranscript.ts";
 let seq = 0;
 const tool = (name: string, input: unknown, props: Partial<ChatToolTrace> = {}): ChatToolTrace => ({
   id: `tool-${seq++}`,
@@ -34,6 +34,13 @@ describe("worker transcript", () => {
     expect(summarize(tool("bash", "bun test", { output: " 212 pass\n 0 fail" })).test).toBe("bun test — 212 passed · exit 0");
     expect(summarize(tool("bash", "bun test", { exitCode: 3, status: "error" })).note).toBe("exit 3");
     expect(summarize(tool("bash", "bun test", { status: "error" })).note).toBe("failed");
+  });
+  test("describes active work and doesn't attribute compound exit codes to tests", () => {
+    expect(liveLabel(summarize(tool("read", { path: "src/main.ts" })))).toBe("Reading src/main.ts");
+    expect(summarize(tool("write", { path: "notes", content: "a\nb\n" })).note).toBe("2 lines");
+    expect(summarize(tool("web_fetch", { url: "https://example.com" })).target).toBe("https://example.com");
+    expect(summarize(tool("bash", "bun test && false", { status: "error", exitCode: 1 })).test).toBe("bun test");
+    expect(summarize(tool("bash", "bun run test-data")).test).toBeUndefined();
   });
   test("search patterns preserve alternation, count plain hits only", () => {
     const cmd = `rg -n 'foo|bar' src/harness`;

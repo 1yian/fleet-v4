@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Step } from "../workerTranscript.ts";
+import { liveLabel, type Step } from "../workerTranscript.ts";
 
 import { FleetToolChips, type FleetNav } from "./ChatView.tsx";
 export function TraceStep({ step, ...nav }: { step: Step } & FleetNav) {
@@ -15,7 +15,7 @@ export function TraceStep({ step, ...nav }: { step: Step } & FleetNav) {
           title={new Date(tool.startedAt).toLocaleString()}
           className={`cursor-pointer rounded px-2 leading-[30px] hover:bg-[var(--bg-hover)] truncate ${tool.status === "error" ? "text-[var(--danger,#f87171)]" : "text-[var(--text-secondary)]"}`}
         >
-          {verb} <code className="text-[12px]">{target}</code> {note && <> · {note}</>}
+          {tool.status === "running" ? liveLabel(step) : <>{verb} <code className="text-[12px]">{target}</code></>} {note && note !== "running" && <> · {note}</>}
           {tool.status === "error" && !note.includes("failed") && " · failed"}
         </summary>
         {open && (

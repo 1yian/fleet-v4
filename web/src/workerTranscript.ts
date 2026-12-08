@@ -58,8 +58,13 @@ export function summarize(tool: ChatToolTrace): Step {
         note: changes ? `+${changes.filter((l) => l.startsWith("+")).length} −${changes.filter((l) => l.startsWith("-")).length}` : "",
       };
     }
-    case "write":
-      return { ...step, kind: "write", verb: "Wrote" };
+    case "write": {
+      const body = args.content;
+      const lines = typeof body === "string" ? body.replace(/\n$/, "").split("\n").length : undefined;
+      return { ...step, kind: "write", verb: "Wrote", note: lines === undefined ? "" : count(body === "" ? 0 : lines, "line") };
+    }
+    case "web_fetch":
+      return { ...step, verb: "Fetched", target: String(args.url ?? "") };
     case "ls":
       return { ...step, kind: "list", verb: "Listed", target: path || "." };
     case "search":
@@ -110,13 +115,19 @@ export function summarize(tool: ChatToolTrace): Step {
   }
   if (bin === "ls" && !compound)
     return { ...shell, kind: "list", verb: "Listed", target: params.filter((p) => !p.startsWith("-")).join(" ") || "." };
-  if (/^(bun|npm|pnpm|yarn|cargo|go) (?:run )?test\b|^(pytest|vitest)\b/.test(words.join(" "))) {
+  if (/^(bun|npm|pnpm|yarn|cargo|go) (?:run )?test(?: |$)|^(pytest|vitest)(?: |$)/.test(words.join(" "))) {
     const passed = tool.output.match(/^\s*(\d+) pass(?:ed)?\b/m)?.[1];
     shell.note = passed && tool.status === "done" ? `${passed} passed · ${status}` : status;
-    shell.test = `${words.slice(0, 3).join(" ")} — ${shell.note}`;
+    // A later shell step may determine the exit code; don't attribute it to the test.
+    shell.test = compound ? words.join(" ") : `${words.slice(0, 3).join(" ")} — ${shell.note}`;
   }
   shell.commit = tool.output.match(/^\[[^\]\n]+\s([\da-f]{7,40})\]/m)?.[1];
   return shell;
+}
+
+export function liveLabel(step: Step) {
+  const verb = { read: "Reading", write: "Writing", edit: "Editing", search: "Searching", list: "Listing", command: "Running", fleet: "Running", other: step.tool.name }[step.kind];
+  return [verb, step.target].filter(Boolean).join(" ");
 }
 
 type Block =
