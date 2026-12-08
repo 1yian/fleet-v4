@@ -74,6 +74,14 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>): 
         "Fleet is healthy with maverick online and Demo App cloned cleanly. Ready to dispatch work whenever you are.",
       );
     }
+  } else if (userText.includes("Escalation proof: choose export format")) {
+    msg = fauxAssistantMessage([fauxToolCall("bash", {
+      command: `fleet-worker handoff --summary 'Choose an export format' --actions '[{"id":"csv","label":"Use CSV","effect":"reply"},{"id":"json","label":"Use JSON","effect":"reply"}]'`,
+    })], { stopReason: "toolUse" });
+  } else if (userText.includes("Captain answered: Use CSV")) {
+    msg = toolResultsSinceUser === 0
+      ? fauxAssistantMessage([fauxToolCall("bash", { command: "printf 'CSV\\n' > format.txt && git add format.txt && git commit -qm 'Choose CSV' && git diff --check HEAD^ HEAD" })], { stopReason: "toolUse" })
+      : fauxAssistantMessage("Committed CSV selection and checked diff whitespace.\nFLEET_DONE");
   } else if (userText.includes("Call the codemode tool once")) {
     if (toolResultsSinceUser === 0) {
       msg = fauxAssistantMessage(
@@ -214,7 +222,7 @@ function makeChatModels(provider: string, api: Api, ids: readonly string[]): Mod
   }));
 }
 
-export function installFauxE2eProviders(models: MutableModels): void {
+export function installFauxE2eProviders(models: MutableModels, breakingChoice: "breaking" | "non_breaking" = "non_breaking"): void {
   models.clearProviders();
   const auth = {
     apiKey: {
@@ -274,10 +282,10 @@ export function installFauxE2eProviders(models: MutableModels): void {
             const q = ctx.questions["choice"];
             const criteriaKeys = q?.type === "choice" ? Object.keys(q.criteria) : [];
             const choice = criteriaKeys.includes("non_breaking")
-              ? "non_breaking"
+              ? breakingChoice
               : criteriaKeys.includes("standard")
                 ? "standard"
-                : (criteriaKeys[0] ?? "standard");
+                : criteriaKeys.includes("new") ? "new" : (criteriaKeys[0] ?? "standard");
             return {
               api: model.api,
               provider: model.provider,

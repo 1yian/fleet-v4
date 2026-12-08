@@ -99,7 +99,7 @@ async function run(): Promise<void> {
   const demoRepoReady = setupDemoRepo();
   const reviewRepoReady = setupReviewRepo();
   const runtime = await createFleetInstance({
-    fleetHome: E2E_HOME,
+    fleetHome: E2E_HOME, peerDiscovery: false,
     startScheduler: false,
     pollIntervalMs: LIVE ? 1_000 : 5,
     wakeCoalesceMs: LIVE ? 3_000 : 5,
@@ -875,7 +875,7 @@ async function run(): Promise<void> {
     server.stop(true);
     runtime.cards.close();
 
-    const restarted = await createFleetInstance({ fleetHome: E2E_HOME, startScheduler: false });
+    const restarted = await createFleetInstance({ fleetHome: E2E_HOME, peerDiscovery: false, startScheduler: false });
     try {
       const parkedBeforeStart = restarted.cards.get(parkCard.id)!;
       assert(parkedBeforeStart.state === "running" && parkedBeforeStart.attempts === 1 && parkedBeforeStart.leaseUntil === null, "Parked card must persist across daemon stop without consuming retries");

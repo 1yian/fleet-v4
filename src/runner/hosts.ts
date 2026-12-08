@@ -215,7 +215,9 @@ export function getLocalTailscaleInfo(): { readonly hostname: string | null; rea
   return { hostname: ts?.Self?.HostName ?? null, ip: ts?.Self?.TailscaleIPs?.[0] ?? null };
 }
 
-export function discoverNetworkPeers(configuredHosts: readonly HostConfig[]): DiscoveredPeer[] {
+export type PeerDiscovery = false | typeof discoverNetworkPeers;
+
+export function discoverNetworkPeers(configuredHosts: readonly HostConfig[], onError?: (detail: string) => void): DiscoveredPeer[] {
   const peers = new Map<string, DiscoveredPeer>();
   const cfgTargets = new Set(configuredHosts.map((h) => (h.sshTarget ?? h.id).toLowerCase()));
   const cfgIds = new Set(configuredHosts.map((h) => h.id.toLowerCase()));
@@ -228,13 +230,17 @@ export function discoverNetworkPeers(configuredHosts: readonly HostConfig[]): Di
     peers.set(id, { id, label: name, sshTarget: name, source: "tailscale", os, online: Boolean(p.Online), ip, alreadyConfigured: cfgIds.has(id) || cfgTargets.has(name.toLowerCase()) || Boolean(ip && cfgTargets.has(ip)) });
   }
   const sshPath = join(homedir(), ".ssh", "config");
-  if (existsSync(sshPath)) {
-    for (const line of readFileSync(sshPath, "utf8").split("\n")) {
-      for (const token of /^\s*Host\s+(.+)$/iu.exec(line)?.[1]?.trim().split(/\s+/u) ?? []) {
-        if (!token || token.includes("*") || token.includes("?")) continue;
-        const id = token.toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-");
-        if (!peers.has(id)) peers.set(id, { id, label: token, sshTarget: token, source: "ssh_config", os: "ssh", online: true, ip: null, alreadyConfigured: cfgIds.has(id) || cfgTargets.has(token.toLowerCase()) });
-      }
+  let config = "";
+  try {
+    config = readFileSync(sshPath, "utf8");
+  } catch (err) {
+    onError?.(err instanceof Error ? err.message : String(err));
+  }
+  for (const line of config.split("\n")) {
+    for (const token of /^\s*Host\s+(.+)$/iu.exec(line)?.[1]?.trim().split(/\s+/u) ?? []) {
+      if (!token || token.includes("*") || token.includes("?")) continue;
+      const id = token.toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-");
+      if (!peers.has(id)) peers.set(id, { id, label: token, sshTarget: token, source: "ssh_config", os: "ssh", online: true, ip: null, alreadyConfigured: cfgIds.has(id) || cfgTargets.has(token.toLowerCase()) });
     }
   }
   return [...peers.values()].sort((a, b) => Number(b.online) - Number(a.online) || a.id.localeCompare(b.id));

@@ -23,7 +23,7 @@ import type { DreamingService } from "../memory/dreaming.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import {
   bootstrapRemoteHost, createRemoteWorkerExecutionEnv, discoverGitReposOnHost,
-  discoverNetworkPeers, inspectRepoOnHost, probeHost, runOnHost, shellQuote,
+  type PeerDiscovery, inspectRepoOnHost, probeHost, runOnHost, shellQuote,
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult,
 } from "../runner/hosts.ts";
 import { createWorkerExecutionEnv, ensureRoleShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
@@ -159,6 +159,7 @@ export class FleetRuntime {
     readonly configStore: ConfigStore; readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
     readonly bus: EventBus; readonly cards: CardStore; readonly router: ModelRouter;
     readonly decisions: DecisionLayer; readonly dreaming: DreamingService;
+    readonly peerDiscovery?: PeerDiscovery;
     readonly pollIntervalMs?: number; readonly wakeCoalesceMs?: number; readonly minWakeGapMs?: number;
   }) {
     Object.assign(this, deps);
@@ -242,7 +243,7 @@ export class FleetRuntime {
   }
 
   runDiagnostics(opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> { return this.diagnostics.run(opts); }
-  discoverPeers(): DiscoveredPeer[] { return discoverNetworkPeers(this.configStore.get().hosts); }
+  discoverPeers(): DiscoveredPeer[] { return this.diagnostics.discoverPeers(); }
   discoverReposOnHost(hostId?: string, searchPath?: string): Promise<DiscoveredRepo[]> { return discoverGitReposOnHost(this.configStore.getHost(hostId), searchPath ? [searchPath] : undefined); }
 
   async probeHostById(hostId: string, bootstrap = false): Promise<HostProbeResult> {

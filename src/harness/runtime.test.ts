@@ -11,6 +11,22 @@ import type { VerifySummary } from "../board/types.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
 
+test("unavailable peer discovery produces a diagnostic instead of failing the instance", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-no-peers-"));
+  const runtime = await createFleetInstance({ fleetHome: root, startScheduler: false,
+    peerDiscovery: () => { throw new Error("EPERM reading SSH config"); },
+  });
+  try {
+    const report = await runtime.runDiagnostics();
+    expect(report.discoveredPeers).toEqual([]);
+    expect(report.issues).toContainEqual(expect.objectContaining({ id: "peer-discovery", detail: "EPERM reading SSH config" }));
+    expect(runtime.discoverPeers()).toEqual([]);
+  } finally {
+    runtime.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a legacy captain parent chases to First Mate, who can return the decision with guidance", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-return-"));
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;

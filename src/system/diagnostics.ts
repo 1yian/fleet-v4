@@ -4,7 +4,7 @@ import type { CardStore } from "../board/store.ts";
 import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
-import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscaleStatus, type DiscoveredPeer, type HostProbeResult } from "../runner/hosts.ts";
+import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscaleStatus, type DiscoveredPeer, type PeerDiscovery, type HostProbeResult } from "../runner/hosts.ts";
 import { checkSandboxReadiness } from "../runner/sandbox.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 
@@ -61,6 +61,7 @@ export class DiagnosticsEngine {
       readonly decisions: DecisionLayer;
       readonly secretStore: SecretStore;
       readonly cards: CardStore;
+      readonly peerDiscovery?: PeerDiscovery;
     },
   ) {}
 
@@ -97,6 +98,17 @@ export class DiagnosticsEngine {
     return this.lastReport;
   }
 
+  discoverPeers(onError?: (detail: string) => void): DiscoveredPeer[] {
+    const discover = this.deps.peerDiscovery ?? discoverNetworkPeers;
+    if (!discover) return [];
+    try {
+      return discover(this.deps.configStore.get().hosts, onError);
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : String(err));
+      return [];
+    }
+  }
+
   async run(opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> {
     const cfg = this.deps.configStore.get();
     const localHost = this.deps.configStore.getLocalHost();
@@ -122,10 +134,11 @@ export class DiagnosticsEngine {
       }
     }
 
-    const discoveredPeers = discoverNetworkPeers(cfg.hosts);
     const issues: DiagnosticIssue[] = [];
     const addIssue = (id: string, severity: DiagnosticIssue["severity"], category: DiagnosticIssue["category"], title: string, detail: string, fixHint: string) =>
       issues.push({ id, severity, category, title, detail, fixHint });
+
+    const discoveredPeers = this.discoverPeers(detail => addIssue("peer-discovery", "info", "host", "Peer discovery incomplete", detail, "Configure machines manually or check SSH config access."));
 
     if (healthyAccounts.length === 0) {
       addIssue("auth-none", "error", "auth", "No authenticated model accounts", "Workers and Mates cannot run without at least one working model provider.", "Authenticate an Anthropic or OpenAI account.");

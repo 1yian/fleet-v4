@@ -10,6 +10,7 @@ import { DecisionLayer } from "./decisions/decide.ts";
 import { FleetRuntime } from "./harness/runtime.ts";
 import { DreamingService } from "./memory/dreaming.ts";
 import { ModelRouter } from "./router/modelRouter.ts";
+import type { PeerDiscovery } from "./runner/hosts.ts";
 import { checkSandboxReadiness } from "./runner/sandbox.ts";
 import { SecretScrubber } from "./security/secretScrubber.ts";
 import { SecretStore } from "./security/secretStore.ts";
@@ -17,6 +18,7 @@ import { startFleetHttpServer } from "./server/http.ts";
 
 export async function createFleetInstance(opts?: {
   readonly fleetHome?: string;
+  readonly peerDiscovery?: PeerDiscovery;
   readonly startScheduler?: boolean;
   readonly pollIntervalMs?: number;
   readonly wakeCoalesceMs?: number;
@@ -39,6 +41,7 @@ export async function createFleetInstance(opts?: {
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
   const runtime = new FleetRuntime({
     configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming,
+    peerDiscovery: opts?.peerDiscovery,
     pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs,
   });
   opts?.beforeStart?.(runtime);
