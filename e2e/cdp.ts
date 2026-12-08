@@ -11,7 +11,7 @@ const CHROME_CANDIDATES = [
   "/usr/bin/chromium-browser",
 ].filter(Boolean);
 
-function findChromeBinary(): string {
+export function findChromeBinary(): string {
   for (const p of CHROME_CANDIDATES) if (existsSync(p)) return p;
   const cache = process.env["PLAYWRIGHT_BROWSERS_PATH"] ?? join(homedir(), process.platform === "darwin" ? "Library/Caches" : ".cache", "ms-playwright");
   if (existsSync(cache)) {

@@ -2,7 +2,7 @@ use strict;
 use warnings;
 use POSIX qw(setsid setpgid);
 use Fcntl qw(:flock);
-use Time::HiRes qw(time alarm);
+use Time::HiRes qw(time alarm clock_gettime CLOCK_MONOTONIC);
 
 my ($slots, $seconds, $script) = @ARGV;
 open my $job, '>>', 'lock' or die $!;
@@ -38,7 +38,8 @@ open STDIN, '<', '/dev/null' or die $!;
 open STDOUT, '>', 'log' or die $!;
 open STDERR, '>&', STDOUT or die $!;
 
-my $start = time;
+my $started_at = int(time() * 1000);
+my $start = clock_gettime(CLOCK_MONOTONIC);
 my $pid = fork();
 defined $pid or die $!;
 unless ($pid) {
@@ -55,8 +56,8 @@ my $code = $expired ? 124 : ($? & 127) ? 128 + ($? & 127) : $? >> 8;
 alarm 0;
 kill 9, -$pid;
 print STDERR "Host check timed out\n" if $expired;
-my $duration = int((time - $start) * 1000);
+my $duration = int((clock_gettime(CLOCK_MONOTONIC) - $start) * 1000);
 open my $result, '>', 'result.tmp' or die $!;
-print $result join(' ', $code, int($start * 1000), $duration);
+print $result join(' ', $code, $started_at, $duration);
 close $result or die $!;
 rename 'result.tmp', 'result' or die $!;

@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { decode } from "@toon-format/toon";
 import { readReport } from "../src/board/reports.ts";
@@ -22,7 +22,7 @@ import { landBranchOnBase, rebaseWorktreeOntoBase, runInternalVerification } fro
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { shellQuote } from "../src/runner/hosts.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
-import { CdpPage } from "./cdp.ts";
+import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders, isMultiplyTask } from "./fauxModels.ts";
 import { verifyMateRestart } from "./mate-restart.ts";
 import { verifyPullBlockers, verifyPullRebase } from "./pr-delivery.ts";
@@ -31,11 +31,14 @@ const LIVE = process.argv.includes("--live") || process.env["FLEET_E2E_LIVE"] ==
 const SHOTS = process.argv.includes("--shots") || process.env["FLEET_E2E_SHOTS"] === "1";
 const SANDBOX = LIVE || !process.argv.includes("--no-sandbox");
 
-const tempRoot = realpathSync(tmpdir());
-const tmpMaskedBySandbox = SANDBOX && process.platform === "linux" && (tempRoot === "/tmp" || tempRoot.startsWith("/tmp/"));
-const fixture = createGitFixture(tmpMaskedBySandbox ? homedir() : tempRoot);
+const fixtureChild = process.argv.includes("--fixture-child");
+const linuxHost = process.platform === "linux" && !fixtureChild && process.env.FLEET_WORKER_SANDBOX !== "1";
+const fixture = createGitFixture(linuxHost && /^\/tmp(?:\/|$)/u.test(realpathSync(tmpdir())) ? "/var/tmp" : tmpdir());
 const E2E_ROOT = fixture.root;
-const workerCommit = ["bun", resolve(import.meta.dirname, "../test-support/gitFixture.ts"), E2E_ROOT, "feat: add multiply helper"].map(shellQuote).join(" ");
+const gitHelper = join(E2E_ROOT, "gitFixture.ts");
+copyFileSync(resolve(import.meta.dirname, "../test-support/gitFixture.ts"), gitHelper);
+const fixtureCommit = (message: string) => [process.execPath, gitHelper, E2E_ROOT, message].map(shellQuote).join(" ");
+const workerCommit = fixtureCommit("feat: add multiply helper");
 const multiplyTask = {
   title: "Add multiply helper with test",
   body: `In src/math.ts, export a new function multiply(a: number, b: number): number that returns a * b. Add a test for multiply in src/math.test.ts, run bun test to confirm it passes, and commit with: ${workerCommit}. Keep it minimal.`,
@@ -94,6 +97,8 @@ async function setupReviewRepo(): Promise<void> {
   mkdirSync(REVIEW_REPO, { recursive: true });
   writeFileSync(join(REVIEW_REPO, "base.txt"), "base\n", "utf8");
   fixture.init(REVIEW_REPO);
+  fixture.git(REVIEW_REPO, "config", "user.name", "Fleet E2E");
+  fixture.git(REVIEW_REPO, "config", "user.email", "e2e@example.invalid");
   commit(REVIEW_REPO, "base.txt", "base");
   fixture.worktree(REVIEW_REPO, REVIEW_WT, "fleet/review-builder");
   writeFileSync(join(REVIEW_WT, "feature.ts"), `export const payload = "${"x".repeat(70_000)}end-marker";\n`, "utf8");
@@ -174,14 +179,13 @@ async function verifyHostCheckGate(): Promise<void> {
           if (!systemText.includes("A sandbox limitation on verification is not a blocker for implementation.")) {
             return bash(`fleet-worker report --status blocked --summary ${shellQuote(unavailable)} --needs "Run host verification"`);
           }
-          const save = ["bun", resolve(import.meta.dirname, "../test-support/gitFixture.ts"), E2E_ROOT, "Add change"].map(shellQuote).join(" ");
-          return bash(`printf 'change\\n' > change.txt && ${save} && ${localCheck} && printf 'Local check passed\\n'`);
+          return bash(`printf 'change\\n' > change.txt && ${fixtureCommit("Add change")} && ${localCheck} && printf 'Local check passed\\n'`);
         }
         if (round === 2 && lastToolResult.includes("Local check passed")) {
           const checks = `${localCheck}=pass; ${hostChecks[0]}=not-runnable-in-sandbox; ${hostChecks[1]}`;
           return bash(`fleet-worker report --status done --summary "Committed change; verification needs the host" --commit "$(git rev-parse HEAD)" --checks ${shellQuote(checks)} --evidence ${shellQuote(unavailable)}`);
         }
-        return fauxAssistantMessage(`Fixture worker did not observe the expected check results after ${round} tool calls: ${lastToolResult}`);
+        return fauxAssistantMessage(`Unexpected host-check fixture result at round ${round}: ${lastToolResult}`);
       },
     }),
   });
@@ -297,7 +301,7 @@ async function verifyHostCheckGate(): Promise<void> {
       const entries = runtime.cards.listEntries(card.id);
       const head = entries.map(readReport).findLast(r => r?.status === "done")?.commit;
       const results = entries.filter(e => e.by === "system:host-check").map(readEvidence).filter(e => e !== undefined);
-      assert(results.length === 2 && results.every(e => e.head === head && typeof e.durationMs === "number"), "Expected timed host evidence for both commands at the reported head");
+      assert(results.length === 2 && results.every(e => e.head === head && typeof e.durationMs === "number" && e.durationMs >= 3000), "Expected timed host evidence for both commands at the reported head");
       const last = results[1]!;
       assert(last.result === (restart ? "pass" : "fail") && last.exitCode === (restart ? 0 : 1), "Unexpected host verdict");
       const log = readFileSync(join(runtime.configStore.evidenceDir, card.id, last.files[0]!.id), "utf8");
@@ -436,6 +440,7 @@ async function launchFastFixture(): Promise<void> {
   const bin = join(E2E_ROOT, "bin");
   mkdirSync(join(home, ".ssh"), { recursive: true });
   mkdirSync(bin);
+  writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Fleet E2E\n\temail = e2e@example.invalid\n");
   writeFileSync(join(home, ".ssh", "config"), "Host test-vm\n  HostName test-vm.example.invalid\n");
   const status = JSON.stringify({
     Peer: { demo: { HostName: "build-box", OS: "linux", Online: true, TailscaleIPs: ["192.0.2.10"] } },
@@ -445,6 +450,7 @@ async function launchFastFixture(): Promise<void> {
   const child = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2), "--fixture-child"], {
     env: {
       HOME: home,
+      ...(process.argv.some(arg => arg.endsWith("-only")) ? {} : { CHROME_PATH: findChromeBinary() }),
       FLEET_FIXTURE_BIN: bin,
       PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
       TMPDIR: E2E_ROOT,
@@ -740,6 +746,7 @@ async function run(): Promise<void> {
 
     const repoAndWorkerPromise = (async () => {
       const { managedPath, peersCount, startupPromise, safetyPromise, sshProbePromise } = await repoReadyPromise;
+      await safetyPromise;
       const created = await apiJson<{ card: { id: string; title: string } }>("/api/cards", {
         method: "POST",
         body: JSON.stringify({
@@ -777,7 +784,7 @@ async function run(): Promise<void> {
             check();
           });
 
-      const [startupRes] = await Promise.all([startupPromise, safetyPromise, sshProbePromise, workerDonePromise]);
+      const [startupRes] = await Promise.all([startupPromise, sshProbePromise, workerDonePromise]);
       if (!LIVE) {
         assert(multiplyWorkerPrompt !== undefined, "Faux provider must receive the multiply worker's request");
         const skills = /<skills>\n([\s\S]*?)\n<\/skills>/u.exec(multiplyWorkerPrompt)?.[1];
@@ -920,7 +927,7 @@ async function run(): Promise<void> {
     })();
 
     const workerCardId = await repoAndWorkerPromise;
-    const reviewLoopPromise = (async () => {
+    const reviewed = await (async () => {
       await reviewRepoReady;
       const fullChange = await readReviewChange(REVIEW_WT, "main");
       assert(fullChange.diff.includes("end-marker"), "readReviewChange must inspect full >70KB patch without truncation");
@@ -1293,7 +1300,7 @@ async function run(): Promise<void> {
       runtime.cards.cancelCard(noopCard.id, "Cleanup", "captain");
     })();
 
-    const [oauthInit, reviewed] = await Promise.all([dagAndInitiativesPromise, reviewLoopPromise, repoReadyPromise, lanesReadyPromise]);
+    const [oauthInit] = await Promise.all([dagAndInitiativesPromise, repoReadyPromise, lanesReadyPromise]);
 
     await page.clickText("aside button", "Engineering");
     await page.waitForText("Lane configuration");
@@ -1588,9 +1595,10 @@ async function run(): Promise<void> {
 }
 
 try {
-  if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
+  if (!LIVE && !fixtureChild) await launchFastFixture();
+  else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
   else if (process.argv.includes("--host-evidence-only")) await verifyHostCheckGate();
-  else if (LIVE || process.argv.includes("--fixture-child")) {
+  else {
     const startedAt = performance.now();
     if (!LIVE) await verifyFluidPlacement();
     if (!process.argv.includes("--placement-only")) {
@@ -1604,7 +1612,7 @@ try {
         console.log(`[8/8] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${elapsed.toFixed(2)}s!`);
       }
     }
-  } else await launchFastFixture();
+  }
 } catch (err) {
   console.error(err);
   process.exitCode = 1;
