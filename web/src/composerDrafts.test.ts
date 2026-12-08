@@ -40,6 +40,17 @@ test("drafts are scoped and restore on remount, reload and a fresh session", () 
   expect(open().getDraft(mate).text).toBe("First Mate\n draft ");
 });
 
+test("attachment-only drafts survive navigation and reload, and clearing drops their IDs", () => {
+  const {store,open} = setup();
+  const files = [{id:"uuid",name:"cat.png",size:42,type:"image/png",path:"/tmp/uuid/cat.png"}];
+  const sent = store.setDraft(mate,"",undefined,{files});
+  store.setDraft("chat:lane","another draft");
+  expect(store.getDraft(mate).files).toEqual(files);
+  expect(open().getDraft(mate).files).toEqual(files);
+  store.setDraft(mate,"",sent,{files:[]});
+  expect(open().getDraft(mate).files).toBeUndefined();
+});
+
 test("typing defers writes and saves the latest edit to both stores", async () => {
   const { store, sessionStorage, localStorage } = setup(10);
   store.setDraft(mate, "partial");

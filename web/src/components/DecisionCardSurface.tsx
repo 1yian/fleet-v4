@@ -1,5 +1,5 @@
 import { useComposerDraft } from "../composerDrafts.ts";
-import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
+import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import { useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip, Sparkles } from "lucide-react";
 import type { CaptainAnswer, Card } from "../types.ts";
@@ -49,11 +49,11 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
   const actions = card.cardUi?.actions ?? [];
 
   const handleAction = async (actionId?: string) => {
-    if (busy || draft.uploading) return;
+    if (busy || (!compact && draft.uploading)) return;
     setBusy(true);
     try {
-      await onResolve(card.id, { promptId: card.cardUi?.promptId, actionId, attachments: draft.files?.map(f => f.id), reply: reply.trim() || undefined, uiState: localUiState });
-      setReply("",draft,{files:[]});
+      await onResolve(card.id, { promptId: card.cardUi?.promptId, actionId, attachments: compact ? undefined : draft.files?.map(f => f.id), reply: compact ? undefined : reply.trim() || undefined, uiState: localUiState });
+      if (!compact) setReply("",draft,{files:[]});
     } finally {
       setBusy(false);
     }
@@ -192,7 +192,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
                 }}
                 className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors"
               >
-                <div className="w-full"><AttachmentChips files={draft.files} remove={composer.remove}/><div className="flex items-center gap-2"><AttachmentPicker composer={composer}/><input ref={composer.restoreCursor} value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Or reply with direction (wakes worker or Mate)..." className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" /></div></div>
+                <ReplyField composer={composer} placeholder="Or reply with direction (wakes worker or Mate)..."/>
                 <button type="submit" disabled={busy || !!draft.uploading || !hasReply} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">
                   Send <CornerDownLeft className="h-3.5 w-3.5" />
                 </button>

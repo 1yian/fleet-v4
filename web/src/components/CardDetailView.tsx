@@ -4,7 +4,7 @@ import { reviewBuilderId } from "../../../src/board/reviewPresentation.ts";
 import { readEvidence } from "../../../src/board/types.ts";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
-import { AttachmentChips, attachmentEvents, AttachmentPicker } from "./Attachments.tsx";
+import { AttachmentChips, attachmentEvents, ReplyField } from "./Attachments.tsx";
 import { displayText, type Attachment } from "../../../src/attachments.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
@@ -54,7 +54,7 @@ const DepList = ({ title, cards, onOpenCard }: { title: string; cards: Card[]; o
 
 function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply: (text: string, attachments?: string[]) => void }) {
   const composer = useComposerDraft(`card:${card.id}`);
-  const {draft,setDraft,restoreCursor} = composer;
+  const {draft,setDraft} = composer;
   const trimmed = draft.text.trim();
   return (
     <form {...attachmentEvents(composer.upload)}
@@ -66,7 +66,7 @@ function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply
       }}
       className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]"
     >
-      <div className="w-full"><AttachmentChips files={draft.files} remove={composer.remove}/><div className="flex items-center gap-2"><AttachmentPicker composer={composer}/><input ref={restoreCursor} value={draft.text} onChange={(e) => setDraft(e.target.value)} placeholder={`Reply on ${card.id} (wakes ${card.holder})...`} className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" /></div></div>
+      <ReplyField composer={composer} placeholder={`Reply on ${card.id} (wakes ${card.holder})...`}/>
       <Button type="submit" size="xs" disabled={busy || !!draft.uploading || (!trimmed && !draft.files?.length)}>Reply <CornerDownLeft className="h-3.5 w-3.5" /></Button>
     </form>
   );

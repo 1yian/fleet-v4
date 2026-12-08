@@ -8,7 +8,13 @@ export function attachmentEvents(upload: Composer['upload']) {
   return {
     onDragOver(e: DragEvent) { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); },
     onDrop(e: DragEvent) { if (e.dataTransfer.files.length) { e.preventDefault(); void upload([...e.dataTransfer.files]); } },
-    onPaste(e: ClipboardEvent) { if (e.clipboardData.files.length) { e.preventDefault(); void upload([...e.clipboardData.files]); } },
+    onPaste(e: ClipboardEvent) {
+      const files = e.clipboardData.files.length ? [...e.clipboardData.files]
+        : [...e.clipboardData.items].flatMap(item => item.getAsFile() ?? []);
+      if (!files.length) return;
+      if (!e.clipboardData.getData('text/plain')) e.preventDefault();
+      void upload(files);
+    },
   };
 }
 export function AttachmentChips({files,remove}: {files?: Attachment[]; remove?: (id: string) => void}) {
@@ -20,6 +26,17 @@ export function AttachmentChips({files,remove}: {files?: Attachment[]; remove?: 
       {remove && <button type="button" aria-label={`Remove ${f.name}`} onClick={() => remove(f.id)}><X size={14}/></button>}
     </span>;
   })}</div> : null;
+}
+export function ReplyField({composer, placeholder}: {composer: Composer; placeholder: string}) {
+  const {draft,remove,setDraft,restoreCursor} = composer;
+  return <div className="w-full">
+    <AttachmentChips files={draft.files} remove={remove}/>
+    <div className="flex items-center gap-2">
+      <AttachmentPicker composer={composer}/>
+      <input ref={restoreCursor} value={draft.text} onChange={e => setDraft(e.target.value)} placeholder={placeholder}
+        className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"/>
+    </div>
+  </div>;
 }
 export function AttachmentPicker({composer}: {composer: Composer}) {
   const input = useRef<HTMLInputElement>(null);

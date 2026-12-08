@@ -13,7 +13,7 @@ import { AccountSignIn } from '../router/signIn.ts';
 import { z } from 'zod';
 
 const WEB_DIST_DIR = resolve(import.meta.dirname, "../../web/dist");
-import { attachmentRoute, maxFileBytes, resolveAttachments } from "./attachments.ts";
+import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
 import { attachedText } from "../attachments.ts";
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".json": "application/json; charset=utf-8", ".woff2": "font/woff2" };
@@ -346,6 +346,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         return notFound();
       } catch (err) {
         if (privateAccountRoute) return Response.json({ error: "Account request failed" }, { status: 500 });
+        if (err instanceof InvalidAttachment) return json({error:err.message},400);
         return json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, 500);
       }
     },

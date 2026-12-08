@@ -302,21 +302,28 @@ ${verifyRemoteRoot}
 find "$root" -type d -name 'upload.*' -mmin +10080 -prune -exec rm -rf {} '+'`;
 
 /** Transfer only canonical upload paths; never open an arbitrary path from a dispatch. */
-export async function remoteAttachmentRefs(host: HostConfig, prompt: string): Promise<string> {
-  if (!host.sshTarget || !prompt.includes(attachmentRoot + "/")) return prompt;
+export async function rewriteAttachmentRefs(prompt: string, copy: (path: string, name: string) => Promise<string>, root = attachmentRoot): Promise<string> {
   const copies = new Map<string,string>();
-  for (const tail of prompt.split(attachmentRoot + "/").slice(1)) {
+  for (const tail of prompt.split(root + "/").slice(1)) {
     const match = /^([a-f0-9-]{36})\//u.exec(tail);
     if (!match) continue;
-    const file = lookupAttachment(match[1]);
+    const file = lookupAttachment(match[1],root);
     if (!tail.startsWith(file.id + "/" + file.name) || copies.has(file.path)) continue;
-    const proc = Bun.spawn(['ssh', ...SSH_ARGS, '--', host.sshTarget, '/bin/sh -c ' + shellQuote(remoteUploadScript(file.name))], {stdin:Bun.file(file.path),stdout:'pipe',stderr:'ignore',timeout:120000});
-    const [code,path] = await Promise.all([proc.exited,new Response(proc.stdout).text()]);
-    if (code || !path.startsWith('/')) throw Error('Remote attachment transfer failed: ' + file.name);
-    copies.set(file.path,path);
+    copies.set(file.path, await copy(file.path,file.name));
   }
   for (const [from,to] of copies) prompt = prompt.replaceAll(from, () => to);
   return prompt;
+}
+
+export async function remoteAttachmentRefs(host: HostConfig, prompt: string) {
+  const target = host.sshTarget;
+  if (!target || !prompt.includes(attachmentRoot + "/")) return prompt;
+  return rewriteAttachmentRefs(prompt, async (source,name) => {
+    const proc = Bun.spawn(['ssh', ...SSH_ARGS, '--', target, '/bin/sh -c ' + shellQuote(remoteUploadScript(name))], {stdin:Bun.file(source),stdout:'pipe',stderr:'ignore',timeout:120000});
+    const [code,path] = await Promise.all([proc.exited,new Response(proc.stdout).text()]);
+    if (code || !path.startsWith('/')) throw Error('Remote attachment transfer failed: ' + name);
+    return path;
+  });
 }
 
 export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig; readonly worktreePath: string; readonly baseBranch: string; readonly extraEnv?: Record<string, string> }): ExecutionEnv {

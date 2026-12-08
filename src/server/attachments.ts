@@ -21,13 +21,18 @@ export function lookupAttachment(id: unknown, root = attachmentRoot): Attachment
   if (!name) throw Error('Missing attachment');
   const path = join(dir, name), st = lstatSync(path);
   if (!st.isFile() || st.nlink !== 1) throw Error('Invalid attachment');
-  const type = readFileSync(join(dir, '.mime'), 'utf8');
+  const meta = join(dir, '.mime'), ms = lstatSync(meta);
+  if (!ms.isFile() || ms.nlink !== 1 || ms.size > 256) throw Error('Invalid attachment metadata');
+  const type = readFileSync(meta, 'utf8');
+  if (!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/iu.test(type)) throw Error('Invalid media type');
   return { id, name, path, size: st.size, type };
 }
+export class InvalidAttachment extends Error {}
 export function resolveAttachments(ids: unknown) {
   if (ids === undefined) return [];
-  if (!Array.isArray(ids)) throw Error('Invalid attachments');
-  return ids.map(id => lookupAttachment(id));
+  if (!Array.isArray(ids)) throw new InvalidAttachment('Expected attachment IDs');
+  try { return ids.map(id => lookupAttachment(id)); }
+  catch { throw new InvalidAttachment('Attachment expired or unavailable. Remove it and attach the file again.'); }
 }
 export function cleanupAttachments(now = Date.now(), root = attachmentRoot) {
   ensureRoot(root);
@@ -59,7 +64,7 @@ export async function attachmentRoute(req: Request, id?: string, root = attachme
   mkdirSync(dir, { mode:0o700 });
   try {
     await writeFile(join(dir,name), new Uint8Array(await file.arrayBuffer()), { mode:0o600, flag:'wx' });
-    const type = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/iu.test(file.type) ? file.type.toLowerCase() : Bun.file(name).type.split(';')[0] || 'application/octet-stream';
+    const type = file.type.length <= 256 && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/iu.test(file.type) ? file.type.toLowerCase() : Bun.file(name).type.split(';')[0] || 'application/octet-stream';
     await writeFile(join(dir, '.mime'), type, { mode:0o600, flag:'wx' });
     return Response.json(lookupAttachment(key, root), { status:201 });
   } catch (err) { rmSync(dir,{recursive:true,force:true}); throw err; }

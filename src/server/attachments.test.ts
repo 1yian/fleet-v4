@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { attachmentRoute, cleanupAttachments } from './attachments.ts';
-import { remoteCleanupScript, remoteUploadScript } from '../runner/hosts.ts';
+import { remoteCleanupScript, remoteUploadScript, rewriteAttachmentRefs } from '../runner/hosts.ts';
 import type { Attachment } from '../attachments.ts';
 
 const url = 'http://localhost/api/attachments';
@@ -21,6 +21,12 @@ test('upload, preview and expire a private attachment', async () => {
     expect(await Bun.file(f.path).text()).toBe('screenshot');
     expect(statSync(f.path).mode & 0o777).toBe(0o600);
     expect(statSync(dirname(f.path)).mode & 0o777).toBe(0o700);
+    let copied = 0;
+    const rewritten = await rewriteAttachmentRefs("Read "+f.path+" then compare "+f.path, async (path,name) => {
+      copied++; expect(path).toBe(f.path); return "/remote/tmp/"+name;
+    },root);
+    expect(copied).toBe(1);
+    expect(rewritten).toBe("Read /remote/tmp/danger_name.png then compare /remote/tmp/danger_name.png");
     const preview = () => attachmentRoute(new Request(url+'/'+f.id),f.id,root);
     expect((await preview()).headers.get('Content-Type')).toBe('image/png');
     expect((await attachmentRoute(new Request(url,{headers:{'Sec-Fetch-Site':'same-site'}}),f.id,root)).status).toBe(403);
