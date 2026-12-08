@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Hourglass, Pencil, X } from "lucide-react";
-import type { Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
-import { navigationTree, type NavNode } from "../navigationTree.ts";
+import type { BootstrapPayload, Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
+import { isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
@@ -89,12 +89,13 @@ function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequ
 }
 
 export const MateTree = memo(function MateTree({
-  mergeQueue = [], triggers, lanes, cards, repos, hosts, localHostId, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed,
+  mergeQueue = [], triggers, lanes, cards, reviewProgress, repos, hosts, localHostId, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed,
 }: {
   lanes: LaneConfig[];
   mergeQueue?: import("../types.ts").BootstrapPayload["mergeQueue"];
   triggers:import("../types.ts").Trigger[];
   cards: Card[];
+  reviewProgress?: BootstrapPayload["reviewProgress"];
   repos: RepoConfig[];
   hosts: HostConfig[];
   localHostId: string;
@@ -110,10 +111,12 @@ export const MateTree = memo(function MateTree({
   const [editingInitKey, setEditingInitKey] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
-  const shownChildren = useCallback((n: NavNode) => n.project && n.closedCount
-    ? n.children.slice(0, n.children.length - n.closedCount + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE))
-    : n.children, [closedLimits]);
-  const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed), [lanes, cards, initiatives, repos, showClosed]);
+  const shownChildren = useCallback((n: NavNode) => {
+    if (!n.project) return n.children;
+    const historyStart = n.children.findIndex((row) => row.card && isClosed(row.card));
+    return historyStart < 0 ? n.children : n.children.slice(0, historyStart + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE));
+  }, [closedLimits]);
+  const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed, reviewProgress), [lanes, cards, initiatives, repos, showClosed, reviewProgress]);
   const projectHosts = useMemo(() => new Map(repos.map(({ id, hostId }) => [id, hostId || localHostId])), [repos, localHostId]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const clockActive = useMemo(() => cards.some((card) => card.state === "running" || card.wait), [cards]);
@@ -185,16 +188,17 @@ export const MateTree = memo(function MateTree({
         <li
           key={n.key}
           data-card-id={card.id}
-          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"} ${n.closedCount ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""}`}
+          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"} ${isClosed(card) ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""}`}
         >
           {n.railFrom && <span aria-hidden data-dependency-rail="from" className="pointer-events-none absolute left-[10.5px] top-0 h-[9px] w-px bg-[var(--border-strong)]" />}
           {n.railTo && <span aria-hidden data-dependency-rail="to" className="pointer-events-none absolute left-[10.5px] top-[21px] -bottom-0.5 w-px bg-[var(--border-strong)]" />}
+          <div className="flex items-center">
           <button
             type="button"
             aria-current={active ? "page" : undefined}
             onClick={() => onSelect({ kind: "card", cardId: card.id })}
             title={tooltip}
-            className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
+            className="flex min-w-0 flex-1 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
           >
             <CardStatusGlyph status={status} className="mt-0.5" />
             <span className="min-w-0 flex-1">
@@ -205,8 +209,11 @@ export const MateTree = memo(function MateTree({
               {detail && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{detail}</span>}
             </span>
           </button>
+          {!!n.children.length && toggleBtn(n, expanded)}
+          </div>
         {triggers.filter(t => t.state === 'active' && !t.fires && t.spec.link.includes(card.id)).map(t=><button key={t.id} className="ml-8 block text-xs text-[var(--text-muted)]" onClick={()=>onSelect({kind:'trigger',id:t.id,owner:t.owner})}>Waiting on trigger {t.id}</button>)}
           {!n.railFrom && !!needs.length && <RelatedBadge needs={needs} onSelect={onSelect} />}
+          {renderChildren(n, expanded)}
         </li>
       );
     }

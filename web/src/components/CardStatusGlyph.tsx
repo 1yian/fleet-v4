@@ -1,26 +1,38 @@
-import type { ReactNode } from "react";
-import { CARD_STATUS_LABELS, cardStatus, type CardStatus } from "../cardStatus.ts";
+import { useContext, type ReactNode } from "react";
+import { CARD_STATUS_LABELS, type CardStatus } from "../cardStatus.ts";
+import { BoardCardStatus } from "../cardStatusContext.ts";
 import type { Card } from "../types.ts";
 
 const ring = <circle cx="7" cy="7" r="5" />;
+const working = <>{ring}<path d="M7 2a5 5 0 0 0 0 10Z" fill="currentColor" stroke="none" /></>;
+const attention = <>{ring}<circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none" /></>;
+const complete = <>
+  <circle cx="7" cy="7" r="4.75" fill="currentColor" stroke="none" />
+  <path d="m4.9 7 1.4 1.4 2.8-2.8" stroke="var(--bg-canvas)" />
+</>;
 const shapes: Record<CardStatus, ReactNode> = {
-  running: <>{ring}<path d="M7 2a5 5 0 0 0 0 10Z" fill="currentColor" stroke="none" /></>,
+  running: working,
+  reviewing: working,
+  "review-builder": ring,
+  "review-mate": attention,
+  "review-passed": complete,
+  "review-blocked": ring,
+  "on-hold": ring,
   queued: ring,
   waiting: ring,
   "declared-wait": ring,
-  held: <>{ring}<circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none" /></>,
+  held: attention,
   captain: <circle cx="7" cy="7" r="5.75" fill="currentColor" stroke="none" />,
   snoozed: ring,
-  done: <>
-    <circle cx="7" cy="7" r="4.75" fill="currentColor" stroke="none" />
-    <path d="m4.9 7 1.4 1.4 2.8-2.8" stroke="var(--bg-canvas)" />
-  </>,
+  done: complete,
   canceled: <>{ring}<path d="m3.5 10.5 7-7" /></>,
 };
 
 const tones: Partial<Record<CardStatus, string>> = {
   running: "var(--text-secondary)",
+  reviewing: "var(--text-secondary)",
   held: "color-mix(in srgb, var(--warn) 55%, var(--text-muted))",
+  "review-mate": "color-mix(in srgb, var(--warn) 55%, var(--text-muted))",
   captain: "var(--brand)",
 };
 
@@ -42,8 +54,8 @@ export function CardStatusGlyph({ status, decorative, rollup, className = "" }: 
   );
 }
 
-export function CardStatusLabel({ card, pill }: { card: Pick<Card, "state" | "holder" | "snoozeUntil">; pill?: boolean }) {
-  const status = cardStatus(card);
+export function CardStatusLabel({ card, pill }: { card: Card; pill?: boolean }) {
+  const status = useContext(BoardCardStatus)(card);
   const label = CARD_STATUS_LABELS[status];
   const color = status === "captain" ? "var(--brand)" : "var(--text-secondary)";
   const backgroundColor = pill ? (status === "captain" ? "var(--brand-soft)" : "var(--bg-hover)") : undefined;
