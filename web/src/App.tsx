@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
-import type { BootstrapPayload, CaptainAnswer, ChatMessage, ChatToolTrace, ChatTurnBlock, LiveBusEvent, LiveStreamState } from "./types.ts";
+import type { BootstrapPayload, CaptainAnswer, ChatMessage, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { TriggerView } from "./components/TriggerView.tsx";
 import { LaneView } from "./components/LaneView.tsx";
@@ -10,24 +10,12 @@ import { useNavigationPrefs } from "./components/MateTree.tsx";
 import { ChatView } from "./components/ChatView.tsx";
 import { InboxView } from "./components/InboxView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
-import { SettingsView } from "./components/SettingsView.tsx";
+import { patchBoard } from "./boardPatch.ts";
+import { publishStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { usePresence } from "./components/ui.tsx";
 
-interface StreamBucket {
-  busy: boolean;
-  text: string;
-  thinking: string;
-  thinkingActive?: boolean;
-  tools: ChatToolTrace[];
-  turnContent?: ChatTurnBlock[];
-  startedAt?: number;
-}
-
-const toBucket = (s: LiveStreamState): StreamBucket => ({
-  busy: s.busy, text: s.partialText, thinking: s.partialThinking ?? "",
-  thinkingActive: s.thinkingActive, tools: s.activeTools ?? [], turnContent: s.turnContent, startedAt: s.startedAt,
-});
+const SettingsView = lazy(() => import("./components/SettingsView.tsx").then(m => ({ default: m.SettingsView })));
 
 export function App() {
   const [data, setData] = useState<BootstrapPayload | null>(null);
@@ -41,7 +29,11 @@ export function App() {
   const navigationPrefs = useNavigationPrefs();
 
   const [chatHistory, setChatHistory] = useState<Record<string, ChatMessage[]>>({});
-  const [streaming, setStreaming] = useState<Record<string, StreamBucket>>({});
+  const oldest = useRef<Record<string, string>>({});
+  const [hasEarlier, setHasEarlier] = useState<Record<string, boolean>>({});
+  const activeView = useRef(view);
+  activeView.current = view;
+  const patches = useRef<LiveBusEvent[] | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [charterRevision, setCharterRevision] = useState(0);
   const [sseConnected, setSseConnected] = useState(false);
@@ -49,22 +41,27 @@ export function App() {
   const snapshotRequest = useRef(0);
   const refreshBootstrap = useCallback(async () => {
     const reqId = ++snapshotRequest.current;
+    patches.current = [];
     try {
       const b = await api.bootstrap();
       if (reqId !== snapshotRequest.current) return;
-      setData(b);
+      setData((patches.current ?? []).reduce(patchBoard, b));
+      patches.current = null;
       setError(null);
       setRefreshTick((t) => t + 1);
     } catch (err) {
-      if (reqId === snapshotRequest.current) setError(err instanceof Error ? err.message : String(err));
+      if (reqId === snapshotRequest.current) { patches.current = null; setError(err instanceof Error ? err.message : String(err)); }
     }
   }, []);
 
   const loadMateChat = useCallback(async (mateId: string) => {
     try {
-      const res = await api.getChat(mateId);
+      const from = oldest.current[mateId];
+      const res = await api.getChat(mateId, from ? {from} : {});
+      if (res.messages[0]) oldest.current[mateId] = res.messages[0].id;
+      setHasEarlier(p => ({ ...p, [mateId]: res.hasEarlier }));
       setChatHistory((p) => ({ ...p, [mateId]: res.messages }));
-      if (res.stream) setStreaming((p) => ({ ...p, [mateId]: toBucket(res.stream) }));
+      if (res.stream) publishStream(res.stream);
     } catch {}
   }, []);
 
@@ -73,7 +70,16 @@ export function App() {
     localStorage.setItem("fleet-theme", theme);
   }, [theme]);
   useEffect(() => { localStorage.setItem("fleet-sidebar-collapsed", sidebarCollapsed ? "1" : "0"); }, [sidebarCollapsed]);
-  useEffect(() => { void refreshBootstrap(); void loadMateChat("firstmate"); }, [refreshBootstrap, loadMateChat]);
+  useEffect(() => { void refreshBootstrap(); }, [refreshBootstrap]);
+  const loadEarlier = useCallback(async (mateId: string) => {
+    const before = oldest.current[mateId];
+    if (!before) return;
+    const res = await api.getChat(mateId, {before});
+    if (before !== oldest.current[mateId]) return;
+    if (res.messages[0]) oldest.current[mateId] = res.messages[0].id;
+    setHasEarlier(p => ({...p, [mateId]: res.hasEarlier}));
+    setChatHistory(p => ({...p, [mateId]: [...res.messages, ...(p[mateId] ?? [])]}));
+  }, []);
   useEffect(() => { if (view.kind === "chat") void loadMateChat(view.mateId); }, [view, loadMateChat]);
 
   useEffect(() => {
@@ -109,7 +115,7 @@ export function App() {
         const parsed = JSON.parse(evt.data) as LiveBusEvent;
         if (parsed.type === "chat.stream") {
           const stream = parsed.data["stream"] as LiveStreamState | undefined;
-          if (stream) setStreaming((p) => ({ ...p, [stream.mateId]: toBucket(stream) }));
+          if (stream) publishStream(stream);
           return;
         }
         if (parsed.type === "chat.message") {
@@ -125,16 +131,28 @@ export function App() {
           void loadMateChat(String(parsed.data["mateId"] ?? "firstmate"));
           return;
         }
+        if (parsed.data["card"] || parsed.type === "initiative.updated") {
+          patches.current?.push(parsed);
+          setData(prev => prev && patchBoard(prev, parsed));
+          if (activeView.current.kind === "card") setRefreshTick(t => t + 1);
+          return;
+        }
+        if (parsed.type === "worker.log") {
+          if (activeView.current.kind === "card" && activeView.current.cardId === parsed.data.cardId) setRefreshTick(t => t + 1);
+          return;
+        }
+        if (!/^(config\.|host\.|security\.|initiative\.deleted|dream\.initiatives_updated)/u.test(parsed.type)) return;
         if (parsed.type === "config.updated" && parsed.data["kind"] === "charter") setCharterRevision((v) => v + 1);
         schedule();
       } catch {}
     };
-    es.onopen = () => { setSseConnected(true); if (opened) schedule(); opened = true; };
+    es.onopen = () => { setSseConnected(true); if (opened) { schedule(); if (activeView.current.kind === "chat") void loadMateChat(activeView.current.mateId); } opened = true; };
     es.onerror = () => setSseConnected(false);
     es.addEventListener("connected", () => setSseConnected(true));
     es.addEventListener("fleet", onMsg as EventListener);
     es.onmessage = onMsg;
-    return () => { setSseConnected(false); closed = true; window.clearTimeout(timer); es.close(); };
+    const resync = window.setInterval(schedule, 60_000);
+    return () => { window.clearInterval(resync); setSseConnected(false); closed = true; window.clearTimeout(timer); es.close(); };
   }, [refreshBootstrap, loadMateChat]);
 
   const handleSendChat = async (mateId: string, text: string, whenBusy?: "steer" | "followUp") => {
@@ -162,12 +180,22 @@ export function App() {
   const renameInitiative = useCallback(async (id: string, title: string) => { await api.renameInitiative(id, title); await refreshBootstrap(); }, [refreshBootstrap]);
   const deleteInitiative = useCallback(async (id: string) => { await api.deleteInitiative(id); await refreshBootstrap(); }, [refreshBootstrap]);
 
+  const activeMateId = view.kind === "chat" ? view.mateId : "firstmate";
+  const openCard = useCallback((cardId: string) => selectView({kind: "card", cardId}), [selectView]);
+  const patchChatUi = useCallback(async (messageId: string, patch: Record<string, unknown>) => {
+    await api.patchChatUiState(activeMateId, messageId, patch);
+  }, [activeMateId]);
+  const lanes = data?.config.lanes;
+  const onOpenFleetSetup = useCallback((tab: "projects" | "machines" | "lanes", id?: string) => {
+    if (tab === "lanes" && id && lanes?.some((lane) => lane.id === id)) selectView({ kind: "lane", laneId: id });
+    else selectView({ kind: "settings", tab, projectId: tab === "projects" ? id : undefined });
+  }, [lanes, selectView]);
+
   if (error && !data) return <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[13px] text-[var(--danger)]">Failed to connect to Fleet: {error}</div>;
   if (!data) return <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-muted)]">Connecting to Fleet...</div>;
 
-  const activeMateId = view.kind === "chat" ? view.mateId : "firstmate";
+
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
-  const mateStream = streaming[activeMateId] ?? { busy: false, text: "", thinking: "", tools: [] };
   const sharedSidebarProps = {
     view, onSelect: selectView, pulse: data.pulse, triggers: data.triggers, lanes: data.config.lanes, cards: data.cards, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
     diagnostics: data.diagnostics, theme, sseConnected,
@@ -175,10 +203,6 @@ export function App() {
     onCreateLane: handleCreateLane,
     onRenameInitiative: renameInitiative,
     onDeleteInitiative: deleteInitiative,
-  };
-  const onOpenFleetSetup = (tab: "projects" | "machines" | "lanes", id?: string) => {
-    if (tab === "lanes" && id && data.config.lanes.some((lane) => lane.id === id)) selectView({ kind: "lane", laneId: id });
-    else selectView({ kind: "settings", tab, projectId: tab === "projects" ? id : undefined });
   };
 
   return (
@@ -215,17 +239,15 @@ export function App() {
           {view.kind === "chat" && (
             <ChatView
               key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName}
-              messages={chatHistory[activeMateId] ?? []} streamingText={mateStream.text} streamingThinking={mateStream.thinking}
-              streamingThinkingActive={mateStream.thinkingActive} streamingTools={mateStream.tools} streamingTurnContent={mateStream.turnContent}
-              streamingStartedAt={mateStream.startedAt} busy={mateStream.busy}
+              messages={chatHistory[activeMateId] ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier}
               heldCards={data.inbox.filter((c) => activeMateId === "firstmate" || c.mate === activeMateId)}
               diagnostics={data.diagnostics}
               projectCount={data.config.repos.length} machineCount={data.config.hosts.length} workingCount={data.pulse.working}
               sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
               onSend={(text, mode) => handleSendChat(activeMateId, text, mode)}
-              onChatUiState={async (messageId, patch) => { await api.patchChatUiState(activeMateId, messageId, patch); }}
+              onChatUiState={patchChatUi}
               onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard}
-              onCardUiState={handleCardUiState} onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
+              onCardUiState={handleCardUiState} onOpenCard={openCard}
               onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenInbox={() => selectView({ kind: "inbox" })} onOpenFleetSetup={onOpenFleetSetup}
             />
           )}
@@ -250,12 +272,12 @@ export function App() {
             />
           )}
           {view.kind === "settings" && (
-            <SettingsView
+            <Suspense fallback={null}><SettingsView
               data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision}
               onOpenLane={(laneId) => selectView({ kind: "lane", laneId })}
               sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onToggleTheme={setTheme} onRefresh={refreshBootstrap}
               onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }}
-            />
+            /></Suspense>
           )}
         </div>
       </main>

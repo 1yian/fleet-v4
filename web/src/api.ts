@@ -26,7 +26,7 @@ export const api = {
   trigger:(id:string,op:string,token:string,spec?:unknown,owner?:string)=>req<{id:string}>(`/api/triggers/${enc(id)}`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:JSON.stringify({op,spec,owner})}),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
-  getChat: (mateId: string) => req<{ mateId: string; messages: ChatMessage[]; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}`),
+  getChat: (mateId: string, page: {before?: string; from?: string} = {}) => req<{ mateId: string; messages: ChatMessage[]; hasEarlier: boolean; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams({limit: '16', ...page})}`),
   stopChat: (mateId: string) => send("POST", `/api/chats/${enc(mateId)}/stop`),
   withdrawChat: (mateId: string, id: string) => send("DELETE", `/api/chats/${enc(mateId)}/messages/${enc(id)}`),
   sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp") => send<{ message: ChatMessage }>("POST", `/api/chats/${enc(mateId)}/messages`, { text, whenBusy }),

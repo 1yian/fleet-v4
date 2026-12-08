@@ -155,7 +155,7 @@ export class CardStore {
       }
       this.db.query("INSERT INTO mate_inbox(seq, mate, note) VALUES (?, ?, ?)").run(lastInsertRowid, wake.mate, type === "review.question" ? wake.note : wake.note.replaceAll(/\s+/gu, " ").slice(0, 240));
     }
-    this.bus.publish(type, { cardId, ...payload });
+    this.bus.publish(type, { cardId, ...payload, ...(cardId && !payload.card ? { card: this.get(cardId) } : {}) });
   }
 
   enqueueSystemWake(mate: string, type: string, note: string, payload: Record<string, unknown> = {}): void {

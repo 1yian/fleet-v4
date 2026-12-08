@@ -1,7 +1,8 @@
-import { createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
+import { memo, createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
+import { useMateStream } from "../liveStream.ts";
 import { api } from "../api.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
@@ -48,7 +49,7 @@ function CopyButton({ text, label = "Copy", compact = false }: { text: string; l
   );
 }
 
-export function MarkdownProse({ text, streaming = false }: { text: string; streaming?: boolean }) {
+export const MarkdownProse = memo(function MarkdownProse({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
     <div className="fleet-prose">
       <ReactMarkdown
@@ -80,7 +81,7 @@ export function MarkdownProse({ text, streaming = false }: { text: string; strea
       {streaming && <span className="fleet-streaming-dot" aria-hidden="true" />}
     </div>
   );
-}
+});
 
 function ToolDetails({ tool }: { tool: ChatToolTrace }) {
   const [full, setFull] = useState(false);
@@ -304,12 +305,17 @@ function groupLegacyDispatches(messages: ChatMessage[]): ChatMessage[] {
 
 const msgCopyText = (m: ChatMessage) => m.text?.trim() ? m.text : (m.turnContent?.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n") ?? "");
 
-export function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard, onOpenFleetSetup, onChatUiState }: Pick<Props, "messages"> & { animateFromIndex?: number } & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
+export const ChatMessages = memo(function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard, onOpenFleetSetup, onChatUiState }: Pick<Props, "messages"> & { animateFromIndex?: number } & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
   const grouped = groupLegacyDispatches(messages);
   let lastAssistant = -1;
   for (let i = grouped.length - 1; i >= 0; i--) if (grouped[i]?.role === "assistant") { lastAssistant = i; break; }
   return grouped.map((msg, idx) => {
-    const enter = idx >= animateFromIndex ? "fleet-msg-enter" : "";
+    return <MessageRow key={msg.id} msg={msg} animate={idx >= animateFromIndex} last={idx === lastAssistant} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} onChatUiState={onChatUiState} />;
+  });
+});
+
+const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState }: {msg: ChatMessage; animate: boolean; last: boolean} & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
+    const enter = animate ? "fleet-msg-enter" : "";
     if (msg.role === "system") {
       return msg.id.startsWith("fleet-wake-") || msg.text.startsWith("Fleet inbox for ")
         ? <WakeNotice key={msg.id} msg={msg} />
@@ -338,15 +344,14 @@ export function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard
         </div>
         {(msg.ui?.spec || msg.ui?.html) && <GenerativeUI spec={msg.ui.spec} html={msg.ui.html} uiState={msg.ui.uiState} onStateChange={(p) => void onChatUiState?.(msg.id, p)} />}
         {copy && (
-          <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${idx === lastAssistant ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}>
+          <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}>
             <CopyButton text={copy} label="Copy response" compact />
             {time && <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">{time}</span>}
           </div>
         )}
       </div>
     );
-  });
-}
+});
 
 export function LiveReply({ busy, streamingText, streamingThinking, streamingThinkingActive, streamingTools, streamingTurnContent, streamingStartedAt, onOpenCard, onOpenFleetSetup }: Pick<Props, "busy" | "streamingText" | "streamingThinking" | "streamingThinkingActive" | "streamingTools" | "streamingTurnContent" | "streamingStartedAt"> & FleetNav) {
   const { fleet, other } = splitTools(streamingTools);
@@ -362,6 +367,12 @@ export function composerAction(busy: boolean, text: string, trigger: "button" | 
   if (trigger === "escape") return busy ? "stop" : "none";
   if (text.trim()) return "send";
   return busy && trigger === "button" ? "stop" : "none";
+}
+
+function MateReply({mateId, follow, ...nav}: {mateId: string; follow: () => void} & FleetNav) {
+  const s = useMateStream(mateId, state => state);
+  useEffect(() => { if (s?.busy) follow(); }, [s, follow]);
+  return <LiveReply busy={!!s?.busy} streamingText={s?.partialText ?? ""} streamingThinking={s?.partialThinking ?? ""} streamingThinkingActive={s?.thinkingActive} streamingTools={s?.activeTools ?? []} streamingTurnContent={s?.turnContent} streamingStartedAt={s?.startedAt} {...nav} />;
 }
 
 function ChatComposer({ chat, stopChat, onSubmit }: {
@@ -434,7 +445,10 @@ function ChatComposer({ chat, stopChat, onSubmit }: {
   );
 }
 
-export function ChatView(p: Props) {
+type ChatProps = Omit<Props, "busy" | `streaming${string}`> & {hasEarlier?: boolean; onEarlier: (mateId:string) => Promise<void>};
+export function ChatView(p: ChatProps) {
+  const busy = useMateStream(p.mateId, s => !!s?.busy);
+  const loadingEarlier = useRef(false);
   const [scrolled, setScrolled] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
@@ -444,7 +458,7 @@ export function ChatView(p: Props) {
   const snapped = useRef(false);
   const progScrollUntil = useRef(0);
   const initialCount = useRef<number | null>(null);
-  const isEmpty = p.messages.length === 0 && !p.busy && p.heldCards.length === 0;
+  const isEmpty = p.messages.length === 0 && !busy && p.heldCards.length === 0;
   if (initialCount.current === null && p.messages.length > 0) initialCount.current = p.messages.length;
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
@@ -456,17 +470,18 @@ export function ChatView(p: Props) {
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, []);
 
+  const follow = useCallback(() => { if (pinned.current) scrollToBottom("auto"); }, [scrollToBottom]);
   useEffect(() => {
     if (isEmpty) { setScrolled(false); setShowScrollBottom(false); pinned.current = true; snapped.current = false; return; }
     if (!snapped.current) { snapped.current = true; scrollToBottom("auto"); requestAnimationFrame(() => scrollToBottom("auto")); return; }
     if (pinned.current) {
-      scrollToBottom(p.streamingText || p.streamingThinking ? "auto" : "smooth");
-      if (!p.busy) requestAnimationFrame(() => scrollToBottom("auto"));
+      scrollToBottom(busy ? "auto" : "smooth");
+      if (!busy) requestAnimationFrame(() => scrollToBottom("auto"));
     }
-  }, [isEmpty, p.busy, p.messages.length, p.streamingText, p.streamingThinking, p.streamingTools.length, p.streamingTurnContent?.length, p.heldCards.length, scrollToBottom]);
+  }, [isEmpty, busy, p.messages.length, p.heldCards.length, scrollToBottom]);
 
   const stopChat = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
-  const escapeStops = composerAction(p.busy, "", "escape") === "stop";
+  const escapeStops = composerAction(busy, "", "escape") === "stop";
   useEffect(() => {
     if (!escapeStops) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -485,7 +500,7 @@ export function ChatView(p: Props) {
     ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"]
     : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
 
-  const composer = <ChatComposer chat={p} stopChat={stopChat} onSubmit={() => { pinned.current = true; }} />;
+  const composer = <ChatComposer chat={{ ...p, busy }} stopChat={stopChat} onSubmit={() => { pinned.current = true; }} />;
 
   return (
     <div ref={chatRef} className="fleet-chat relative flex flex-col h-full min-w-0">
@@ -540,6 +555,10 @@ export function ChatView(p: Props) {
               if (Date.now() < progScrollUntil.current) return;
               const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
               pinned.current = dist < 96;
+              if (el.scrollTop < 240 && dist > 96 && p.hasEarlier && !loadingEarlier.current) {
+                loadingEarlier.current = true;
+                void p.onEarlier(p.mateId).catch(() => {}).finally(() => { loadingEarlier.current = false; });
+              }
               setShowScrollBottom(dist > 180);
             }}
             className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col"
@@ -554,7 +573,7 @@ export function ChatView(p: Props) {
                   ))}
                 </div>
               )}
-              <LiveReply busy={p.busy} streamingText={p.streamingText} streamingThinking={p.streamingThinking} streamingThinkingActive={p.streamingThinkingActive} streamingTools={p.streamingTools} streamingTurnContent={p.streamingTurnContent} streamingStartedAt={p.streamingStartedAt} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
+              <MateReply mateId={p.mateId} follow={follow} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
               </ActivityTranscript>
               <div className="h-1" />
             </div>

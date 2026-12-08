@@ -106,7 +106,15 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const t = Number(url.searchParams.get("through"));
       return !Number.isSafeInteger(t) || t < 1 ? json({ error: "Invalid transcript cursor" }, 400) : json(await runtime.olderWorkerTrace(dec(m), t));
     }],
-    ["GET", /^\/api\/chats\/([^/]+)$/u, ({ m }) => { const id = dec(m); return json({ mateId: id, messages: runtime.getChatHistory(id), stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) }); }],
+    ["GET", /^\/api\/chats\/([^/]+)$/u, ({ m, url }) => {
+      const id = dec(m), history = runtime.getChatHistory(id);
+      const before = url.searchParams.get("before"), from = url.searchParams.get("from");
+      const end = before ? Math.max(0, history.findIndex(msg => msg.id === before)) : history.length;
+      const limit = Number(url.searchParams.get("limit"));
+      let start = limit > 0 ? Math.max(0, end - Math.ceil(limit)) : 0;
+      if (from) { const idx = history.findIndex(msg => msg.id === from); if (idx >= 0) start = Math.min(start, idx); }
+      return json({ mateId: id, messages: history.slice(start, end), hasEarlier: start > 0, stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
+    }],
     ["POST", /^\/api\/chats\/([^/]+)\/messages$/u, async ({ req, m }) => {
       const { text, whenBusy } = await readJson<{ text?: string; whenBusy?: "steer" | "followUp" }>(req);
       if (whenBusy !== undefined && whenBusy !== "steer" && whenBusy !== "followUp") return json({ error: "Invalid whenBusy mode" }, 400);
