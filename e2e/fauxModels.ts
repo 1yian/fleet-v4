@@ -27,7 +27,9 @@ function extractUserText(msg: Message | undefined): string {
     .join("\n");
 }
 
-function decideAssistantMessage(context: TranscriptContext, model: Model<Api>): AssistantMessage {
+type Scenario = (userText: string, toolResults: number) => AssistantMessage | undefined;
+
+function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, scenario?: Scenario): AssistantMessage {
   const sysText = context.messages
     .filter((m) => m.role === "system")
     .map((m) => getSystemMessageText(m))
@@ -47,7 +49,9 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>): 
 
   let msg: AssistantMessage;
 
-  if (userText.includes("Check Fleet status by running")) {
+  const scripted = scenario?.(userText, toolResultsSinceUser);
+  if (scripted) msg = scripted;
+  else if (userText.includes("Check Fleet status by running")) {
     if (toolResultsSinceUser === 0) {
       const spec = JSON.stringify({
         title: "Fleet Overview",
@@ -174,10 +178,10 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>): 
   };
 }
 
-function streamInstant(model: Model<Api>, context: TranscriptContext): AssistantMessageEventStream {
+function streamInstant(model: Model<Api>, context: TranscriptContext, scenario?: Scenario): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   queueMicrotask(() => {
-    const message = decideAssistantMessage(context, model);
+    const message = decideAssistantMessage(context, model, scenario);
     const partial: AssistantMessage = { ...message, content: [] };
     stream.push({ type: "start", partial: { ...partial } });
     for (let i = 0; i < message.content.length; i++) {
@@ -224,7 +228,8 @@ function makeChatModels(provider: string, api: Api, ids: readonly string[]): Mod
   }));
 }
 
-export function installFauxE2eProviders(models: MutableModels, breakingChoice: "breaking" | "non_breaking" = "non_breaking"): void {
+export function installFauxE2eProviders(models: MutableModels, breakingChoice: "breaking" | "non_breaking" = "non_breaking", scenario?: Scenario): void {
+  const stream = (model: Model<Api>, context: TranscriptContext) => streamInstant(model, context, scenario);
   models.clearProviders();
   const auth = {
     apiKey: {
@@ -246,7 +251,7 @@ export function installFauxE2eProviders(models: MutableModels, breakingChoice: "
       name: "Anthropic (E2E)",
       auth,
       models: makeChatModels("anthropic", "anthropic-messages", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-4-5"]),
-      api: { stream: streamInstant, streamSimple: streamInstant },
+      api: { stream, streamSimple: stream },
     }),
   );
 
@@ -256,7 +261,7 @@ export function installFauxE2eProviders(models: MutableModels, breakingChoice: "
       name: "OpenAI Codex (E2E)",
       auth,
       models: makeChatModels("openai-codex", "openai-codex-responses", ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]),
-      api: { stream: streamInstant, streamSimple: streamInstant },
+      api: { stream, streamSimple: stream },
     }),
   );
 
