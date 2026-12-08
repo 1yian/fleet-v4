@@ -15,6 +15,7 @@ export const RepoConfigSchema = z.object({
   mergePolicy: z.enum(MERGE_POLICIES).default("ask_on_breaking"),
   sandbox: z.boolean().default(true),
   cowPaths: z.array(z.string().min(1)).default(["node_modules", ".venv", "target"]),
+  fastChecks: z.array(z.string().min(1)).optional(),
   startupScript: z.string().default(""),
   rigor: z.enum(["quick", "standard", "careful"]).default("standard"),
   review_reviewer_per_round: z.enum(["same", "fresh"]).default("same"),
