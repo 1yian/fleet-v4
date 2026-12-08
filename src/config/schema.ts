@@ -9,6 +9,7 @@ export const RepoConfigSchema = z.object({
   source: z.string().default(""),
   path: z.string().min(1),
   hostId: z.string().default(""),
+  cloneHostId: z.string().optional(),
   lastSync: z.object({ at: z.number(), state: z.string() }).optional(),
   publishToOrigin: z.boolean().optional(),
   baseBranch: z.string().min(1).default("main"),

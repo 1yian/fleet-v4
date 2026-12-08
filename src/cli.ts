@@ -39,7 +39,7 @@ export async function createFleetInstance(opts?: {
   const cards = new CardStore(fleetHome, bus,(owner,project)=>{
     const repo=configStore.getRepo(project), lane=configStore.get().lanes.find(l=>l.id===owner);
     if(!repo || (owner!=='firstmate' && (!lane || (lane.allowedRepos.length && !lane.allowedRepos.includes(project))))) throw Error('Project unavailable to trigger owner');
-    return repo.hostId||null;
+    return null;
   },s=>scrubber.scrubText(s), mate => configStore.get().lanes.find(lane => lane.id === mate)?.parentMateId ?? "firstmate");
   cards.backfillDecisionProjects(cfg.repos);
   const router = new ModelRouter(cfg);

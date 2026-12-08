@@ -74,7 +74,14 @@ export class ConfigStore {
 
   private parseDisk(): FleetConfig {
     const parsed = FleetConfigSchema.parse(parseYaml(readFileSync(this.configPath, "utf8")) ?? {});
-    return { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
+    const cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
+    if (cfg.repos.some(repo => repo.cloneHostId === undefined)) {
+      cfg.repos = cfg.repos.map(repo => repo.cloneHostId !== undefined ? repo : {
+        ...repo, cloneHostId: repo.hostId, hostId: ["fleet-v4", "cleo"].includes(repo.id) ? "" : repo.hostId,
+      });
+      this.writeConfig(cfg);
+    }
+    return cfg;
   }
 
   private loadOrInit(): FleetConfig {
@@ -149,15 +156,20 @@ export class ConfigStore {
     return host.sshTarget ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/repos/${repoId}` : join(this.reposDir, repoId);
   }
 
+  executionRepo(repo: RepoConfig, hostId?: string | null): RepoConfig {
+    if (!hostId || this.getHost(repo.cloneHostId ?? repo.hostId).id === hostId) return repo;
+    return { ...repo, path: this.managedRepoPath(repo.id, hostId) };
+  }
+
   isManagedRepo(repo: RepoConfig): boolean {
-    const expected = this.managedRepoPath(repo.id, repo.hostId);
-    if (!this.getHost(repo.hostId).sshTarget) return expandHome(repo.path) === expandHome(expected);
+    const expected = this.managedRepoPath(repo.id, repo.cloneHostId ?? repo.hostId);
+    if (!this.getHost(repo.cloneHostId ?? repo.hostId).sshTarget) return expandHome(repo.path) === expandHome(expected);
     // Older registrations store the absolute path resolved on the SSH host.
     return repo.path === expected || (expected.startsWith("~/") && repo.path.endsWith(expected.slice(1)));
   }
 
   upsertRepo(repo: RepoConfig): RepoConfig {
-    const normalized: RepoConfig = { ...repo, hostId: repo.hostId || this.getLocalHost().id, source: repo.source || repo.path };
+    const normalized: RepoConfig = { ...repo, cloneHostId: repo.cloneHostId ?? repo.hostId, source: repo.source || repo.path };
     this.update({ repos: upsertById(this.current.repos, normalized) });
     return normalized;
   }

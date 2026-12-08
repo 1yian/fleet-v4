@@ -39,6 +39,8 @@ import { fetchOriginBase, applyUpstream } from "../runner/queueUpstream.ts";
 import { mechanicalRebase } from "../runner/mechanicalRebase.ts";
 import { landBranchOnBase, publishLandedBase, runInternalVerification, type LandingOutcome } from "../runner/verify.ts";
 import { publishPrivateBranch } from "../runner/privateRefs.ts";
+import { choosePlacement } from "../runner/placement.ts";
+import { transferBranch, initializeReplica } from "../runner/managedRefs.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
@@ -326,14 +328,14 @@ export class FleetRuntime {
   }
 
   async addOrCloneRepo(input: {
-    readonly id?: string; readonly name?: string; readonly source: string; readonly hostId?: string;
+    readonly id?: string; readonly name?: string; readonly source: string; readonly hostId?: string; readonly cloneHostId?: string;
     readonly delivery?: RepoConfig["delivery"]; readonly mergeMethod?: RepoConfig["mergeMethod"]; readonly prCiTimeoutMs?: number;
     readonly baseBranch?: string; readonly mergePolicy?: MergePolicy; readonly rigor?: Rigor;
     readonly review_reviewer_per_round?: "same" | "fresh"; readonly sandbox?: boolean;
     readonly cowPaths?: readonly string[];
     readonly startupScript?: string; readonly maxReviewRounds?: number; readonly useDirectPath?: boolean; readonly publishToOrigin?: boolean;
   }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {
-    const host = this.configStore.getHost(input.hostId);
+    const host = this.configStore.getHost(input.cloneHostId ?? (input.id && this.configStore.getRepo(input.id)?.cloneHostId) ?? input.hostId);
     const rawSource = input.source.trim();
     const derivedName = input.name?.trim() || rawSource.replace(/\.git$/iu, "").split(/[/:]/u).filter(Boolean).pop() || "repo";
     const id = slugify(input.id?.trim() || derivedName);
@@ -343,7 +345,7 @@ export class FleetRuntime {
 
     const draft = RepoConfigSchema.parse({
       publishToOrigin: input.publishToOrigin,
-      id, name: input.name?.trim() || derivedName, source: rawSource, path: managedPath, hostId: host.id,
+      id, name: input.name?.trim() || derivedName, source: rawSource, path: managedPath, hostId: input.hostId || "", cloneHostId: host.id,
       delivery: input.delivery, mergeMethod: input.mergeMethod, prCiTimeoutMs: input.prCiTimeoutMs,
       baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", mergePolicy: input.mergePolicy ?? "ask_on_breaking",
       rigor: input.rigor ?? "standard", review_reviewer_per_round: input.review_reviewer_per_round ?? "same", sandbox: input.sandbox ?? true,
@@ -467,17 +469,18 @@ export class FleetRuntime {
         }
         const axiToken = this.convAxiToken.get(convKey) ?? "";
         if (m?.role === "worker" && m.worktreePath) {
-          const repo = m.repoId ? this.configStore.getRepo(m.repoId) : undefined;
-          const host = this.configStore.getHost(repo?.hostId);
+          const canonical = m.repoId ? this.configStore.getRepo(m.repoId) : undefined;
+          const host = this.configStore.getHost((m.cardId && this.cards.get(m.cardId)?.host) || canonical?.cloneHostId);
+          const repo = canonical && this.configStore.executionRepo(canonical, host.id);
           const apiUrl = host.sshTarget ? this.diagnostics.getRemoteApiUrl() : this.diagnostics.getLocalApiUrl();
-          const extraEnv = { FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath, FLEET_BRANCH: m.branchName ?? "", FLEET_API_URL: apiUrl, FLEET_AXI_TOKEN: axiToken };
+          const extraEnv = { ...(repo && this.secretStore.getEnvForRepo(repo.id)), FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath, FLEET_BRANCH: m.branchName ?? "", FLEET_API_URL: apiUrl, FLEET_AXI_TOKEN: axiToken };
           return host.sshTarget
-            ? createRemoteWorkerExecutionEnv({ host, worktreePath: m.worktreePath, baseBranch: repo?.baseBranch ?? "main", extraEnv, skillsRoot: m.skills?.length ? remoteSkillsRoot(m.worktreePath) : undefined })
+            ? createRemoteWorkerExecutionEnv({ host, worktreePath: m.worktreePath, baseBranch: repo?.baseBranch ?? "main", extraEnv, sandboxRepo: repo?.sandbox ? repo.path : undefined, skillsRoot: m.skills?.length ? remoteSkillsRoot(m.worktreePath) : undefined })
             : createWorkerExecutionEnv({
               enabled: repo?.sandbox ?? true, worktreePath: m.worktreePath,
               gitCommonDir: resolveGitCommonDir(m.worktreePath), mainRepoPath: repo?.path ?? null,
               skillDirs: m.skills?.map(s => s.dir),
-              otherRepoPaths: this.configStore.get().repos.filter((r) => r.id !== repo?.id && !this.configStore.getHost(r.hostId).sshTarget).map((r) => r.path),
+              otherRepoPaths: this.configStore.get().repos.filter((r) => r.id !== repo?.id && !this.configStore.getHost(r.cloneHostId ?? r.hostId).sshTarget).map((r) => r.path),
               fleetHome: this.configStore.fleetHome, workspacesRoot: this.configStore.workspacesDir,
               shimsDir: this.configStore.shimsDir, baseBranch: repo?.baseBranch ?? "main",
             }, extraEnv);
@@ -661,7 +664,7 @@ export class FleetRuntime {
         const card = this.cards.get(cardId);
         const repo = card?.project ? this.configStore.getRepo(card.project) : undefined;
         if (!repo || !card?.worktreePath || card.state === "done" || card.state === "canceled") return { status: "failed", message: `Card ${cardId} does not have an active repo worktree.` };
-        return recordHostEvidence({ cards: this.cards, dir: this.configStore.evidenceDir, cardId: card.id, worktree: card.worktreePath, worktreeHost: this.configStore.getHost(repo.hostId), by: p.captain ? "captain" : `mate:${p.mateId}`, args, scrub: (s) => this.scrubber.scrubText(s) });
+        return recordHostEvidence({ cards: this.cards, dir: this.configStore.evidenceDir, cardId: card.id, worktree: card.worktreePath, worktreeHost: this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId), by: p.captain ? "captain" : `mate:${p.mateId}`, args, scrub: (s) => this.scrubber.scrubText(s) });
       },
       requestMerge: (p, cardId) => {
         const card = this.cards.get(cardId);
@@ -772,7 +775,7 @@ export class FleetRuntime {
     if (action === "add_repo") {
       if (!args.source?.trim()) return { status: "failed", message: "Provide source (a git URL or local path) to clone into Fleet." };
       const res = await this.addOrCloneRepo({ id: args.id, name: args.name, source: args.source, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, cowPaths: args.cowPaths, startupScript: args.startupScript });
-      return { status: "ok", id: res.repo.id, message: `Project '${res.repo.id}' is ready on machine '${res.repo.hostId}' (${res.freshlyCloned ? "freshly cloned" : "updated"} Fleet copy from ${res.cloneOrigin}, branch=${res.repo.baseBranch}, rigor=${res.repo.rigor}).` };
+      return { status: "ok", id: res.repo.id, message: `Project '${res.repo.id}' is ready on machine '${res.repo.cloneHostId}' (${res.freshlyCloned ? "freshly cloned" : "updated"} Fleet copy from ${res.cloneOrigin}, branch=${res.repo.baseBranch}, rigor=${res.repo.rigor}).` };
     }
     if (action === "update_repo") {
       const existing = args.id ? this.configStore.getRepo(args.id) : undefined;
@@ -1179,12 +1182,13 @@ export class FleetRuntime {
 
   async dispatchCard(input: { readonly rigor?: Card["rigor"]; readonly mate: string; readonly title?: string; readonly body: string; readonly project?: string | null; readonly initiativeId?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly createdBy?: string }): Promise<Card> {
     const titled = input.title?.trim() ? { title: input.title.trim(), searchDescription: input.body.replaceAll(/\s+/gu, " ").trim().slice(0, 100) } : await generateCardTitle(this.router, input.body);
-    const repo = input.project ? this.configStore.getRepo(input.project) : undefined;
-    return this.cards.create({
+    const card = this.cards.create({
       rigor: input.rigor, mate: input.mate, title: titled.title, searchDescription: titled.searchDescription, body: this.scrubber.scrubText(input.body),
-      project: input.project ?? null, host: repo ? repo.hostId || this.hostId : null, initiativeId: input.initiativeId ?? null,
+      project: input.project ?? null, host: null, initiativeId: input.initiativeId ?? null,
       branchFrom: input.branchFrom ?? null, needs: input.needs ?? [], createdBy: input.createdBy ?? input.mate,
     });
+    const repo = card.project && this.configStore.getRepo(card.project);
+    return repo && card.state === "queued" ? await this.placeWorker(card, repo) ?? this.cards.get(card.id)! : card;
   }
 
   private async handleToolDispatch(convId: string, args: { readonly rigor?: Card["rigor"];  readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }, fallbackMateId: string): Promise<ActionReply> {
@@ -1370,7 +1374,7 @@ export class FleetRuntime {
     if (!card || card.state === "done" || card.state === "canceled" || !card.project || !card.worktreePath || !card.branchName) return { status: "failed", message: `Card ${cardId} does not have an active repo worktree to merge.` };
     const repo = this.configStore.getRepo(card.project);
     if (!repo) return { status: "failed", message: `Repo '${card.project}' not found.` };
-    const host = this.configStore.getHost(repo.hostId);
+    const host = this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
 
     // Older gates parked remote drift as a declared wait. Retiring it while
     // retrying the gate is not an actionable change for the mate.
@@ -1415,7 +1419,7 @@ export class FleetRuntime {
       }
     }
     const ver = await runInternalVerification({
-      card, repo, host, report, deltaHead: deltaRange?.candidate, expectedHead, worktreePath: card.worktreePath,
+      card, repo: this.configStore.executionRepo(repo, host.id), host, report, deltaHead: deltaRange?.candidate, expectedHead, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
       hostEvidence: (head) => {
         const entries = this.cards.listEntries(card.id);
@@ -1444,7 +1448,7 @@ export class FleetRuntime {
     const cur = this.cards.get(cardId);
     if (!cur || cur.state !== card.state || cur.holder !== card.holder || cur.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${cardId} changed during verification.` };
     if (process.platform === "linux" && !host.sshTarget && ver.verify.verifiedHead && (ver.readyToMerge || ver.needsCaptainMerge)) {
-      try { await publishPrivateBranch(repo.path, card.worktreePath, card.branchName, ver.verify.verifiedHead); }
+      try { await publishPrivateBranch(this.configStore.executionRepo(repo, host.id).path, card.worktreePath, card.branchName, ver.verify.verifiedHead); }
       catch (error) {
         this.cards.hold(card.id, card.mate, { by: "system:verify", reason: String(error) });
         return { status: "failed", message: String(error) };
@@ -1526,7 +1530,7 @@ export class FleetRuntime {
   }
 
   private async snapshotUpstream(repo: RepoConfig): Promise<void> {
-    const host = this.configStore.getHost(repo.hostId);
+    const host = this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
     if (!host.enabled) return;
     const blocked = () => this.cards.mergeQueue.list(repo.id).some(i => i.kind === "upstream" && i.phase === "blocked");
     const { candidate: head, state } = await fetchOriginBase(repo, host).catch(error => {
@@ -1614,7 +1618,7 @@ export class FleetRuntime {
         if (item.kind === "upstream") {
           if (item.phase === "blocked") break;
           try {
-            await applyUpstream(repo, this.configStore.getHost(repo.hostId), item.head);
+            await applyUpstream(repo, this.configStore.getHost(repo.cloneHostId ?? repo.hostId), item.head);
           } catch (error) {
             const reason = this.scrubber.scrubText(`STUCK: ${repo.id} ${item.id}: ${error instanceof Error ? error.message : "Cannot integrate upstream."}`);
             queue.admit({ ...item, phase: "blocked" }, () => {
@@ -1671,7 +1675,9 @@ export class FleetRuntime {
   }
 
   private async landApproved(repo: RepoConfig, item: MergeItem, card: Card): Promise<ActionReply> {
-    const queue = this.cards.mergeQueue, host = this.configStore.getHost(repo.hostId);
+    const queue = this.cards.mergeQueue, host = this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
+    const owner = this.configStore.getHost(card.host ?? host.id);
+    const replica = this.configStore.executionRepo(repo, owner.id);
     // The slot retains its old approved SHA until the rebased SHA passes the gate.
     const deltaHead = this.pendingDeltaHead(item);
     if (deltaHead) return this.reviewLandingDelta(repo, item, deltaHead);
@@ -1711,7 +1717,8 @@ export class FleetRuntime {
       landing = { status: "behind", message: result.message, rebaseTarget: target };
     } else {
       this.cards.updateExecution(card.id, { verify: { ...verify, status: "landing", updatedAt: Date.now() } });
-      landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
+      if (owner.id !== host.id) await this.saveManagedBranch(card);
+      landing = await landBranchOnBase({ repo, host, transferred: owner.id !== host.id, worktreePath: card.worktreePath, branchName: owner.id === host.id ? card.branchName : `fleet-managed/${card.id}`, verifiedHead, queued: true });
     }
     if (landing.status === "merged") {
       const current = this.configStore.getRepo(repo.id);
@@ -1746,7 +1753,8 @@ export class FleetRuntime {
       if (landing.status === "behind" && target) {
         let rb: Awaited<ReturnType<typeof mechanicalRebase>>;
         try {
-          rb = await mechanicalRebase(repo, host, card.worktreePath, card.branchName, verifiedHead, target, verify.pendingRebase, pendingRebase => {
+          if (owner.id !== host.id) await transferBranch({host,path:repo.path},{host:owner,path:replica.path},repo.baseBranch);
+          rb = await mechanicalRebase(replica, owner, card.worktreePath, card.branchName, verifiedHead, target, verify.pendingRebase, pendingRebase => {
             this.cards.updateExecution(card.id, { verify: { ...verify, pendingRebase, status: "landing", landingMessage: landing.message, updatedAt: Date.now() } });
           });
         } catch (err) {
@@ -1769,8 +1777,8 @@ export class FleetRuntime {
             return this.parkPull(item, card, rebaseKey, `${landing.message} Branch already contains the fetched base; waiting for GitHub to refresh.`);
           }
           if (after.fingerprint === (verify.fingerprint ?? before.fingerprint)) {
-            if (process.platform === "linux" && !host.sshTarget) {
-              try { await publishPrivateBranch(repo.path, card.worktreePath, card.branchName, after.head); }
+            if (process.platform === "linux" && !owner.sshTarget) {
+              try { await publishPrivateBranch(replica.path, card.worktreePath, card.branchName, after.head); }
               catch (error) {
                 const reason = this.scrubber.scrubText(String(error));
                 if (prDelivery) return this.parkPull(item, card, rebaseKey, `${landing.message} Rebased locally, but could not publish the rebased branch: ${reason}`);
@@ -1815,7 +1823,7 @@ export class FleetRuntime {
     return { status: "failed", message: landing.message };
   }
 
-  private publishPull(repo: RepoConfig, card: Card, branch: string, head: string) {
+  private async publishPull(repo: RepoConfig, card: Card, branch: string, head: string) {
     const entries = this.cards.listEntries(card.id);
     const report = latestWorkerReport(entries, card.epoch)?.report;
     const fleetUrl = this.diagnostics.getRemoteApiUrl();
@@ -1823,8 +1831,9 @@ export class FleetRuntime {
       const proof = readEvidence(entry);
       return proof?.head === head ? [entry.text, ...proof.files.filter(f => f.mime.startsWith("image/")).map(f => `${fleetUrl}/api/cards/${card.id}/evidence/${f.id}`)] : [];
     })].filter(Boolean).join("\n\n");
-    const pull = new PullDelivery(repo, this.configStore.getHost(repo.hostId), branch);
-    return pull.publish(head, card, this.scrubber.scrubText(pullBody(card, reports, fleetUrl)));
+    await this.saveManagedBranch(card);
+    const pull = new PullDelivery(repo, this.configStore.getHost(repo.cloneHostId ?? repo.hostId), branch);
+    return pull.publish(head, card, this.scrubber.scrubText(pullBody(card, reports, fleetUrl)), card.host && card.host !== this.configStore.getHost(repo.cloneHostId ?? repo.hostId).id ? `fleet-managed/${card.id}` : branch);
   }
 
   private notifyPull(card: Card, message: string): void {
@@ -1868,7 +1877,7 @@ export class FleetRuntime {
       return !this.stopped && (!!item || !this.mergeGates.has(card.id)) && live?.holder === card.holder && live.epoch === card.epoch && live.state === card.state;
     };
     try {
-      const pull = new PullDelivery(repo, this.configStore.getHost(repo.hostId), branchName);
+      const pull = new PullDelivery(repo, this.configStore.getHost(repo.cloneHostId ?? repo.hostId), branchName);
       const status = await pull.inspect(prUrl, saved.publishedAt ?? verify.updatedAt);
       if (!current()) return pending;
       const { state, ci } = status;
@@ -2032,7 +2041,7 @@ export class FleetRuntime {
 
   private removeCardWorktree(card: Card): void {
     const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
-    if (repo && card.worktreePath) cleanupWorktree(repo.path, card.worktreePath, this.configStore.getHost(repo.hostId));
+    if (repo && card.worktreePath) cleanupWorktree(this.configStore.executionRepo(repo, card.host).path, card.worktreePath, this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId));
   }
 
   reapExpiredLeases(now = Date.now()): number {
@@ -2153,10 +2162,11 @@ export class FleetRuntime {
     const enabledHosts = cfg.hosts.filter((h) => h.enabled);
     const maxWorkers = enabledHosts.reduce((s, h) => s + h.maxConcurrentWorkers, 0) || 8;
     if (this.activeWorkers.size >= maxWorkers) return;
+    for (const [id, until] of this.placementRetries) if (until <= Date.now()) this.placementRetries.delete(id);
     const claimed = this.cards.claimNextQueued(
-      enabledHosts.length ? enabledHosts.map((h) => h.id) : [this.hostId],
+      null,
       WORKER_ACTIVE_LEASE_MS,
-      [...this.activeWorkers.keys(), ...this.mergeGates.keys()],
+      [...this.activeWorkers.keys(), ...this.mergeGates.keys(), ...this.placementRetries.keys()],
     );
     if (!claimed) return;
     if (this.activeWorkers.has(claimed.id)) { this.cards.queue(claimed.id); return; }
@@ -2178,7 +2188,7 @@ export class FleetRuntime {
       if (!gateOwners.has(card.id) && repo && card.conversationId && card.worktreePath && card.branchName) {
         const skills = skillsFor("worker");
         const root = remoteSkillsRoot(card.worktreePath);
-        this.bindWorker(card, card.conversationId, repo, card.worktreePath, card.branchName, this.configStore.getHost(repo.hostId).sshTarget ? skills.map(s => ({ ...s, dir: join(root, s.name) })) : skills);
+        this.bindWorker(card, card.conversationId, repo, card.worktreePath, card.branchName, this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId).sshTarget ? skills.map(s => ({ ...s, dir: join(root, s.name) })) : skills);
       }
     }
     for (const card of this.cards.listExpiredRunning(now)) {
@@ -2246,7 +2256,8 @@ export class FleetRuntime {
   private async checkpointWorkerFiles(card: Card): Promise<void> {
     const repo = card.project && this.configStore.getRepo(card.project);
     if (!repo || !card.worktreePath || !card.branchName) return;
-    const report = await checkpointWorktree(this.configStore.getHost(repo.hostId), card.worktreePath, card.branchName);
+    const report = await checkpointWorktree(this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId), card.worktreePath, card.branchName);
+    await this.saveManagedBranch(card);
     if (report) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: report });
   }
 
@@ -2254,6 +2265,38 @@ export class FleetRuntime {
     const message = this.scrubber.scrubText(String(err));
     this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: message });
     this.cards.enqueueSystemWake(card.mate, "worker.checkpoint_failed", `${card.id}: ${message}`, { cardId: card.id });
+  }
+
+  private readonly placementRetries = new Map<string, number>();
+  private placementLock: Promise<unknown> = Promise.resolve();
+
+  private async saveManagedBranch(card: Card) {
+    const repo = card.project && this.configStore.getRepo(card.project);
+    if (!repo || !card.host || !card.branchName || !card.worktreePath) return;
+    const home = this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
+    const owner = this.configStore.getHost(card.host);
+    if (home.id !== owner.id || !owner.sshTarget) await transferBranch({host:owner,path:card.worktreePath},{host:home,path:repo.path},card.branchName,`fleet-managed/${card.id}`);
+    else {
+      const saved = await runOnHost(home,`git update-ref ${shellQuote(`refs/heads/fleet-managed/${card.id}`)} ${shellQuote(`refs/heads/${card.branchName}`)}`,{cwd:repo.path});
+      if (!saved.ok) throw Error("Could not checkpoint the managed branch.");
+    }
+  }
+
+  private placeWorker(card: Card, repo: RepoConfig) {
+    const run = this.placementLock.then(async () => {
+      const live = this.cards.get(card.id);
+      if (!live || live.state !== card.state || live.epoch !== card.epoch) return null;
+      const choice = await choosePlacement(live, repo, this.configStore.get().hosts, () => [...this.cards.list({state:"running"}), ...this.cards.list({state:"queued"})], this.decisions);
+      const current = this.cards.get(card.id);
+      if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch) return null;
+      if (choice.host === live.host) return live;
+      const moved = !!card.host && card.host !== choice.host;
+      const placed = this.cards.updateExecution(card.id, {host:choice.host, ...(moved ? {worktreePath:null, conversationId:null} : {})});
+      this.cards.addEntry(card.id,{kind:"status", by:"system:placement", text:choice.host + ": " + choice.reason});
+      return placed;
+    });
+    this.placementLock = run.catch(() => {});
+    return run;
   }
 
   private async driveWorker(card: Card, resumeMessage?: string, pendingId?: SubmissionId): Promise<void> {
@@ -2276,21 +2319,48 @@ export class FleetRuntime {
     let stopMonitor: (() => void) | undefined;
     const checkpointFiles = () => this.checkpointWorkerFiles(this.cards.get(card.id) ?? card);
     try {
-      const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
-      if (!repo) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
-      const host = this.configStore.getHost(repo.hostId);
+      const canonical = card.project ? this.configStore.getRepo(card.project) : undefined;
+      if (!canonical) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
+      const placed = await this.placeWorker(card, canonical);
+      if (!placed) {
+        const live = this.cards.get(card.id);
+        if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) {
+          this.placementRetries.set(card.id, Date.now() + 15_000);
+          this.cards.queue(card.id);
+        }
+        return;
+      }
+      const moved = !!placed.branchName && !placed.worktreePath;
+      card = placed;
+      const host = this.configStore.getHost(card.host);
+      const repo = this.configStore.executionRepo(canonical,host.id);
+      const home = this.configStore.getHost(canonical.cloneHostId ?? canonical.hostId);
       let { worktreePath, branchName } = card;
 
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         renew(WORKER_TOOL_LEASE_MS, true);
-        await this.observeUpstream(repo).catch(() => this.bus.publish("merge_queue.fetch_failed", { project: repo.id }));
+        await this.observeUpstream(canonical).catch(() => this.bus.publish("merge_queue.fetch_failed", { project: repo.id }));
         const parent = card.branchFrom ? this.cards.get(card.branchFrom) : null;
-        const prov = await provisionWorktree({ workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, branchFromRef: parent?.branchName, branchFromWorktree: parent?.worktreePath, secretStore: this.secretStore, scrubber: this.scrubber });
+        if (card.branchFrom && !parent?.branchName) throw Error("Parent branch is unavailable.");
+        const managedParent = parent?.host && (parent.host !== home.id || parent.host !== host.id);
+        if (managedParent && (parent.host === home.id || this.activeWorkers.has(parent.id))) await this.saveManagedBranch(parent);
+        const parentRef = managedParent ? `fleet-managed/${parent.id}` : parent?.branchName;
+        const snapshot = `fleet-managed/${card.id}`;
+        if (host.id !== home.id) {
+          const origin = {host:home,path:canonical.path}, to = {host,path:repo.path};
+          await initializeReplica(to,origin);
+          await transferBranch(origin,to,repo.baseBranch);
+          if (parentRef) await transferBranch(origin,to,parentRef,`fleet-parent/${card.id}`);
+          if (moved) await transferBranch(origin,to,snapshot);
+        }
+        const prov = await provisionWorktree({ workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, warmCache: host.id !== home.id, resumeRef: moved ? snapshot : null, branchFromRef: parent ? host.id === home.id ? parentRef : `fleet-parent/${card.id}` : null, branchFromWorktree: !moved && parent?.host === host.id && parentRef === parent.branchName ? parent.worktreePath : null, secretStore: this.secretStore, scrubber: this.scrubber });
         ({ worktreePath, branchName } = prov);
-        this.cards.updateExecution(card.id, { worktreePath, branchName });
+        const provisioned = this.cards.updateExecution(card.id, { worktreePath, branchName });
+        if (provisioned) await this.saveManagedBranch(provisioned);
         this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Provisioned worktree ${branchName} on ${host.id} (CoW: ${prov.cowCloned.join(", ") || "none"}, startup: ${prov.startupOk ? "ok" : "failed"} in ${prov.startupDurationMs}ms).` });
         if (prov.startupLog) this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-startup`, mateId: card.mate, role: "system", text: `Startup script output:\n${prov.startupLog}`, ts: Date.now(), cardId: card.id });
         if (this.stopped) return;
+        if (moved) await restoreCheckpointCommit(host, worktreePath, branchName);
         if (!prov.startupOk) { this.cards.hold(card.id, card.mate, { reason: `Startup script failed:\n${prov.startupLog}`, by: "system:runner" }); return; }
         renew(WORKER_ACTIVE_LEASE_MS, true);
       } else {
