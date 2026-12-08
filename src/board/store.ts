@@ -621,7 +621,7 @@ export class CardStore {
     return card;
   }
 
-  addEntry(cardId: string, input: { readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null }, inbox?: { mate: string; note: string; quiet: boolean }): Entry {
+  addEntry(cardId: string, input: { readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null }, inbox?: { mate: string; note: string; quiet: boolean } | null): Entry {
     const id = `e-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
     const now = Date.now();
     this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, input.meta ? JSON.stringify(input.meta) : null, now);
@@ -635,11 +635,11 @@ export class CardStore {
       ? { mate: card.holder, note: `${card.id} ${card.title} - captain replied: ${input.text}` }
       : undefined;
     const wait = card?.wait;
-    const delivery = inbox ?? wake;
+    const delivery = inbox === undefined ? wake : inbox ?? undefined;
     this.emit("entry.posted", cardId, { entry }, delivery);
     if (wait && !input.internal) {
       const updated = this.patchCard(cardId, { wait_json: null });
-      this.emit("card.wait_activity", cardId, { card: updated }, delivery && !("quiet" in delivery && delivery.quiet) ? undefined :
+      this.emit("card.wait_activity", cardId, { card: updated }, inbox === null || (delivery && !("quiet" in delivery && delivery.quiet)) ? undefined :
         { mate: wait.declaredBy, note: `${cardId} ${input.kind} from ${input.by}; wait cleared.` });
     }
     return entry;
