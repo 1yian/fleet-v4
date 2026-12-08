@@ -223,6 +223,60 @@ for (const scenario of ["code", "proof", "missing conversation"] as const) test(
   }
 });
 
+test.each(["land", "landing failure", "missing proof"] as const)("careful merge with a legacy review card: %s", async outcome => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-clear-to-land-"));
+  const { path, worktreePath, branchName, baseBranch, base } = fixture(root);
+  const rt = await createFleetInstance({ fleetHome: root, startScheduler: false });
+  try {
+    const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, mergePolicy: "auto", rigor: "careful" });
+    rt.configStore.upsertRepo(repo);
+    const builder = rt.cards.create({ mate: "firstmate", project: repo.id, title: "Builder", body: "Add change" });
+    rt.cards.updateExecution(builder.id, { branchName, worktreePath });
+    // Existing installations can have a review child still held by its mate.
+    const review = rt.cards.create({ mate: builder.mate, branchFrom: builder.id, project: repo.id, state: "held", createdBy: "system:review", title: "Review", body: "Independent review" });
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    const prompts: string[] = [];
+    const conversation = { id: 42, submit: async ({ content }: { content: string }) => ({ wait: async () => {
+      prompts.push(content);
+      const verdict = { code: "clear", risk: "low", note: "OK", findings: [], head };
+      expect((await rt["reviewTools"].execute("42", ["verdict", JSON.stringify(verdict)])).exitCode).toBe(0);
+      return { status: "done" };
+    } }) };
+    rt.router.resolveReviewer = async () => ({ provider: "test", modelId: "model", family: "other", thinkingLevel: "low", tier: "default" });
+    rt["harness"] = { createConversation: async () => conversation, conversation: async () => conversation } as never;
+
+    expect(rt.cards.claimCard(builder.id)).not.toBeNull();
+    rt.cards.addEntry(builder.id, { by: `worker:${builder.id}`, kind: "reply", text: "Verified with git diff --check; no whitespace errors." });
+    expect(await rt["runMergeGate"](builder.id, { allowRunning: true })).toMatchObject({ status: "pending", message: expect.stringContaining("live proof") });
+    expect(rt.cards.get(review.id)).toMatchObject({ state: "held", holder: "reviewer", kindSource: "host:review" });
+    expect(rt.cards.get(builder.id)).toMatchObject({ state: "queued", holder: "worker", verify: { verdict: { code: "clear", head } } });
+    expect(rt.cards.listEntries(builder.id)).toContainEqual(expect.objectContaining({ by: "system:review-fix", meta: { proofHead: head } }));
+    expect(git(path, "rev-parse", baseBranch)).toBe(base);
+
+    expect(rt.cards.claimCard(builder.id)).not.toBeNull();
+    if (outcome !== "missing proof") rt.cards.addEntry(builder.id, { by: `worker:${builder.id}`, kind: "reply", text: `LIVE PROOF ${head}: Opened change.txt and confirmed the builder's change.` });
+    if (outcome === "landing failure") writeFileSync(join(path, "change.txt"), "Local file blocks landing\n");
+    const result = await rt["runMergeGate"](builder.id, { allowRunning: true });
+    if (outcome === "land") {
+      expect(result.status).toBe("merged");
+      expect(rt.cards.get(builder.id)).toMatchObject({ state: "done", verify: { status: "merged", verifiedHead: head, proofAccepted: true } });
+      expect(git(path, "rev-parse", baseBranch)).toBe(head);
+    } else {
+      expect(result.status).toBe("failed");
+      expect(rt.cards.get(builder.id)).toMatchObject({ state: "held", holder: builder.mate });
+      const actor = outcome === "landing failure" ? "system:landing" : "system:review";
+      expect(rt.cards.listEntries(builder.id)).toContainEqual(expect.objectContaining({ by: actor, kind: "escalation" }));
+      expect(git(path, "rev-parse", baseBranch)).toBe(base);
+    }
+    expect(prompts[0]).toContain("Independent review");
+    if (outcome === "missing proof") expect(prompts).toHaveLength(1);
+    else expect(prompts[1]).toContain("Independent live-proof review");
+  } finally {
+    rt.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("restart after git fast-forward reconciles the landing instead of failing empty-diff verification", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-landing-"));
   const { path, worktreePath, branchName, baseBranch } = fixture(root);

@@ -1104,7 +1104,7 @@ export class FleetRuntime {
       const head = ver.needsProof;
       if (!this.cards.listEntries(card.id).some((e) => e.by === "system:review-fix" && e.meta?.["proofHead"] === head)) {
         this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: `Code review passed. Exercise the change live once at ${head}. Report what you ran, expected, and observed; begin the final report exactly with LIVE PROOF ${head}: . Do not change the commit. If blocked, hand off.`, meta: { proofHead: head } });
-        this.cards.queue(card.id, { resetAttempts: true });
+        this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
         return { status: "pending", message: ver.reason };
       } else {
         this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "failed", updatedAt: Date.now() } });

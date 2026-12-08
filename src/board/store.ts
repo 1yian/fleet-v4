@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS gate_checkpoints (card_id TEXT NOT NULL REFERENCES ca
 CREATE TABLE IF NOT EXISTS card_chases (card_id TEXT NOT NULL, mate TEXT NOT NULL, last_chased_at INTEGER NOT NULL, chase_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (card_id, mate));
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);`;
 
+const PIPELINE_OWNER_ACTORS = new Set(["system:review", "system:verify", "system:landing", "system:runner", "system:lease", "system:board", "board"]);
+
 const CHASE_ELIGIBLE = `c.state = 'held' AND c.holder != 'captain' AND c.claim_by IS NULL AND c.wait_json IS NULL
   AND c.kind_source IS NOT 'host:review' AND c.created_by != 'system:review-question'
   AND NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done')
@@ -698,13 +700,23 @@ export class CardStore {
       const existing = this.get(id);
       if (!existing) return null;
       const by = opts?.by ?? "system:board";
-      this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
-      if (existing.state !== "held" && holder !== existing.mate) throw new Error("Hold with the card's mate first.");
+      // Pipeline hand-backs are not mate escalations. Limit them to the owner
+      // or the reviewer of a review tracking card (including legacy children).
+      const ownerReturn = holder === existing.mate && (PIPELINE_OWNER_ACTORS.has(by) || by === `worker:${id}` || by === "captain");
+      const reviewerHold = holder === "reviewer" && by === "system:review" &&
+        (existing.kindSource === "host:review" || (existing.createdBy === "system:review" && existing.branchFrom !== null));
+      const pipelineHold = ownerReturn || reviewerHold;
+      // A pipeline transition must never emit a captain decision. Chase still
+      // uses the normal immediate-parent route, not the hand-back exception.
+      if (holder === "captain" || !pipelineHold) {
+        this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
+      }
+      if (existing.state !== "held" && holder !== existing.mate && !reviewerHold) throw new Error("Hold with the card's mate first.");
       if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") {
         this.addEntry(id, { by, kind: "status", text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}` });
       }
       const uiJson = opts?.cardUi ? JSON.stringify(CardUiPayloadSchema.parse({ ...opts.cardUi, promptId: randomUUID() })) : existing.cardUi ? JSON.stringify(existing.cardUi) : null;
-      this.patchCard(id, { state: "held", holder, claim_by: null, lease_until: null, snooze_until: null, card_ui_json: uiJson });
+      this.patchCard(id, { state: "held", holder, claim_by: null, lease_until: null, snooze_until: null, card_ui_json: uiJson, ...(reviewerHold ? { kind_source: "host:review" } : {}) });
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;

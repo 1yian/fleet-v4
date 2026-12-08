@@ -46,6 +46,22 @@ test("decisions move from lane to parent to First Mate; only First Mate emits", 
   expect(cards.hold(id, "captain", { by: mate })?.mate).toBe("build");
 });
 
+test.each(["system:review", "system:verify", "system:landing", "system:runner", "system:lease", "system:board", "board", "captain"])("%s can hand a held card back to its owning mate", by => {
+  cards.close();
+  cards = new CardStore(home, new EventBus(), undefined, undefined, id => id === "build" ? "delivery" : "firstmate");
+  const card = cards.create({ ...base, mate: "build" });
+  cards.hold(card.id, "delivery", { by: "build" });
+  cards.hold(card.id, mate, { by: "delivery" });
+  expect(() => cards.hold(card.id, "delivery", { by })).toThrow("never down");
+  if (by !== "captain") expect(() => cards.hold(card.id, "captain", { by })).toThrow("Only First Mate");
+  expect(cards.hold(card.id, card.mate, { by })?.holder).toBe(card.mate);
+});
+
+test("only review tracking cards can be held by a reviewer", () => {
+  const builder = cards.create(base);
+  expect(() => cards.hold(builder.id, "reviewer", { by: "system:review" })).toThrow("never down");
+});
+
 test("only actionable held cards are chased", () => {
   const need = cards.create({ ...base, state: "queued" });
   cards.create({ ...base, needs: [need.id], state: "held" });
@@ -125,8 +141,10 @@ test("review auto-fix stays silent; question and clear notes belong to the build
   const verify = { status: "failed", reviewRounds: 1, updatedAt: Date.now(), verdict: v } as const;
   expect(routeFindings(cards, builder, verify)).toBe(true); expect(drain()).toEqual([]);
   v.findings = [{ ...finding, action: "ask-user" }];
+  cards.hold(builder.id, mate, { by: mate });
   cards.setWait(builder.id, mate, { reason: "Waiting for review" });
-  expect(routeFindings(cards, builder, verify)).toBe(true);
+  const escalated = cards.hold(builder.id, "captain", { by: mate })!;
+  expect(routeFindings(cards, escalated, verify)).toBe(true);
   expect(cards.list({ holder: "captain" })).toEqual([]);
   expect(cards.get(builder.id)).toMatchObject({ state: "held", holder: mate, wait: null });
   expect(drain()).toEqual([expect.stringContaining(`${builder.id}: Review questions for your judgment`)]);
