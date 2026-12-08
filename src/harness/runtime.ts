@@ -11,6 +11,7 @@ import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import { encode as encodeToon } from "@toon-format/toon";
+import { skillsFor, type Skill } from "../axi/skills.ts";
 import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput } from "../axi/engine.ts";
 import type { EventBus } from "../board/bus.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
@@ -27,7 +28,7 @@ import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, type DreamingService } from "
 import type { ModelRouter } from "../router/modelRouter.ts";
 import {
   bootstrapRemoteHost, createRemoteWorkerExecutionEnv, discoverGitReposOnHost,
-  remoteAttachmentRefs, remoteCleanupScript, type PeerDiscovery, inspectRepoOnHost, probeHost, runOnHost, shellQuote,
+  provisionSkills, remoteSkillsRoot, remoteAttachmentRefs, remoteCleanupScript, type PeerDiscovery, inspectRepoOnHost, probeHost, runOnHost, shellQuote,
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult,
 } from "../runner/hosts.ts";
 import { createWorkerExecutionEnv, ensureRoleShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
@@ -471,10 +472,11 @@ export class FleetRuntime {
           const apiUrl = host.sshTarget ? this.diagnostics.getRemoteApiUrl() : this.diagnostics.getLocalApiUrl();
           const extraEnv = { FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath, FLEET_BRANCH: m.branchName ?? "", FLEET_API_URL: apiUrl, FLEET_AXI_TOKEN: axiToken };
           return host.sshTarget
-            ? createRemoteWorkerExecutionEnv({ host, worktreePath: m.worktreePath, baseBranch: repo?.baseBranch ?? "main", extraEnv })
+            ? createRemoteWorkerExecutionEnv({ host, worktreePath: m.worktreePath, baseBranch: repo?.baseBranch ?? "main", extraEnv, skillsRoot: m.skills?.length ? remoteSkillsRoot(m.worktreePath) : undefined })
             : createWorkerExecutionEnv({
               enabled: repo?.sandbox ?? true, worktreePath: m.worktreePath,
               gitCommonDir: resolveGitCommonDir(m.worktreePath), mainRepoPath: repo?.path ?? null,
+              skillDirs: m.skills?.map(s => s.dir),
               otherRepoPaths: this.configStore.get().repos.filter((r) => r.id !== repo?.id && !this.configStore.getHost(r.hostId).sshTarget).map((r) => r.path),
               fleetHome: this.configStore.fleetHome, workspacesRoot: this.configStore.workspacesDir,
               shimsDir: this.configStore.shimsDir, baseBranch: repo?.baseBranch ?? "main",
@@ -577,6 +579,7 @@ export class FleetRuntime {
 
   private createAxiBackend(principal: AxiPrincipal): AxiBackend {
     return {
+      skillSources: this.configStore.get().skillSources,
       getPulse: () => this.cards.getPulse(),
       listQueue: project => this.cards.mergeQueue.list(project),
       manageQueue: (mate, project, id, action) => this.manageQueue(project, id, action, mate),
@@ -826,7 +829,8 @@ export class FleetRuntime {
   private bindMate(mateId: string, convKey: string): void {
     const lane = this.configStore.get().lanes.find((l) => l.id === mateId);
     const scope = mateId === "firstmate" ? "global" : mateId;
-    this.conversationMeta.set(convKey, { role: "mate", mateId, parentId: mateId === "firstmate" ? "captain" : (lane?.parentMateId ?? "firstmate"), charter: this.configStore.getCharter(mateId), memorySummary: this.dreaming.getFrozenSummary(convKey, scope) });
+    const skills = skillsFor(mateId === "firstmate" ? "firstmate" : "lane", this.configStore.get().skillSources);
+    this.conversationMeta.set(convKey, { role: "mate", skills, mateId, parentId: mateId === "firstmate" ? "captain" : (lane?.parentMateId ?? "firstmate"), charter: this.configStore.getCharter(mateId), memorySummary: this.dreaming.getFrozenSummary(convKey, scope) });
     if (!this.convAxiToken.has(convKey)) this.mintAxiToken({ role: "mate", mateId, convId: convKey });
   }
 
@@ -1424,7 +1428,7 @@ export class FleetRuntime {
         if (typeof previous === "string" && previous !== change.fingerprint) yieldSlot();
       },
       review: async (change) => {
-        const review = () => runReviewRound({ extraProtected: host.sshTarget ? [] : [join(this.configStore.fleetHome, "secrets"), expandHome(this.configStore.get().piAuthPath)], extensions: this.reviewExtensions, removedTools: this.dreamerRemovedTools, attachmentsDir: this.configStore.attachmentsDir, stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
+        const review = () => runReviewRound({ skillSources: this.configStore.get().skillSources, extraProtected: host.sshTarget ? [] : [join(this.configStore.fleetHome, "secrets"), expandHome(this.configStore.get().piAuthPath)], extensions: this.reviewExtensions, removedTools: this.dreamerRemovedTools, attachmentsDir: this.configStore.attachmentsDir, stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
         const round = await review();
         // Read already-attached host proof before asking the worker for another run.
         return change.head !== deltaHead && !this.stopped && round.verdict.code === "clear" && !round.proofAccepted && liveHostEvidence(this.cards.listEntries(card.id), change.head) ? review() : round;
@@ -2151,9 +2155,9 @@ export class FleetRuntime {
     else void this.runWorkerCard(claimed);
   }
 
-  private bindWorker(card: Card, convKey: string, repo: RepoConfig, worktreePath: string, branchName: string): void {
+  private bindWorker(card: Card, convKey: string, repo: RepoConfig, worktreePath: string, branchName: string, skills: Skill[]): void {
     if (!this.convAxiToken.has(convKey)) this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
-    this.conversationMeta.set(convKey, { role: "worker", mateId: card.mate, parentId: card.mate, cardId: card.id, repoId: repo.id, worktreePath, branchName, charter: "", memorySummary: "" });
+    this.conversationMeta.set(convKey, { role: "worker", skills, mateId: card.mate, parentId: card.mate, cardId: card.id, repoId: repo.id, worktreePath, branchName, charter: "", memorySummary: "" });
   }
 
   private async resumeWorkers(gateOwners: ReadonlySet<string>): Promise<void> {
@@ -2162,8 +2166,11 @@ export class FleetRuntime {
     const { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT);
     for (const card of running) {
       const repo = card.project && this.configStore.getRepo(card.project);
-      if (!gateOwners.has(card.id) && repo && card.conversationId && card.worktreePath && card.branchName)
-        this.bindWorker(card, card.conversationId, repo, card.worktreePath, card.branchName);
+      if (!gateOwners.has(card.id) && repo && card.conversationId && card.worktreePath && card.branchName) {
+        const skills = skillsFor("worker", this.configStore.get().skillSources);
+        const root = remoteSkillsRoot(card.worktreePath);
+        this.bindWorker(card, card.conversationId, repo, card.worktreePath, card.branchName, this.configStore.getHost(repo.hostId).sshTarget ? skills.map(s => ({ ...s, dir: join(root, s.name) })) : skills);
+      }
     }
     for (const card of this.cards.listExpiredRunning(now)) {
       if (gateOwners.has(card.id)) continue;
@@ -2281,6 +2288,7 @@ export class FleetRuntime {
         await restoreCheckpointCommit(host, worktreePath, branchName).catch(() => false);
       }
 
+      const skills = await provisionSkills(host, worktreePath, skillsFor("worker", this.configStore.get().skillSources));
       const tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
       const sel = await this.router.resolve(tierDec.value === "trivial" ? "quick" : tierDec.value === "hard" ? "deep" : "default", { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
@@ -2308,7 +2316,7 @@ export class FleetRuntime {
       }
       const convKey = String(conv.id);
       workerConvKey = convKey;
-      this.bindWorker(card, convKey, repo, worktreePath, branchName);
+      this.bindWorker(card, convKey, repo, worktreePath, branchName, skills);
       this.activeWorkerAborts.set(card.id, async () => { await conv!.abort(BACKGROUND_CONTEXT).catch(() => {}); });
 
       watch = await conv.watch(BACKGROUND_CONTEXT);
