@@ -102,21 +102,21 @@ export async function runStartupScript(
   return { ok: res.ok, exitCode: res.exitCode, durationMs: res.durationMs, scrubbedOutput: scrubbed.text.slice(-8000), redactionCount: scrubbed.redacted };
 }
 
-export function seedCowPathsScript(repo: RepoConfig, destinationExpr: string): string {
+export function seedCowPathsScript(repo: RepoConfig, destinationExpr: string, worktree?: string, useRegisteredSource = true): string {
   const paths = repo.cowPaths.map(p => p.replace(/^\/+/u, "")).filter(p => p && !p.split("/").includes(".."));
   if (!paths.length) return "";
-  const seed = repo.source && !isGitRemoteUrl(repo.source) ? resolveRemotePathExpr(repo.source) : '""';
+  const sources = [worktree, repo.path, useRegisteredSource && repo.source && !isGitRemoteUrl(repo.source) && repo.source].filter((p): p is string => !!p);
   return `(
-CACHE_REPO=${resolveRemotePathExpr(repo.path)}
-CACHE_SEED=${seed}
 CACHE_DEST=${destinationExpr}
 CACHE_OS=$(uname -s)
 for rel in ${paths.map(shellQuote).join(" ")}; do
   dest="$CACHE_DEST/$rel"
   if [ -e "$dest" ] || [ -L "$dest" ]; then continue; fi
-  if [ -e "$CACHE_REPO/$rel" ]; then src="$CACHE_REPO/$rel"
-  elif [ -n "$CACHE_SEED" ] && [ -e "$CACHE_SEED/$rel" ]; then src="$CACHE_SEED/$rel"
-  else continue; fi
+  src=
+  for root in ${sources.map(p => resolveRemotePathExpr(p)).join(" ")}; do
+    if [ -e "$root/$rel" ]; then src="$root/$rel"; break; fi
+  done
+  [ -n "$src" ] || continue
   mkdir -p "$(dirname "$dest")"
   if [ "$CACHE_OS" = Darwin ]; then cp -cR "$src" "$dest"
   else cp --reflink=auto -a "$src" "$dest"; fi

@@ -22,10 +22,18 @@ export async function runProjectCheck(opts: {
     "rm -rf checkout",
     `git clone -q --no-checkout -- ${source} checkout`,
     `git -C checkout checkout -q --detach ${shellQuote(head)}`,
-    seedCowPathsScript(repo, '"$PWD/checkout"'),
+    seedCowPathsScript(repo, '"$PWD/checkout"', host.id === opts.sourceHost.id ? opts.worktree : undefined, host.id === (repo.cloneHostId ?? repo.hostId)),
     "cd checkout",
     'export FLEET_WORKTREE="$PWD"',
     `/bin/sh -ec ${shellQuote(repo.startupScript)}`,
+    `if [ -f package.json ] && [ ! -d node_modules ]; then
+  echo 'Host check: no local node_modules after setup; installing project dependencies'
+  if [ -f bun.lock ] || [ -f bun.lockb ]; then bun install --frozen-lockfile
+  elif [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile
+  elif [ -f yarn.lock ]; then yarn install --frozen-lockfile
+  elif [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm ci
+  else npm install; fi
+fi`,
     `exec /bin/sh -ec ${shellQuote(command)}`,
   ].join("\n");
   let phase = cards.listEntries(cardId).findLast(e => e.by === by && e.meta?.key === key)?.meta?.phase;
