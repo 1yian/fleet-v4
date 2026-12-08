@@ -47,6 +47,9 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
   const isCaptainHeld = card.state === "held" && card.holder === "captain";
   const isSnoozed = cardStatus(card) === "snoozed";
   const actions = card.cardUi?.actions ?? [];
+  const mergeApproval = !!card.cardUi?.mergeApprovalHead;
+  const deferMerge = mergeApproval ? actions.find((action) => action.id === "not-now") : undefined;
+  const pullUrl = mergeApproval ? card.verify?.pull?.url ?? card.prUrl : undefined;
   const githubApproval = card.verify?.pull?.hold?.kind === "approval" ? card.verify.pull.url : undefined;
 
   const handleAction = async (actionId?: string) => {
@@ -94,6 +97,12 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
 
       <div className="p-5 space-y-4">
         <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{(githubApproval && card.verify?.landingMessage) || card.cardUi?.summary || card.body}</p>
+        {pullUrl && !githubApproval && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+            <a href={pullUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[var(--text-primary)] underline underline-offset-2">View GitHub PR <ArrowUpRight className="h-3.5 w-3.5" /></a>
+            {card.verify?.pull && <span className="text-[var(--text-secondary)]">GitHub CI: {card.verify.pull.ci}</span>}
+          </div>
+        )}
 
         {!githubApproval && (card.cardUi?.recommendation || card.cardUi?.consequences) && (
           <dl className="grid grid-cols-1 gap-x-6 gap-y-3 border-l-2 border-[var(--border-strong)] pl-3 sm:grid-cols-2">
@@ -145,7 +154,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
                 {githubApproval ? <a href={githubApproval} target="_blank" rel="noreferrer" className="fleet-press inline-flex items-center gap-1 rounded-lg bg-[var(--accent-bg)] px-3.5 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]">Review on GitHub <ArrowUpRight className="h-3.5 w-3.5" /></a> : (actions.length ? actions : [
                   { id: "approve", label: "Approve", style: "primary" as const, isDefault: true },
                   { id: "decline", label: "Decline", style: "danger" as const, declines: true },
-                ]).map((action) => (
+                ]).filter((action) => action !== deferMerge).map((action) => (
                   <button
                     key={action.id}
                     type="button"
@@ -159,7 +168,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
                           : "border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
-                    {action.label}{"effect" in action && action.effect === "merge" && !action.declines ? " (verify & land)" : ""}
+                    {action.label}{!mergeApproval && "effect" in action && action.effect === "merge" && !action.declines ? " (verify & land)" : ""}
                   </button>
                 ))}
               </div>
@@ -172,7 +181,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
                   className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   <Clock className="h-4 w-4" />
-                  {isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}
+                  {isSnoozed && onUnsnooze ? "Bring back now" : deferMerge?.label ?? "Not now"}
                 </button>
                 {snoozePresence.mounted && (
                   <div data-state={snoozePresence.state} className="fleet-popover absolute right-0 bottom-11 z-30 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5" style={{ boxShadow: "var(--shadow-popover)" }}>

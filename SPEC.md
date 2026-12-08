@@ -92,7 +92,7 @@ Every open card has one explicit state and one explicit holder:
 
 Key handoff rules:
 - Worker failures, timeouts, or blockers never vanish and never page the captain directly. They return to `held` on the card's Mate.
-- To resolve an escalation, the holder can return guidance directly to the owning mate with `fleet return <card> --summary "..."`. Lanes can instead use `fleet escalate <card> [--summary "..."]` to pass it to their immediate parent. Only First Mate uses `fleet emit` to reach the captain. Worker options, required merge approvals, and exhausted reminders cannot bypass these holders.
+- To resolve an escalation, the holder can return guidance directly to the owning mate with `fleet return <card> --summary "..."`. Lanes can instead use `fleet escalate <card> [--summary "..."]` to pass it to their immediate parent. Only First Mate uses `fleet emit` to reach the captain. Worker options and exhausted reminders cannot bypass these holders. After verification, Fleet puts required merge-policy approvals directly in the captain's inbox.
 - The captain's inbox is strictly `state = 'held' AND holder = 'captain'`.
 - **Direct worker resume**: A worker reports `needs-decision` to its owning Mate. Only First Mate can forward the question to the captain with `fleet emit`. If First Mate forwards the builder card, the captain's click can resume the worker directly with the answer unless the Mate marks it for Mate review.
 - **Stateless chase + snooze**: SSE pushes all state changes in real time (zero LLM polling). One periodic SQL query wakes non-captain holders on stale non-snoozed cards.

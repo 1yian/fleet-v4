@@ -49,7 +49,6 @@ import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension,
 import { runProjectCheck } from "../runner/projectCheck.ts";
 import { hostCheckResults, liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
-import { reviewSummary } from "../runner/reviewVerdict.ts";
 import { restoreReviewTools, runReviewRound } from "./reviewRound.ts";
 import { formatReportEvidence, latestWorkerReport, REPORT_EFFECTS, reportAdvice, reportWaitError, type WorkerReport } from "../board/reports.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
@@ -1337,10 +1336,6 @@ export class FleetRuntime {
     if (card?.state === "held" && card.holder === "captain") {
       return { status: "pending", message: card.cardUi?.actions.some(isMergeChoice) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
     }
-    if (card?.state === "held" && !opts.captainApproved && card.verify?.status === "passed" && card.cardUi?.actions.some(isMergeChoice) &&
-        !this.cards.gateCheckpoint<GateCheckpoint>(cardId, "merge")?.settlingWorker) {
-      return { status: "pending", message: `Use the pending merge choice on ${cardId}; captain approval is required.` };
-    }
     if (card?.state === "held" && card.verify?.awaitingReviewAnswers) return { status: "pending", message: `Waiting for ${card.holder} to handle review questions on ${card.id}.` };
     if (card?.state === "held" && card.holder !== card.mate) return { status: "pending", message: `Merge deferred: resolve the escalated hold with ${card.holder} first.` };
     const question = card && legacyReviewDecision(this.cards, card);
@@ -1516,20 +1511,30 @@ export class FleetRuntime {
         return this.holdPull(card, String(error));
       }
     }
-    const captainApproved = (opts.captainApproved && ((!recovering && repo.delivery !== "pr" && !card.verify?.pull) || opts.approvedHead === ver.verify.verifiedHead)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
-    if (ver.needsCaptainMerge && !captainApproved) {
+    const verifiedHead = ver.verify.verifiedHead;
+    const captainApproved = (opts.captainApproved && (opts.approvedHead ? opts.approvedHead === verifiedHead : !recovering && repo.delivery !== "pr" && !card.verify?.pull)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
+    if (ver.needsCaptainMerge && !captainApproved && verifiedHead) {
+      const reportedChecks = !report?.commit || report.commit === verifiedHead ? report?.checks : undefined;
+      const checks = new Map(reportedChecks?.map(check => [check.command, check.result]));
+      for (const [command, check] of hostCheckResults(this.cards.listEntries(card.id), verifiedHead)) {
+        if (checks.get(command) !== "pass") checks.set(command, check.result);
+      }
+      const verdict = ver.verify.verdict;
+      const review = verdict ? `Clear · ${verdict.risk} risk` : "Independent review not run · risk not assessed by a reviewer";
+      const breaking = ver.verify.breakingVerdict === "breaking" ? " Potential breaking change." : ver.verify.breakingVerdict === "unclear" ? " Breaking-change risk is unclear." : "";
+      const checkSummary = checks.size ? [...checks].map(([command, result]) => `${command}: ${result}`).join("; ") : "No check results reported";
+      const summary = this.scrubber.scrubText(`Verification passed. ${repo.name} requires your approval to merge.${breaking}\nReview: ${review}\nChecks: ${checkSummary}.`);
+      const message = `Card ${card.id} verified green; waiting on captain approval in the inbox.`;
       yieldSlot();
-      if (ver.verify.verdict?.code === "clear") this.cards.enqueueSystemWake(card.mate, "review.ready", `${card.id} ${reviewSummary(ver.verify.verdict)}`, { cardId: card.id });
-      this.cards.hold(card.id, card.mate, {
+      this.cards.hold(card.id, "captain", {
         cardUi: {
-          summary: `Verification passed for ${card.title}. ${ver.reason}`, recommendation: `Merge ${card.branchName} into ${repo.baseBranch}.`,
-          consequences: ver.verify.breakingVerdict === "breaking" ? "Flagged as a potentially breaking change." : `Will land branch ${card.branchName} onto ${repo.baseBranch}.`,
-          actions: [{ id: "merge", label: `Merge into ${repo.baseBranch}`, style: "primary", isDefault: true, declines: false, effect: "merge" }, ...(rigor === "careful" ? [] : [{ id: "review-carefully", label: "Review carefully", style: "secondary" as const, isDefault: false, declines: false, effect: "reply" as const }]), { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" }],
+          summary, recommendation: `Merge ${card.branchName} into ${repo.baseBranch}.`, mergeApprovalHead: verifiedHead,
+          actions: [{ id: "merge", label: "Approve & merge", style: "primary", isDefault: true, declines: false, effect: "merge" }, { id: "not-now", label: "Not now", style: "secondary", isDefault: false, declines: false, effect: "reply" }],
           uiState: {},
         },
-        reason: `${card.id} ready to merge; project requires captain approval.`, by: "system:verify",
+        reason: message, by: "system:verify",
       });
-      return { status: "pending", message: `Card ${card.id} verified green; ${card.mate} notified to request captain approval.` };
+      return { status: "pending", message };
     }
     if (!ver.readyToMerge && !ver.needsCaptainMerge) {
       if (routeFindings(this.cards, card, verify)) {
@@ -1540,7 +1545,6 @@ export class FleetRuntime {
       return { status: "failed", message: `Verification failed for ${card.id}: ${ver.reason}` };
     }
 
-    const verifiedHead = ver.verify.verifiedHead;
     if (!verifiedHead || (rigor === "careful" && (ver.verify.verdict?.head !== verifiedHead || ver.verify.verdict.code !== "clear" || (!ver.verify.proofAccepted && verifiedHead !== deltaRange?.candidate)))) {
       this.cards.hold(card.id, card.mate, { by: "system:review", reason: "No clear verdict covers the merge candidate." });
       return { status: "failed", message: "Merge held: missing clear verdict." };
@@ -1993,6 +1997,8 @@ export class FleetRuntime {
     const action = card.cardUi?.actions.find((a) => a.id === input.actionId);
     const defaultBtn = !card.cardUi?.actions.length && (input.actionId === "approve" || input.actionId === "decline");
     if (input.actionId && !action && input.actionId !== "reply" && !defaultBtn) return card;
+    const mergeApprovalHead = card.cardUi?.mergeApprovalHead;
+    if (mergeApprovalHead && action?.id === "not-now") return this.cards.snooze(cardId, null, "Merge approval deferred");
     const attachments = resolveAttachments(input.attachments);
     if (attachments.length) input = {...input, reply: attachedText(input.reply ?? "", attachments)};
     if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
@@ -2015,7 +2021,7 @@ export class FleetRuntime {
       this.cards.closeCard(cardId,summary,'captain'); return this.cards.get(cardId);
     }
     const resolvedReview = resolveLegacyReviewQuestion(this.cards, card, summary);
-    if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
+    if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [], mergeApprovalHead: undefined });
     if (resolvedReview) return this.cards.get(cardId);
     const pending = card.cardUi?.pendingChange;
     const standalone = card.kindSource === "mate:emit" || !!pending || (!card.project && !card.conversationId);
@@ -2027,7 +2033,7 @@ export class FleetRuntime {
     }
     if (!standalone && card.project && action && isMergeChoice(action)) {
       this.cards.hold(cardId, card.mate, { by: "captain", initiatedBy: card.mate });
-      await this.runMergeGate(cardId, { captainApproved: true });
+      await this.runMergeGate(cardId, { captainApproved: true, approvedHead: mergeApprovalHead });
       return this.cards.get(cardId);
     }
 
