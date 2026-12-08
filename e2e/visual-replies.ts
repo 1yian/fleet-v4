@@ -18,6 +18,9 @@ process.env.FLEET_HOME = home;
 new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
 
 const question = "Walk through the visual proof.";
+const emptyQuestion = "Return no final text.";
+const visualOnlyQuestion = "Show the visual proof without final text.";
+const visualOnlySpec = { title: "Visual-only delivery", blocks: [{ type: "metrics", items: [{ label: "Ready for review", value: "1" }] }] } satisfies GenerativeUiSpec;
 const narration = ["First, inspect the release.", "Next, compare the patch.", "Hold release for review."];
 const specs: GenerativeUiSpec[] = [
   {
@@ -45,6 +48,10 @@ const runtime = await createFleetInstance({
   beforeStart: (inst) =>
     installFauxE2eProviders(inst.router.models, {
       scenario: (text, round) => {
+        if (text === emptyQuestion) return fauxAssistantMessage("   ");
+        if (text === visualOnlyQuestion) return round === 0
+          ? fauxAssistantMessage([fauxToolCall("bash", { command: `fleet ui --spec '${JSON.stringify(visualOnlySpec)}'` })], { stopReason: "toolUse" })
+          : fauxAssistantMessage("   ");
         if (!text.includes(question)) return;
         const spec = specs[round];
         return spec
@@ -106,6 +113,25 @@ try {
     }
     assert(body.includes("Queue wait (minutes)") && body.includes("export const ok = true;"));
   }
+  const input = page.locator("textarea[placeholder*='Message First Mate']");
+  async function send(text: string) {
+    await input.fill(text);
+    const response = page.waitForResponse(r => r.url().endsWith("/api/chats/firstmate/messages") && r.request().method() === "POST");
+    await input.press("Enter");
+    const res = await response;
+    assert(res.ok());
+    return (await res.json()).message as typeof msg;
+  }
+  const visualOnly = await send(visualOnlyQuestion);
+  assert.equal(visualOnly.role, "assistant");
+  assert.deepEqual(labels(visualOnly.turnContent), [visualOnlySpec.title]);
+  assert(!visualOnly.text.includes("not delivered"));
+  const diagnostic = await send(emptyQuestion);
+  assert.equal(diagnostic.role, "system");
+  assert.equal(diagnostic.text, "Mate reply not delivered (no final text).");
+  await page.reload();
+  await page.getByText("Ready for review", { exact: true }).waitFor();
+  await page.getByText(diagnostic.text, { exact: true }).waitFor();
   console.log("Visual replies proof passed:", dir);
 } finally {
   await browser.close();
