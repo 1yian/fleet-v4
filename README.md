@@ -93,6 +93,8 @@ Run `bun e2e/sandbox-git.ts` directly on a worker host (not inside a Fleet worke
 
 To probe an SSH host in live mode, set `FLEET_E2E_SSH_TARGET` to a target you control. `bun run e2e:live --shots` saves images to a temporary directory; live captures can include personal setup details and should not be committed.
 
+For a worker browser smoke test, run `bun e2e/worker-browser-proof.ts` **from a host shell** in a disposable Fleet worktree on macOS or Linux (requires Chrome/Chromium and the local OS sandbox tool). The script launches its child through `createWorkerExecutionEnv`, tests a synthetic credential canary, serves a loopback page and captures `artifacts/worker-browser-<platform>.png`. It does not contact a Fleet server. The production profiles isolate files, not the network: SPEC.md explicitly allows non-loopback connections. This proof does not claim outbound network isolation.
+
 ## License
 
 Fleet v4 is licensed under the [MIT License](LICENSE).

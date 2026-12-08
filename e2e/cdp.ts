@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 const CHROME_CANDIDATES = [
@@ -12,7 +13,13 @@ const CHROME_CANDIDATES = [
 
 function findChromeBinary(): string {
   for (const p of CHROME_CANDIDATES) if (existsSync(p)) return p;
-  throw new Error(`No Chrome binary found in: ${CHROME_CANDIDATES.join(", ")}`);
+  const cache = process.env["PLAYWRIGHT_BROWSERS_PATH"] ?? join(homedir(), process.platform === "darwin" ? "Library/Caches" : ".cache", "ms-playwright");
+  if (existsSync(cache)) {
+    for (const glob of ["chromium-*/chrome-*/chrome", "chromium-*/chrome-*/*.app/Contents/MacOS/*", "chromium_headless_shell-*/chrome-*/chrome-headless-shell", "chromium_headless_shell-*/chrome-*/headless_shell"]) {
+      for (const path of new Bun.Glob(glob).scanSync({ cwd: cache, absolute: true })) return path;
+    }
+  }
+  throw new Error("Chrome/Chromium not found; set CHROME_PATH to its executable");
 }
 
 export class CdpPage {
@@ -49,7 +56,7 @@ export class CdpPage {
       [
         findChromeBinary(),
         "--headless=new",
-        ...(opts.sandbox === false ? ["--no-sandbox"] : []),
+        ...(opts.sandbox === false || process.env["FLEET_WORKER_SANDBOX"] === "1" ? ["--no-sandbox"] : []),
         "--incognito",
         "--remote-debugging-port=0",
         "--no-first-run",
@@ -68,7 +75,12 @@ export class CdpPage {
         `--user-data-dir=${opts.userDataDir}`,
         opts.initialUrl ?? "about:blank",
       ],
-      { stdout: "ignore", stderr: "pipe" },
+      {
+        stdout: "ignore", stderr: "pipe",
+        env: process.platform === "linux" && process.env["FLEET_WORKER_SANDBOX"] === "1"
+          ? { ...process.env, XDG_CONFIG_HOME: join(opts.userDataDir, "config"), XDG_CACHE_HOME: join(opts.userDataDir, "cache") }
+          : process.env,
+      },
     );
     const reader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
     const dec = new TextDecoder();
@@ -116,7 +128,8 @@ export class CdpPage {
   }
 
   async goto(url: string): Promise<void> {
-    await this.send("Page.navigate", { url });
+    const result = await this.send("Page.navigate", { url });
+    if (result["errorText"]) throw new Error(`Navigation failed: ${result["errorText"]}`);
   }
 
   async reload(): Promise<void> {
