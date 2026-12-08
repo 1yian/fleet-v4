@@ -48,7 +48,7 @@ import { restoreReviewTools, runReviewRound } from "./reviewRound.ts";
 import { formatReportEvidence, latestWorkerReport, REPORT_EFFECTS, reportAdvice, reportWaitError, type WorkerReport } from "../board/reports.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
-import { CaptainInbox, type BusyMode } from "./captainInbox.ts";
+import { CaptainInbox, waitForMateInput, type BusyMode } from "./captainInbox.ts";
 import { ChatTurnActivity, ChatTurnStream, generationSnapshot, MateTurns, type ChatTurnBlock } from "./turnState.ts";
 import { checkpointWorktree, monitorWorker, progressSignature, restoreCheckpointCommit } from "./workerWorktree.ts";
 import { workerNudge, workerSettlement } from "./workerSettlement.ts";
@@ -794,11 +794,16 @@ export class FleetRuntime {
     return result === "aborted";
   }
 
+  private archiveChat(mateId: string, role: ChatMessage["role"], text: string) {
+    try { this.optchat.append(mateId, role, text); }
+    catch (error) { this.bus.publish("chat.archive_error", { mateId, reason: this.scrubber.scrubText(String(error)) }); }
+  }
+
   private updateDelivery(mateId: string, id: string, delivery?: ChatMessage["delivery"]) {
     const msg = this.getChatHistory(mateId).find(m => m.id === id);
     if (msg?.delivery === "steer" || msg?.delivery === "followUp") {
       this.appendChatMessage(mateId, { ...msg, delivery });
-      if (!delivery) this.optchat.append(mateId, "user", msg.text);
+      if (!delivery) this.archiveChat(mateId, "user", msg.text);
     }
   }
 
@@ -829,8 +834,8 @@ export class FleetRuntime {
     const previousAnswer = requestId && this.getChatHistory(mateId).find((m) => m.id === `${requestId}-a`);
     if (previousAnswer) return previousAnswer;
     if (!requestId || !this.getChatHistory(mateId).some((m) => m.id === requestId)) {
-      this.appendChatMessage(mateId, { id: requestId ?? `m-${Date.now().toString(36)}-u`, mateId, role, text, attachments, ts: Date.now() });
-      this.optchat.append(mateId, role, text);
+      this.appendChatMessage(mateId, { id: requestId ?? `m-${crypto.randomUUID()}-u`, mateId, role, text, attachments, ts: Date.now() });
+      this.archiveChat(mateId, role, text);
     }
 
     const { conv, selectionLabel, tier } = await this.ensureMateConversation(mateId);
@@ -860,7 +865,7 @@ export class FleetRuntime {
     });
 
     let detachActivity: (() => void) | undefined;
-    let assistantSaved = false;
+
     try {
       detachActivity = (await this.harness.observeConversation(conv.id, {
         advance: (c) => {
@@ -874,7 +879,7 @@ export class FleetRuntime {
       }, BACKGROUND_CONTEXT)).detach;
       const primary = await conv.submit({ type: "input", content: text, ...(requestId ? ({ requestId, whenBusy: "followUp", onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
       inbox.open(conv);
-      const first = await primary.wait(BACKGROUND_CONTEXT);
+      const first = await waitForMateInput(primary);
       const seen = new Set<EntryId>();
       let pendingCompactReason: "tokens" | "cache_cold" | undefined;
       const finish = async (settled: typeof first, wakeRequest?: string) => {
@@ -882,29 +887,17 @@ export class FleetRuntime {
 
         let answerId: EntryId | undefined;
         let answer: EntryRecord | undefined;
-        let finalText = "";
         if (settled.status === "done" && settled.type === "input") {
           answerId = settled.answer;
-          answer = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
-          const firstMsg = answer?.model?.[0];
-          finalText = extractBlocks(firstMsg?.content, "text");
-          this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, firstMsg as never);
-          const usage = (firstMsg as { usage?: { input?: number; cacheRead?: number; cacheWrite?: number } } | undefined)?.usage;
-          if (usage) {
-            const contextTokens = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
-            const prevTokens = this.mateContext.get(mateId)?.tokens ?? 0;
-            this.mateContext.set(mateId, { tokens: contextTokens, lastTurnAt: Date.now() });
-            if (contextTokens >= this.compactTokenThreshold) pendingCompactReason = "tokens";
-            else if ((usage.cacheRead ?? 0) === 0 && (usage.input ?? 0) >= this.coldCompactMinTokens && prevTokens > 0) pendingCompactReason = "cache_cold";
-          } else {
-            const prev = this.mateContext.get(mateId);
-            this.mateContext.set(mateId, { tokens: prev?.tokens ?? 0, lastTurnAt: Date.now() });
-          }
-        } else if (settled.status === "unanswered") finalText = `Turn ended unanswered (${settled.reason}).`;
+          answer = watch.value.entries.find(e => e.id === settled.answer)
+            ?? await conv.commit(tx => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
+        }
 
-        const cleanText = this.scrubber.scrubText(finalText || "Done.");
+        const modelMessage = answer?.model?.findLast(m => m.role === "assistant");
+        const cleanText = this.scrubber.scrubText(extractBlocks(modelMessage?.content, "text"));
+        const deliveredText = cleanText.trim() ? cleanText : `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`;
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
-        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText });
+        const turnContent = activity.blocks(toolsList, { id: answerId, text: deliveredText });
         const hasVisual = turnContent?.some(b => b.type === "visual");
         if (hasVisual && turnContent) {
           const tail = turnContent.at(-1);
@@ -912,16 +905,30 @@ export class FleetRuntime {
             turnContent: tail?.type === "text" ? turnContent.slice(0, -1) : turnContent,
             partialText: tail?.type === "text" ? tail.text : "", thinkingActive: false, activeTools: toolsList });
         }
-        const transcript = hasVisual ? turnTranscript(turnContent) : cleanText;
+        const role = cleanText.trim() || hasVisual ? "assistant" : "system";
+        const transcript = hasVisual ? turnTranscript(turnContent) : deliveredText;
         const msg = this.appendChatMessage(mateId, {
-          id: wakeRequest ? `${wakeRequest}-a` : `m-${crypto.randomUUID()}-a`, mateId, role: "assistant", text: transcript,
+          id: wakeRequest ? `${wakeRequest}-a` : `m-${crypto.randomUUID()}-a`, mateId, role, text: transcript,
           turnContent, ts: Date.now(), startedAt, model: selectionLabel,
           thinking: this.scrubber.scrubText(stream.finish(answer)) || undefined, durationMs: Math.max(1, Date.now() - startedAt),
           tools: toolsList.length ? toolsList : undefined,
         });
-        assistantSaved = true;
-        this.optchat.append(mateId, "assistant", transcript);
-        if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId);
+        this.archiveChat(mateId, role, transcript);
+        if (answerId !== undefined) {
+          const usage = modelMessage?.usage;
+          const prevTokens = this.mateContext.get(mateId)?.tokens ?? 0;
+          const tokens = usage ? usage.input + usage.cacheRead + usage.cacheWrite : prevTokens;
+          this.mateContext.set(mateId, { tokens, lastTurnAt: Date.now() });
+          if (usage && tokens >= this.compactTokenThreshold) pendingCompactReason = "tokens";
+          else if (usage && usage.cacheRead === 0 && usage.input >= this.coldCompactMinTokens && prevTokens > 0) pendingCompactReason = "cache_cold";
+        }
+        try { this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, modelMessage); }
+        catch (error) {
+          this.bus.publish("chat.accounting_error", { mateId, reason: this.scrubber.scrubText(String(error)) });
+        }
+        try {
+          if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId);
+        } catch (error) { this.reportDreamError(error); }
         if (answerId !== undefined) seen.add(answerId);
         stream = new ChatTurnStream(watch.value);
         activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, t => this.scrubber.scrubText(t));
@@ -933,7 +940,7 @@ export class FleetRuntime {
       for (let next; (next = inbox.next());) {
         const submission = await next.handle.catch(() => undefined);
         if (!submission) continue;
-        const settled = await submission.wait(BACKGROUND_CONTEXT);
+        const settled = await waitForMateInput(submission);
         if (settled.status === "unanswered" && settled.reason === "aborted") {
           this.updateDelivery(mateId, next.id, "withdrawn");
           continue;
@@ -941,12 +948,18 @@ export class FleetRuntime {
         this.updateDelivery(mateId, next.id);
         if (settled.status !== "done" || settled.type !== "input" || !seen.has(settled.answer)) await finish(settled);
       }
-      if (pendingCompactReason && !this.stopped) await this.performMateCompaction(mateId, pendingCompactReason, conv);
+      if (pendingCompactReason && !this.stopped) {
+        await this.performMateCompaction(mateId, pendingCompactReason, conv).catch(error => {
+          this.bus.publish("mate.compaction_error", { mateId, reason: this.scrubber.scrubText(String(error)) });
+        });
+      }
       return result;
     } catch (error) {
       const tools = [...liveTools.values()].map((t) => t.status === "running" ? { ...t, status: "error" as const } : t);
-      const turnContent = activity.blocks(tools);
-      if (turnContent?.some(b => b.type === "visual") || (tools.length && !assistantSaved)) this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-a`, mateId, role: "assistant", text: turnTranscript(turnContent), ts: Date.now(), turnContent, tools });
+      const diagnostic = `Mate reply not delivered: ${this.scrubber.scrubText(String(error))}`;
+      const turnContent = activity.blocks(tools, { text: diagnostic });
+      const hasVisual = turnContent?.some(b => b.type === "visual");
+      this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: hasVisual ? "assistant" : "system", text: hasVisual ? turnTranscript(turnContent) : diagnostic, ts: Date.now(), turnContent, tools });
       throw error;
     } finally {
       this.captainInboxes.delete(mateId); // Close admission before asynchronous watcher teardown.
@@ -1169,7 +1182,7 @@ export class FleetRuntime {
         initiativeId: initiative?.id, initiativeSource: args.initiativeId ? "manual" : "auto",
       });
     }
-    if (meta?.role === "mate") this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-dcard`, mateId, role: "assistant", text: this.scrubber.scrubText(args.summary), ts: Date.now(), cardId: card.id });
+    if (meta?.role === "mate" && cardUi.summary.trim()) this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-dcard`, mateId, role: "assistant", text: cardUi.summary, ts: Date.now(), cardId: card.id });
     const title = this.scrubber.scrubText(args.title);
     return { status: "surfaced", card: card.id, title, holder: card.holder, message: `Card ${card.id} surfaced to ${card.holder} ("${title}").` };
   }

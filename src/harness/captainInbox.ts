@@ -3,6 +3,15 @@ import type { Conversation, Submission } from "@earendil-works/pi-durable";
 
 export type BusyMode = "steer" | "followUp";
 
+export async function waitForMateInput(submission: Submission) {
+  try { return await submission.wait(BACKGROUND_CONTEXT); }
+  catch {
+    const record = await submission.status(BACKGROUND_CONTEXT);
+    if (record.status === "done" || record.status === "unanswered") return record;
+    return submission.wait(BACKGROUND_CONTEXT);
+  }
+}
+
 /** One Fleet turn owns the watcher and the MateTurns slot until all inputs it
  * admitted settle. pi-durable alone decides the run/boundary for each input. */
 export class CaptainInbox {

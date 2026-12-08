@@ -40,7 +40,8 @@ export class ChatTurnStream {
     if (AssistantEntry.is(entry) && msg?.role === "assistant") {
       const thinking = thinkingFrom(msg);
       if (thinking) this.rounds.set(entry.id, thinking);
-      if (msg.content.some((b) => b.type === "toolCall")) this.stickyPartialText = "";
+      this.stickyPartialText = msg.content.some(b => b.type === "toolCall") ? ""
+        : msg.content.flatMap(b => b.type === "text" ? [b.text] : []).join("");
     }
   }
 
