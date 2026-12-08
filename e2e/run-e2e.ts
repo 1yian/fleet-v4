@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { decode } from "@toon-format/toon";
 import { readReport } from "../src/board/reports.ts";
@@ -31,7 +31,9 @@ const LIVE = process.argv.includes("--live") || process.env["FLEET_E2E_LIVE"] ==
 const SHOTS = process.argv.includes("--shots") || process.env["FLEET_E2E_SHOTS"] === "1";
 const SANDBOX = LIVE || !process.argv.includes("--no-sandbox");
 
-const fixture = createGitFixture();
+const tempRoot = realpathSync(tmpdir());
+const tmpMaskedBySandbox = SANDBOX && process.platform === "linux" && (tempRoot === "/tmp" || tempRoot.startsWith("/tmp/"));
+const fixture = createGitFixture(tmpMaskedBySandbox ? homedir() : tempRoot);
 const E2E_ROOT = fixture.root;
 const workerCommit = ["bun", resolve(import.meta.dirname, "../test-support/gitFixture.ts"), E2E_ROOT, "feat: add multiply helper"].map(shellQuote).join(" ");
 const E2E_HOME = join(E2E_ROOT, "fleet-home");
@@ -172,7 +174,7 @@ async function verifyHostCheckGate(): Promise<void> {
           const checks = `${localCheck}=pass; ${hostChecks[0]}=not-runnable-in-sandbox; ${hostChecks[1]}`;
           return bash(`fleet-worker report --status done --summary "Committed change; verification needs the host" --commit "$(git rev-parse HEAD)" --checks ${shellQuote(checks)} --evidence ${shellQuote(unavailable)}`);
         }
-        return fauxAssistantMessage("Fixture worker did not observe the expected check results.");
+        return fauxAssistantMessage(`Fixture worker did not observe the expected check results after ${round} tool calls: ${lastToolResult}`);
       },
     }),
   });
