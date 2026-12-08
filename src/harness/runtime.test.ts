@@ -377,12 +377,13 @@ function fixtureReviewer(runtime: Awaited<ReturnType<typeof createFleetInstance>
 }
 
 test.each(["closed", "merged", "no-checks", "ci-fix"])("PR delivery uses reviewed branch and queue: %s", async scenario => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-pr-"));
+  const f = createGitFixture();
+  const { root, git } = f;
   const oldPath = process.env.PATH;
-  const { path, worktreePath, branchName, baseBranch, base } = fixture(root);
+  const { path, worktreePath, branchName, baseBranch, base } = fixture(f);
   const rt = await createFleetInstance({ fleetHome: root, startScheduler: false });
   try {
-    git(root, "init", "--bare", "origin");
+    git(path, "init", "--bare", join(root, "origin"));
     git(join(root, "origin"), "config", "user.name", "Test GitHub");
     git(join(root, "origin"), "config", "user.email", "test@example.invalid");
     git(path, "remote", "add", "origin", join(root, "origin"));
@@ -487,7 +488,7 @@ esac\n`, { mode: 0o700 });
   } finally {
     process.env.PATH = oldPath;
     rt.cards.close();
-    rmSync(root, { recursive: true, force: true });
+    f.close();
   }
 });
 
