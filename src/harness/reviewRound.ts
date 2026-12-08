@@ -7,7 +7,8 @@ import { formatReportEvidence, latestWorkerReport } from "../board/reports.ts";
 import type { Card } from "../board/types.ts";
 import type { HostConfig } from "../config/schema.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
-import { runOnHost, shellQuote } from "../runner/hosts.ts";
+import { skillsFor, skillPrompt } from "../axi/skills.ts";
+import { provisionSkills, runOnHost, shellQuote } from "../runner/hosts.ts";
 import type { ReviewChange, ReviewRound } from "../runner/verify.ts";
 import { liveHostEvidence } from "./hostEvidence.ts";
 import { prepareReviewCopy } from "../runner/reviewCopy.ts";
@@ -115,7 +116,8 @@ export async function runReviewRound(opts: { extraProtected?: string[]; extensio
   let key: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    launch = parked?.assignment.launch ?? await (opts.prepare ?? (async (host, path, head) => prepareReviewLaunch(host, await prepareReviewCopy(host, path, head), opts.extraProtected)))(opts.host, builder.worktreePath!, change.head);
+    const skills = await provisionSkills(opts.host, builder.worktreePath!, skillsFor("reviewer"));
+    launch = parked?.assignment.launch ?? await (opts.prepare ?? (async (host, path, head) => prepareReviewLaunch(host, await prepareReviewCopy(host, path, head), opts.extraProtected, skills.map(s => s.dir))))(opts.host, builder.worktreePath!, change.head);
     let assignment: ReviewAssignment = { launch, worktree: launch.copy, host: opts.host, base: change.base, head: change.head, previous: !proofOnly && !reconsider ? opts.delta?.head ?? previous?.verdict.head : undefined, previousBase: opts.delta?.base ?? previous?.base };
     const config = { cwd: launch.copy, extensions: [...opts.extensions, opts.tools.extension], tools: { remove: opts.removedTools } };
     const reuse = parked?.conversation ?? (!opts.fresh && !checkpoint ? child.conversationId : null);
@@ -160,6 +162,8 @@ export async function runReviewRound(opts: { extraProtected?: string[]; extensio
           ];
       const historyEntries = [...entries, ...cards.listEntries(child.id)].filter(e =>
         e.kind !== "report" && e.by !== `worker:${builder.id}` && (!e.internal || e.by === "captain"));
+      const listing = skillPrompt(skills);
+      if (listing) promptParts.push(listing);
       promptParts.push(`Review copy: ${launch.copy}`, `Full change checklist: ${JSON.stringify(change.files)}`,
         `Captain instructions and review history:\n${historyEntries.map(e => `${e.by}: ${e.text}`).join("\n")}`,
         `Card UI: ${JSON.stringify(builder.cardUi ?? {})}`);

@@ -1,11 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { routedCompaction } from './routedCompaction.ts';
 import type { ModelRouter } from '../router/modelRouter.ts';
 import { defineExtension, defineTool, GenerationTask, hook, section, ToolTask, type Extension } from "@earendil-works/pi-durable";
-import { skillPrompt } from "../axi/skills.ts";
+import { skillPrompt, type Skill } from "../axi/skills.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { hasFleetInvocation } from "../axi/chatActions.ts";
 import type { ChatToolTrace } from "./runtime.ts";
@@ -59,6 +59,7 @@ const READONLY_RULES = [
 
 export interface ConversationMeta {
   readonly role: "mate" | "worker" | "dreamer";
+  readonly skills?: Skill[];
   readonly mateId: string;
   readonly parentId: string;
   readonly cardId?: string;
@@ -90,6 +91,8 @@ const isInside = (target: string, root: string): boolean => {
   const rel = relative(resolve(root), resolve(target));
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 };
+
+const resolvedWritePath = (path: string): string => existsSync(path) ? realpathSync(path) : join(resolvedWritePath(dirname(path)), basename(path));
 
 const readAgentsFile = (filePath: string, scrubber: SecretScrubber): string | undefined => {
   if (!existsSync(filePath)) return undefined;
@@ -143,7 +146,7 @@ export function createPiBaseExtension(opts: {
         ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "")
         : opts.matePrompt.replaceAll("$FLEET_MATE", m.mateId).replaceAll("$FLEET_PARENT", m.parentId);
     }),
-    section("skills", (i) => skillPrompt(callbacks.getMeta(String(i.conversationId)))),
+    section("skills", (i) => skillPrompt(callbacks.getMeta(String(i.conversationId))?.skills ?? [])),
     section("agents", (i) => {
       const m = callbacks.getMeta(String(i.conversationId));
       if (!m || m.role === "dreamer") return undefined;
@@ -181,6 +184,10 @@ export function createPiBaseExtension(opts: {
             const raw = call.arguments["path"].replace(/^@/, "");
             const expanded = raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw === "~" ? homedir() : raw;
             const abs = resolve(meta.worktreePath, expanded);
+            if ((call.name === "write" || call.name === "edit") && meta.skills?.length) {
+              const path = resolvedWritePath(abs);
+              if (meta.skills.some(s => isInside(path, s.dir))) return { block: "Blocked: skills are read-only." };
+            }
             if ((call.name === "write" || call.name === "edit") && !isInside(abs, meta.worktreePath) && !isInside(abs, tmpdir()) && !isInside(abs, "/tmp")) {
               return { block: `Blocked: only edit files inside ${meta.worktreePath}.` };
             }

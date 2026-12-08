@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import type { HostConfig } from "../config/schema.ts";
 import { resolveRemotePathExpr, runOnHost, shellQuote as q } from "./hosts.ts";
 
-export interface ReviewLaunch { os: string; copy: string; gitDir: string; scratch: string; protectedPaths: string[]; darwinGit?: string }
+export interface ReviewLaunch { os: string; copy: string; gitDir: string; scratch: string; protectedPaths: string[]; skillDirs?: string[]; darwinGit?: string }
 
 export function reviewerProtectedPaths(home: string, fleetHome: string): string[] {
   return [...new Set([
@@ -14,8 +14,8 @@ export function reviewerProtectedPaths(home: string, fleetHome: string): string[
 const isAbsolutePath = (p: string) => p.startsWith("/") && [...p].every(c => c.charCodeAt(0) >= 32);
 
 /** Construct argv on the runner, never from reviewer-provided paths/options. */
-export function reviewLaunchArgs({ os, copy, gitDir, scratch, protectedPaths, darwinGit }: ReviewLaunch, command: string): string[] {
-  if (!protectedPaths.length || ![copy, gitDir, scratch, ...protectedPaths].every(isAbsolutePath)) throw new Error("Invalid review launch paths");
+export function reviewLaunchArgs({ os, copy, gitDir, scratch, protectedPaths, skillDirs = [], darwinGit }: ReviewLaunch, command: string): string[] {
+  if (!protectedPaths.length || ![copy, gitDir, scratch, ...skillDirs, ...protectedPaths].every(isAbsolutePath)) throw new Error("Invalid review launch paths");
   let path = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
   if (os === "Darwin") {
     if (!darwinGit || !isAbsolutePath(darwinGit) || darwinGit.includes(":") || posix.normalize(darwinGit) !== darwinGit || !darwinGit.endsWith("/git") || darwinGit === "/usr/bin/git") throw new Error("Cannot resolve real Git binary for Darwin reviewer");
@@ -40,11 +40,11 @@ export function reviewLaunchArgs({ os, copy, gitDir, scratch, protectedPaths, da
   if (os !== "Linux") throw new Error(`Unsupported reviewer sandbox: ${os}`);
   const systemMounts = ["/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache"];
   const within = (p: string, dir: string) => p === dir || p.startsWith(`${dir}/`);
-  if ([...systemMounts, copy, gitDir, scratch].some(m => protectedPaths.some(p => within(p, m) || within(m, p)))) throw new Error("Protected path overlaps review mount");
-  return ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", ...systemMounts.flatMap(p => ["--ro-bind-try", p, p]), "--dev", "/dev", "--proc", "/proc", "--ro-bind", copy, copy, "--ro-bind", gitDir, gitDir, "--bind", scratch, scratch, "--remount-ro", "/", "--chdir", copy, ...env];
+  if ([...systemMounts, copy, gitDir, scratch, ...skillDirs].some(m => protectedPaths.some(p => within(p, m) || within(m, p)))) throw new Error("Protected path overlaps review mount");
+  return ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", ...systemMounts.flatMap(p => ["--ro-bind-try", p, p]), "--dev", "/dev", "--proc", "/proc", "--ro-bind", copy, copy, "--ro-bind", gitDir, gitDir, "--bind", scratch, scratch, ...skillDirs.flatMap(p => ["--ro-bind", p, p]), "--remount-ro", "/", "--chdir", copy, ...env];
 }
 
-export async function prepareReviewLaunch(host: HostConfig, copy: string, extraProtected: string[] = []): Promise<ReviewLaunch> {
+export async function prepareReviewLaunch(host: HostConfig, copy: string, extraProtected: string[] = [], skillDirs: string[] = []): Promise<ReviewLaunch> {
   const result = await runOnHost(host, [
     "set -eu",
     'os=$(uname -s); git=git; darwin_git=',
@@ -68,7 +68,7 @@ export async function prepareReviewLaunch(host: HostConfig, copy: string, extraP
     // Seatbelt matches resolved filesystem paths. Protect symlink targets as well.
     const resolved = await runOnHost(host, `set -eu; for p in ${paths.map(q).join(" ")}; do if [ -e "$p" ]; then realpath "$p"; fi; done`);
     if (!resolved.ok) throw new Error("Cannot resolve protected reviewer paths");
-    const launch = { os, copy: canonical, gitDir, scratch, darwinGit: darwinGit || undefined, protectedPaths: [...new Set([...paths, ...resolved.stdout.split("\n").filter(Boolean)])] };
+    const launch = { os, skillDirs, copy: canonical, gitDir, scratch, darwinGit: darwinGit || undefined, protectedPaths: [...new Set([...paths, ...resolved.stdout.split("\n").filter(Boolean)])] };
     // Open existing files for append without writing data; failed confinement
     // cannot corrupt the checkout. Also verify Git runs under confinement.
     const probe = await reviewExec(host, launch, `set -eu; test -r .git; test -r ${q(`${gitDir}/HEAD`)}; git rev-parse --verify HEAD >/dev/null; touch "$TMPDIR/probe"; rm "$TMPDIR/probe"; if (: >> .git) || (: >> ${q(`${gitDir}/HEAD`)}); then exit 1; fi`);

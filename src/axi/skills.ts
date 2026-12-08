@@ -1,38 +1,36 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 
 const root = resolve(import.meta.dirname, "../../prompts/skills");
+const roles = ["firstmate", "lane", "worker", "reviewer"] as const;
+export type SkillRole = typeof roles[number];
 const header = z.object({
   name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   description: z.string().min(1).regex(/^[^\r\n]+$/),
-  roles: z.array(z.enum(["firstmate", "lane"])).min(1),
+  roles: z.array(z.enum(roles)).min(1).default([...roles]),
 });
+export interface Skill { name: string; description: string; dir: string }
 
-function readCatalog() {
-  return readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(dir => {
-    const path = resolve(root, dir.name, "SKILL.md");
-    const file = readFileSync(path, "utf8");
-    const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(file);
+export function skillsFor(role: SkillRole): Skill[] {
+  const dirs = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => join(root, e.name));
+  return dirs.flatMap(dir => {
+    const path = join(dir, "SKILL.md");
+    const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(readFileSync(path, "utf8"));
     if (!match) throw new Error(`Missing skill header: ${path}`);
     const meta = header.parse(parse(match[1]!));
-    if (meta.name !== dir.name) throw new Error(`Skill name must match directory: ${path}`);
-    return { ...meta, body: file.slice(match[0].length).trim() };
+    if (meta.name !== basename(dir)) throw new Error(`Skill name must match directory: ${path}`);
+    return meta.roles.includes(role) ? [{ name: meta.name, description: meta.description, dir: realpathSync(dir) }] : [];
   }).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-let catalog: ReturnType<typeof readCatalog> | undefined;
-export function mateSkills(mateId: string) {
-  catalog ??= readCatalog();
-  return catalog.filter(s => s.roles.includes(mateId === "firstmate" ? "firstmate" : "lane"));
+export function readSkill(skill: Skill, file = "SKILL.md") {
+  const path = resolve(skill.dir, file);
+  if (!existsSync(path) || !realpathSync(path).startsWith(skill.dir + "/") || !statSync(path).isFile()) return undefined;
+  return readFileSync(path, "utf8");
 }
 
-export function skillListing(mateId: string) {
-  return mateSkills(mateId).map(s => `${s.name}: ${s.description}`).join("\n");
-}
-
-export function skillPrompt(meta?: { role: string; mateId: string }) {
-  const listing = meta?.role === "mate" && skillListing(meta.mateId);
-  return listing ? `Before a matching task, read its procedure with \`fleet skill <name>\`:\n${listing}` : undefined;
+export function skillPrompt(skills: readonly Skill[]) {
+  return skills.length ? `Before a matching task, read its SKILL.md and follow its instructions:\n${skills.map(s => `${s.name}: ${s.description}\n  ${join(s.dir, "SKILL.md")}`).join("\n")}` : undefined;
 }
