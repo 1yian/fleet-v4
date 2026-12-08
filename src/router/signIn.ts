@@ -93,8 +93,12 @@ export class AccountSignIn {
                   "code_challenge_method",
                   "state",
                 ];
-          for (const key of [...url.searchParams.keys()])
-            if (!allowed.includes(key)) url.searchParams.delete(key);
+          const publicParams = new URLSearchParams();
+          for (const key of allowed) {
+            const value = url.searchParams.get(key);
+            if (value !== null) publicParams.set(key, value);
+          }
+          url.search = publicParams.toString();
           url.hash = "";
           flow.view = {
             id,

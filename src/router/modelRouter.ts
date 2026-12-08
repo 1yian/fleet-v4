@@ -398,8 +398,10 @@ export class ModelRouter {
       };
     },
   ): Promise<ModelSelection | null> {
+    const statuses = await this.getAccountStatuses();
+    const preferred = new Set(statuses.filter(a => a.preferred).map(a => a.id));
     const active = new Set(
-      (await this.getAccountStatuses())
+      statuses
         .filter(
           (a) =>
             a.healthy ||
@@ -435,7 +437,7 @@ export class ModelRouter {
           (id) =>
             accountBase(id) === accountBase(cached.provider) &&
             id !== cached.provider &&
-            this.accounts.meta(id).preferred,
+            preferred.has(id),
         ) &&
         (this.cooldowns.get(cached.provider) ?? 0) <= now
       )
@@ -481,7 +483,7 @@ export class ModelRouter {
         (!opts?.excludeFamily ||
           modelFamily(m.provider) !== opts.excludeFamily),
     );
-    const anyModel = fallbackPool[0] ?? available[0];
+    const anyModel = fallbackPool.find(m => preferred.has(m.provider)) ?? fallbackPool[0] ?? available[0];
     const chosen =
       pick(true) ??
       pick(false) ??

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { CardStore } from "../board/store.ts";
 import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
-import type { ModelRouter } from "../router/modelRouter.ts";
+import type { AccountStatus, ModelRouter } from "../router/modelRouter.ts";
 import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscaleStatus, type DiscoveredPeer, type PeerDiscovery, type HostProbeResult } from "../runner/hosts.ts";
 import { checkSandboxReadiness } from "../runner/sandbox.ts";
 import type { SecretStore } from "../security/secretStore.ts";
@@ -15,6 +15,14 @@ export interface DiagnosticIssue {
   readonly title: string;
   readonly detail: string;
   readonly fixHint: string;
+}
+
+export function accountSetupIssues(accounts: readonly AccountStatus[]): DiagnosticIssue[] {
+  return accounts.filter(a => a.status === 'Expired' || a.status === 'Needs sign-in').map(a => ({
+    id: `auth-signin-${a.id}`, severity: 'warn', category: 'auth', title: `${a.name}: ${a.status}`,
+    detail: a.status === 'Expired' ? 'The saved access token has expired.' : 'This account needs authorization.',
+    fixHint: 'Open Settings → Accounts and sign in again.',
+  }));
 }
 
 export interface SetupStep {
@@ -141,7 +149,7 @@ export class DiagnosticsEngine {
     const discoveredPeers = this.discoverPeers(detail => addIssue("peer-discovery", "info", "host", "Peer discovery incomplete", detail, "Configure machines manually or check SSH config access."));
 
     const healthyAccounts = accounts.filter(a => a.healthy);
-    for (const a of accounts) if (a.status === "Expired") addIssue(`auth-expired-${a.id}`, "warn", "auth", `Expired credential: ${a.name}`, "The saved access token has expired.", "Open Settings → Accounts and choose Sign in again.");
+    issues.push(...accountSetupIssues(accounts));
     if (healthyAccounts.length === 0) {
       addIssue("auth-none", "error", "auth", "No authenticated model accounts", "Workers and Mates cannot run without at least one working model provider.", "Authenticate an Anthropic or OpenAI account.");
     }

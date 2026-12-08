@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FleetConfigSchema } from "../config/schema.ts";
 import { runAxi, type AxiBackend } from "../axi/engine.ts";
+import { accountSetupIssues } from '../system/diagnostics.ts';
 import { AccountSignIn } from "./signIn.ts";
 import { ModelRouter } from "./modelRouter.ts";
 import { startFleetHttpServer } from "../server/http.ts";
@@ -75,6 +76,12 @@ test("linked credentials stay in Pi; owned credentials, preferences and disconne
     "fixture-",
   );
   expect(readFileSync(shared, "utf8")).toBe(fixture);
+});
+
+test('expired account produces actionable diagnostics even with a healthy sibling', async () => {
+  const issues = accountSetupIssues(await router.getAccountStatuses());
+  expect(issues.map(i => i.id)).toEqual(['auth-signin-anthropic-2']);
+  expect(issues[0]?.fixHint).toContain('Settings → Accounts');
 });
 
 test("mate accounts status is read-only and never encodes credentials", async () => {
