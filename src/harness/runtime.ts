@@ -26,7 +26,6 @@ import {
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult,
 } from "../runner/hosts.ts";
 import { createWorkerExecutionEnv, ensureMergeGuardShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
-import type { HostSemaphore } from "../runner/semaphore.ts";
 import { landBranchOnBase, rebaseWorktreeOntoBase, runInternalVerification } from "../runner/verify.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -101,7 +100,6 @@ export class FleetRuntime {
   readonly cards: CardStore;
   readonly router: ModelRouter;
   readonly decisions: DecisionLayer;
-  readonly semaphore: HostSemaphore;
   readonly dreaming: DreamingService;
   readonly diagnostics: DiagnosticsEngine;
   readonly optchat: OptChatArchive;
@@ -142,12 +140,12 @@ export class FleetRuntime {
   constructor(deps: {
     readonly configStore: ConfigStore; readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
     readonly bus: EventBus; readonly cards: CardStore; readonly router: ModelRouter;
-    readonly decisions: DecisionLayer; readonly semaphore: HostSemaphore; readonly dreaming: DreamingService;
+    readonly decisions: DecisionLayer; readonly dreaming: DreamingService;
   }) {
     Object.assign(this, deps);
     this.configStore = deps.configStore; this.secretStore = deps.secretStore; this.scrubber = deps.scrubber;
     this.bus = deps.bus; this.cards = deps.cards; this.router = deps.router;
-    this.decisions = deps.decisions; this.semaphore = deps.semaphore; this.dreaming = deps.dreaming;
+    this.decisions = deps.decisions; this.dreaming = deps.dreaming;
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatArchive(deps.configStore.fleetHome);
     this.chatLogDir = join(deps.configStore.fleetHome, "harness", "chats");
@@ -249,7 +247,7 @@ export class FleetRuntime {
     readonly id?: string; readonly name?: string; readonly source: string; readonly hostId?: string;
     readonly baseBranch?: string; readonly mergePolicy?: MergePolicy; readonly rigor?: Rigor;
     readonly review_reviewer_per_round?: "same" | "fresh"; readonly sandbox?: boolean;
-    readonly verifyCommands?: readonly string[]; readonly cowPaths?: readonly string[];
+    readonly cowPaths?: readonly string[];
     readonly startupScript?: string; readonly maxReviewRounds?: number; readonly useDirectPath?: boolean;
   }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {
     const host = this.configStore.getHost(input.hostId);
@@ -264,7 +262,7 @@ export class FleetRuntime {
       baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", mergePolicy: input.mergePolicy ?? "ask_on_breaking",
       rigor: input.rigor ?? "standard", review_reviewer_per_round: input.review_reviewer_per_round ?? "same", sandbox: input.sandbox ?? true,
       cowPaths: input.cowPaths?.length ? [...input.cowPaths] : insp?.suggestedCowPaths.length ? [...insp.suggestedCowPaths] : ["node_modules", ".venv", "target"],
-      startupScript: input.startupScript ?? "", verifyCommands: input.verifyCommands !== undefined ? [...input.verifyCommands] : [...(insp?.suggestedVerifyCommands ?? [])], maxReviewRounds: input.maxReviewRounds ?? 2,
+      startupScript: input.startupScript ?? "", maxReviewRounds: input.maxReviewRounds ?? 2,
     });
     if (input.useDirectPath) {
       const repo = this.configStore.upsertRepo(draft);
@@ -277,7 +275,6 @@ export class FleetRuntime {
     const post = await inspectRepoOnHost(host, cloned.managedPath);
     const repo = this.configStore.upsertRepo({
       ...draft, path: cloned.managedPath, baseBranch: input.baseBranch?.trim() || cloned.baseBranch || post.baseBranch || "main",
-      verifyCommands: input.verifyCommands !== undefined ? [...input.verifyCommands] : draft.verifyCommands.length ? draft.verifyCommands : [...post.suggestedVerifyCommands],
       cowPaths: input.cowPaths?.length ? [...input.cowPaths] : draft.cowPaths.length ? draft.cowPaths : [...post.suggestedCowPaths],
     });
     await this.diagnostics.run();
@@ -550,8 +547,8 @@ export class FleetRuntime {
     }
     if (action === "add_repo") {
       if (!args.source?.trim()) return "Provide source (a git URL or local path) to clone into Fleet.";
-      const res = await this.addOrCloneRepo({ id: args.id, name: args.name, source: args.source, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, verifyCommands: args.verifyCommands, cowPaths: args.cowPaths, startupScript: args.startupScript });
-      return `Project '${res.repo.id}' is ready on machine '${res.repo.hostId}' (${res.freshlyCloned ? "freshly cloned" : "updated"} Fleet copy from ${res.cloneOrigin}, branch=${res.repo.baseBranch}, checks=${res.repo.verifyCommands.join(" && ") || "none"}).`;
+      const res = await this.addOrCloneRepo({ id: args.id, name: args.name, source: args.source, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, cowPaths: args.cowPaths, startupScript: args.startupScript });
+      return `Project '${res.repo.id}' is ready on machine '${res.repo.hostId}' (${res.freshlyCloned ? "freshly cloned" : "updated"} Fleet copy from ${res.cloneOrigin}, branch=${res.repo.baseBranch}, rigor=${res.repo.rigor}).`;
     }
     if (action === "update_repo") {
       const existing = args.id ? this.configStore.getRepo(args.id) : undefined;
@@ -560,7 +557,7 @@ export class FleetRuntime {
       if (rigor !== undefined && rigor !== "quick" && rigor !== "standard" && rigor !== "careful") return "Invalid project rigor.";
       const cadence = args.reviewReviewerPerRound;
       if (cadence !== undefined && cadence !== "same" && cadence !== "fresh") return "review_reviewer_per_round must be same or fresh.";
-      const patch: PendingRepoChange["patch"] = { rigor, review_reviewer_per_round: cadence, name: args.name, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, verifyCommands: args.verifyCommands ? [...args.verifyCommands] : undefined, cowPaths: args.cowPaths ? [...args.cowPaths] : undefined, startupScript: args.startupScript };
+      const patch: PendingRepoChange["patch"] = { rigor, review_reviewer_per_round: cadence, name: args.name, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, cowPaths: args.cowPaths ? [...args.cowPaths] : undefined, startupScript: args.startupScript };
       const weakenings = [existing.sandbox && args.sandbox === false ? "disable OS sandbox" : "", existing.mergePolicy !== "auto" && args.mergePolicy === "auto" ? "change merge policy to auto" : ""].filter(Boolean);
       if (weakenings.length) {
         await this.handleToolEmitCard(convId, {
@@ -899,7 +896,7 @@ export class FleetRuntime {
       const ver = await runInternalVerification({
         card, repo, host, evidence, worktreePath: card.worktreePath,
         review: (change) => runReviewRound({ cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s) }),
-        semaphore: this.semaphore, decisions: this.decisions, scrubber: this.scrubber,
+        decisions: this.decisions, scrubber: this.scrubber,
       });
       const cur = this.cards.get(cardId);
       if (!cur || cur.state !== card.state || cur.holder !== card.holder || cur.epoch !== card.epoch) return `Merge interrupted: ${cardId} changed during verification.`;

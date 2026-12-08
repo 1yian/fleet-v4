@@ -4,7 +4,6 @@ import type { DecisionLayer } from "../decisions/decide.ts";
 import { validateVerdict, type ReviewVerdict } from "./reviewVerdict.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseKeyValues, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
-import type { HostSemaphore } from "./semaphore.ts";
 import { readReviewChange } from "./reviewChange.ts";
 
 export interface VerificationOutcome {
@@ -54,31 +53,11 @@ export async function runInternalVerification(opts: {
   readonly worktreePath: string;
   readonly evidence?: string;
   readonly review: (change: ReviewChange) => Promise<ReviewRound>;
-  readonly semaphore: HostSemaphore;
   readonly decisions: DecisionLayer;
   readonly scrubber: SecretScrubber;
 }): Promise<VerificationOutcome> {
-  const checks: Array<{ command: string; ok: boolean; durationMs: number; outputTail: string }> = [];
-
-  for (const command of opts.repo.verifyCommands) {
-    const result = await opts.semaphore.run(async () => {
-      const res = await runOnHost(opts.host, command, { cwd: opts.worktreePath, timeoutMs: 180_000 });
-      const combined = opts.scrubber.scrubText([res.stdout, res.stderr].filter(Boolean).join("\n").trim());
-      return { command, ok: res.ok, durationMs: res.durationMs, outputTail: combined.slice(-1600) };
-    });
-    checks.push(result);
-    if (!result.ok) {
-      return {
-        verify: { status: "failed", checks, reviewRounds: 0, reviewVerdict: "skipped", updatedAt: Date.now() },
-        readyToMerge: false,
-        needsCaptainMerge: false,
-        reason: `Check failed: ${command}`,
-      };
-    }
-  }
-
   const failure = (reason: string): VerificationOutcome => ({
-    verify: { status: "failed", checks, reviewRounds: 0, reviewNotes: reason, updatedAt: Date.now() },
+    verify: { status: "failed", reviewRounds: 0, reviewNotes: reason, updatedAt: Date.now() },
     readyToMerge: false, needsCaptainMerge: false, reason,
   });
   let diffData: Awaited<ReturnType<typeof readReviewChange>>;
@@ -89,7 +68,7 @@ export async function runInternalVerification(opts: {
   }
   if (!diffData.files.length) {
     return {
-      verify: { status: "failed", checks, reviewRounds: 0, reviewVerdict: "skipped", updatedAt: Date.now() },
+      verify: { status: "failed", reviewRounds: 0, reviewVerdict: "skipped", updatedAt: Date.now() },
       readyToMerge: false,
       needsCaptainMerge: false,
       reason: "Worker produced no code changes to merge.",
@@ -117,13 +96,13 @@ export async function runInternalVerification(opts: {
       reviewVerdict: verdict.code === "clear" ? "approved" : "changes_requested",
     };
     if (verdict.code !== "clear") {
-      return { ...failure(`Review ${verdict.code}: ${verdict.note}`), verify: { status: "failed", checks, reviewRounds: round.round, ...review, updatedAt: Date.now() } };
+      return { ...failure(`Review ${verdict.code}: ${verdict.note}`), verify: { status: "failed", reviewRounds: round.round, ...review, updatedAt: Date.now() } };
     }
     if (!round.proofAccepted) {
       return {
         ...failure("Awaiting live proof and independent proof read."),
         needsProof: diffData.head,
-        verify: { status: "running", checks, verifiedHead: diffData.head, reviewRounds: round.round, ...review, updatedAt: Date.now() },
+        verify: { status: "running", verifiedHead: diffData.head, reviewRounds: round.round, ...review, updatedAt: Date.now() },
       };
     }
   }
@@ -136,7 +115,7 @@ export async function runInternalVerification(opts: {
   }
 
   return {
-    verify: { status: "passed", checks, verifiedHead: diffData.head, reviewRounds: 0, ...review, breakingVerdict, updatedAt: Date.now() },
+    verify: { status: "passed", verifiedHead: diffData.head, reviewRounds: 0, ...review, breakingVerdict, updatedAt: Date.now() },
     readyToMerge: !needsCaptainMerge,
     needsCaptainMerge,
     reason: needsCaptainMerge

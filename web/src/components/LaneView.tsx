@@ -76,10 +76,7 @@ export function LaneView({
               <div className="p-4 space-y-1" key={repoId}>
                 <button type="button" className={link} onClick={() => onSelect({ kind: "settings", tab: "projects", projectId: repo.id })}>{repo.name}</button>
                 <p className="text-[13px] text-[var(--text-secondary)]">
-                  Machine: {config.hosts.find((h) => h.id === repo.hostId)?.label ?? (repo.hostId || "local")} · Base: {repo.baseBranch} · Merge: {repo.mergePolicy}
-                </p>
-                <p className="text-[13px] text-[var(--text-muted)] break-words">
-                  Checks: <code className="font-mono">{repo.verifyCommands.join(" · ") || "None configured"}</code>
+                  Machine: {config.hosts.find((h) => h.id === repo.hostId)?.label ?? (repo.hostId || "local")} · Base: {repo.baseBranch} · Merge: {repo.mergePolicy} · Rigor: {repo.rigor}
                 </p>
               </div>
             );

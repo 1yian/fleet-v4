@@ -26,7 +26,6 @@ export interface AxiSetupInput {
   readonly rigor?: string;
   readonly reviewReviewerPerRound?: string;
   readonly sandbox?: boolean;
-  readonly verifyCommands?: readonly string[];
   readonly cowPaths?: readonly string[];
   readonly startupScript?: string;
   readonly description?: string;
@@ -193,9 +192,7 @@ function truncateText(text: string, limit: number, full: boolean): { readonly te
 
 function formatVerifySummary(card: Card): string {
   if (!card.verify) return "none";
-  const passed = card.verify.checks.filter((c) => c.ok).length;
-  const total = card.verify.checks.length;
-  return total ? `${card.verify.status} (${passed}/${total} checks)` : card.verify.status;
+  return card.verify.verdict ? `${card.verify.status} (${card.verify.verdict.code})` : card.verify.status;
 }
 
 function renderCardRow(card: Card, fields: readonly string[]): Record<string, unknown> {
@@ -740,9 +737,9 @@ async function runMateAxi(
           source: { type: "string", required: true, desc: "Git URL or path" }, id: { type: "string", desc: "Project id" }, name: { type: "string", desc: "Project name" },
           "host-id": { type: "string", desc: "Machine id" }, "base-branch": { type: "string", desc: "Default base branch" },
           "merge-policy": { type: "string", desc: "auto, ask_on_breaking, or ask_always" }, sandbox: { type: "boolean", desc: "Enable worker sandbox" },
-          "verify-commands": { type: "list", desc: "Verification commands" }, "cow-paths": { type: "list", desc: "Copy-on-write paths" }, "startup-script": { type: "string", desc: "Worktree startup script" },
+          "cow-paths": { type: "list", desc: "Copy-on-write paths" }, "startup-script": { type: "string", desc: "Worktree startup script" },
         },
-        examples: [`${bin} setup add-repo --source ~/Projects/app --verify-commands "bun test"`],
+        examples: [`${bin} setup add-repo --source ~/Projects/app`],
       },
       update_repo: {
         desc: "Update project settings",
@@ -751,10 +748,10 @@ async function runMateAxi(
           "review-reviewer-per-round": { type: "string", desc: "same or fresh reviewer session" },
           id: { type: "string", required: true, desc: "Project id" }, name: { type: "string", desc: "Project name" }, "host-id": { type: "string", desc: "Machine id" },
           "base-branch": { type: "string", desc: "Base branch" }, "merge-policy": { type: "string", desc: "auto, ask_on_breaking, or ask_always" },
-          sandbox: { type: "boolean", desc: "Enable worker sandbox" }, "verify-commands": { type: "list", desc: "Verification commands" },
+          sandbox: { type: "boolean", desc: "Enable worker sandbox" },
           "cow-paths": { type: "list", desc: "Copy-on-write paths" }, "startup-script": { type: "string", desc: "Worktree startup script" },
         },
-        examples: [`${bin} setup update-repo --id app --verify-commands "bun test"`],
+        examples: [`${bin} setup update-repo --id app --rigor careful`],
       },
       remove_repo: { desc: "Remove a project", flags: { id: { type: "string", required: true, desc: "Project id" } }, examples: [`${bin} setup remove-repo --id app`] },
       add_lane: {
@@ -787,7 +784,6 @@ async function runMateAxi(
       rigor: f["rigor"] as string | undefined,
       reviewReviewerPerRound: f["review-reviewer-per-round"] as string | undefined,
       sandbox: f["sandbox"] as boolean | undefined,
-      verifyCommands: f["verify-commands"] as string[] | undefined,
       cowPaths: f["cow-paths"] as string[] | undefined,
       startupScript: f["startup-script"] as string | undefined,
       description: f["description"] as string | undefined,

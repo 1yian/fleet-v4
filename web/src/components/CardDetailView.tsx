@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, CheckCircle2, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, Server, Terminal, XCircle } from "lucide-react";
+import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, Server, Terminal, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
@@ -149,15 +149,6 @@ export function CardDetailView({ cardId, initialCard, initiatives = [], refreshT
                       {card.verify.reviewRounds > 0 && <span className="text-[var(--text-muted)]">round {card.verify.reviewRounds}</span>}
                     </div>
                   )}
-                  {card.verify.checks.map((chk, idx) => (
-                    <div key={idx} className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2.5 text-[12px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[var(--text-primary)]"><CheckCircle2 className={`h-3.5 w-3.5 ${chk.ok ? "text-[var(--ok)]" : "text-[var(--danger)]"}`} /> {chk.command}</span>
-                        <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">{chk.durationMs}ms</span>
-                      </div>
-                      {chk.outputTail && <pre className="mt-1.5 font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap max-h-36 overflow-y-auto m-0">{chk.outputTail}</pre>}
-                    </div>
-                  ))}
                   {card.verify.reviewNotes && <div className="text-[12.5px] text-[var(--text-secondary)]"><span className="font-medium text-[var(--text-primary)]">Review ({card.verify.reviewerModel || "reviewer"}):</span> {card.verify.reviewNotes}</div>}
                   {card.verify.verdict && card.verify.verdict.findings.length > 0 && (
                     <div className="space-y-1.5">

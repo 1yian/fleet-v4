@@ -70,13 +70,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return json({
         config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list(), initiatives: runtime.cards.listInitiatives(),
         inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), accounts, jev: runtime.decisions.getStats(),
-        sandbox: checkSandboxReadiness(), scrubber: runtime.scrubber.getStats(), semaphore: runtime.semaphore.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40),
+        sandbox: checkSandboxReadiness(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40),
       });
     }],
     ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
     ["GET", /^\/api\/doctor$/u, async () => {
       const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true });
-      return json({ ok: diagnostics.overallStatus !== "degraded", sandbox: checkSandboxReadiness(), accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), semaphore: runtime.semaphore.getStats(), diagnostics });
+      return json({ ok: diagnostics.overallStatus !== "degraded", sandbox: checkSandboxReadiness(), accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics });
     }],
     ["GET", /^\/api\/hosts$/u, () => json({ hosts: runtime.configStore.get().hosts, probes: runtime.diagnostics.getCachedHostProbes(), discoveredPeers: runtime.discoverPeers() })],
     ["GET", /^\/api\/hosts\/discover$/u, () => json({ peers: runtime.discoverPeers() })],
@@ -191,7 +191,6 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           id: typeof b["id"] === "string" ? b["id"] : undefined, name: typeof b["name"] === "string" ? b["name"] : undefined, source,
           hostId: typeof b["hostId"] === "string" ? b["hostId"] : undefined, baseBranch: typeof b["baseBranch"] === "string" ? b["baseBranch"] : undefined,
           mergePolicy: mp, rigor, review_reviewer_per_round: reviewCadence, sandbox: typeof b["sandbox"] === "boolean" ? b["sandbox"] : true,
-          verifyCommands: Array.isArray(b["verifyCommands"]) ? (b["verifyCommands"] as string[]) : undefined,
           cowPaths: Array.isArray(b["cowPaths"]) ? (b["cowPaths"] as string[]) : undefined,
           startupScript: typeof b["startupScript"] === "string" ? b["startupScript"] : "", maxReviewRounds: typeof b["maxReviewRounds"] === "number" ? b["maxReviewRounds"] : 2,
         }), 201);

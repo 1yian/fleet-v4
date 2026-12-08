@@ -99,7 +99,6 @@ async function run(): Promise<void> {
           sandbox: true,
           cowPaths: ["node_modules"],
           startupScript: `echo "RAW_CHECK=$DEMO_API_TOKEN"\necho "B64_CHECK=$(printf '%s' "$DEMO_API_TOKEN" | base64)"\necho "HYDRATED=ok" > .env.local`,
-          verifyCommands: ["bun test"],
           maxReviewRounds: 1,
           cloneManaged: true,
         }),
@@ -275,13 +274,13 @@ async function run(): Promise<void> {
     console.log(`   Worker + Mate wake loop finished with state=${finalCardState}`);
 
     const detailAfter = await apiJson<{
-      card: { state: string; conversationId: string | null; verify: { checks: Array<{ ok: boolean }>; status: string } | null };
+      card: { state: string; conversationId: string | null; verify: { status: string; verifiedHead?: string } | null };
       entries: Array<{ text: string }>;
     }>(`/api/cards/${workerCardId}/summary`);
 
     const prov = detailAfter.entries.find((e) => e.text.includes("Provisioned worktree"));
     assert(prov !== undefined && prov.text.includes("CoW: node_modules"), "Worktree should CoW-seed node_modules from source");
-    assert(detailAfter.card.verify !== null && detailAfter.card.verify.checks.every((c) => c.ok), "Verification must pass");
+    assert(detailAfter.card.verify !== null && (detailAfter.card.verify.status === "passed" || detailAfter.card.verify.status === "merged"), `Verification must pass, got ${JSON.stringify(detailAfter.card.verify)}`);
     assert(detailAfter.card.conversationId !== null, "Worker card should have durable conversationId");
 
     if (finalCardState === "done") {
@@ -672,7 +671,6 @@ async function run(): Promise<void> {
       card: noopCard,
       repo: { ...demoRepo, mergePolicy: "auto" },
       worktreePath: demoRepo.path,
-      semaphore: runtime.semaphore,
       review: async () => { throw new Error("Empty diff should not start a review."); },
       decisions: runtime.decisions,
       scrubber: runtime.scrubber,
@@ -734,7 +732,6 @@ async function run(): Promise<void> {
       sandbox: true,
       cowPaths: ["node_modules"],
       startupScript: "",
-      verifyCommands: [],
       maxReviewRounds: 3,
     });
     const reviewBuilder = runtime.cards.create({
@@ -754,7 +751,6 @@ async function run(): Promise<void> {
         worktreePath: reviewWt,
         evidence: "Verified locally.",
         review: badReview as never,
-        semaphore: runtime.semaphore,
         decisions: runtime.decisions,
         scrubber: runtime.scrubber,
       });
@@ -771,7 +767,7 @@ async function run(): Promise<void> {
         { id: "F2", severity: "warning", action: "ask-user", file: "feature.ts", line: 1, text: "Keep 70KB payload limit?" },
       ],
     }, fullChange.head);
-    const askVerify = { status: "failed" as const, checks: [], verifiedHead: fullChange.head, reviewRounds: 1, reviewerModel: "test/reviewer", verdict: askVerdict, reviewNotes: askVerdict.note, updatedAt: Date.now() };
+    const askVerify = { status: "failed" as const, verifiedHead: fullChange.head, reviewRounds: 1, reviewerModel: "test/reviewer", verdict: askVerdict, reviewNotes: askVerdict.note, updatedAt: Date.now() };
     runtime.cards.updateExecution(boundBuilder.id, { verify: askVerify });
     assert(routeFindings(runtime.cards, runtime.cards.get(boundBuilder.id)!, askVerify), "routeFindings should create captain question child");
     const qChild = runtime.cards.list({ mate: "firstmate" }).find((c) => c.branchFrom === boundBuilder.id && c.createdBy === "system:review-question");

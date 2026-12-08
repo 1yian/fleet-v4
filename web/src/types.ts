@@ -48,7 +48,6 @@ export interface BootstrapPayload {
   jev: DecisionStats;
   sandbox: { platform: string; tool: string; available: boolean };
   scrubber: { totalRedactions: number; registeredSecrets: number };
-  semaphore: { active: number; maxSlots: number; queued: number };
   secrets: SecretMeta[];
   diagnostics: DiagnosticsReport;
   recentEvents: LiveBusEvent[];

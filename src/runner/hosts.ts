@@ -35,13 +35,13 @@ export interface DiscoveredPeer {
 }
 export interface DiscoveredRepo {
   readonly id: string; readonly name: string; readonly path: string; readonly hostId: string; readonly baseBranch: string;
-  readonly suggestedVerifyCommands: readonly string[]; readonly suggestedCowPaths: readonly string[];
+  readonly suggestedCowPaths: readonly string[];
   readonly remoteUrl: string | null; readonly dirty: boolean;
 }
 export interface RepoInspectionResult {
   readonly exists: boolean; readonly isGitRepo: boolean; readonly hostId: string; readonly resolvedPath: string;
   readonly baseBranch: string; readonly currentBranch: string; readonly remoteUrl: string | null; readonly dirty: boolean;
-  readonly suggestedVerifyCommands: readonly string[]; readonly suggestedCowPaths: readonly string[]; readonly error?: string;
+  readonly suggestedCowPaths: readonly string[]; readonly error?: string;
 }
 
 const SSH_ARGS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "StrictHostKeyChecking=accept-new"];
@@ -178,31 +178,21 @@ export async function inspectRepoOnHost(host: HostConfig, rawPath: string): Prom
     'if [ -z "$BASE" ]; then if git -C "$P" show-ref --verify --quiet refs/heads/main; then BASE=main; elif git -C "$P" show-ref --verify --quiet refs/heads/master; then BASE=master; else BASE="$CUR"; fi; fi',
     'echo "CUR=$CUR"; echo "BASE=$BASE"; echo "REMOTE=$(git -C "$P" remote get-url origin 2>/dev/null || true)"',
     '[ -n "$(git -C "$P" status --porcelain 2>/dev/null)" ] && echo "DIRTY=1" || echo "DIRTY=0"',
-    '[ -f "$P/package.json" ] && echo "HAS_PKG=1"; ([ -f "$P/bun.lock" ] || [ -f "$P/bun.lockb" ]) && echo "HAS_BUN=1"; [ -f "$P/pnpm-lock.yaml" ] && echo "HAS_PNPM=1"',
-    '[ -f "$P/Cargo.toml" ] && echo "HAS_CARGO=1"; [ -f "$P/pyproject.toml" ] && echo "HAS_PY=1"; [ -f "$P/go.mod" ] && echo "HAS_GO=1"; [ -f "$P/tsconfig.json" ] && echo "HAS_TSC=1"',
-    'if [ -f "$P/package.json" ]; then grep -q \'"test"\' "$P/package.json" && echo "PKG_TEST=1" || true; grep -q \'"lint"\' "$P/package.json" && echo "PKG_LINT=1" || true; fi',
+    '[ -f "$P/package.json" ] && echo "HAS_PKG=1"; [ -f "$P/Cargo.toml" ] && echo "HAS_CARGO=1"; [ -f "$P/pyproject.toml" ] && echo "HAS_PY=1"',
   ].join("; ");
   const res = await runOnHost(host, script, { timeoutMs: 15_000 });
-  if (!res.ok) return { exists: false, isGitRepo: false, hostId: host.id, resolvedPath: rawPath, baseBranch: "main", currentBranch: "main", remoteUrl: null, dirty: false, suggestedVerifyCommands: [], suggestedCowPaths: [], error: (res.stderr || res.stdout || "Inspection failed").trim().slice(0, 300) };
+  if (!res.ok) return { exists: false, isGitRepo: false, hostId: host.id, resolvedPath: rawPath, baseBranch: "main", currentBranch: "main", remoteUrl: null, dirty: false, suggestedCowPaths: [], error: (res.stderr || res.stdout || "Inspection failed").trim().slice(0, 300) };
   const kv = parseKeyValues(res.stdout);
-  const verify: string[] = [];
   const cow: string[] = [];
-  if (kv["HAS_PKG"] === "1") {
-    cow.push("node_modules");
-    const pm = kv["HAS_BUN"] === "1" ? "bun" : kv["HAS_PNPM"] === "1" ? "pnpm" : "npm";
-    if (kv["HAS_TSC"] === "1") verify.push(pm === "bun" ? "bunx tsc --noEmit" : `${pm} exec tsc --noEmit`);
-    if (kv["PKG_LINT"] === "1") verify.push(`${pm} run lint`);
-    if (kv["PKG_TEST"] === "1") verify.push(pm === "bun" ? "bun test" : `${pm} test`);
-  }
-  if (kv["HAS_CARGO"] === "1") { cow.push("target"); verify.push("cargo test"); }
-  if (kv["HAS_PY"] === "1") { cow.push(".venv"); verify.push("pytest"); }
-  if (kv["HAS_GO"] === "1") verify.push("go test ./...");
-  return { exists: kv["EXISTS"] === "1", isGitRepo: kv["IS_GIT"] === "1", hostId: host.id, resolvedPath: kv["RESOLVED"] || rawPath, baseBranch: kv["BASE"] || "main", currentBranch: kv["CUR"] || "main", remoteUrl: kv["REMOTE"] || null, dirty: kv["DIRTY"] === "1", suggestedVerifyCommands: verify, suggestedCowPaths: cow.length ? cow : ["node_modules", ".venv", "target"] };
+  if (kv["HAS_PKG"] === "1") cow.push("node_modules");
+  if (kv["HAS_CARGO"] === "1") cow.push("target");
+  if (kv["HAS_PY"] === "1") cow.push(".venv");
+  return { exists: kv["EXISTS"] === "1", isGitRepo: kv["IS_GIT"] === "1", hostId: host.id, resolvedPath: kv["RESOLVED"] || rawPath, baseBranch: kv["BASE"] || "main", currentBranch: kv["CUR"] || "main", remoteUrl: kv["REMOTE"] || null, dirty: kv["DIRTY"] === "1", suggestedCowPaths: cow.length ? cow : ["node_modules", ".venv", "target"] };
 }
 
 export async function discoverGitReposOnHost(host: HostConfig, searchRoots?: readonly string[]): Promise<DiscoveredRepo[]> {
   const roots = (searchRoots?.length ? searchRoots : ["~/Projects", "~/code", "~/src", "~/dev"]).map(resolveRemotePathExpr).join(" ");
-  const script = `for root in ${roots}; do [ -d "$root" ] || continue; for dir in "$root"/* "$root"/*/*; do [ -d "$dir/.git" ] || continue; base=$(git -C "$dir" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed "s@^refs/remotes/origin/@@" || true); if [ -z "$base" ]; then if git -C "$dir" show-ref --verify --quiet refs/heads/main; then base=main; elif git -C "$dir" show-ref --verify --quiet refs/heads/master; then base=master; else base=$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main); fi; fi; rem=$(git -C "$dir" remote get-url origin 2>/dev/null || true); dirty=0; [ -n "$(git -C "$dir" status --porcelain 2>/dev/null)" ] && dirty=1; kind=""; [ -f "$dir/package.json" ] && kind="\${kind}pkg,"; ([ -f "$dir/bun.lock" ] || [ -f "$dir/bun.lockb" ]) && kind="\${kind}bun,"; [ -f "$dir/Cargo.toml" ] && kind="\${kind}cargo,"; [ -f "$dir/pyproject.toml" ] && kind="\${kind}py,"; [ -f "$dir/go.mod" ] && kind="\${kind}go,"; echo "$dir|$base|$dirty|$kind|$rem"; done; done | head -n 40`;
+  const script = `for root in ${roots}; do [ -d "$root" ] || continue; for dir in "$root"/* "$root"/*/*; do [ -d "$dir/.git" ] || continue; base=$(git -C "$dir" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed "s@^refs/remotes/origin/@@" || true); if [ -z "$base" ]; then if git -C "$dir" show-ref --verify --quiet refs/heads/main; then base=main; elif git -C "$dir" show-ref --verify --quiet refs/heads/master; then base=master; else base=$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main); fi; fi; rem=$(git -C "$dir" remote get-url origin 2>/dev/null || true); dirty=0; [ -n "$(git -C "$dir" status --porcelain 2>/dev/null)" ] && dirty=1; kind=""; [ -f "$dir/package.json" ] && kind="\${kind}pkg,"; [ -f "$dir/Cargo.toml" ] && kind="\${kind}cargo,"; [ -f "$dir/pyproject.toml" ] && kind="\${kind}py,"; echo "$dir|$base|$dirty|$kind|$rem"; done; done | head -n 40`;
   const res = await runOnHost(host, script, { timeoutMs: 20_000 });
   if (!res.ok) return [];
   const seen = new Set<string>();
@@ -213,8 +203,7 @@ export async function discoverGitReposOnHost(host: HostConfig, searchRoots?: rea
     const name = repoPath.split("/").filter(Boolean).pop() ?? "repo";
     const ks = new Set((kinds ?? "").split(",").filter(Boolean));
     const cow = [...(ks.has("pkg") ? ["node_modules"] : []), ...(ks.has("cargo") ? ["target"] : []), ...(ks.has("py") ? [".venv"] : [])];
-    const verify = [...(ks.has("pkg") ? [ks.has("bun") ? "bun test" : "npm test"] : []), ...(ks.has("cargo") ? ["cargo test"] : []), ...(ks.has("py") ? ["pytest"] : []), ...(ks.has("go") ? ["go test ./..."] : [])];
-    return [{ id: name.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-"), name, path: repoPath, hostId: host.id, baseBranch: baseBranch || "main", suggestedVerifyCommands: verify, suggestedCowPaths: cow.length ? cow : ["node_modules", ".venv", "target"], remoteUrl: remoteUrl || null, dirty: dirtyFlag === "1" }];
+    return [{ id: name.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-"), name, path: repoPath, hostId: host.id, baseBranch: baseBranch || "main", suggestedCowPaths: cow.length ? cow : ["node_modules", ".venv", "target"], remoteUrl: remoteUrl || null, dirty: dirtyFlag === "1" }];
   });
 }
 

@@ -30,7 +30,6 @@ export interface RepoHealth {
   readonly hostId: string;
   readonly managedClone: boolean;
   readonly cloneExists: boolean;
-  readonly hasVerifyCommands: boolean;
   readonly hasStartupScript: boolean;
   readonly secretCount: number;
   readonly mergePolicy: string;
@@ -153,13 +152,12 @@ export class DiagnosticsEngine {
       const cloneExists = host.sshTarget ? Boolean(this.hostProbes.get(host.id)?.reachable) : existsSync(join(expandHome(repo.path), ".git"));
       repoHealths.push({
         id: repo.id, name: repo.name, hostId: host.id, managedClone: isManaged, cloneExists,
-        hasVerifyCommands: repo.verifyCommands.length > 0, hasStartupScript: repo.startupScript.trim().length > 0,
+        hasStartupScript: repo.startupScript.trim().length > 0,
         secretCount: secrets.filter((s) => s.scope === repo.id || s.scope === "global").length,
         mergePolicy: repo.mergePolicy, rigor: repo.rigor, sandbox: repo.sandbox, baseBranch: repo.baseBranch,
       });
       if (!cloneExists && !host.sshTarget) addIssue(`repo-missing-${repo.id}`, "error", "repo", `Project "${repo.name}" clone is missing`, `Expected git repository at ${repo.path}.`, "Re-clone the project into Fleet's managed workspace.");
       else if (!isManaged) addIssue(`repo-unmanaged-${repo.id}`, "warn", "repo", `Project "${repo.name}" points to a personal checkout`, "Fleet should work from its own clean clone so Workers never conflict with your uncommitted edits.", "Migrate this project to a Fleet-managed clone.");
-      if (repo.verifyCommands.length === 0) addIssue(`repo-noverify-${repo.id}`, "info", "repo", `Project "${repo.name}" has no verification checks`, "Add typecheck/test commands so Workers verify changes before landing.", "Ask First Mate to detect and save verification checks.");
     }
 
     const repoIds = new Set(cfg.repos.map((r) => r.id));
@@ -175,7 +173,6 @@ export class DiagnosticsEngine {
     const steps: SetupStep[] = [
       { id: "auth", label: "Model accounts connected", done: healthyAccounts.length > 0, detail: `${healthyAccounts.length} healthy account(s)` },
       { id: "repo", label: "First project cloned into Fleet", done: repoHealths.some((r) => r.cloneExists), detail: repoHealths.length ? `${repoHealths.length} project(s) configured` : "No projects yet" },
-      { id: "checks", label: "Verification checks ready", done: repoHealths.some((r) => r.hasVerifyCommands), detail: repoHealths.some((r) => r.hasVerifyCommands) ? "Checks configured" : "Add test or typecheck commands" },
       { id: "work", label: "First task dispatched", done: cardCount > 0, detail: cardCount ? `${cardCount} card(s)` : "Ask First Mate to build or fix something" },
     ];
     const overallStatus: DiagnosticsReport["overallStatus"] = issues.some((i) => i.severity === "error")
@@ -214,7 +211,7 @@ export class DiagnosticsEngine {
       cfg.repos.length
         ? `Projects (${cfg.repos.length}):\n${cfg.repos.map((r) => {
             const h = report?.repos.find((rh) => rh.id === r.id);
-            return `  - ${r.id} (machine=${r.hostId || this.deps.configStore.getLocalHost().id}, branch=${r.baseBranch}, merge=${r.mergePolicy}, rigor=${r.rigor}, ${h ? (h.managedClone ? "managed clone" : "personal checkout") : "registered"}, checks=${r.verifyCommands.join(" && ") || "none"})`;
+            return `  - ${r.id} (machine=${r.hostId || this.deps.configStore.getLocalHost().id}, branch=${r.baseBranch}, merge=${r.mergePolicy}, rigor=${r.rigor}, ${h ? (h.managedClone ? "managed clone" : "personal checkout") : "registered"})`;
           }).join("\n")}`
         : "Projects: none configured yet.",
     );

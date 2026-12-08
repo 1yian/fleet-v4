@@ -89,12 +89,12 @@ function GeneralSection({ data, theme, onToggleTheme, onRefresh, onAskFirstMate 
   );
 }
 
-interface RepoForm { selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; reviewCadence: "same" | "fresh"; sandbox: boolean; verifyText: string; cowText: string; startupScript: string; }
+interface RepoForm { selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; reviewCadence: "same" | "fresh"; sandbox: boolean; cowText: string; startupScript: string; }
 const repoToForm = (r: RepoConfig | null | undefined, localHostId: string): RepoForm => ({
   selectedId: r?.id ?? "__new__", id: r?.id ?? "", name: r?.name ?? "", source: r?.source || r?.path || "",
   hostId: r?.hostId || localHostId, baseBranch: r?.baseBranch ?? "main", mergePolicy: r?.mergePolicy ?? "ask_on_breaking",
   rigor: r?.rigor ?? "standard", reviewCadence: r?.review_reviewer_per_round ?? "same",
-  sandbox: r?.sandbox ?? true, verifyText: (r?.verifyCommands ?? []).join("\n"),
+  sandbox: r?.sandbox ?? true,
   cowText: (r?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "), startupScript: r?.startupScript ?? "",
 });
 
@@ -151,7 +151,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           {discovered.length === 0 ? <SettingRow label="No git repositories found" description="Checked ~/Projects, ~/code, ~/src, and ~/dev."><span /></SettingRow> : discovered.slice(0, 10).map((item) => (
             <SettingRow key={item.path} label={item.name} description={`${item.path} · branch ${item.baseBranch}`}>
               {repos.some((r) => r.id === item.id) ? <Badge tone="ok">Added</Badge> : (
-                <Button variant="primary" size="xs" disabled={busy === "save"} onClick={() => void runSave({ id: item.id, name: item.name, source: item.remoteUrl || item.path, hostId: item.hostId, baseBranch: item.baseBranch, verifyCommands: [...item.suggestedVerifyCommands], cowPaths: [...item.suggestedCowPaths], cloneManaged: true }, (r) => `Cloned ${r.name} into Fleet.`)}>
+                <Button variant="primary" size="xs" disabled={busy === "save"} onClick={() => void runSave({ id: item.id, name: item.name, source: item.remoteUrl || item.path, hostId: item.hostId, baseBranch: item.baseBranch, cowPaths: [...item.suggestedCowPaths], cloneManaged: true }, (r) => `Cloned ${r.name} into Fleet.`)}>
                   Clone into Fleet
                 </Button>
               )}
@@ -168,7 +168,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           void runSave({
             id: form.id.trim() || undefined, name: form.name.trim() || undefined, source: form.source.trim(),
             path: selectedRepo ? selectedRepo.path : form.source.trim(), hostId: form.hostId, baseBranch: form.baseBranch.trim() || "main",
-            mergePolicy: form.mergePolicy, rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox, verifyCommands: form.verifyText.split("\n").map((l) => l.trim()).filter(Boolean),
+            mergePolicy: form.mergePolicy, rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox,
             cowPaths: form.cowText.split(",").map((l) => l.trim()).filter(Boolean), startupScript: form.startupScript, cloneManaged: isNew,
           }, (r) => (isNew ? `Cloned ${r.name} into Fleet.` : "Project updated."));
         }}
@@ -204,21 +204,21 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
             <Input value={form.baseBranch} onChange={(e) => patch({ baseBranch: e.target.value })} className="w-full sm:w-40 font-mono text-[12px]" />
           </SettingRow>
           <SettingRow label="Merge policy" description="When Fleet asks you before landing verified work.">
-            <Select value={form.mergePolicy} onChange={(e) => patch({ mergePolicy: e.target.value as MergePolicy })} className="w-full sm:w-56">
+            <Select value={form.mergePolicy} onChange={(e) => patch({ mergePolicy: e.target.value as MergePolicy })} className="w-full sm:w-64">
               <option value="ask_on_breaking">Ask on breaking changes</option>
               <option value="ask_always">Always ask before merge</option>
-              <option value="auto">Auto-merge when checks pass</option>
+              <option value="auto">Auto-merge when verified</option>
             </Select>
           </SettingRow>
           <SettingRow label="Review rigor" description="How thoroughly Fleet verifies changes before landing.">
-            <Select aria-label="Review rigor" value={form.rigor} onChange={(e) => patch({ rigor: e.target.value as Rigor })} className="w-full sm:w-56">
-              <option value="quick">Quick (checks only)</option>
-              <option value="standard">Standard (checks + builder evidence)</option>
-              <option value="careful">Careful (independent review + live proof)</option>
+            <Select aria-label="Review rigor" value={form.rigor} onChange={(e) => patch({ rigor: e.target.value as Rigor })} className="w-full sm:w-64">
+              <option value="quick">Quick (diff only)</option>
+              <option value="standard">Standard (builder evidence)</option>
+              <option value="careful">Careful (review + live proof)</option>
             </Select>
           </SettingRow>
           <SettingRow label="Reviewer session" description="Reuse the same independent reviewer across fix rounds or start fresh each round.">
-            <Select aria-label="Reviewer session" value={form.reviewCadence} onChange={(e) => patch({ reviewCadence: e.target.value as "same" | "fresh" })} className="w-full sm:w-56">
+            <Select aria-label="Reviewer session" value={form.reviewCadence} onChange={(e) => patch({ reviewCadence: e.target.value as "same" | "fresh" })} className="w-full sm:w-64">
               <option value="same">Same reviewer per round</option>
               <option value="fresh">Fresh reviewer each round</option>
             </Select>
@@ -228,9 +228,6 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
               <input type="checkbox" checked={form.sandbox} onChange={(e) => patch({ sandbox: e.target.checked })} className="accent-[var(--brand)] h-4 w-4" />
               {form.sandbox ? "Enabled" : "Disabled"}
             </label>
-          </SettingRow>
-          <SettingRow label="Verification commands" description="One command per line, run before merge." vertical>
-            <Textarea value={form.verifyText} onChange={(e) => patch({ verifyText: e.target.value })} rows={2} placeholder={"bunx tsc --noEmit\nbun test"} className="font-mono text-[12px]" />
           </SettingRow>
           <SettingRow label="Copy-on-Write cache paths" description="Comma-separated folders cloned instantly into each worktree.">
             <Input value={form.cowText} onChange={(e) => patch({ cowText: e.target.value })} className="w-full sm:w-72 font-mono text-[12px]" />

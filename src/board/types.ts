@@ -55,7 +55,6 @@ export const PendingRepoChangeSchema = z.object({
     rigor: z.enum(["quick", "standard", "careful"]).optional(),
     review_reviewer_per_round: z.enum(["same", "fresh"]).optional(),
     sandbox: z.boolean().optional(),
-    verifyCommands: z.array(z.string()).optional(),
     cowPaths: z.array(z.string()).optional(),
     startupScript: z.string().optional(),
   }),
@@ -87,12 +86,6 @@ export interface VerifySummary {
   readonly verifiedHead?: string;
   readonly proofAccepted?: boolean;
   readonly status: "idle" | "running" | "passed" | "failed" | "landing" | "merged";
-  readonly checks: ReadonlyArray<{
-    readonly command: string;
-    readonly ok: boolean;
-    readonly durationMs: number;
-    readonly outputTail: string;
-  }>;
   readonly reviewRounds: number;
   readonly reviewerModel?: string;
   readonly verdict?: import("../runner/reviewVerdict.ts").ReviewVerdict;

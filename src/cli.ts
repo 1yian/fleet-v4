@@ -11,7 +11,6 @@ import { FleetRuntime } from "./harness/runtime.ts";
 import { DreamingService } from "./memory/dreaming.ts";
 import { ModelRouter } from "./router/modelRouter.ts";
 import { checkSandboxReadiness } from "./runner/sandbox.ts";
-import { HostSemaphore } from "./runner/semaphore.ts";
 import { SecretScrubber } from "./security/secretScrubber.ts";
 import { SecretStore } from "./security/secretStore.ts";
 import { startFleetHttpServer } from "./server/http.ts";
@@ -26,9 +25,8 @@ export async function createFleetInstance(opts?: { readonly fleetHome?: string; 
   const cards = new CardStore(fleetHome, bus);
   const router = new ModelRouter(cfg);
   const decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
-  const semaphore = new HostSemaphore(cfg.hosts[0]?.heavyCommandSlots ?? 2);
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
-  const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, semaphore, dreaming });
+  const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming });
   if (opts?.startScheduler !== false) await runtime.start();
   return runtime;
 }
