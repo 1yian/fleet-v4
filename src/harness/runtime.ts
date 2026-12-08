@@ -444,7 +444,13 @@ export class FleetRuntime {
           const extraEnv = { FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath, FLEET_BRANCH: m.branchName ?? "", FLEET_API_URL: apiUrl, FLEET_AXI_TOKEN: axiToken };
           return host.sshTarget
             ? createRemoteWorkerExecutionEnv({ host, worktreePath: m.worktreePath, baseBranch: repo?.baseBranch ?? "main", extraEnv })
-            : createWorkerExecutionEnv({ enabled: repo?.sandbox ?? true, worktreePath: m.worktreePath, gitCommonDir: resolveGitCommonDir(m.worktreePath), mainRepoPath: repo?.path ?? null, fleetHome: this.configStore.fleetHome, workspacesRoot: this.configStore.workspacesDir, shimsDir: this.configStore.shimsDir, baseBranch: repo?.baseBranch ?? "main" }, extraEnv);
+            : createWorkerExecutionEnv({
+              enabled: repo?.sandbox ?? true, worktreePath: m.worktreePath,
+              gitCommonDir: resolveGitCommonDir(m.worktreePath), mainRepoPath: repo?.path ?? null,
+              otherRepoPaths: this.configStore.get().repos.filter((r) => r.id !== repo?.id && !this.configStore.getHost(r.hostId).sshTarget).map((r) => r.path),
+              fleetHome: this.configStore.fleetHome, workspacesRoot: this.configStore.workspacesDir,
+              shimsDir: this.configStore.shimsDir, baseBranch: repo?.baseBranch ?? "main",
+            }, extraEnv);
         }
         const role = m?.role === "dreamer" ? "dreamer" : "mate";
         return new NodeExecutionEnv({

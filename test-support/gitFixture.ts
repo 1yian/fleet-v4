@@ -30,8 +30,8 @@ function checkedGit(root: string, cwd: string, args: string[], prefix?: string[]
 
 // Also isolate Git subprocesses launched indirectly by the runtime under test.
 // Fixtures changing process.env must not run concurrently within one process.
-export function createGitFixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "fleet-test-")));
+export function createGitFixture(parent = tmpdir()) {
+  const root = realpathSync(mkdtempSync(join(parent, "fleet-test-")));
   const inherited = Object.entries(process.env).filter(([k]) => k.startsWith("GIT_"));
   for (const [k] of inherited) delete process.env[k];
   Object.assign(process.env, isolation(root));

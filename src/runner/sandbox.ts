@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -36,6 +36,7 @@ export interface SandboxSpec {
   readonly worktreePath: string;
   readonly gitCommonDir: string | null;
   readonly mainRepoPath: string | null;
+  readonly otherRepoPaths?: readonly string[];
   readonly fleetHome: string;
   readonly workspacesRoot: string;
   readonly shimsDir: string;
@@ -45,37 +46,49 @@ export interface SandboxSpec {
 import { attachmentRoot } from "../server/attachments.ts";
 const escapeSeatbelt = (p: string) => resolve(p).replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 
-// Shared objects and refs plus this checkout's private index/HEAD are needed for
-// commits. Never grant the common directory (config, hooks, registry) wholesale.
-export function workerGitWriteDirs(spec: SandboxSpec): string[] {
-  if (!spec.gitCommonDir || !spec.mainRepoPath) return [];
+// Grant only paths in the managed repository, after checking the linked worktree
+// in both directions. The admin dir also contains this worktree's refs/rewritten.
+function workerGitWritePaths(spec: SandboxSpec): { common: string | null; dirs: string[]; files: string[] } {
+  const none = { common: null, dirs: [], files: [] };
+  if (!spec.gitCommonDir || !spec.mainRepoPath) return none;
   try {
     const common = realpathSync(join(spec.mainRepoPath, ".git"));
-    if (common !== realpathSync(spec.gitCommonDir)) return [];
+    if (common !== realpathSync(spec.gitCommonDir)) return none;
     const pointer = join(spec.worktreePath, ".git");
     const target = /^gitdir: (.+)$/u.exec(readFileSync(pointer, "utf8").trim())?.[1];
-    if (!target) return [];
+    if (!target) return none;
     const admin = realpathSync(resolve(spec.worktreePath, target));
-    if (dirname(admin) !== join(common, "worktrees") || realpathSync(readFileSync(join(admin, "gitdir"), "utf8").trim()) !== realpathSync(pointer)) return [];
-    return [admin, ...["objects", "refs/heads", "logs/refs/heads"].map((p) => join(common, p)).filter((p) => existsSync(p) && realpathSync(p) === p)];
-  } catch { return []; }
+    if (dirname(admin) !== join(common, "worktrees") || realpathSync(readFileSync(join(admin, "gitdir"), "utf8").trim()) !== realpathSync(pointer)) return none;
+    const dirs = [admin, ...["objects", "refs/heads", "logs/refs/heads"].map((p) => join(common, p)).filter((p) => existsSync(p) && realpathSync(p) === p)];
+    // Git takes the lock even without packed refs. To replace packed-refs it
+    // stages the updated contents in packed-refs.new, then renames that file.
+    const files = ["packed-refs", "packed-refs.lock", "packed-refs.new"].map((p) => join(common, p)).filter((p) => {
+      const st = lstatSync(p, { throwIfNoEntry: false });
+      return !st || st.isFile();
+    });
+    return { common, dirs, files };
+  } catch { return none; }
 }
 
 export function buildMacSeatbeltProfile(spec: SandboxSpec): string {
   const home = homedir();
+  const git = workerGitWritePaths(spec);
+  const repos = [...(spec.mainRepoPath ? [spec.mainRepoPath] : []), ...(spec.otherRepoPaths ?? [])];
   const denyWrite = [
     spec.workspacesRoot, spec.fleetHome, attachmentRoot,
     join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg"), join(home, ".fleet-secrets"),
     join(home, "Documents"), join(home, "Downloads"), join(home, "Desktop"),
-    ...(spec.mainRepoPath ? [spec.mainRepoPath] : []),
+    ...repos.map((p) => { try { return realpathSync(p); } catch { return p; } }),
+    ...(git.common ? [git.common] : []),
   ];
-  const allowWrite = [spec.worktreePath, ...workerGitWriteDirs(spec)];
+  const allowWrite = [spec.worktreePath, ...git.dirs];
   const denyRead = [join(spec.fleetHome, "secrets"), join(home, ".fleet-secrets"), join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg")];
   return [
     "(version 1)",
     "(allow default)",
     ...denyWrite.map((p) => `(deny file-write* (subpath "${escapeSeatbelt(p)}"))`),
     ...allowWrite.map((p) => `(allow file-write* (subpath "${escapeSeatbelt(p)}"))`),
+    ...git.files.map((p) => `(allow file-write* (literal "${escapeSeatbelt(p)}"))`),
     ...denyRead.map((p) => `(deny file-read* (subpath "${escapeSeatbelt(p)}"))`),
   ].join("\n");
 }
@@ -119,7 +132,9 @@ export function createWorkerExecutionEnv(spec: SandboxSpec, extraEnv?: Record<st
             const home = homedir();
             const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", spec.worktreePath, spec.worktreePath];
             if (existsSync(attachmentRoot)) args.push("--ro-bind", attachmentRoot, attachmentRoot);
-            for (const p of workerGitWriteDirs(spec)) args.push("--bind", p, p);
+            // A file bind mount cannot allow lock creation or atomic replacement.
+            // Do not mount the entire common dir writable to enable packed-refs.
+            for (const p of workerGitWritePaths(spec).dirs) args.push("--bind", p, p);
             for (const c of [join(home, ".cache"), join(home, ".bun"), join(home, ".cargo")]) if (existsSync(c)) args.push("--bind", c, c);
             for (const s of [join(spec.fleetHome, "secrets"), join(home, ".fleet-secrets"), join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg")]) {
               if (existsSync(s)) args.push("--tmpfs", s);

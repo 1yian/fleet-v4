@@ -89,6 +89,8 @@ bun run e2e:live   # opt in to real model accounts and local discovery
 
 The suite exercises the HTTP/SSE server, SQLite durable harness, Git worktrees, OS worker sandbox (`sandbox-exec` / `bwrap`), secret scrubbing, QuickJS codemode, and AXI shims. For trusted local fixtures on a system that cannot start nested sandboxes, pass `--no-sandbox` to the fast suite to disable sandboxing for its workers and Chrome only.
 
+Run `bun e2e/sandbox-git.ts` directly on a worker host (not inside a Fleet worker) to check Git operations and read-only paths against the local OS worker profile. It uses disposable Git repositories, does not start Fleet, and accepts an optional scratch parent directory (outside `/tmp` on Linux).
+
 To probe an SSH host in live mode, set `FLEET_E2E_SSH_TARGET` to a target you control. `bun run e2e:live --shots` saves images to a temporary directory; live captures can include personal setup details and should not be committed.
 
 ## License
