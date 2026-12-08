@@ -1608,8 +1608,8 @@ export class FleetRuntime {
   private async checkpointWorkerFiles(card: Card): Promise<void> {
     const repo = card.project && this.configStore.getRepo(card.project);
     if (!repo || !card.worktreePath || !card.branchName) return;
-    const head = await checkpointWorktree(this.configStore.getHost(repo.hostId), card.worktreePath, card.branchName);
-    if (head) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Checkpointed uncommitted work at ${head}.` });
+    const report = await checkpointWorktree(this.configStore.getHost(repo.hostId), card.worktreePath, card.branchName);
+    if (report) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: report });
   }
 
   private reportCheckpointFailure(card: Card, err: unknown): void {
