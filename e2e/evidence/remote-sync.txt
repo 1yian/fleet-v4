@@ -1,0 +1,311 @@
+$ H=$(mktemp -d); env -i HOME="$H" PATH="$(dirname "$(command -v bun)"):/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$TMPDIR" GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Fixture GIT_COMMITTER_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_EMAIL=fixture@example.invalid bun e2e/remote-sync.ts
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp init -q --bare -b main /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean.git
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp clone -q /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean.git /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean-writer
+warning: You appear to have cloned an empty repository.
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean-writer add shared
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean-writer commit -qm initial
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean-writer rev-parse HEAD
+27b40abc5ead57fb73187077d3757a903fe4c00b
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean-writer push origin main
+To /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean.git
+ * [new branch]      main -> main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp clone -q /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean.git /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/clean
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/clean add shared
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/clean commit -qm local
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/clean rev-parse HEAD
+a3b9f964c06cf1cd9b61ad2075c4ac8a76547c60
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean-writer add other
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean-writer commit -qm incoming
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean-writer rev-parse HEAD
+2605a84a1823c86c0893d66c9df001887fc9130b
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean-writer push origin main
+To /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean.git
+   27b40ab..2605a84  main -> main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/clean symbolic-ref HEAD
+refs/heads/main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/clean rev-parse HEAD
+a3b9f964c06cf1cd9b61ad2075c4ac8a76547c60
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/clean status --porcelain
+exit=0
+before drain: [
+  {
+    project: "clean",
+    id: "origin/main@2605a84a1823c86c0893d66c9df001887fc9130b",
+    kind: "upstream",
+    phase: "ready",
+    head: "2605a84a1823c86c0893d66c9df001887fc9130b",
+    approval: null,
+  }
+]
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/clean show -s --format=%P main
+a3b9f964c06cf1cd9b61ad2075c4ac8a76547c60 2605a84a1823c86c0893d66c9df001887fc9130b
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/clean.git rev-parse main
+2605a84a1823c86c0893d66c9df001887fc9130b
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp init -q --bare -b main /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict.git
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp clone -q /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict.git /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict-writer
+warning: You appear to have cloned an empty repository.
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict-writer add shared
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict-writer commit -qm initial
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict-writer rev-parse HEAD
+434f99a3e8cbdb78a89ad381bc02a6490c88cfb4
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict-writer push origin main
+To /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict.git
+ * [new branch]      main -> main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp clone -q /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict.git /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict add shared
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict commit -qm local
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict rev-parse HEAD
+53af42c31db7ac18b225a1d4fbf18c073c87fab3
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict-writer add shared
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict-writer commit -qm incoming
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict-writer rev-parse HEAD
+bc95d596477b84c4ec2a0fcf050461580271b1d1
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict-writer push origin main
+To /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict.git
+   434f99a..bc95d59  main -> main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict symbolic-ref HEAD
+refs/heads/main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict rev-parse HEAD
+53af42c31db7ac18b225a1d4fbf18c073c87fab3
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict status --porcelain
+exit=0
+before drain: [
+  {
+    project: "conflict",
+    id: "origin/main@bc95d596477b84c4ec2a0fcf050461580271b1d1",
+    kind: "upstream",
+    phase: "ready",
+    head: "bc95d596477b84c4ec2a0fcf050461580271b1d1",
+    approval: null,
+  }
+]
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict symbolic-ref HEAD
+refs/heads/main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict rev-parse HEAD
+53af42c31db7ac18b225a1d4fbf18c073c87fab3
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/conflict status --porcelain
+exit=0
+checkout before/after: [ "refs/heads/main", "53af42c31db7ac18b225a1d4fbf18c073c87fab3",
+  "", "local\n"
+] [ "refs/heads/main", "53af42c31db7ac18b225a1d4fbf18c073c87fab3", "", "local\n" ] queue: [
+  {
+    project: "conflict",
+    id: "origin/main@bc95d596477b84c4ec2a0fcf050461580271b1d1",
+    kind: "upstream",
+    phase: "blocked",
+    head: "bc95d596477b84c4ec2a0fcf050461580271b1d1",
+    approval: null,
+  }
+]
+lastSync: STUCK: conflict origin/main@bc95d596477b84c4ec2a0fcf050461580271b1d1: Cannot safely integrate origin bc95d596477b84c4ec2a0fcf050461580271b1d1 into main (53af42c31db7ac18b225a1d4fbf18c073c87fab3). Check for conflicts or a busy checkout, then retry the upstream item.
+setup issue: {
+  id: "repo-sync-conflict",
+  severity: "error",
+  category: "repo",
+  title: "conflict: conflict origin/main@bc95d596477b84c4ec2a0fcf050461580271b1d1: Cannot safely integrate origin bc95d596477b84c4ec2a0fcf050461580271b1d1 into main (53af42c31db7ac18b225a1d4fbf18c073c87fab3). Check for conflicts or a busy checkout, then retry the upstream item.",
+  detail: "STUCK: conflict origin/main@bc95d596477b84c4ec2a0fcf050461580271b1d1: Cannot safely integrate origin bc95d596477b84c4ec2a0fcf050461580271b1d1 into main (53af42c31db7ac18b225a1d4fbf18c073c87fab3). Check for conflicts or a busy checkout, then retry the upstream item.",
+  fixHint: "Inspect the clone and origin before reconciling the base.",
+}
+blocked events: 1 firstmate wake: {
+  id: 1,
+  notes: [ "STUCK: conflict origin/main@bc95d596477b84c4ec2a0fcf050461580271b1d1: Cannot safely integrate origin bc95d596477b84c4ec2a0fcf050461580271b1d1 into main (53af42c31db7ac18b225a1d4fbf18c073c87fab3). Check for conflicts or a busy checkout, then" ],
+}
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/conflict.git rev-parse main
+bc95d596477b84c4ec2a0fcf050461580271b1d1
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp init -q --bare -b main /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish.git
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp clone -q /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish.git /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer
+warning: You appear to have cloned an empty repository.
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer add shared
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer commit -qm initial
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer rev-parse HEAD
+203f0f84d549fd595effd666477625dba687a915
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer push origin main
+To /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish.git
+ * [new branch]      main -> main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp clone -q /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish.git /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/publish
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/workspaces/c-1 add c-1
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/workspaces/c-1 commit -qm "worker c-1"
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/workspaces/c-1 rev-parse HEAD
+e7a763401fdd119ef175e605df1a0613fe9c7878
+exit=0
+publishToOrigin: true queued: [
+  {
+    project: "publish",
+    id: "c-1",
+    kind: "card",
+    phase: "ready",
+    head: "e7a763401fdd119ef175e605df1a0613fe9c7878",
+    approval: null,
+  }
+]
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish.git rev-parse main
+203f0f84d549fd595effd666477625dba687a915
+exit=0
+git push invocations: 1
+$ /Applications/Xcode-27.0.0.app/Contents/Developer/usr/bin/git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/publish push origin refs/heads/main:refs/heads/main
+exit=0
+drain: {
+  status: "merged",
+  branch: "main",
+  message: "Landed verified e7a763401fdd119ef175e605df1a0613fe9c7878 onto main.",
+}
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/publish rev-parse main
+e7a763401fdd119ef175e605df1a0613fe9c7878
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish.git rev-parse main
+e7a763401fdd119ef175e605df1a0613fe9c7878
+exit=0
+card: c-1 state: done holder: merge-queue mate: firstmate
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/workspaces/c-2 add c-2
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/workspaces/c-2 commit -qm "worker c-2"
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/workspaces/c-2 rev-parse HEAD
+6116cf15e8bbe645117f1a164c7877b48923496f
+exit=0
+publishToOrigin: true queued: [
+  {
+    project: "publish",
+    id: "c-2",
+    kind: "card",
+    phase: "ready",
+    head: "6116cf15e8bbe645117f1a164c7877b48923496f",
+    approval: null,
+  }
+]
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer pull --ff-only origin main
+Updating 203f0f8..e7a7634
+Fast-forward
+ c-1 | 1 +
+ 1 file changed, 1 insertion(+)
+ create mode 100644 c-1
+From /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish
+ * branch            main       -> FETCH_HEAD
+   203f0f8..e7a7634  main       -> origin/main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer add other
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer commit -qm "remote advanced"
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer rev-parse HEAD
+fb0b8d6c0e341f27b8bf78e911d1b994a1f84c51
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish-writer push origin main
+To /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish.git
+   e7a7634..fb0b8d6  main -> main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish.git rev-parse main
+fb0b8d6c0e341f27b8bf78e911d1b994a1f84c51
+exit=0
+git push invocations: 1
+$ /Applications/Xcode-27.0.0.app/Contents/Developer/usr/bin/git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/publish push origin refs/heads/main:refs/heads/main
+exit=1
+drain: {
+  status: "failed",
+  message: "Landed locally on main, but push to origin failed. Inspect the remote and publish the local base before continuing.",
+}
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/publish rev-parse main
+6116cf15e8bbe645117f1a164c7877b48923496f
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/publish.git rev-parse main
+fb0b8d6c0e341f27b8bf78e911d1b994a1f84c51
+exit=0
+card: c-2 state: held holder: firstmate mate: firstmate
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp init -q --bare -b main /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only.git
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp clone -q /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only.git /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only-writer
+warning: You appear to have cloned an empty repository.
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only-writer add shared
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only-writer commit -qm initial
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only-writer rev-parse HEAD
+aee60079c7c76632ccae7c50cd1efc529bf6f7f7
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only-writer push origin main
+To /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only.git
+ * [new branch]      main -> main
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp clone -q /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only.git /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/local-only
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/workspaces/c-3 add c-3
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/workspaces/c-3 commit -qm "worker c-3"
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/workspaces/c-3 rev-parse HEAD
+05ed97d2f71aa72f58d64d1d97dae365de710ff2
+exit=0
+publishToOrigin: false queued: [
+  {
+    project: "local-only",
+    id: "c-3",
+    kind: "card",
+    phase: "ready",
+    head: "05ed97d2f71aa72f58d64d1d97dae365de710ff2",
+    approval: null,
+  }
+]
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only.git rev-parse main
+aee60079c7c76632ccae7c50cd1efc529bf6f7f7
+exit=0
+git push invocations: 0
+drain: {
+  status: "merged",
+  branch: "main",
+  message: "Landed verified 05ed97d2f71aa72f58d64d1d97dae365de710ff2 onto main.",
+}
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/repos/local-only rev-parse main
+05ed97d2f71aa72f58d64d1d97dae365de710ff2
+exit=0
+$ git -C /var/folders/kc/ynb88hy54wj6yplt096j1bk00000gn/T/fleet-remote-sync-uF5FFp/local-only.git rev-parse main
+aee60079c7c76632ccae7c50cd1efc529bf6f7f7
+exit=0
+card: c-3 state: done holder: merge-queue mate: firstmate
+exit=0
