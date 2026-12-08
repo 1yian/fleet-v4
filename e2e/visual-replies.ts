@@ -19,7 +19,7 @@ process.env.FLEET_HOME = home;
 new ConfigStore(home).update({piAuthPath:join(home,'no-auth'),piTiersPath:join(home,'no-tiers')});
 const question='Walk through the visual proof.', narration=['First, inspect the release.', 'Next, compare the samples.', 'Hold release for review.'];
 const specs: GenerativeUiSpec[]=[];
-const runtime=await createFleetInstance({fleetHome:home,startScheduler:false,beforeStart:inst=>installFauxE2eProviders(inst.router.models,undefined,(text,round)=>{
+const runtime=await createFleetInstance({fleetHome:home,peerDiscovery:false,startScheduler:false,beforeStart:inst=>installFauxE2eProviders(inst.router.models,undefined,(text,round)=>{
   if(!text.includes(question)) return;
   const spec=specs[round];
   return spec ? fauxAssistantMessage([fauxText(narration[round]!),fauxToolCall('bash',{command:`fleet ui --spec '${JSON.stringify(spec)}'`})],{stopReason:'toolUse'}) : fauxAssistantMessage(narration[2]!);
@@ -74,11 +74,11 @@ try {
     const body=await page.locator('main').innerText();let pos=-1;for(const label of order){pos=body.indexOf(label!,pos+1);assert(pos>=0,`missing or misplaced ${label}`);}
     assert(await checkbox.locator('.line-through').count());
     await page.getByText('Sample values',{exact:true}).click();assert(await page.getByText('+24h: missing',{exact:true}).isVisible());
-    for(const t of ['requires review','Build completed','stacked.png on '+card.id]) assert(await page.getByText(t,{exact:true}).isVisible());
+    for(const t of ['requires review','10:20 UTC · Build completed','stacked.png on '+card.id]) assert(await page.getByText(t,{exact:true}).isVisible(), `missing ${t}`);
     assert((await page.getByText('Original layout recorded',{exact:false}).last().innerText()).includes('stacked.png'));
     for(const caption of ['Stacked rows','Parallel lanes']){const img=page.getByRole('img',{name:caption});await img.scrollIntoViewIfNeeded();assert(await img.evaluate(async(el:HTMLImageElement)=>{await el.decode();return el.src.startsWith(location.origin+'/api/attachments/')&&el.naturalWidth>0;}));}
     await page.screenshot({path:join(dir,`chat-${width}.png`)});
-    for(const [link,title] of [[`Release proof (${card.id})`,'Release proof'],['Atlas workspace (atlas)','Atlas workspace']] as const){await page.getByRole('button',{name:link,exact:true}).click();await page.getByRole('heading',{name:title,exact:true}).waitFor();await page.reload();await checkbox.waitFor();}
+    for(const [link,title] of [[`Release proof (${card.id})`,'Release proof'],['Atlas workspace (atlas)','Atlas workspace']] as const){await page.getByRole('button',{name:link,exact:true}).click();await page.getByRole('heading',{name:title,level:1,exact:true}).waitFor();await page.reload();await checkbox.waitFor();}
     console.log(`${width}px: order, state, images, disclosure, evidence, diagram, timeline, card/project navigation passed`);
   }
   console.log('Isolated proof:',dir,base);

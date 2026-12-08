@@ -846,7 +846,16 @@ export class FleetRuntime {
         const cleanText = this.scrubber.scrubText(finalText || "Done.");
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
         const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText });
-        const transcript = turnContent?.some(b => b.type === "visual") ? turnTranscript(turnContent) : cleanText;
+        const hasVisual = turnContent?.some(b => b.type === "visual");
+        if (hasVisual && turnContent) {
+          // A fast provider can settle before watch delivers a final generation delta.
+          // Publish the committed answer in the live tail before appending the message.
+          const tail = turnContent.at(-1);
+          this.setLiveStream({ ...this.getLiveStream(mateId),
+            turnContent: tail?.type === "text" ? turnContent.slice(0, -1) : turnContent,
+            partialText: tail?.type === "text" ? tail.text : "", thinkingActive: false, activeTools: toolsList });
+        }
+        const transcript = hasVisual ? turnTranscript(turnContent) : cleanText;
         const msg = this.appendChatMessage(mateId, {
           id: wakeRequest ? `${wakeRequest}-a` : `m-${crypto.randomUUID()}-a`, mateId, role: "assistant", text: transcript,
           turnContent, ts: Date.now(), startedAt, model: selectionLabel,
