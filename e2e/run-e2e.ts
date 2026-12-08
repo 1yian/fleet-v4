@@ -21,7 +21,7 @@ import { startFleetHttpServer } from "../src/server/http.ts";
 import { shellQuote } from "../src/runner/hosts.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { CdpPage } from "./cdp.ts";
-import { installFauxE2eProviders } from "./fauxModels.ts";
+import { installFauxE2eProviders, isMultiplyTask } from "./fauxModels.ts";
 import { verifyPullRebase } from "./pr-delivery.ts";
 
 const LIVE = process.argv.includes("--live") || process.env["FLEET_E2E_LIVE"] === "1";
@@ -43,7 +43,9 @@ const LOOPBACK = "127.0.0.1";
 let baseUrl: string;
 
 function assert(cond: unknown, msg: string): asserts cond {
-  if (!cond) throw new Error(`E2E ASSERTION FAILED: ${msg}`);
+  if (cond) return;
+  process.exitCode = 1;
+  throw new Error(`E2E ASSERTION FAILED: ${msg}`);
 }
 
 const cardRow = (id: string) => `li[data-card-id=${JSON.stringify(id)}]`;
@@ -230,7 +232,6 @@ async function launchFastFixture(): Promise<void> {
 }
 
 async function run(): Promise<void> {
-  const startedAt = performance.now();
   if (!LIVE) {
     const config = new ConfigStore(E2E_HOME);
     config.update({ hosts: [{ ...config.getLocalHost(), id: "laptop", label: "Laptop (local)" }] });
@@ -248,6 +249,7 @@ async function run(): Promise<void> {
   const principle = shellQuote(join(skillDir, "prove-it-works.md"));
   const skillRead = `grep -Fxq '# Prove It Works' ${principle}`;
   const skillCheck = [skillRead, "fleet skill principles prove-it-works.md | grep -Fxq '# Prove It Works'", ...(SANDBOX ? [`test "$FLEET_WORKER_SANDBOX" = 1 && ! (: >> ${principle})`] : [])].join(" && ");
+  let multiplyWorkerPrompt: string | undefined;
   const runtime = await createFleetInstance({
     // Fast mode runs discovery against the subprocess's fixture home and PATH.
     fleetHome: E2E_HOME,
@@ -259,7 +261,7 @@ async function run(): Promise<void> {
       if (!LIVE) installFauxE2eProviders(inst.router.models, {
         workerCommit: `${skillCheck} && ${workerCommit}`,
         scenario: (task, _, prompt) => {
-          if (task.includes("Add multiply helper with test")) assert(prompt.includes(`${skillDir}/SKILL.md`), "Worker prompt must list the bundled principles skill");
+          if (isMultiplyTask(task)) multiplyWorkerPrompt ??= prompt;
           return undefined;
         },
       });
@@ -460,6 +462,12 @@ async function run(): Promise<void> {
           });
 
       const [startupRes] = await Promise.all([startupPromise, safetyPromise, sshProbePromise, workerDonePromise]);
+      if (!LIVE) {
+        assert(multiplyWorkerPrompt !== undefined, "Faux provider must receive the multiply worker's request");
+        const skills = /<skills>\n([\s\S]*?)\n<\/skills>/u.exec(multiplyWorkerPrompt)?.[1];
+        assert(skills?.includes(`  ${skillDir}/SKILL.md`), "Worker prompt must list the bundled principles skill");
+        console.log("   PASS: Worker model request lists the bundled principles skill.");
+      }
       assert(startupRes.result.ok, "Startup script should pass");
       assert(!startupRes.result.scrubbedOutput.includes(secretPlain), "Raw secret leaked");
       assert(!startupRes.result.scrubbedOutput.includes(secretB64), "Base64 secret leaked");
@@ -1255,8 +1263,6 @@ async function run(): Promise<void> {
     }
 
     await pageClosePromise;
-    const elapsed = (performance.now() - startedAt) / 1000;
-    console.log(`[8/8] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${elapsed.toFixed(2)}s!`);
   } finally {
     await (pageClosePromise ?? (page ? page.close() : pagePromise.then((p) => p.close()))).catch(() => {});
     server.stop(true);
@@ -1268,9 +1274,14 @@ async function run(): Promise<void> {
 try {
   if (process.argv.includes("--host-evidence-only")) await verifyHostCheckGate();
   else if (LIVE || process.argv.includes("--fixture-child")) {
+    const startedAt = performance.now();
     await verifyHostCheckGate();
     await run();
     await verifyPullRebase();
+    if (!process.exitCode) {
+      const elapsed = (performance.now() - startedAt) / 1000;
+      console.log(`[8/8] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${elapsed.toFixed(2)}s!`);
+    }
   } else await launchFastFixture();
 } catch (err) {
   console.error(err);
