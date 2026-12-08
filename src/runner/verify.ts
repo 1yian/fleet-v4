@@ -207,7 +207,8 @@ export async function rebaseWorktreeOntoBase(opts: {
       const rb = await runLocalGit(opts.worktreePath, ["rebase", "-q", target]);
       if (rb.exitCode === 0) return { status: "rebased", message: `Rebased cleanly onto ${target}.` };
       await runLocalGit(opts.worktreePath, ["rebase", "--abort"]);
-      return { status: "conflict", message: `Rebase conflict against ${target}.` };
+      const detail = rb.stderr.trim();
+      return { status: "conflict", message: `Rebase conflict against ${target}.${detail ? `\n${detail}` : ""}` };
     }
     const script = [
       `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
@@ -229,7 +230,7 @@ export async function rebaseWorktreeOntoBase(opts: {
 }
 
 async function runLocalGit(cwd: string, args: readonly string[]): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
-  const proc = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(["git", "-C", cwd, ...args], { env: { ...process.env }, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { exitCode, stdout, stderr };
 }

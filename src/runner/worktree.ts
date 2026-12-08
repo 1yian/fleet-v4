@@ -102,6 +102,29 @@ export async function runStartupScript(
   return { ok: res.ok, exitCode: res.exitCode, durationMs: res.durationMs, scrubbedOutput: scrubbed.text.slice(-8000), redactionCount: scrubbed.redacted };
 }
 
+export function seedCowPathsScript(repo: RepoConfig, destinationExpr: string): string {
+  const paths = repo.cowPaths.map(p => p.replace(/^\/+/u, "")).filter(p => p && !p.split("/").includes(".."));
+  if (!paths.length) return "";
+  const seed = repo.source && !isGitRemoteUrl(repo.source) ? resolveRemotePathExpr(repo.source) : '""';
+  return `(
+CACHE_REPO=${resolveRemotePathExpr(repo.path)}
+CACHE_SEED=${seed}
+CACHE_DEST=${destinationExpr}
+CACHE_OS=$(uname -s)
+for rel in ${paths.map(shellQuote).join(" ")}; do
+  dest="$CACHE_DEST/$rel"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then continue; fi
+  if [ -e "$CACHE_REPO/$rel" ]; then src="$CACHE_REPO/$rel"
+  elif [ -n "$CACHE_SEED" ] && [ -e "$CACHE_SEED/$rel" ]; then src="$CACHE_SEED/$rel"
+  else continue; fi
+  mkdir -p "$(dirname "$dest")"
+  if [ "$CACHE_OS" = Darwin ]; then cp -cR "$src" "$dest"
+  else cp --reflink=auto -a "$src" "$dest"; fi
+  printf 'COW=%s\\n' "$rel"
+done
+)`;
+}
+
 export async function provisionWorktree(opts: {
   readonly workspacesDir: string;
   readonly cardId: string;
@@ -116,21 +139,9 @@ export async function provisionWorktree(opts: {
 }): Promise<ProvisionedWorktree> {
   const branchName = `fleet/${opts.cardId}`;
   const startRef = opts.resumeRef || opts.branchFromRef || `refs/heads/${opts.repo.baseBranch}`;
-  const cacheSeed = opts.repo.source && !isGitRemoteUrl(opts.repo.source) ? opts.repo.source : null;
   const wsRootExpr = opts.host?.sshTarget
     ? `${resolveRemotePathExpr(opts.host.fleetHome || "~/.fleet-v4")}/workspaces`
     : resolveRemotePathExpr(opts.workspacesDir);
-  const isLocalMac = !opts.host?.sshTarget && process.platform === "darwin";
-  const cowLines = opts.repo.cowPaths
-    .map((p) => p.replace(/^\/+/u, ""))
-    .filter((p) => p && !p.includes(".."))
-    .map((rel) => {
-      const q = shellQuote(rel);
-      const cpCmd = isLocalMac
-        ? `cp -cR "$SRC_CACHE" "$WT/${rel}" && echo "COW=${q}"`
-        : `if [ "$(uname -s)" = "Darwin" ]; then cp -cR "$SRC_CACHE" "$WT/${rel}" && echo "COW=${q}"; else cp --reflink=auto -a "$SRC_CACHE" "$WT/${rel}" && echo "COW=${q}"; fi`;
-      return `SRC_CACHE=""; if [ -e "$REPO/${rel}" ]; then SRC_CACHE="$REPO/${rel}"; elif [ -n "$SEED" ] && [ -e "$SEED/${rel}" ]; then SRC_CACHE="$SEED/${rel}"; fi; if [ -n "$SRC_CACHE" ] && [ ! -e "$WT/${rel}" ]; then mkdir -p "$(dirname "$WT/${rel}")"; ${cpCmd}; fi`;
-    });
 
   const privateRefs = !opts.host?.sshTarget && process.platform === "linux" && opts.repo.sandbox && !!Bun.which("bwrap");
   if (privateRefs) {
@@ -139,7 +150,6 @@ export async function provisionWorktree(opts: {
   }
   const script = [
     `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
-    `SEED=${cacheSeed ? resolveRemotePathExpr(cacheSeed) : '""'}`,
     `if [ ! -d "$REPO" ]; then echo "Repo path does not exist: $REPO" >&2; exit 2; fi`,
     "set -e",
     `WS_ROOT=${wsRootExpr}`,
@@ -152,14 +162,14 @@ export async function provisionWorktree(opts: {
       "fi",
     ]),
     ...(opts.resumeRef ? [`test "$(git -C "$WT" symbolic-ref --short HEAD)" = ${shellQuote(branchName)} && git -C "$WT" merge --ff-only ${shellQuote(opts.resumeRef)} && test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$WT" rev-parse ${shellQuote(opts.resumeRef)})" || exit 1`] : []),
-    ...cowLines,
+    seedCowPathsScript(opts.repo, '"$WT"'),
     'echo "WORKTREE_PATH=$(cd "$WT" && pwd)"; echo "REPO_PATH=$(cd "$REPO" && pwd)"',
   ].join("\n");
 
   const res = await runOnHost(opts.host, script, { timeoutMs: 60_000 });
   if (!res.ok) throw new Error(`Worktree provision failed: ${(res.stderr || res.stdout).trim()}`);
   const kv = parseKeyValues(res.stdout);
-  const cowCloned = res.stdout.split("\n").filter((l) => l.startsWith("COW=")).map((l) => l.slice(4).replaceAll("'", "").trim());
+  const cowCloned = res.stdout.split("\n").filter((l) => l.startsWith("COW=")).map((l) => l.slice(4));
   const worktreePath = kv["WORKTREE_PATH"] || "";
   if (!worktreePath) throw new Error("Worktree path was not returned.");
   const startup = await runStartupScript(worktreePath, opts.repo, opts.secretStore, opts.scrubber, 90_000, opts.host);

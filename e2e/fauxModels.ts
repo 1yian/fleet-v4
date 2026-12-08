@@ -53,11 +53,9 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
 
   let msg: AssistantMessage;
 
-  const scripted = scenario?.(userText, toolResultsSinceUser, {
-    systemText: sysText,
-    lastToolResult: context.messages.findLast(m => m.role === "toolResult")?.content
-      .map(b => b.type === "text" ? b.text : "").join("\n") ?? "",
-  });
+  const lastToolResult = context.messages.findLast(m => m.role === "toolResult")?.content
+    .map(b => b.type === "text" ? b.text : "").join("\n") ?? "";
+  const scripted = scenario?.(userText, toolResultsSinceUser, { systemText: sysText, lastToolResult });
   if (scripted) msg = scripted;
   else if (userText.includes("Check Fleet status by running")) {
     if (toolResultsSinceUser === 0) {
@@ -131,9 +129,11 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
       );
     } else if (toolResultsSinceUser <= 2) {
       msg = fauxAssistantMessage(
-        [fauxToolCall("bash", { command: `bun test && ${workerCommit}` })],
+        [fauxToolCall("bash", { command: `bun test && ${workerCommit} && echo 'Multiply verification and commit completed'` })],
         { stopReason: "toolUse" },
       );
+    } else if (!lastToolResult.includes("Multiply verification and commit completed")) {
+      msg = fauxAssistantMessage(`Multiply verification or commit failed: ${lastToolResult}`);
     } else {
       msg = fauxAssistantMessage([
         fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Added multiply and a regression test" --commit "$(git rev-parse HEAD)" --checks "bun test=pass"' }),

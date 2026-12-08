@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { decode } from "@toon-format/toon";
 import { readReport } from "../src/board/reports.ts";
@@ -31,7 +31,9 @@ const LIVE = process.argv.includes("--live") || process.env["FLEET_E2E_LIVE"] ==
 const SHOTS = process.argv.includes("--shots") || process.env["FLEET_E2E_SHOTS"] === "1";
 const SANDBOX = LIVE || !process.argv.includes("--no-sandbox");
 
-const fixture = createGitFixture();
+const tempRoot = realpathSync(tmpdir());
+const tmpMaskedBySandbox = SANDBOX && process.platform === "linux" && (tempRoot === "/tmp" || tempRoot.startsWith("/tmp/"));
+const fixture = createGitFixture(tmpMaskedBySandbox ? homedir() : tempRoot);
 const E2E_ROOT = fixture.root;
 const workerCommit = ["bun", resolve(import.meta.dirname, "../test-support/gitFixture.ts"), E2E_ROOT, "feat: add multiply helper"].map(shellQuote).join(" ");
 const multiplyTask = {
@@ -176,7 +178,7 @@ async function verifyHostCheckGate(): Promise<void> {
           const checks = `${localCheck}=pass; ${hostChecks[0]}=not-runnable-in-sandbox; ${hostChecks[1]}`;
           return bash(`fleet-worker report --status done --summary "Committed change; verification needs the host" --commit "$(git rev-parse HEAD)" --checks ${shellQuote(checks)} --evidence ${shellQuote(unavailable)}`);
         }
-        return fauxAssistantMessage("Fixture worker did not observe the expected check results.");
+        return fauxAssistantMessage(`Fixture worker did not observe the expected check results after ${round} tool calls: ${lastToolResult}`);
       },
     }),
   });
@@ -292,7 +294,31 @@ async function verifyHostCheckGate(): Promise<void> {
       const log = readFileSync(join(runtime.configStore.evidenceDir, card.id, last.files[0]!.id), "utf8");
       assert(log.includes("Checking [REDACTED:FLEET_E2E_HOST_INPUT]") && !log.includes(".host-only-input"), "Expected full scrubbed host log attachment");
     }
-    console.log("PASS: Host checks retain manual fallback, route failure to builder, and survive restart to land the verified head.");
+    const dependency = "fleet-host-check-cache-fixture";
+    const cache = join(path, "node_modules", dependency);
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, "index.js"), 'module.exports = "dependency resolved from cache";\n');
+    const cacheCheck = `bun --no-install -e ${shellQuote(`console.log(require("${dependency}"))`)}`;
+    const cached = runtime.configStore.upsertRepo({ ...repo, id: "cached", cowPaths: ["node_modules"], hostChecks: [{ command: cacheCheck }] });
+    const card = runtime.cards.create({ mate: "firstmate", title: "Verify cached dependencies", body: "Run the dependency check on the host.", project: cached.id });
+    const branchName = `fleet/${card.id}`;
+    const worktreePath = join(E2E_ROOT, card.id);
+    fixture.worktree(path, worktreePath, branchName);
+    writeFileSync(join(worktreePath, "verify-cache.txt"), "verify cache\n");
+    commit(worktreePath, "verify-cache.txt", "Verify cached dependencies");
+    const head = fixture.git(worktreePath, "rev-parse", "HEAD");
+    runtime.cards.updateExecution(card.id, { branchName, worktreePath });
+    const claimed = runtime.cards.claimCard(card.id)!;
+    const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, convId: "cache-check-builder", epoch: claimed.epoch });
+    const report = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Dependency check needs the host", "--commit", head, "--checks", `${cacheCheck}=blocked`]);
+    assert(report.exitCode === 0, report.stdout);
+    const merge = await runtime.executeAxi(runtime.mintAxiToken({ role: "mate", mateId: "firstmate" }), ["merge", card.id]);
+    const entries = runtime.cards.listEntries(card.id);
+    const check = entries.filter(e => e.by === "system:host-check").map(readEvidence).find(e => e?.command === cacheCheck);
+    assert(check?.head === head && check.result === "pass", `Host dependency check did not pass: ${merge.stdout}\n${entries.map(e => e.text).join("\n")}`);
+    const log = readFileSync(join(runtime.configStore.evidenceDir, card.id, check.files[0]!.id), "utf8");
+    assert(log.trimEnd().split("\n").at(-1) === "dependency resolved from cache", `Expected the cached dependency's output: ${log}`);
+    console.log("PASS: Host checks retain manual fallback, route failure to builder, survive restart, and resolve cached dependencies without startup.");
   } finally {
     server.stop(true);
     await runtime.stop();
@@ -374,6 +400,8 @@ async function launchFastFixture(): Promise<void> {
 }
 
 async function run(): Promise<void> {
+  const build = Bun.spawn([process.execPath, "run", "build:web"], { cwd: resolve(import.meta.dirname, ".."), stdout: "inherit", stderr: "inherit" });
+  assert(await build.exited === 0, "Could not build the web bundle for browser E2E");
   if (!LIVE) {
     const config = new ConfigStore(E2E_HOME);
     config.update({ hosts: [{ ...config.getLocalHost(), id: "laptop", label: "Laptop (local)" }] });
