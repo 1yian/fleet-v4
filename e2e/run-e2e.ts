@@ -343,7 +343,41 @@ async function verifyHostCheckGate(): Promise<void> {
       const log = readFileSync(join(runtime.configStore.evidenceDir, card.id, check.files[0]!.id), "utf8");
       assert(log.trimEnd().split("\n").at(-1) === (warm ? "worker cache" : "cold install"), `Expected the cached dependency's output: ${log}`);
     }
-    console.log("PASS: Host checks retain manual fallback, route failure to builder, survive restart, reuse worker dependencies, and install on cold checkouts.");
+    const retry = runtime.cards.create({ mate: "firstmate", title: "Retry a failed host dependency check", body: "Land only with passing host evidence.", project: cached.id });
+    const retryPath = join(runtime.configStore.workspacesDir, retry.id);
+    const retryBranch = `fleet/${retry.id}`;
+    fixture.worktree(managed, retryPath, retryBranch);
+    const before = fixture.git(managed, "rev-parse", "main");
+    writeFileSync(join(retryPath, "retry.txt"), "retry\n");
+    commit(retryPath, "retry.txt", "Exercise host retry");
+    const candidate = fixture.git(retryPath, "rev-parse", "HEAD");
+    runtime.cards.updateExecution(retry.id, { branchName: retryBranch, worktreePath: retryPath });
+    const submit = async (checks: string) => {
+      const claim = runtime.cards.claimCard(retry.id)!;
+      const token = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: retry.id, convId: "retry-builder", epoch: claim.epoch });
+      const reply = await runtime.executeAxi(token, ["report", "--status", "done", "--summary", "Dependency check retry", "--commit", candidate, "--checks", checks]);
+      assert(reply.exitCode === 0, reply.stdout);
+    };
+    const retryMate = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+    const retryMerge = () => runtime.executeAxi(retryMate, ["merge", retry.id]);
+    const moduleDir = join(retryPath, "node_modules", dependency);
+    mkdirSync(moduleDir, { recursive: true });
+    writeFileSync(join(moduleDir, "index.js"), 'throw Error("dependency unavailable");\n');
+    await submit(`${cacheCheck}=blocked`);
+    await retryMerge();
+    assert(runtime.cards.listEntries(retry.id).map(readEvidence).some(e => e?.head === candidate && e.command === cacheCheck && e.result === "fail"), "Expected runner failure at the retry candidate");
+    await submit(`${cacheCheck}=pass`);
+    await retryMerge();
+    assert(runtime.cards.get(retry.id)?.verify?.status === "failed" && fixture.git(managed, "rev-parse", "main") === before, "Builder retry overrode a failing host check");
+    writeFileSync(join(moduleDir, "index.js"), 'module.exports = "dependency restored";\n');
+    const rerun = await runCmd(["/bin/sh", "-c", cacheCheck], retryPath);
+    assert(rerun.exitCode === 0 && rerun.stdout.trim() === "dependency restored", rerun.stderr);
+    const attached = await runtime.executeAxi(retryMate, ["evidence", retry.id, "--summary", rerun.stdout.trim(), "--kind", "checks", "--command", cacheCheck, "--result", "pass"]);
+    assert(attached.exitCode === 0 && attached.stdout.includes(candidate), attached.stdout);
+    await submit(`${localCheck}=pass`);
+    const landed = await retryMerge();
+    assert(runtime.cards.get(retry.id)?.state === "done" && fixture.git(managed, "rev-parse", "main") === candidate, landed.stdout);
+    console.log("PASS: Host checks retain manual fallback, survive restart, reuse worker dependencies, install on cold checkouts, and require a same-head host pass after failure.");
   } finally {
     server.stop(true);
     await runtime.stop();

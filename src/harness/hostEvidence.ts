@@ -5,6 +5,7 @@ import { hostname } from "node:os";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import type { ActionReply, AxiEvidenceInput } from "../axi/engine.ts";
+import { isUnrunCheck, readReport } from "../board/reports.ts";
 import type { CardStore } from "../board/store.ts";
 import { EvidenceSchema, readEvidence, type Evidence, type Entry } from "../board/types.ts";
 import type { HostConfig } from "../config/schema.ts";
@@ -23,10 +24,16 @@ export function liveHostEvidence(entries: readonly Entry[], head: string) {
   return undefined;
 }
 
-export function hostCheckResults(entries: readonly Entry[], head: string) {
+export function hostCheckGate(entries: readonly Entry[], head: string) {
   const checks = new Map<string, { result: NonNullable<Evidence["result"]>; text: string; by: string }>();
+  const required = new Set<string>();
   for (const entry of entries) {
+    const report = readReport(entry);
+    if (report?.status === "done" || report?.status === "merged") {
+      for (const check of report.checks ?? []) if (isUnrunCheck(check)) required.add(check.command);
+    }
     const evidence = readEvidence(entry);
+    if (evidence?.command && (entry.by === "system:host-check" || evidence.result === "fail")) required.add(evidence.command);
     if (evidence?.head !== head || !evidence.command || !evidence.result) continue;
     checks.set(evidence.command, {
       result: evidence.result,
@@ -34,7 +41,9 @@ export function hostCheckResults(entries: readonly Entry[], head: string) {
       text: `${evidence.command}: ${evidence.result} (${entry.by} on ${evidence.host}): ${entry.text}`,
     });
   }
-  return checks;
+  const missing = [...required].filter(command => !checks.has(command));
+  const failed = [...checks].find(([, check]) => check.result === "fail")?.[0];
+  return { checks, missing, failed };
 }
 
 async function readSource(path: string): Promise<Buffer> {
