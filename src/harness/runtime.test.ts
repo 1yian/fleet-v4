@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../cli.ts";
@@ -327,6 +327,57 @@ test("standard fleet merge accepts a worker handoff as verification evidence", a
   }
 });
 
+test("declined builder releases its slot; unsafe upstream wakes once and can retry with unrelated edits", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-queue-holds-"));
+  const { path, worktreePath, baseBranch } = fixture(root);
+  const rt = await createFleetInstance({ fleetHome: root, startScheduler: false });
+  try {
+    const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch });
+    rt.configStore.upsertRepo(repo);
+    const queue = rt.cards.mergeQueue;
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    const card = rt.cards.create({ project: repo.id, mate: "firstmate", title: "Builder", body: "Change" });
+    rt.cards.hold(card.id, card.mate, { by: card.mate, cardUi: {
+      summary: "Land?", uiState: {}, actions: [
+        { id: "merge", label: "Merge", effect: "merge", style: "primary", declines: false, isDefault: true },
+        { id: "decline", label: "Decline", effect: "decline", style: "danger", declines: true, isDefault: false },
+      ],
+    } });
+    queue.admit({ project: repo.id, id: card.id, kind: "card", head, phase: "builder", approval: null });
+    const upstream = { project: repo.id, id: "origin/" + baseBranch + "@" + head, kind: "upstream", head, phase: "ready", approval: null } as const;
+    queue.admit(upstream);
+    await rt["drainQueue"](repo);
+    expect(queue.list(repo.id).map(i => i.id)).toEqual([card.id, upstream.id]);
+
+    rt.cards.hold(card.id, "captain", { by: "firstmate" });
+    await rt["drainQueue"](repo);
+    expect(queue.list(repo.id)[0]?.id).toBe(card.id);
+    await rt.resolveCaptainCard(card.id, { actionId: "decline" });
+    expect(rt.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate });
+    writeFileSync(join(path, "notes"), "tracked"); git(path, "add", "notes"); git(path, "commit", "-m", "Notes");
+    const localHead = git(path, "rev-parse", "HEAD");
+    git(path, "switch", "-c", "captain-side");
+    writeFileSync(join(path, "notes"), "unsaved notes");
+    writeFileSync(join(path, "change.txt"), "captain draft");
+    await rt["drainQueue"](repo);
+    await rt["drainQueue"](repo);
+    expect(queue.list(repo.id)).toEqual([{ ...upstream, phase: "blocked" }]);
+    expect(git(path, "rev-parse", baseBranch)).toBe(localHead);
+    expect(readFileSync(join(path, "change.txt"), "utf8")).toBe("captain draft");
+    expect(rt.cards.nextWakeBatch("firstmate")?.notes.filter(n => n.includes(upstream.id))).toHaveLength(1);
+
+    renameSync(join(path, "change.txt"), join(path, "my-draft.txt"));
+    git(path, "switch", "captain-side");
+    expect(rt.manageQueue(repo.id, upstream.id, "retry")).toBe(true);
+    await rt["drainQueue"](repo);
+    expect(queue.list(repo.id)).toEqual([]);
+    expect(git(path, "branch", "--show-current")).toBe(baseBranch);
+    expect(git(path, "show", "HEAD:change.txt")).toBe("Builder change");
+    expect(readFileSync(join(path, "my-draft.txt"), "utf8")).toBe("captain draft");
+    expect(readFileSync(join(path, "notes"), "utf8")).toBe("unsaved notes");
+  } finally { rt.cards.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test("project queue reserves the builder's place, permits captain edits, and resumes an interrupted landing", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-queue-"));
   const {path,worktreePath,baseBranch,branchName} = fixture(root);
@@ -390,7 +441,7 @@ test("project queue reserves the builder's place, permits captain edits, and res
     const reviewed = git(worktreePath,"rev-parse","HEAD");
     const prompts:string[] = [];
     rt.router.resolveReviewer = async () => ({provider:"test",modelId:"model",family:"other",thinkingLevel:"low",tier:"default"} as const);
-    const reviewer = {id:42,submit:async ({content}:{content:string})=>({wait:async ()=>{
+    const reviewer = {id:42, configure: async (change: unknown) => { expect(change).toEqual({ maxTurns: null }); }, submit:async ({content}:{content:string})=>({wait:async ()=>{
       prompts.push(content);
       const verdict = {code:"clear",risk:"low",head:reviewed,note:"OK",findings:[]};
       expect((await rt["reviewTools"].execute("42",["verdict",JSON.stringify(verdict)])).exitCode).toBe(0);

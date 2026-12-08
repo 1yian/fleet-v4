@@ -1217,8 +1217,10 @@ export class FleetRuntime {
         if (item.kind === "upstream") {
           if (item.phase === "blocked") break;
           if (!await applyUpstream(repo, this.configStore.getHost(repo.hostId), item.head).catch(() => false)) {
-            queue.admit({ ...item, phase: "blocked" });
-            this.bus.publish("merge_queue.blocked", { project: repo.id, reason: "Cannot integrate upstream on a clean base. Reconcile manually, then retry."});
+            const reason = `Cannot integrate ${item.id} in ${repo.id}. Check for conflicting changes or a busy base checkout, then retry the upstream item.`;
+            queue.admit({ ...item, phase: "blocked" }, () => {
+              this.cards.enqueueSystemWake("firstmate", "merge_queue.blocked", reason, { project: repo.id, reason }, false);
+            });
             break;
           }
           queue.remove(repo.id,item.id);
@@ -1226,7 +1228,15 @@ export class FleetRuntime {
         }
         const card = this.cards.get(item.id);
         if (!card || card.state === "done" || card.state === "canceled") { queue.remove(repo.id,item.id); continue; }
-        if (item.phase === "builder") break;
+        if (item.phase === "builder") {
+          // Approval travels up the mate chain before it reaches the captain.
+          const pendingApproval = card.cardUi?.actions.some(isMergeChoice);
+          if (card.state !== "held" || this.activeWorkers.has(card.id) || this.mergeGates.has(card.id) || pendingApproval) break;
+          // A decline or manual hold has taken this card out of the pipeline.
+          // Leave its holder/decision alone; a later approval can admit it again.
+          queue.remove(repo.id, item.id);
+          continue;
+        }
         if (card.holder !== "merge-queue") { queue.remove(repo.id,item.id); continue; }
         const result = await this.landApproved(repo, item, card);
         if (!this.stopped && result.status === "failed") queue.remove(repo.id, item.id);

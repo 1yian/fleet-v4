@@ -164,9 +164,9 @@ export class CardStore {
     this.bus.publish(type, { cardId, ...payload, ...(cardId && !payload.card ? { card: this.get(cardId) } : {}) });
   }
 
-  enqueueSystemWake(mate: string, type: string, note: string, payload: Record<string, unknown> = {}): void {
+  enqueueSystemWake(mate: string, type: string, note: string, payload: Record<string, unknown> = {}, coalesce = true): void {
     const cardId = typeof payload["cardId"] === "string" ? payload["cardId"] : null;
-    this.emit(type, cardId, payload, { mate, note, coalesceKind: cardId ? undefined : type });
+    this.emit(type, cardId, payload, { mate, note, coalesceKind: coalesce && !cardId ? type : undefined });
   }
 
   enqueueReviewQuestions(card: Card, note: string): void {
