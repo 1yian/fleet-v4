@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { decode } from "@toon-format/toon";
 import { readReport } from "../src/board/reports.ts";
 import { reviewBuilderId } from "../src/board/reviewPresentation.ts";
-import { readEvidence, type Entry } from "../src/board/types.ts";
+import { readEvidence, type Card, type Entry } from "../src/board/types.ts";
 import { visualError } from "../src/board/visualCatalog.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
@@ -34,6 +34,10 @@ const SANDBOX = LIVE || !process.argv.includes("--no-sandbox");
 const fixture = createGitFixture();
 const E2E_ROOT = fixture.root;
 const workerCommit = ["bun", resolve(import.meta.dirname, "../test-support/gitFixture.ts"), E2E_ROOT, "feat: add multiply helper"].map(shellQuote).join(" ");
+const multiplyTask = {
+  title: "Add multiply helper with test",
+  body: `In src/math.ts, export a new function multiply(a: number, b: number): number that returns a * b. Add a test for multiply in src/math.test.ts, run bun test to confirm it passes, and commit with: ${workerCommit}. Keep it minimal.`,
+};
 const E2E_HOME = join(E2E_ROOT, "fleet-home");
 const E2E_REPO = join(E2E_ROOT, "personal-demo-app");
 const REVIEW_REPO = join(E2E_ROOT, "review-loop-repo");
@@ -399,7 +403,7 @@ async function run(): Promise<void> {
       if (!LIVE) installFauxE2eProviders(inst.router.models, {
         workerCommit: `${skillCheck} && ${workerCommit}`,
         scenario: (task, _, { systemText: prompt }) => {
-          if (isMultiplyTask(task)) multiplyWorkerPrompt ??= prompt;
+          if (isMultiplyTask(task)) multiplyWorkerPrompt = prompt;
           return undefined;
         },
       });
@@ -421,12 +425,50 @@ async function run(): Promise<void> {
   let pageClosePromise: Promise<void> | null = null;
 
   try {
-    if (SHOTS) {
-      page = await pagePromise;
-      await page.goto(baseUrl);
-      await page.waitForSelector('textarea[placeholder*="Message First Mate"]');
-      await page.screenshot(join(SHOTS_DIR, "01-empty-chat.png"));
-    }
+    page = await pagePromise;
+    await page.goto(baseUrl);
+    await page.waitForSelector('textarea[placeholder*="Message First Mate"]');
+    await page.screenshot(join(SHOTS_DIR, "01-empty-chat.png"));
+    await page.clickText("aside button", "Inbox");
+    await page.waitForText("Nothing waiting on you");
+
+    const { repo: approvalRepo } = await apiJson<{ repo: { id: string; path: string } }>("/api/repos", {
+      method: "POST",
+      body: JSON.stringify({ id: "approval-demo", name: "Approval Demo", source: E2E_REPO, baseBranch: "main", mergePolicy: "ask_always", sandbox: SANDBOX, cloneManaged: true }),
+    });
+    fixture.git(approvalRepo.path, "config", "user.name", "Fleet E2E");
+    fixture.git(approvalRepo.path, "config", "user.email", "e2e@example.invalid");
+    const beforeApproval = fixture.git(approvalRepo.path, "rev-parse", "main");
+    const { card: approvalTask } = await apiJson<{ card: Card }>("/api/cards", {
+      method: "POST",
+      body: JSON.stringify({ mate: "firstmate", project: approvalRepo.id, ...multiplyTask }),
+    });
+    await page.waitForText("Needs you (1)", LIVE ? 180_000 : 20_000);
+    await page.waitForText("Waiting on captain");
+    await page.waitForText("Review: Independent review not run");
+    await page.waitForText("Checks: bun test: pass");
+    const { inbox } = await apiJson<{ inbox: Card[] }>("/api/bootstrap");
+    const approval = inbox.find(card => card.id === approvalTask.id);
+    assert(approval?.holder === "captain" && approval.title === multiplyTask.title && approval.verify?.status === "passed", "Verified work must appear in the captain inbox on its original card");
+    assert(approval.cardUi?.actions[0]?.label === "Approve & merge" && approval.cardUi.actions[0].isDefault && approval.cardUi.actions[1]?.label === "Not now", "Expected a default merge action and a deferral action");
+    assert(fixture.git(approvalRepo.path, "rev-parse", "main") === beforeApproval, "Work must not land before captain approval");
+    await page.screenshot(join(SHOTS_DIR, "03b-merge-approval.png"));
+    await page.clickText("main button", "Not now");
+    await page.clickText("main button", "Park (no timer)");
+    await page.clickText("main button", "Snoozed (1)");
+    await page.clickText("main button", "Bring back now");
+    await page.clickText("main button", "Needs you (1)");
+    let enteredQueue = false;
+    const unsubscribe = runtime.bus.subscribe(({ type, data }) => {
+      if (type === "card.held" && data.holder === "merge-queue" && (data.card as Card).id === approvalTask.id) enteredQueue = true;
+    });
+    try {
+      await page.clickText("main button", "Approve & merge");
+      await page.waitFor(`fetch('/api/cards/${approvalTask.id}/summary').then(r => r.json()).then(({ card }) => card.state === 'done' && card.verify?.status === 'merged')`, "approved card to land");
+    } finally { unsubscribe(); }
+    assert(enteredQueue && fixture.git(approvalRepo.path, "rev-parse", "main") === approval.verify.verifiedHead, "Approval must land the verified commit through the merge queue");
+    await page.waitForText("Nothing waiting on you");
+    console.log("   PASS: ask_always surfaces verified work directly in Inbox; deferral preserves it and approval lands it through the queue.");
 
     const secretPlain = "sk-live-fleetdemo-9876543210xyz";
     const secretB64 = Buffer.from(secretPlain).toString("base64");
@@ -566,8 +608,7 @@ async function run(): Promise<void> {
         body: JSON.stringify({
           mate: "firstmate",
           project: "demo-app",
-          title: "Add multiply helper with test",
-          body: `In src/math.ts, export a new function multiply(a: number, b: number): number that returns a * b. Add a test for multiply in src/math.test.ts, run bun test to confirm it passes, and commit with: ${workerCommit}. Keep it minimal.`,
+          ...multiplyTask,
         }),
       });
       const workerCardId = created.card.id;

@@ -101,6 +101,7 @@ export const CardUiPayloadSchema = z.object({
   uiState: z.record(z.string(), z.unknown()).default({}),
   pendingChange: PendingRepoChangeSchema.optional(),
   reviewQuestion: z.object({ head: z.string(), findingId: z.string() }).optional(),
+  mergeApprovalHead: z.string().optional(),
 });
 export type CardUiPayload = z.infer<typeof CardUiPayloadSchema>;
 

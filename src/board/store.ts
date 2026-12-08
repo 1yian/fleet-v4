@@ -773,7 +773,10 @@ export class CardStore {
         (existing.kindSource === "host:review" || (existing.createdBy === "system:review" && existing.branchFrom !== null));
       const pipelineHold = ownerReturn || reviewerHold;
       const pullApproval = by === "system:landing" && holder === "captain" && existing.holder === "merge-queue" && existing.verify?.pull?.hold?.kind === "approval";
-      if (!pullApproval && (holder === "captain" || !pipelineHold)) {
+      const mergeApproval = by === "system:verify" && holder === "captain" && existing.state === "held" &&
+        (existing.holder === existing.mate || existing.holder === "merge-queue") && existing.verify?.status === "passed" &&
+        !!opts?.cardUi?.mergeApprovalHead && opts.cardUi.mergeApprovalHead === existing.verify.verifiedHead;
+      if (!pullApproval && !mergeApproval && (holder === "captain" || !pipelineHold)) {
         this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
       }
       if (existing.state !== "held" && holder !== existing.mate && !reviewerHold) throw new Error("Hold with the card's mate first.");
@@ -787,7 +790,7 @@ export class CardStore {
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;
       if (opts?.failed) this.emit("card.failed", id, { card });
-      this.emit("card.held", id, { card, holder }, by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}` } : undefined);
+      this.emit("card.held", id, { card, holder }, holder !== "captain" && by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}` } : undefined);
       return card;
     })();
   }

@@ -16,6 +16,7 @@ writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, 
   lanes: [{ id: "delivery", name: "Delivery", parentMateId: "engineering" }, { id: "engineering", name: "Engineering" }] }));
 const runtime = await createFleetInstance({ fleetHome: root, peerDiscovery: false, startScheduler: false, pollIntervalMs: 600_000,
   beforeStart: inst => installFauxE2eProviders(inst.router.models, { workerCommit, breakingChoice: "breaking" }) });
+runtime.configStore.upsertHost(runtime.configStore.getLocalHost());
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const { cards } = runtime;
 try {
@@ -85,15 +86,15 @@ try {
     // The held state is visible before the resumed worker finishes its WIP checkpoint.
     while (runtime["activeWorkers"].has(id) && Date.now() < until) await Bun.sleep(20);
     assert(!runtime["activeWorkers"].has(id), "resumed worker did not settle");
-    held("delivery"); assert.equal(card().conversationId, conv);
+    await runtime["mergeGates"].get(id);
+    held("captain"); assert.equal(card().conversationId, conv);
     assert.equal(git(wt, "show", "HEAD:format.txt"), "CSV");
     console.log(`resumed conversation ${conv}: committed format.txt=CSV; verify=${JSON.stringify(card().verify)}`);
     assert.equal(card().verify?.status, "passed");
     if (mergePolicy === "ask_on_breaking") assert.equal(card().verify?.breakingVerdict, "breaking");
     assert.equal(git(path, "rev-parse", base), initial);
-    wake("delivery", `${id} ready to merge; project requires captain approval`);
-    await climb("delivery", "engineering"); await climb("engineering", "firstmate");
-    await emit("Approve landing the verified change?"); await answer("merge");
+    assert(cards.listInbox().some(c => c.id === id));
+    await answer("merge");
     const head = git(path, "rev-parse", base);
     console.log(`landed ${id}: ${card().state}/${card().verify?.status} ${initial} -> ${head}`);
     assert.equal(card().state, "done", cards.listEntries(id).slice(-5).map(e => e.text).join("\n")); assert.equal(card().verify?.status, "merged");
