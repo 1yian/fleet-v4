@@ -123,6 +123,7 @@ export async function watchWorkerTrace(
         busy: Boolean(live?.run || live?.generation),
         partialText: scrubber.scrubText(snapshot.partialText),
         partialThinking: scrubber.scrubText(snapshot.partialThinking),
+        thinkingActive: snapshot.thinkingActive,
         activeTools: (live?.tools ?? [])
           .filter((slot) => slot.status !== "done")
           .map((slot) => ({

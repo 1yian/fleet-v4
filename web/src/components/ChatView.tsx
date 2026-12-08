@@ -26,6 +26,7 @@ interface Props {
   messages: ChatMessage[];
   streamingText: string;
   streamingThinking: string;
+  streamingThinkingActive?: boolean;
   streamingTools: ChatToolTrace[];
   streamingTurnContent?: ChatTurnBlock[];
   streamingStartedAt?: number;
@@ -244,27 +245,56 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
 
 function ActivityDrawer({
   thinking,
+  thinkingActive,
   tools,
   durationMs,
+  startedAt,
+  hasAnswerText,
   live,
 }: {
   thinking?: string;
+  thinkingActive?: boolean;
   tools?: ChatToolTrace[];
   durationMs?: number;
+  startedAt?: number;
+  hasAnswerText?: boolean;
   live?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const [liveElapsed, setLiveElapsed] = useState<number>(0);
+  const thinkingBoxRef = useRef<HTMLDivElement>(null);
+
   const toolList = tools ?? [];
   const hasThinking = Boolean(thinking && thinking.trim().length > 0);
   const hasTools = toolList.length > 0;
+
+  useEffect(() => {
+    if (!live || !startedAt) return;
+    setLiveElapsed(Math.max(0, Date.now() - startedAt));
+    const timer = window.setInterval(() => {
+      setLiveElapsed(Math.max(0, Date.now() - startedAt));
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [live, startedAt]);
+
+  const autoOpen = Boolean(live && (hasThinking || hasTools) && !hasAnswerText);
+  const open = userOpen ?? autoOpen;
+
+  useEffect(() => {
+    if (live && open && thinkingBoxRef.current) {
+      thinkingBoxRef.current.scrollTop = thinkingBoxRef.current.scrollHeight;
+    }
+  }, [live, open, thinking]);
+
   if (!hasThinking && !hasTools && !live) return null;
 
   const activeTool = toolList.find((t) => t.status === "running");
   const labelParts: string[] = [];
   if (live) {
     if (activeTool) labelParts.push(activeTool.summary || activeTool.name);
-    else if (hasThinking) labelParts.push("Thinking");
+    else if (thinkingActive || hasThinking) labelParts.push("Thinking");
     else labelParts.push("Working");
+    if (liveElapsed >= 1000) labelParts.push(formatDuration(liveElapsed));
   } else {
     if (hasThinking) labelParts.push(durationMs ? `Thought for ${formatDuration(durationMs)}` : "Thinking");
     if (hasTools) {
@@ -282,7 +312,7 @@ function ActivityDrawer({
     <div className="mb-2.5">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setUserOpen(!open)}
         aria-expanded={open}
         className="fleet-press inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-[13.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
       >
@@ -314,7 +344,10 @@ function ActivityDrawer({
               <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
                 Thinking
               </div>
-              <div className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap max-h-64 overflow-y-auto">
+              <div
+                ref={thinkingBoxRef}
+                className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap max-h-64 overflow-y-auto"
+              >
                 {thinking}
               </div>
             </div>
@@ -520,19 +553,31 @@ export function LiveReply({
   busy,
   streamingText,
   streamingThinking,
+  streamingThinkingActive,
   streamingTools,
   streamingTurnContent,
   streamingStartedAt,
   onOpenCard,
-}: Pick<Props, "busy" | "streamingText" | "streamingThinking" | "streamingTools" | "streamingTurnContent" | "streamingStartedAt"> &
+}: Pick<
+  Props,
+  | "busy"
+  | "streamingText"
+  | "streamingThinking"
+  | "streamingThinkingActive"
+  | "streamingTools"
+  | "streamingTurnContent"
+  | "streamingStartedAt"
+> &
   Partial<Pick<Props, "onOpenCard">>) {
   return (
     busy && (
       <div className="space-y-2.5 fleet-msg-enter">
         <ActivityDrawer
           thinking={streamingThinking}
+          thinkingActive={streamingThinkingActive}
           tools={streamingTools}
-          durationMs={streamingStartedAt ? Date.now() - streamingStartedAt : undefined}
+          startedAt={streamingStartedAt}
+          hasAnswerText={Boolean(streamingText && streamingText.trim().length > 0)}
           live
         />
         {streamingTurnContent && <TurnContent blocks={streamingTurnContent} onOpenCard={onOpenCard} />}
@@ -548,6 +593,7 @@ export function ChatView({
   messages,
   streamingText,
   streamingThinking,
+  streamingThinkingActive,
   streamingTools,
   streamingTurnContent,
   streamingStartedAt,
@@ -626,9 +672,23 @@ export function ChatView({
       return;
     }
     if (pinnedToBottom.current) {
-      scrollToBottom(streamingText ? "auto" : "smooth");
+      const mode = streamingText || streamingThinking ? "auto" : "smooth";
+      scrollToBottom(mode);
+      if (!busy) {
+        requestAnimationFrame(() => scrollToBottom("auto"));
+      }
     }
-  }, [isEmpty, messages.length, streamingText, streamingTools.length, streamingTurnContent?.length, heldCards.length, scrollToBottom]);
+  }, [
+    isEmpty,
+    busy,
+    messages.length,
+    streamingText,
+    streamingThinking,
+    streamingTools.length,
+    streamingTurnContent?.length,
+    heldCards.length,
+    scrollToBottom,
+  ]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -913,6 +973,7 @@ export function ChatView({
                 busy={busy}
                 streamingText={streamingText}
                 streamingThinking={streamingThinking}
+                streamingThinkingActive={streamingThinkingActive}
                 streamingTools={streamingTools}
                 streamingTurnContent={streamingTurnContent}
                 streamingStartedAt={streamingStartedAt}

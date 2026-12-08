@@ -107,10 +107,15 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
               } else {
                 send("connected", { ts: Date.now(), pulse: runtime.cards.getPulse() });
                 unsub = runtime.bus.subscribe((evt) => {
-                  send("fleet", {
-                    ...evt,
-                    pulse: runtime.cards.getPulse(),
-                  });
+                  send(
+                    "fleet",
+                    evt.type === "chat.stream"
+                      ? evt
+                      : {
+                          ...evt,
+                          pulse: runtime.cards.getPulse(),
+                        },
+                  );
                 });
               }
               const keepalive = setInterval(() => {

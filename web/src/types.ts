@@ -275,6 +275,7 @@ export interface LiveStreamState {
   busy: boolean;
   partialText: string;
   partialThinking: string;
+  thinkingActive?: boolean;
   activeTools: ChatToolTrace[];
   turnContent?: ChatTurnBlock[];
   model?: string;

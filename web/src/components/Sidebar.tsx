@@ -57,7 +57,7 @@ export function Sidebar({
   };
 
   return (
-    <aside className="w-[260px] shrink-0 h-full border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col select-none">
+    <aside className="w-[260px] shrink-0 h-full bg-[var(--bg-sidebar)] flex flex-col select-none">
       <div className="h-14 px-3 flex items-center justify-between gap-1">
         <button
           type="button"

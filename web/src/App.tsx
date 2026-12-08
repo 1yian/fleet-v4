@@ -23,6 +23,7 @@ interface StreamBucket {
   busy: boolean;
   text: string;
   thinking: string;
+  thinkingActive?: boolean;
   tools: ChatToolTrace[];
   turnContent?: ChatTurnBlock[];
   startedAt?: number;
@@ -68,6 +69,21 @@ export function App() {
       const chatRes = await api.getChat(mateId);
       setChatHistory((prev) => ({ ...prev, [mateId]: chatRes.messages }));
       setCharters((prev) => ({ ...prev, [mateId]: chatRes.charter }));
+      if (chatRes.stream) {
+        const s = chatRes.stream;
+        setStreaming((prev) => ({
+          ...prev,
+          [mateId]: {
+            busy: s.busy,
+            text: s.partialText,
+            thinking: s.partialThinking ?? "",
+            thinkingActive: s.thinkingActive,
+            tools: s.activeTools ?? [],
+            turnContent: s.turnContent,
+            startedAt: s.startedAt,
+          },
+        }));
+      }
     } catch {}
   }, []);
 
@@ -135,6 +151,7 @@ export function App() {
                 busy: stream.busy,
                 text: stream.partialText,
                 thinking: stream.partialThinking ?? "",
+                thinkingActive: stream.thinkingActive,
                 tools: stream.activeTools ?? [],
                 turnContent: stream.turnContent,
                 startedAt: stream.startedAt,
@@ -268,7 +285,7 @@ export function App() {
   };
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col md:flex-row bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="h-screen w-screen overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
       <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <button
@@ -350,7 +367,8 @@ export function App() {
         </div>
       )}
 
-      <main className="flex-1 min-w-0 min-h-0 h-full overflow-hidden">
+      <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarCollapsed ? "md:pl-1.5" : ""}`}>
+        <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
         {view.kind === "chat" && (
           <ChatView
             key={`chat-${activeMateId}`}
@@ -359,6 +377,7 @@ export function App() {
             messages={chatHistory[activeMateId] ?? []}
             streamingText={mateStream.text}
             streamingThinking={mateStream.thinking}
+            streamingThinkingActive={mateStream.thinkingActive}
             streamingTools={mateStream.tools}
             streamingTurnContent={mateStream.turnContent}
             streamingStartedAt={mateStream.startedAt}
@@ -447,6 +466,7 @@ export function App() {
             onAskFirstMate={handleAskFirstMate}
           />
         )}
+        </div>
       </main>
 
       <CommandPalette

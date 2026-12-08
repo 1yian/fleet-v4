@@ -126,7 +126,9 @@ export function WorkerTrace({ cardId, conversationId }: { cardId: string; conver
               busy={stream.busy}
               streamingText={stream.partialText}
               streamingThinking={stream.partialThinking}
-              streamingTools={[]}
+              streamingThinkingActive={stream.thinkingActive}
+              streamingTools={stream.activeTools}
+              streamingStartedAt={stream.startedAt}
             />
           )}
           {(notice || (!messages.length && !stream?.busy)) && (

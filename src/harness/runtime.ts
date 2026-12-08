@@ -85,6 +85,7 @@ export interface LiveStreamState {
   readonly busy: boolean;
   readonly partialText: string;
   readonly partialThinking: string;
+  readonly thinkingActive?: boolean;
   readonly activeTools: ChatToolTrace[];
   readonly turnContent?: ChatTurnBlock[];
   readonly model?: string;
@@ -689,7 +690,7 @@ export class FleetRuntime {
         settings: {
           stream: { timeoutMs: 120_000 },
           retry: { maxRetries: 2 },
-          progress: { partialIntervalMs: 80, outputIntervalMs: 80, persistWithinMs: 1_000 },
+          progress: { partialIntervalMs: 40, outputIntervalMs: 40, persistWithinMs: 1_000 },
           toolExecution: "parallel",
         },
       },
@@ -1004,6 +1005,7 @@ export class FleetRuntime {
       busy: true,
       partialText: "",
       partialThinking: "",
+      thinkingActive: false,
       activeTools: [],
       model: selectionLabel,
       startedAt: turnStartedAt,
@@ -1018,13 +1020,14 @@ export class FleetRuntime {
     });
     watch.start(async (call) => {
       if (call.kind !== "value") return;
-      const { partialText, partialThinking } = stream.update(call.value);
+      const { partialText, partialThinking, thinkingActive } = stream.update(call.value);
       this.setLiveStream({
         mateId,
         busy: true,
         partialText: this.scrubber.scrubText(partialText),
         turnContent: activity.blocks(),
         partialThinking: this.scrubber.scrubText(partialThinking),
+        thinkingActive,
         activeTools: [...liveTools.values()],
         model: selectionLabel,
         startedAt: turnStartedAt,
@@ -1129,6 +1132,7 @@ export class FleetRuntime {
         busy: false,
         partialText: "",
         partialThinking: "",
+        thinkingActive: false,
         activeTools: [],
         model: selectionLabel,
       });
