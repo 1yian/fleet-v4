@@ -3,14 +3,15 @@ import { z } from "zod";
 const s = z.string();
 const textValue = z.union([s, z.number()]);
 const list = <T extends z.ZodType>(item: T) => z.array(item).min(1).max(128);
-const obj = z.strictObject;
 const tone = z.enum(["info", "good", "warn", "bad", "neutral"]).optional();
 const stateKey = s.optional();
 const nested: z.ZodType<Record<string, unknown>> = z.lazy(() => VisualBlock);
 const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/);
 const caption = s.trim().min(1).max(240);
-const shot = obj({cardId:id, attachmentId:id, caption});
-export const VisualBlock = z.discriminatedUnion("type", [
+function catalog(stored: boolean) {
+  const obj = stored ? z.object : z.strictObject;
+  const shot = obj({cardId:id, attachmentId:id, caption});
+  return z.discriminatedUnion("type", [
   obj({type:z.literal("entity"), kind:z.enum(["card","project"]), id}),
   obj({type:z.literal("evidence"), claim:caption, cardId:id, attachmentId:id}),
   obj({type:z.literal("diagram"), nodes:list(id).max(24), edges:list(obj({from:id,to:id,label:caption.optional()})).max(48)})
@@ -27,10 +28,13 @@ export const VisualBlock = z.discriminatedUnion("type", [
   obj({ type: z.literal("keyvalue"), items:list(obj({key:s,value:textValue})) }),
   obj({ type: z.literal("checklist"), stateKey, items:list(obj({id:s,label:s,detail:s.optional(),checked:z.boolean().optional()})) }),
   obj({ type: z.literal("options"), stateKey,prompt:s.optional(), options:list(obj({id:s,label:s,description:s.optional(),recommended:z.boolean().optional()})) }),
-  obj({ type: z.literal("tabs"), stateKey,tabs:list(obj({id:s,label:s,blocks:list(nested)})) }),
+  obj({ type: z.literal("tabs"), stateKey,tabs:list(obj({id:s,label:s,blocks:list(stored ? z.record(z.string(),z.unknown()) : nested)})) }),
 ]);
+}
+export const VisualBlock = catalog(false);
+export const StoredBlock = catalog(true);
 export type Block = z.infer<typeof VisualBlock>;
-export const VisualSpec = obj({title:s.optional(),subtitle:s.optional(),layout:z.enum(["stack","grid"]).optional(),blocks:list(VisualBlock)});
+export const VisualSpec = z.strictObject({title:s.optional(),subtitle:s.optional(),layout:z.enum(["stack","grid"]).optional(),blocks:list(VisualBlock)});
 
 export function checkVisualRefs(blocks: readonly Record<string,unknown>[], access: {
   entity(kind:'card'|'project',id:string):boolean;

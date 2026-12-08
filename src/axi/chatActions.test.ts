@@ -154,6 +154,16 @@ describe("Fleet shell chips", () => {
     expect(run("fleet setup remove-repo --id missing; echo continued", reply({ status: "failed", action: "remove_repo", message: "Could not remove 'missing'." })).actions[0]?.tone).toBe("error");
   });
 
+  test("emit and worker handoff reject invalid native specs before changing a card", async () => {
+    const spec = JSON.stringify({blocks:[{type:"code",filename:"legacy.ts",code:"x"}]});
+    const backend = {} as AxiBackend;
+    const emit = await runAxi({role:"mate",mateId:"firstmate"},backend,["emit","--title","Proof","--summary","Ready","--spec",spec]);
+    const handoff = await runAxi({role:"worker",mateId:"firstmate",cardId:"c-1",convId:"1",epoch:1},backend,["handoff","--summary","Blocked","--spec",spec]);
+    for (const r of [emit,handoff]) {
+      expect(r.exitCode).not.toBe(0); expect(r.stdout).toContain("blocks.0"); expect(r.stdout).toContain("ui --guide");
+    }
+  });
+
   test("round-trips real AXI stdout, including a usage error followed by a successful command", async () => {
     const unused = () => { throw new Error("Unexpected AXI backend call"); };
     const backend: AxiBackend = {

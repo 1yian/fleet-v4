@@ -1,5 +1,5 @@
 import { FleetBlock } from "./FleetBlock.tsx";
-import { VisualBlock } from "../../../src/board/visualCatalog.ts";
+import { StoredBlock } from "../../../src/board/visualCatalog.ts";
 import { useState } from "react";
 import { Check, CheckSquare, Maximize2, Minimize2, Search, Square } from "lucide-react";
 import type { GenerativeUiSpec } from "../types.ts";
@@ -37,8 +37,17 @@ function SearchableTable({ columns, rows, searchable }: { columns: string[]; row
 }
 
 function RenderBlock({ block, uiState, onStateChange }: { block: Record<string, unknown>; uiState: Record<string, unknown>; onStateChange: (patch: Record<string, unknown>) => void }) {
-  const result = VisualBlock.safeParse(block);
-  if (!result.success) return <p role="status">Unsupported visual: {result.error.issues[0]?.message}</p>;
+  // Historical guide/CLI spellings are read aliases, never accepted at write time.
+  switch (block?.type) {
+    case "metric": block = { type: "metrics", items: block.items ?? [block] }; break;
+    case "kv": block = { ...block, type: "keyvalue" }; break;
+    case "code": block = { ...block, title: block.title ?? block.filename }; break;
+    case "diff": block = { ...block, hunks: block.hunks ?? block.patch }; break;
+    case "options": block = { ...block, options: block.options ?? block.items }; break;
+  }
+  const result = StoredBlock.safeParse(block);
+  if (!result.success) return <pre className="whitespace-pre-wrap break-words">{JSON.stringify(block, null, 2)}</pre>;
+  block = result.data;
   const type = result.data.type;
   if (type === "entity" || type === "evidence" || type === "diagram" || type === "timeline" || type === "series" || type === "screenshots") return <FleetBlock block={result.data} />;
   if (type === "metrics") {

@@ -196,6 +196,12 @@ function parseJsonArg<T>(raw: string | undefined, flagName: string, helpText: st
   catch { return { ok: false, res: usageErr(`--${flagName} must be valid JSON`, helpText) }; }
 }
 
+function parseVisualArg(raw: string | undefined, help: string) {
+  const result = parseJsonArg<GenerativeUiSpec>(raw, "spec", help);
+  const invalid = result.ok && raw !== undefined ? visualError(result.value) : undefined;
+  return invalid ? { ok: false as const, res: usageErr(invalid, help) } : result;
+}
+
 function normalizeActions(raw?: ReadonlyArray<{ id?: string; label?: string; style?: string; isDefault?: boolean; declines?: boolean; effect?: string }>): CardAction[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter((a) => typeof a?.id === "string" && typeof a?.label === "string").map((a) => ({
@@ -418,7 +424,7 @@ async function runWorkerAxi(
     const get = (key: string) => p.parsed.flags[key] as string | undefined;
     const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(get("actions"), "actions", help);
     if (!actionsParsed.ok) return actionsParsed.res;
-    const specParsed = parseJsonArg<GenerativeUiSpec>(get("spec"), "spec", help);
+    const specParsed = parseVisualArg(get("spec"), help);
     if (!specParsed.ok) return specParsed.res;
     const status = get("status") ?? (get("recommendation") || get("needs") || get("actions") ? "needs-decision" : "done");
     if (alias && status !== "done" && status !== "needs-decision") return usageErr("handoff accepts only done or needs-decision.", help);
@@ -457,10 +463,8 @@ async function runWorkerAxi(
     const rawSpec = p.parsed.flags["spec"] as string | undefined;
     const html = p.parsed.flags["html"] as string | undefined;
     if (!rawSpec && !html) return usageErr("Provide --guide, --spec, or --html", help);
-    const specParsed = parseJsonArg<GenerativeUiSpec>(rawSpec, "spec", help);
+    const specParsed = parseVisualArg(rawSpec, help);
     if (!specParsed.ok) return specParsed.res;
-    const invalid = rawSpec !== undefined ? visualError(specParsed.value) : undefined;
-    if (invalid) return usageErr(invalid, help);
     const msg = backend.attachUi(principal, { spec: specParsed.value, html });
     return ok({ status: "attached", card: principal.cardId, message: msg });
   }
@@ -780,7 +784,7 @@ async function runMateAxi(
     if (p.parsed.help) return ok(help);
     const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.parsed.flags["actions"] as string | undefined, "actions", help);
     if (!actionsParsed.ok) return actionsParsed.res;
-    const specParsed = parseJsonArg<GenerativeUiSpec>(p.parsed.flags["spec"] as string | undefined, "spec", help);
+    const specParsed = parseVisualArg(p.parsed.flags["spec"] as string | undefined, help);
     if (!specParsed.ok) return specParsed.res;
     const reply = await backend.emitCard(principal, {
       cardId: p.parsed.flags["card"] as string | undefined,
@@ -880,10 +884,8 @@ async function runMateAxi(
     if (p.parsed.flags["guide"]) return ok(readFileSync(UI_GUIDE_PATH, "utf8").trimEnd());
     const rawSpec = p.parsed.flags["spec"] as string | undefined;
     if (!rawSpec) return usageErr("Provide --guide or --spec", help);
-    const specParsed = parseJsonArg<GenerativeUiSpec>(rawSpec, "spec", help);
+    const specParsed = parseVisualArg(rawSpec, help);
     if (!specParsed.ok) return specParsed.res;
-    const invalid = visualError(specParsed.value);
-    if (invalid) return usageErr(invalid, help);
     const msg = backend.attachUi(principal, { spec: specParsed.value });
     return ok({ status: "attached", message: msg });
   }

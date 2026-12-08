@@ -22,6 +22,23 @@ test('native references and graphs reject dangling or executable inputs', () => 
   const html = renderToStaticMarkup(<GenerativeUI spec={spec}/>);
   expect(html).toContain('Image unavailable'); expect(html).not.toContain('<img');
 });
+test("stored guide aliases and extra fields render without weakening the write catalog", () => {
+  const blocks = [
+    { type:"metric", label:"Tests", value:"12 passed" },
+    { type:"kv", items:[{ key:"Branch",value:"main",obsolete:true }] },
+    { type:"diff", patch:"-before\\n+after" },
+    { type:"options", items:[{ id:"go",label:"Explore" }] },
+    { type:"tabs", tabs:[{ id:"one",label:"Details",blocks:[
+      { type:"code",filename:"retry.ts",code:"retry();",extra:true },
+      { type:"archived", label:"Older note" },
+    ] }] },
+  ];
+  const html = renderToStaticMarkup(<GenerativeUI spec={{blocks}}/>);
+  for (const value of ["12 passed","Branch","main","-before","+after","Explore","retry.ts","retry();","Older note"]) expect(html).toContain(value);
+  expect(html).not.toContain("Unsupported visual");
+  expect(html).not.toContain("obsolete"); expect(html).not.toContain("filename");
+  for (const block of blocks) expect(visualError({blocks:[block]})).toBeTruthy();
+});
 test("invalid type and nested props identify the location", () => {
   expect(visualError({blocks:[{type:"metric"}]})).toContain("blocks.0.type");
   expect(visualError({blocks:[{type:"metrics",items:[{label:"x",value:1,action:"merge"}]}]})).toContain("blocks.0.items.0");
