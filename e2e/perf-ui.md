@@ -35,3 +35,23 @@ The measured stream keeps the activity drawer expanded while typing across 90 de
 | JS heap (MB) | 338.17 | 17.63 | 23.16 |
 
 Commits are counts over the workload, not costs per commit. More deltas reach the screen when frames are not stalled. In the final trace, between the first and last of the 23 input events, the longest animation-frame callback was 2.09 ms and the longest layout was 0.73 ms. The growing tail does not reparse Markdown; completed blocks retain memoized Markdown rendering. Pinned scrolling follows content resize rather than reading layout per delta, and draft updates stay inside the composer. The per-card worker trace EventSource is deferred: subscribing opens a server-side trace watcher scoped to that card, unlike the board event feed.
+
+## c-68 rebase verification
+
+Production build rebased onto local `main` at `1eee8ce`, measured with another disposable copy of the same board and firstmate chat history, Playwright 1.65.2 on maverick, and the same expanded workload (`--control`, budgets enforced):
+
+| Metric | c-68 |
+|---|---:|
+| Blank control frame p95 (ms) | 16.7 |
+| Transcript ready (ms) | 344.7 |
+| Idle frame p95 (ms) | 16.8 |
+| Streaming frame p95 (ms) | 16.8 |
+| Input-to-rAF p95 (ms) | 18.3 |
+| Frames sampled | 95 |
+| Commits (stream + typing) | 102 |
+| DOM nodes | 1018 |
+| Commits after card event | 3 |
+| Bootstrap refetches after card event | 0 |
+| JS heap (MB) | 23.16 |
+
+Across the 23 input events, the longest animation-frame callback was 1.36 ms and the longest layout was 0.43 ms. This is a single passing run on the final base; an earlier run before the charter/sidebar landings missed the streaming-frame budget (33.3 ms p95).
