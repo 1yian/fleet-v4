@@ -27,8 +27,10 @@ Start the project's test server on loopback. In a Fleet checkout run `bun e2e/sc
 
 ## Report examples
 
-- Finished: `fleet-worker report --status done --summary "Fixed the session cache" --commit "$(git rev-parse HEAD)" --checks "bun test=pass bun run lint=pass" --evidence "Reproduced the stale-session path locally; the updated cache served the new session"`
-- Check cannot run in the sandbox: `fleet-worker report --status done --summary "Changes ready; E2E needs a host run" --commit "$(git rev-parse HEAD)" --checks "bun test=pass bun run e2e=blocked"`. Use `blocked` (or `not-runnable-in-sandbox`) for the check result, not `fail`.
+List one command per check in `--checks`, separated by semicolons or newlines.
+
+- Finished: `fleet-worker report --status done --summary "Fixed the session cache" --commit "$(git rev-parse HEAD)" --checks "bun test=pass; bun run lint=pass" --evidence "Reproduced the stale-session path locally; the updated cache served the new session"`
+- Check cannot run in the sandbox: `fleet-worker report --status done --summary "Changes ready; E2E needs a host run" --commit "$(git rev-parse HEAD)" --checks "bun test=pass; bun run e2e=blocked"`. Use `blocked` (or `not-runnable-in-sandbox`) for the check result, not `fail`.
 - Need your mate: `fleet-worker report --status blocked --summary "Integration check requires a test account" --needs "Provision a test account and resume the card"`
 - Waiting on an outside event: `fleet-worker report --status paused --summary "Waiting for external CI to finish" --until "<future ISO 8601 timestamp with timezone>"`. The deadline must be within 24 hours. Waiting on your mate is **blocked**, never paused.
 - Progress only: `fleet-worker report --status working --summary "The fix is in place; running checks next"`. Continue using tools.

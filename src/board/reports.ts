@@ -11,7 +11,8 @@ export const WorkerReportSchema = z.object({
   summary: z.string().trim().min(1),
   evidence: z.string().trim().min(1).optional(),
   commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i, "Use the full commit SHA from git rev-parse HEAD").transform((s) => s.toLowerCase()).optional(),
-  checks: z.array(z.object({ command: z.string().trim().min(1), result: z.enum(CHECK_RESULTS) })).optional(),
+  checks: z.array(z.object({ command: z.string().trim().min(1), result: z.enum(CHECK_RESULTS) }))
+    .describe("List one exact command per check. Record commands that passed as pass and commands that need a host run as blocked or not-runnable-in-sandbox.").optional(),
   until: z.number().int().optional(),
   needs: z.string().trim().min(1).optional(),
   pr: z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[0-9]+$/, "Use a full GitHub pull request URL").optional(),

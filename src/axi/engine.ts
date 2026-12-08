@@ -336,17 +336,14 @@ function renderCardsList(
 
 function parseReportChecks(raw: string): WorkerReport["checks"] | null {
   const checks: NonNullable<WorkerReport["checks"]> = [];
-  const text = raw.trim();
-  const re = new RegExp(`(.+?)=(${CHECK_RESULTS.join("|")})(?:\\s+|$)`, "gsyu");
-  let end = 0;
-  for (const match of text.matchAll(re)) {
-    const command = match[1]!.trim();
-    const result = CHECK_RESULTS.find((value) => value === match[2]);
-    if (!command || !result) return null;
-    checks.push({ command, result });
-    end = match.index + match[0].length;
+  const re = new RegExp(`(.+?)(?:=(${CHECK_RESULTS.join("|")})(?:\\s+|$)|$)`, "gu");
+  for (const line of raw.split(/[;\n]/u)) {
+    for (const [, command, suffix] of line.trim().matchAll(re)) {
+      const result = CHECK_RESULTS.find((value) => value === suffix) ?? "blocked";
+      checks.push({ command: command!.trim(), result });
+    }
   }
-  return end === text.length && checks.length ? checks : null;
+  return checks.length ? checks : null;
 }
 
 async function runWorkerAxi(
@@ -409,7 +406,7 @@ async function runWorkerAxi(
       summary: { type: "string", required: true, desc: "What happened, in one or two sentences" },
       evidence: { type: "string", desc: "Observed verification or live proof, separate from the summary" },
       commit: { type: "string", desc: "Full verified commit SHA" },
-      checks: { type: "string", desc: `Check results (${CHECK_RESULTS.join(", ")}), e.g. "bun test=pass bun run e2e=blocked"` },
+      checks: { type: "string", desc: `List one command per check, separated by semicolons or newlines. Use command=result (${CHECK_RESULTS.join(", ")}); a bare command is blocked. Example: "bun test=pass; bun run e2e"` },
       needs: { type: "string", desc: "What you need next" },
       pr: { type: "string", desc: "Full GitHub pull request URL" },
       "reply-to": { type: "string", desc: "Entry ID you are responding to" },
@@ -440,7 +437,7 @@ async function runWorkerAxi(
     }
     const rawChecks = get("checks");
     const checks = rawChecks === undefined ? undefined : parseReportChecks(rawChecks);
-    if (checks === null) return usageErr(`--checks expects one or more <command>=${CHECK_RESULTS.join("|")} results.`, help);
+    if (checks === null) return usageErr("--checks expects at least one command.", help);
     const parsed = WorkerReportSchema.safeParse({ status, summary: get("summary"), evidence: get("evidence"), commit: get("commit"), checks,
       until: until === undefined ? undefined : Date.parse(until), needs: get("needs") ?? get("recommendation"), pr: get("pr"), replyTo: get("reply-to"),
     });
