@@ -1,8 +1,20 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import type { ExecutionEnv, ExecutionError, Result, ShellExecOptions, ShellExecResult } from "@earendil-works/pi-durable/env";
+import {
+  FileError,
+  LineScanner,
+  err,
+  ok,
+  type BinaryReader,
+  type ExecutionEnv,
+  type ExecutionError,
+  type FileInfo,
+  type Result,
+  type ShellExecOptions,
+  type ShellExecResult,
+} from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { HostConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
@@ -206,14 +218,90 @@ export async function discoverGitReposOnHost(host: HostConfig, searchRoots?: rea
 
 export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig; readonly worktreePath: string; readonly baseBranch: string; readonly extraEnv?: Record<string, string> }): ExecutionEnv {
   const shimsDirExpr = `${resolveRemotePathExpr(opts.host.fleetHome || "~/.fleet-v4")}/shims`;
-  const exec = async (command: string | readonly string[], options: ShellExecOptions | undefined, context: Context): Promise<Result<ShellExecResult, ExecutionError>> => {
-    const cmdText = typeof command === "string" ? command : command.map(shellQuote).join(" ");
-    const res = await runOnHost(opts.host, `export PATH=${shimsDirExpr}:"$PATH"; ${cmdText}`, { cwd: options?.cwd ?? opts.worktreePath, env: { FLEET_BASE_BRANCH: opts.baseBranch, ...opts.extraEnv, ...options?.env }, timeoutMs: options?.timeout ?? 120_000 });
-    if (res.stdout) options?.onOutput?.(res.stdout, context, { stream: "stdout" });
-    if (res.stderr) options?.onOutput?.(res.stderr, context, { stream: "stderr" });
-    return { ok: true, value: { exitCode: res.exitCode } };
+  const hostId = `ssh:${opts.host.id}`;
+  const resolveRemote = (p: string): string => posix.resolve(opts.worktreePath, p);
+  const remoteFileInfo = async (p: string): Promise<Result<FileInfo, FileError>> => {
+    const abs = resolveRemote(p);
+    const q = shellQuote(abs);
+    const res = await runOnHost(
+      opts.host,
+      `if [ ! -e ${q} ] && [ ! -L ${q} ]; then echo "NF"; exit 0; fi; K=other; [ -L ${q} ] && K=symlink || { [ -d ${q} ] && K=directory || { [ -f ${q} ] && K=file; }; }; S=$(wc -c < ${q} 2>/dev/null || echo 0); M=$(stat -c %Y ${q} 2>/dev/null || stat -f %m ${q} 2>/dev/null || echo 0); echo "$K|$S|$M"`,
+      { timeoutMs: 15_000 },
+    );
+    if (!res.ok) return err(new FileError("unknown", res.stderr || "Remote stat failed", abs));
+    const line = res.stdout.trim();
+    if (line === "NF") return err(new FileError("not_found", `ENOENT: ${abs}`, abs));
+    const [kindRaw, sizeRaw, mtimeRaw] = line.split("|");
+    const kind = (kindRaw === "file" || kindRaw === "directory" || kindRaw === "symlink" ? kindRaw : "other") as FileInfo["kind"];
+    return ok({ path: abs, name: posix.basename(abs), kind, size: Number(sizeRaw) || 0, mtimeMs: (Number(mtimeRaw) || 0) * 1000 });
+  };
+  const readBinaryFile = async (p: string): Promise<Result<Uint8Array, FileError>> => {
+    const abs = resolveRemote(p);
+    const info = await remoteFileInfo(abs);
+    if (!info.ok) return info;
+    if (info.value.kind === "directory") return err(new FileError("is_directory", `EISDIR: ${abs}`, abs));
+    const res = await runOnHost(opts.host, `base64 < ${shellQuote(abs)} | tr -d '\\n'`, { timeoutMs: 30_000 });
+    if (!res.ok) return err(new FileError("unknown", res.stderr || "Remote read failed", abs));
+    return ok(new Uint8Array(Buffer.from(res.stdout.trim(), "base64")));
+  };
+  const overrides: Partial<ExecutionEnv> = {
+    id: hostId,
+    cwd: opts.worktreePath,
+    exec: async (command: string | readonly string[], options: ShellExecOptions | undefined, context: Context): Promise<Result<ShellExecResult, ExecutionError>> => {
+      const cmdText = typeof command === "string" ? command : command.map(shellQuote).join(" ");
+      const res = await runOnHost(opts.host, `export PATH=${shimsDirExpr}:"$PATH"; ${cmdText}`, { cwd: options?.cwd ?? opts.worktreePath, env: { FLEET_BASE_BRANCH: opts.baseBranch, ...opts.extraEnv, ...options?.env }, timeoutMs: options?.timeout ?? 120_000 });
+      if (res.stdout) options?.onOutput?.(res.stdout, context, { stream: "stdout" });
+      if (res.stderr) options?.onOutput?.(res.stderr, context, { stream: "stderr" });
+      return { ok: true, value: { exitCode: res.exitCode } };
+    },
+    absolutePath: async (p) => ok(resolveRemote(p)),
+    joinPath: async (parts) => ok(posix.join(...parts)),
+    canonicalPath: async (p) => {
+      const abs = resolveRemote(p);
+      const res = await runOnHost(opts.host, `realpath ${shellQuote(abs)} 2>/dev/null || echo "__NF__"`, { timeoutMs: 10_000 });
+      const out = res.stdout.trim();
+      return !res.ok || out === "__NF__" || !out ? err(new FileError("not_found", `ENOENT: ${abs}`, abs)) : ok(out);
+    },
+    exists: async (p) => {
+      const res = await runOnHost(opts.host, `[ -e ${shellQuote(resolveRemote(p))} ] && echo 1 || echo 0`, { timeoutMs: 10_000 });
+      return ok(res.ok && res.stdout.trim() === "1");
+    },
+    fileInfo: async (p) => remoteFileInfo(p),
+    readBinaryFile: async (p) => readBinaryFile(p),
+    readTextFile: async (p) => {
+      const bin = await readBinaryFile(p);
+      return bin.ok ? ok(new TextDecoder().decode(bin.value)) : bin;
+    },
+    openBinaryReader: async (p) => {
+      const abs = resolveRemote(p);
+      const info = await remoteFileInfo(abs);
+      if (!info.ok) return info;
+      if (info.value.kind === "directory") return err(new FileError("is_directory", `EISDIR: ${abs}`, abs));
+      const bin = await readBinaryFile(abs);
+      if (!bin.ok) return bin;
+      const bytes = bin.value;
+      const meta: FileInfo = { ...info.value, size: bytes.byteLength };
+      const reader: BinaryReader = {
+        info: async () => ok(meta),
+        read: async (position, length) => ok(bytes.subarray(position, Math.min(bytes.byteLength, position + length))),
+        scanLines: async (scanOpts) => {
+          const scanner = new LineScanner(scanOpts.startLine, scanOpts.endLine);
+          scanner.push(bytes);
+          return ok(scanner.finish());
+        },
+        close: async () => {},
+      };
+      return ok(reader);
+    },
+    writeFile: async (p, content) => {
+      const abs = resolveRemote(p);
+      const b64 = Buffer.from(typeof content === "string" ? content : content).toString("base64");
+      const dir = posix.dirname(abs);
+      const res = await runOnHost(opts.host, `mkdir -p ${shellQuote(dir)} && printf %s ${shellQuote(b64)} | base64 -d > ${shellQuote(abs)}`, { timeoutMs: 30_000 });
+      return res.ok ? ok(undefined) : err(new FileError("unknown", res.stderr || "Remote write failed", abs));
+    },
   };
   return new Proxy(new NodeExecutionEnv({ cwd: process.cwd() }), {
-    get: (target, prop, receiver) => (prop === "exec" ? exec : prop === "cwd" ? opts.worktreePath : Reflect.get(target, prop, receiver)),
+    get: (target, prop, receiver) => (prop in overrides ? overrides[prop as keyof ExecutionEnv] : Reflect.get(target, prop, receiver)),
   });
 }

@@ -1,14 +1,37 @@
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { arr, bool, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, GenerationTask, hook, section, ToolTask, type Extension } from "@earendil-works/pi-durable";
-import { createBashTool } from "@earendil-works/pi-durable/tools";
 import type { CardAction, GenerativeUiSpec } from "../board/types.ts";
 import { detectBlockedMergeCommand } from "../runner/sandbox.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { OptChatArchive } from "./optchat.ts";
 
 const UI_GUIDE_PATH = resolve(import.meta.dirname, "../../prompts/ui-compose.md");
+
+const PI_PREAMBLE =
+  "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.";
+
+const PI_TOOLS_SECTION = [
+  "- read: Read file contents",
+  "- write: Create or overwrite files",
+  "- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
+  "- bash: Execute bash commands (ls, grep, find, etc.)",
+  "- codemode: Run JavaScript in a sandbox that composes tool calls",
+  "",
+  "Additional tools may be available.",
+].join("\n");
+
+const PI_RULES_SECTION = [
+  "- Use bash for file operations like ls, rg, find",
+  "- Use read to examine files instead of cat or sed.",
+  "- Use write only for new files or complete rewrites.",
+  "- Use edit for targeted changes. Batch changes to one file in a single call.",
+  "- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+  "- Be concise in your responses",
+  "- Show file paths clearly when working with files",
+].join("\n");
 
 export interface ConversationMeta {
   readonly role: "mate" | "worker" | "dreamer"; readonly mateId: string; readonly parentId: string;
@@ -27,8 +50,6 @@ export interface FleetSetupArgs {
 export interface FleetToolCallbacks {
   readonly getMeta: (id: string) => ConversationMeta | undefined;
   readonly getEcosystemSnapshot: () => string;
-  readonly onContextEdit: (id: string, note: string) => void;
-  readonly getContextNotes: (id: string) => string;
   readonly onEmitUi: (id: string, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => void;
   readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown> }) => void;
   readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => void;
@@ -67,17 +88,23 @@ const scrubContent = (s: SecretScrubber, c: unknown): unknown =>
       ? c.map((x) => (x && typeof x === "object" && (x as { type?: unknown }).type === "text" && typeof (x as { text?: unknown }).text === "string" ? { ...x, text: s.scrubText((x as { text: string }).text) } : x))
       : c;
 
-export function createFreehandExtension(opts: {
+const isInside = (target: string, root: string): boolean => {
+  const rel = relative(resolve(root), resolve(target));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+};
+
+export function createFleetExtension(opts: {
+  readonly fleetHome: string;
   readonly scrubber: SecretScrubber; readonly optchat: OptChatArchive; readonly callbacks: FleetToolCallbacks;
   readonly matePrompt: string; readonly workerPrompt: string; readonly dreamerPrompt: string;
 }): Extension {
-  const { scrubber, optchat, callbacks } = opts;
+  const { fleetHome, scrubber, optchat, callbacks } = opts;
   const mateOnly = (k: string, msg: string) => (callbacks.getMeta(k)?.role !== "mate" ? textOut(msg, true) : null);
   const notDreamer = (k: string, msg: string) => (callbacks.getMeta(k)?.role === "dreamer" ? textOut(msg, true) : null);
   const notWorker = (k: string, msg: string) => (callbacks.getMeta(k)?.role === "worker" ? textOut(msg, true) : null);
+  const secretDirs = [resolve(fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
 
   const tools = [
-    createBashTool(),
     defineTool({
       name: "fleet_status",
       description: "Mates and Dreamer: inspect live Fleet health, machines, projects, lanes, model accounts, and active setup issues.",
@@ -97,7 +124,7 @@ export function createFreehandExtension(opts: {
       }),
       execute: async (a, api) => {
         const k = String(api.conversationId);
-        return mateOnly(k, "Workers cannot modify Fleet setup.") ?? textOut(scrubber.scrubText(await callbacks.onSetupAction(k, {
+        return mateOnly(k, "Only Mates can modify Fleet setup.") ?? textOut(scrubber.scrubText(await callbacks.onSetupAction(k, {
           action: a.action, id: a.id, name: a.name, source: a.source, sshTarget: a.ssh_target, hostId: a.host_id,
           baseBranch: a.base_branch, mergePolicy: a.merge_policy, sandbox: a.sandbox, verifyCommands: a.verify_commands,
           cowPaths: a.cow_paths, startupScript: a.startup_script, description: a.description, allowedRepos: a.allowed_repos,
@@ -106,15 +133,10 @@ export function createFreehandExtension(opts: {
       },
     }),
     defineTool({
-      name: "context_edit",
-      description: "Update your pinned working-context scratchpad to retain crisp findings and prune noisy output.",
-      parameters: obj({ note: str() }),
-      execute: async (a, api) => { callbacks.onContextEdit(String(api.conversationId), scrubber.scrubText(a.note)); return textOut("Working context updated."); },
-    }),
-    defineTool({
-      name: "optchat_zoom",
-      description: "Zoom into folded OptChat episodic history by record id and block size n (n=1 reads full record).",
+      name: "zoom",
+      description: "Open folded OptChat episodic history by record id and block size n (n=1 reads the full record).",
       parameters: obj({ id: num(), n: opt(num()) }),
+      replay: "safe",
       execute: async (a, api) => {
         const k = String(api.conversationId);
         const m = callbacks.getMeta(k);
@@ -155,7 +177,7 @@ export function createFreehandExtension(opts: {
           if (!c || typeof c !== "object" || !Array.isArray((c as { blocks?: unknown }).blocks)) return textOut("Invalid emit_ui spec: expected an object with a blocks array.");
           parsedSpec = JSON.parse(scrubber.scrubText(JSON.stringify(c))) as GenerativeUiSpec;
         }
-        callbacks.onEmitUi(String(api.conversationId), { spec: parsedSpec, html: a.html ? scrubber.scrubText(a.html) : undefined });
+        callbacks.onEmitUi(k, { spec: parsedSpec, html: a.html ? scrubber.scrubText(a.html) : undefined });
         return textOut("Generative UI attached to this turn.");
       },
     }),
@@ -165,14 +187,14 @@ export function createFreehandExtension(opts: {
       parameters: obj({ title: opt(str()), body: str(), project: opt(str()), mate: opt(str()), branch_from: opt(str()), needs: opt(arr(str())) }),
       execute: async (a, api) => {
         const k = String(api.conversationId);
-        return mateOnly(k, "Workers cannot create cards. Use fleet_handoff instead.") ?? textOut(await callbacks.onDispatchCard(k, { title: a.title, body: a.body, project: a.project, mate: a.mate, branchFrom: a.branch_from, needs: a.needs }));
+        return mateOnly(k, "Only Mates can create cards. Workers should use fleet_handoff instead.") ?? textOut(await callbacks.onDispatchCard(k, { title: a.title, body: a.body, project: a.project, mate: a.mate, branchFrom: a.branch_from, needs: a.needs }));
       },
     }),
     defineTool({
       name: "fleet_add_needs",
       description: "Mates only: attach prerequisite Card IDs to an existing open Card (cycle-checked; puts queued/held cards into waiting until needs finish).",
       parameters: obj({ card_id: str(), needs: arr(str()) }),
-      execute: async (a, api) => mateOnly(String(api.conversationId), "Workers cannot edit card dependencies.") ?? textOut(await callbacks.onAddNeeds(String(api.conversationId), a.card_id, a.needs)),
+      execute: async (a, api) => mateOnly(String(api.conversationId), "Only Mates can edit card dependencies.") ?? textOut(await callbacks.onAddNeeds(String(api.conversationId), a.card_id, a.needs)),
     }),
     defineTool({
       name: "fleet_emit_card",
@@ -240,6 +262,10 @@ export function createFreehandExtension(opts: {
   ];
 
   const sections = [
+    section("preamble", () => PI_PREAMBLE, { tag: false }),
+    section("tools", () => PI_TOOLS_SECTION),
+    section("rules", () => PI_RULES_SECTION),
+    section("cwd", (i) => (callbacks.getMeta(String(i.conversationId))?.worktreePath ?? homedir()).replaceAll("\\", "/")),
     section("fleet-role", (i) => {
       const m = callbacks.getMeta(String(i.conversationId));
       if (!m) return opts.matePrompt;
@@ -259,22 +285,36 @@ export function createFreehandExtension(opts: {
       const m = callbacks.getMeta(String(i.conversationId));
       if (m?.role !== "mate") return undefined;
       const view = optchat.renderCompactView(m.mateId);
-      return view ? `Folded conversation archive (use optchat_zoom(id, n) to inspect):\n${view}` : undefined;
+      return view ? `Folded conversation archive (use zoom(id, n) to inspect):\n${view}` : undefined;
     }),
-    section("working-context", (i) => callbacks.getContextNotes(String(i.conversationId)).trim() || undefined),
   ];
 
   return defineExtension({
-    name: "fleet-freehand",
+    name: "fleet",
     tools,
     sections,
     hooks: [
       hook(ToolTask, {
         beforeTool: (call, api) => {
           const k = String(api.conversationId);
+          const meta = callbacks.getMeta(k);
           callbacks.onToolStart?.(k, { id: call.id, name: call.name, args: call.arguments });
+          if (meta?.role === "dreamer" && (call.name === "write" || call.name === "edit")) {
+            return { block: "Proactive Dreamer is read-only and cannot edit or write files." };
+          }
+          if (meta?.role === "worker" && meta.worktreePath && typeof call.arguments["path"] === "string") {
+            const raw = call.arguments["path"].replace(/^@/, "");
+            const expanded = raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw === "~" ? homedir() : raw;
+            const abs = resolve(meta.worktreePath, expanded);
+            if ((call.name === "write" || call.name === "edit") && !isInside(abs, meta.worktreePath) && !isInside(abs, tmpdir()) && !isInside(abs, "/tmp")) {
+              return { block: `Blocked: workers may only edit files inside ${meta.worktreePath}.` };
+            }
+            if (call.name === "read" && secretDirs.some((d) => isInside(abs, d))) {
+              return { block: "Blocked: workers cannot read Fleet or host secret files." };
+            }
+          }
           if (call.name === "bash" && typeof call.arguments["command"] === "string") {
-            const blocked = detectBlockedMergeCommand(call.arguments["command"], callbacks.getMeta(k)?.baseBranch ?? "main");
+            const blocked = detectBlockedMergeCommand(call.arguments["command"], meta?.baseBranch ?? "main");
             if (blocked) return { block: blocked };
           }
           return undefined;

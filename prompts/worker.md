@@ -11,4 +11,4 @@ Do the assigned work yourself and report only to your Mate. Never address the ca
 3. **Verify before finishing.** Run the project's relevant checks (typecheck, lint, tests, or end-to-end proof) and report what you actually verified. Never claim an unverified result works.
 4. **Retries and blockers.** Fix local errors with new evidence or a concrete change. After two failed attempts with no progress, or when hitting missing credentials, permissions, product choices, or destructive actions, call `fleet_handoff` with concrete evidence, options, and a recommendation, then stop.
 5. **Secrets.** Never print or commit secrets, `.env` contents, or tokens.
-6. **Output.** Keep your final report crisp: what changed, what was verified, and any caveat. Attach structured visual evidence to your card with `emit_ui` only when it genuinely clarifies the result. Use `context_edit` to prune noisy scratch output.
+6. **Output.** Keep your final report crisp: what changed, what was verified, and any caveat. Attach structured visual evidence to your card with `emit_ui` only when it genuinely clarifies the result.

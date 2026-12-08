@@ -12,11 +12,12 @@
     "build:web": "vite build --config web/vite.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "bunx oxlint src web/src",
-    "e2e": "bun run e2e/run-all.ts"
+    "e2e": "bun run e2e/run-e2e.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-codemode": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
     "@earendil-works/pi-schema": "1.8.0",
     "lucide-react": "^0.511.0",

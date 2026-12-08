@@ -2,9 +2,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { AssistantEntry, createRegistry, Harness, type Conversation, type ConversationId, type EntryId, type EntryRecord } from "@earendil-works/pi-durable";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import type { EventBus } from "../board/bus.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import type { Card, CardAction, GenerativeUiSpec, PendingRepoChange } from "../board/types.ts";
@@ -25,7 +29,7 @@ import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runne
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
-import { createFreehandExtension, type ConversationMeta, type FleetSetupArgs } from "./freehand.ts";
+import { createFleetExtension, type ConversationMeta, type FleetSetupArgs } from "./fleetExtension.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { ChatTurnActivity, ChatTurnStream, generationSnapshot, MateTurns, type ChatTurnBlock } from "./turnState.ts";
 import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
@@ -54,10 +58,16 @@ export interface LiveStreamState {
 function summarizeToolCall(name: string, args: Record<string, unknown>): string {
   const s = (k: string) => (typeof args[k] === "string" ? args[k] : "");
   if (name === "bash") return s("command").trim().split("\n")[0] ? `$ ${s("command").trim().split("\n")[0]!.slice(0, 88)}` : "Run shell command";
+  if (name === "read") return s("path") ? `Read ${s("path").slice(0, 72)}` : "Read file";
+  if (name === "write") return s("path") ? `Write ${s("path").slice(0, 72)}` : "Write file";
+  if (name === "edit") return s("path") ? `Edit ${s("path").slice(0, 72)}` : "Edit file";
+  if (name === "codemode") return "Run codemode script";
+  if (name === "zoom") return `Zoom history #${String(args["id"] ?? "")}`;
   if (name === "fleet_setup") return [s("action") || "configure", s("id") || s("ssh_target") || s("source")].filter(Boolean).join(" · ");
   if (name === "fleet_status") return args["probe_machines"] ? "Check Fleet & probe machines" : "Check Fleet status";
   if (name === "fleet_dispatch") return s("title") || (s("project") ? `Dispatch worker in ${s("project")}` : "Dispatch card");
   if (name === "fleet_emit_card") return `Surface decision · ${s("title") || "card"}`;
+  if (name === "fleet_notify_firstmate") return "Alert First Mate";
   if (name === "emit_ui") return "Render visual";
   if (name === "web_fetch") return s("url") ? `Fetch ${s("url").slice(0, 72)}` : "Fetch web page";
   return name.replaceAll("_", " ");
@@ -97,9 +107,10 @@ export class FleetRuntime {
   readonly optchat: OptChatArchive;
   private readonly mateTurns = new MateTurns();
   private harness!: Harness;
+  private codemodeSandbox: CodemodeSandbox | null = null;
+  private registeredTools: string[] = [];
   private readonly mateConversations = new Map<string, ConversationId>();
   private readonly conversationMeta = new Map<string, ConversationMeta>();
-  private readonly workingContextNotes = new Map<string, string>();
   private readonly pendingUiByConv = new Map<string, { spec?: GenerativeUiSpec; html?: string }>();
   private readonly appendTurnActivity = new Map<string, (card: Extract<ChatTurnBlock, { type: "card" }>) => void>();
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>();
@@ -275,13 +286,16 @@ export class FleetRuntime {
       if (m?.role === "mate") this.setLiveStream({ ...this.getLiveStream(m.mateId), busy: true, activeTools: [...map.values()] });
     };
 
-    registry.install(createFreehandExtension({
+    const images = await createNodePhotonImages().catch(() => undefined);
+    const codingExt = createCodingTools(images ? { images } : undefined);
+    this.codemodeSandbox = new CodemodeSandbox();
+    const codemodeExt = createCodemodeExtension({ sandbox: this.codemodeSandbox });
+    const fleetExt = createFleetExtension({
+      fleetHome: this.configStore.fleetHome,
       scrubber: this.scrubber, optchat: this.optchat, matePrompt: PROMPT("mate.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
         getMeta: (id) => this.conversationMeta.get(id),
         getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
-        onContextEdit: (id, note) => { this.workingContextNotes.set(id, note); },
-        getContextNotes: (id) => this.workingContextNotes.get(id) ?? "",
         onEmitUi: (convId, payload) => {
           this.pendingUiByConv.set(convId, { ...this.pendingUiByConv.get(convId), ...payload });
           const m = this.conversationMeta.get(convId);
@@ -360,7 +374,11 @@ export class FleetRuntime {
           return "Notified First Mate via durable inbox.";
         },
       },
-    }));
+    });
+    registry.install(codingExt);
+    registry.install(codemodeExt);
+    registry.install(fleetExt);
+    this.registeredTools = [...(codingExt.tools ?? []), ...(codemodeExt.tools ?? []), ...(fleetExt.tools ?? [])].map((t) => t.name);
 
     this.harness = await Harness.open(storage, {
       models: this.router.models,
@@ -386,11 +404,15 @@ export class FleetRuntime {
     this.pollTimer = setInterval(() => { void this.tick(); }, 1_000);
   }
 
+  getRegisteredTools(): readonly string[] { return this.registeredTools; }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     await this.harness.close(BACKGROUND_CONTEXT);
+    await this.codemodeSandbox?.close().catch(() => {});
+    this.codemodeSandbox = null;
   }
 
   private async handleToolSetup(convId: string, args: FleetSetupArgs): Promise<string> {

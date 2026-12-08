@@ -1,6 +1,6 @@
 # Fleet v4
 
-Local parallel agent factory and personal First Mate built on `pi-durable`, Freehand + OptChat, multi-account model routing, System One (Jev) bounded decisions, OS-level worker sandboxing, write-only secrets, and a Linear/ChatGPT-inspired React Web App.
+Local parallel agent factory and personal First Mate built on `pi-durable` (standard Pi coding tools + durable `codemode`), OptChat, multi-account model routing, System One (Jev) bounded decisions, OS-level worker sandboxing, write-only secrets, and a Linear/ChatGPT-inspired React Web App.
 
 ## Quick Start
 
@@ -21,7 +21,7 @@ bun run src/cli.ts lock --slots 2 -- <heavy command>
 
 ## Architecture
 
-- **Harness (`src/harness/`)**: `pi-durable` SQLite conversations, Freehand single-bash + self-editable context extension, OptChat lossless folding archive, and resumable worker runtime.
+- **Harness (`src/harness/`)**: `pi-durable` SQLite conversations, standard Pi coding tools (`read`, `write`, `edit`, `bash`) + durable `codemode`, OptChat lossless folding archive (`zoom`), and resumable worker runtime.
 - **Board (`src/board/`)**: SQLite WAL Card store with 1-level parent/child cards, branch chaining (`branch_from`), dependency gates, silent captain deferral (`Not now`), and real-time SSE `EventBus`.
 - **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, xAI, TypeSafe) with sticky cache routing, cross-family code review, and bounded Jev decisions with abstention vs failure separation and cheap-model fallback.
 - **Sandbox, CoW Worktrees & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, macOS Seatbelt / Linux `bwrap` write-blacklist sandbox, `git`/`gh` merge guardrails, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
