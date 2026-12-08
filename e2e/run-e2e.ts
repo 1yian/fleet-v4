@@ -583,6 +583,7 @@ async function run(): Promise<void> {
       console.log("   PASS: Scoped Pi tools, role AXIs, Proactive Dreamer & schedule/dedup verified.");
     })();
 
+    const workerCardId = await repoAndWorkerPromise;
     const reviewLoopPromise = (async () => {
       await reviewRepoReady;
       const fullChange = await readReviewChange(REVIEW_WT, "main");
@@ -939,7 +940,6 @@ async function run(): Promise<void> {
       runtime.cards.cancelCard(c1.id, "Cleanup", "captain");
       runtime.cards.cancelCard(c2.id, "Cleanup", "captain");
 
-      await repoAndWorkerPromise;
       const demoRepo = runtime.configStore.getRepo("demo-app")!;
       const noopCard = runtime.cards.create({ mate: "firstmate", title: "No-op verify check", body: "Check empty diff guard", project: "demo-app", state: "held" });
       const emptyVer = await runInternalVerification({
@@ -993,7 +993,6 @@ async function run(): Promise<void> {
     await page.waitForText("Health & Readiness");
     await page.screenshot(join(SHOTS_DIR, "04-settings-general.png"));
 
-    const workerCardId = await repoAndWorkerPromise;
     await page.clickText("nav button", "Projects");
     await page.clickText("main button", "Demo App");
     await page.waitForText("DEMO_API_TOKEN");
