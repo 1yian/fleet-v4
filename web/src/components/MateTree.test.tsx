@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../../../src/config/schema.ts";
 import type { Card, Initiative } from "../types.ts";
@@ -98,14 +98,40 @@ test("renders one row per card across initiative and dependency placements", () 
   }
 });
 
-test("a declared wait replaces the mate-attention glyph and shows its reason", () => {
+test("a running card shows elapsed time on the title line without secondary text", () => {
+  const clock = spyOn(Date, "now").mockReturnValue(15 * 60_000);
+  try {
+    const running = { ...card("c-52", "one", "running", 0), title: "Visual replies: steps 2-4", runningSince: 0, host: "remote" };
+    const markup = render([running], false);
+    expect(markup).toMatch(/flex items-baseline[^>]*><span class="[^"]*truncate">Visual replies: steps 2-4<\/span><span [^>]*>.*<span class="sr-only">Running for <\/span>15m<\/span><\/span><\/span><\/button>/);
+    expect(markup).toContain('title="c-52 · Visual replies: steps 2-4 · Running · remote · Running for 15m"');
+    expect(markup).not.toContain('>remote<');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("a declared wait keeps its reason on a second line and the countdown on the title line", () => {
   const held = card("c-52", "one", "held", 0);
   expect(render([held], false)).toContain('aria-label="Needs mate attention"');
-  const at = Date.now();
-  const markup = render([{ ...held, wait: { declaredBy: "firstmate", reason: "merge queue", at, until: at + 60_000 } }], false);
-  expect(markup).toContain('aria-label="Waiting"><title>Waiting</title><circle cx="7" cy="7" r="5"></circle></svg>');
-  expect(markup).toContain('class="truncate">waiting: merge queue');
-  expect(markup).not.toContain("Needs mate attention");
+  const at = 60_000;
+  const clock = spyOn(Date, "now").mockReturnValue(at);
+  try {
+    const markup = render([{ ...held, wait: { declaredBy: "firstmate", reason: "merge queue", at, until: at + 60_000 } }], false);
+    expect(markup).toContain('aria-label="Waiting"><title>Waiting</title><circle cx="7" cy="7" r="5"></circle></svg>');
+    expect(markup).toMatch(/>1m left<\/span><\/span><span [^>]*>waiting: merge queue<\/span>/);
+    expect(markup).toContain('title="c-52 · c-52 · Waiting · waiting: merge queue"');
+    expect(markup).not.toContain("Needs mate attention");
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("a held card with a verification failure shows the error on a second line", () => {
+  const held = { ...card("c-52", "one", "held", 0), verify: { status: "failed" as const, reviewRounds: 0, updatedAt: 0 } };
+  const markup = render([held], false);
+  expect(markup).toMatch(/>c-52<\/span><\/span><span [^>]*>Verification failed<\/span>/);
+  expect(markup).toContain('title="c-52 · c-52 · Needs mate attention · Verification failed"');
 });
 
 const lane = LaneConfigSchema.parse({ id: "ship", name: "Shipping" });

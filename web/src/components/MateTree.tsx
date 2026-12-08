@@ -55,7 +55,7 @@ function CardTime({ time, tooltip }: { time: { since: number } | { until: number
   const running = "since" in time;
   const label = running ? formatElapsed(now - time.since) : `${formatElapsed(time.until - now)} left`;
   return (
-    <span title={`${tooltip} · ${running ? "Running for " : ""}${label}`} className="shrink-0 text-[11px] font-normal tabular-nums text-[var(--text-muted)]">
+    <span title={`${tooltip} · ${running ? "Running for " : ""}${label}`} className="shrink-0 whitespace-nowrap text-[11px] font-normal tabular-nums text-[var(--text-muted)]">
       {running && <span className="sr-only">Running for </span>}{label}
     </span>
   );
@@ -176,7 +176,7 @@ export const MateTree = memo(function MateTree({
       const waiting = card.wait ? `waiting: ${card.wait.reason}` : n.railFrom
         ? `Starts after ${needs[0]?.title ?? n.railFrom}` : null;
       const location = card.host && card.host !== (card.project ? projectHosts.get(card.project) : undefined) ? hostLabel(card.host) : null;
-      const failure = status === "held" || status === "captain" ? card.verify?.status === "failed" : false;
+      const failure = card.state === "held" && card.verify?.status === "failed";
       const detail = waiting ?? (failure ? "Verification failed" : null);
       const time = card.wait ? { until: card.wait.until }
         : status === "running" && card.runningSince != null ? { since: card.runningSince } : null;
