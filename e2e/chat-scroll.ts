@@ -100,5 +100,66 @@ try {
   const nearBottom = await position(); await stream(4);
   assert.equal(await position(), nearBottom, 'small upward scroll opts out');
   assert.equal(await page.getByRole('button',{name:'Jump to latest'}).getAttribute('data-visible'), 'true');
-  console.log('Chat scroll browser checks passed');
+  const homeButton = page.getByRole('navigation', {name:'Main navigation'}).getByRole('button', {name:/^Home\b/});
+  const openCard = () => page.getByRole('button', {name:/Scroll fixture/}).click();
+  const reply = page.getByPlaceholder(`Reply on ${card.id} (wakes ${card.holder})...`);
+  const stored = (key: string) => page.evaluate(key => [sessionStorage.getItem(key), localStorage.getItem(key)], `fleet-composer-draft:${key}`);
+  const chatKey = 'chat:firstmate';
+  await openCard(); await homeButton.click();
+  assert.equal(await input.inputValue(), '', 'sent chat stays empty after navigation');
+  await page.reload();
+  assert.equal(await input.inputValue(), '', 'sent chat stays empty after reload');
+
+  // A mate turn may fail after the POST has already saved the user message.
+  await page.unroute('**/api/chats/firstmate/messages');
+  await page.route('**/api/chats/firstmate/messages', async route => {
+    const {text} = route.request().postDataJSON();
+    const message = {id:'saved-before-error',mateId:'firstmate',role:'user' as const,text,ts:Date.now()};
+    runtime.getChatHistory('firstmate').push(message);
+    await route.fulfill({status:500,json:{error:'Mate turn failed'}});
+  });
+  await input.fill('Saved before error');
+  await page.waitForFunction(key => localStorage.getItem(key) === 'Saved before error', `fleet-composer-draft:${chatKey}`);
+  await input.press('Enter');
+  await page.getByText('Saved before error', {exact:true}).waitFor();
+  await page.getByText('Chat request failed.', {exact:false}).waitFor();
+  assert.equal(await input.inputValue(), '', 'a saved chat message is not restored on POST error');
+  assert.deepEqual(await stored(chatKey), [null, null]);
+  await openCard(); await homeButton.click();
+  assert.equal(await input.inputValue(), '', 'chat stays empty after navigation');
+  await page.reload();
+  assert.equal(await input.inputValue(), '', 'chat stays empty after reload');
+
+  await input.fill('Unsent chat draft');
+  await openCard(); await homeButton.click();
+  assert.equal(await input.inputValue(), 'Unsent chat draft');
+  await page.reload();
+  assert.equal(await input.inputValue(), 'Unsent chat draft');
+  await input.fill(''); await page.reload();
+  assert.equal(await input.inputValue(), '', 'manually emptying the chat removes the draft');
+
+  // Stall the reply POST: dispatch must clear the pending and persisted draft
+  // without waiting for the server response.
+  await openCard();
+  await reply.fill('Unsent card draft');
+  await homeButton.click(); await openCard();
+  assert.equal(await reply.inputValue(), 'Unsent card draft');
+  await page.reload(); await openCard();
+  assert.equal(await reply.inputValue(), 'Unsent card draft');
+  let releaseReply!: () => void;
+  const replyGate = new Promise<void>(r => { releaseReply = r; });
+  const replyUrl = `**/api/cards/${card.id}/reply`;
+  await page.route(replyUrl, async route => { await replyGate; await route.continue(); });
+  const replyRequest = page.waitForRequest(replyUrl);
+  const replyResponse = page.waitForResponse(replyUrl);
+  await reply.fill('Sent card reply'); await reply.press('Enter'); await replyRequest;
+  assert.equal(await reply.inputValue(), '', 'card reply clears at dispatch');
+  assert.deepEqual(await stored(`card:${card.id}`), [null, null]);
+  await homeButton.click(); await openCard();
+  assert.equal(await reply.inputValue(), '', 'card reply stays empty after navigation');
+  releaseReply();
+  assert((await replyResponse).ok());
+  await page.reload(); await openCard();
+  assert.equal(await reply.inputValue(), '', 'card reply stays empty after reload');
+  console.log('Chat scroll and composer draft browser checks passed');
 } finally { await browser.close(); server.stop(true); }

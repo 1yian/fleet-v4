@@ -50,15 +50,15 @@ const DepList = ({ title, cards, onOpenCard }: { title: string; cards: Card[]; o
   </div>
 );
 
-function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply: (text: string, onSent: () => void) => void }) {
+function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply: (text: string) => void }) {
   const { draft, setDraft, restoreCursor } = useComposerDraft(`card:${card.id}`);
   const trimmed = draft.text.trim();
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (!trimmed || busy) return;
-        onReply(trimmed, () => setDraft("", draft));
+        if (!trimmed || busy || !setDraft("", draft)) return;
+        onReply(trimmed);
       }}
       className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]"
     >
@@ -284,9 +284,9 @@ export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, 
             )}
 
             {isOpen && !isCaptainHeld && (
-              <CardReply card={card} busy={busy} onReply={(text, onSent) => void runAction(async () => {
+              <CardReply card={card} busy={busy} onReply={(text) => void runAction(async () => {
                 const r = await api.replyCard(card.id, text);
-                onSent(); setCard(r.card); setEntries((prev) => [...prev, r.entry]);
+                setCard(r.card); setEntries((prev) => [...prev, r.entry]);
               })} />
             )}
           </div>

@@ -373,6 +373,7 @@ function ChatComposer({ chat, stopChat, onSubmit }: {
   const p = chat;
   const { draft, setDraft, restoreCursor } = useComposerDraft(`chat:${p.mateId}`);
   const input = draft.text;
+  const [sendFailed, setSendFailed] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => {
     textarea.current = el;
@@ -389,19 +390,20 @@ function ChatComposer({ chat, stopChat, onSubmit }: {
     e.preventDefault();
     const trimmed = input.trim();
     if (!trimmed) return;
-    const cleared = setDraft("", draft);
-    if (!cleared) return;
+    if (!setDraft("", draft)) return;
+    setSendFailed(false);
     onSubmit();
-    // Clear on dispatch so the action can switch back to Stop while the reply streams.
-    // On failure, never overwrite text typed after dispatch.
+    // The POST can fail after the user message was recorded (e.g. the mate turn
+    // fails). Don't turn a potentially sent message back into a draft.
     try { await p.onSend(trimmed, "steer"); }
-    catch { setDraft(input, cleared); }
+    catch { setSendFailed(true); }
   };
 
   const action = composerAction(p.busy, input);
   const stopping = action === "stop";
   return (
     <form onSubmit={handleSubmit} className="fleet-composer mx-auto w-full max-w-[var(--chat-max-w)]">
+      {sendFailed && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">Chat request failed. Check the conversation before resending.</p>}
       <textarea
         ref={attachTextarea} value={input} onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {

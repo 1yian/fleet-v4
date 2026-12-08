@@ -49,10 +49,15 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
     },
     setDraft(key: DraftKey, text: string, expected?: Draft) {
       const entry = entryFor(key);
-      if ((expected && entry.draft !== expected) || entry.draft.text === text) return;
+      if (expected && entry.draft !== expected) return;
+      if (entry.draft.text === text) {
+        // An empty composer should also remove any stale persisted copy.
+        if (text === "") flush(key, entry);
+        return;
+      }
       const next = { text };
       entry.draft = next;
-      if (text === "") flush(key, entry);
+      if (text === "") flush(key, entry); // Cancel the pending write and clear storage before dispatch.
       else {
         clearTimeout(entry.timer);
         entry.timer = setTimeout(() => flush(key, entry), debounceMs);

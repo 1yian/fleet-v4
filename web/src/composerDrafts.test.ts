@@ -60,7 +60,18 @@ test("clearing cancels pending writes and an old send cannot clear a newer draft
   expect(store.getDraft(mate).text).toBe("new draft while sending");
 
   store.setDraft(mate, "");
+  expect(sessionStorage.getItem(mateKey)).toBeNull();
+  expect(localStorage.getItem(mateKey)).toBeNull();
   store.flushPending();
+  expect(open().getDraft(mate).text).toBe("");
+});
+
+test("an already empty composer removes stale persisted copies", () => {
+  const { store, open, sessionStorage, localStorage } = setup();
+  expect(store.getDraft(mate).text).toBe("");
+  sessionStorage.setItem(mateKey, "stale");
+  localStorage.setItem(mateKey, "stale");
+  store.setDraft(mate, "");
   expect(sessionStorage.getItem(mateKey)).toBeNull();
   expect(localStorage.getItem(mateKey)).toBeNull();
   expect(open().getDraft(mate).text).toBe("");
