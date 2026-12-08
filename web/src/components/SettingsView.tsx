@@ -99,12 +99,13 @@ function GeneralSection({ data, theme, onToggleTheme, charterRevision, onRefresh
   );
 }
 
-interface RepoForm { delivery: RepoConfig["delivery"]; mergeMethod: RepoConfig["mergeMethod"]; selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; maxReviewRounds: string; reviewCadence: "same" | "fresh"; sandbox: boolean; cowText: string; startupScript: string; }
+interface RepoForm { delivery: RepoConfig["delivery"]; mergeMethod: RepoConfig["mergeMethod"]; selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; maxReviewRounds: string; reviewCadence: "same" | "fresh"; publishToOrigin: boolean; sandbox: boolean; cowText: string; startupScript: string; }
 const repoToForm = (r: RepoConfig | null | undefined, localHostId: string): RepoForm => ({
   selectedId: r?.id ?? "__new__", id: r?.id ?? "", name: r?.name ?? "", source: r?.source || r?.path || "",
   delivery: r?.delivery ?? "direct", mergeMethod: r?.mergeMethod ?? "squash",
   hostId: r?.hostId || localHostId, baseBranch: r?.baseBranch ?? "main", mergePolicy: r?.mergePolicy ?? "ask_on_breaking",
   maxReviewRounds: String(r?.maxReviewRounds ?? 2), rigor: r?.rigor ?? "standard", reviewCadence: r?.review_reviewer_per_round ?? "same",
+  publishToOrigin: r?.publishToOrigin ?? false,
   sandbox: r?.sandbox ?? true,
   cowText: (r?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "), startupScript: r?.startupScript ?? "",
 });
@@ -179,7 +180,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           void runSave({
             id: form.id.trim() || undefined, name: form.name.trim() || undefined, source: form.source.trim(),
             path: selectedRepo ? selectedRepo.path : form.source.trim(), hostId: form.hostId, baseBranch: form.baseBranch.trim() || "main",
-            delivery: form.delivery, mergeMethod: form.mergeMethod, mergePolicy: form.mergePolicy, maxReviewRounds: Number(form.maxReviewRounds), rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox,
+            delivery: form.delivery, mergeMethod: form.mergeMethod, mergePolicy: form.mergePolicy, maxReviewRounds: Number(form.maxReviewRounds), rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox, publishToOrigin: form.publishToOrigin,
             cowPaths: form.cowText.split(",").map((l) => l.trim()).filter(Boolean), startupScript: form.startupScript, cloneManaged: isNew,
           }, (r) => (isNew ? `Cloned ${r.name} into Fleet.` : "Project updated."));
         }}
@@ -242,6 +243,9 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
               <option value="same">Same reviewer per round</option>
               <option value="fresh">Fresh reviewer each round</option>
             </Select>
+          </SettingRow>
+          <SettingRow label="Publish landings" description="Push the base branch to origin after Fleet lands a card.">
+            <input type="checkbox" aria-label="Publish landings" checked={form.publishToOrigin} onChange={(e) => patch({ publishToOrigin: e.target.checked })} />
           </SettingRow>
           <SettingRow label="OS sandbox" description="Isolate Worker writes to its own worktree.">
             <label className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)] cursor-pointer">

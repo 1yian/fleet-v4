@@ -149,6 +149,13 @@ export class ConfigStore {
     return host.sshTarget ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/repos/${repoId}` : join(this.reposDir, repoId);
   }
 
+  isManagedRepo(repo: RepoConfig): boolean {
+    const expected = this.managedRepoPath(repo.id, repo.hostId);
+    if (!this.getHost(repo.hostId).sshTarget) return expandHome(repo.path) === expandHome(expected);
+    // Older registrations store the absolute path resolved on the SSH host.
+    return repo.path === expected || (expected.startsWith("~/") && repo.path.endsWith(expected.slice(1)));
+  }
+
   upsertRepo(repo: RepoConfig): RepoConfig {
     const normalized: RepoConfig = { ...repo, hostId: repo.hostId || this.getLocalHost().id, source: repo.source || repo.path };
     this.update({ repos: upsertById(this.current.repos, normalized) });
