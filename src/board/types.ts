@@ -21,13 +21,14 @@ export const EvidenceSchema = z.object({
   kind: z.enum(EVIDENCE_KINDS),
   head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
   host: z.string(),
-  command: z.string().optional(),
+  command: z.string().trim().optional(),
+  result: z.enum(["pass", "fail"]).optional(),
   files: z.array(z.object({
     id: z.string().uuid(),
     name: z.string(),
     mime: z.enum(["text/plain", "image/png", "image/jpeg"]),
   })),
-});
+}).refine((evidence) => evidence.result === undefined || !!evidence.command, { message: "A host check result requires a command" });
 export type Evidence = z.infer<typeof EvidenceSchema>;
 
 export function readEvidence(entry: Entry): Evidence | undefined {

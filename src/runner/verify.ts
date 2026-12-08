@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { formatReportEvidence, type WorkerReport } from "../board/reports.ts";
+import { formatReportEvidence, isUnrunCheck, type WorkerReport } from "../board/reports.ts";
 import type { Card, VerifySummary } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -13,6 +13,7 @@ import { readReviewChange } from "./reviewChange.ts";
 export interface VerificationOutcome {
   readonly verify: VerifySummary;
   readonly needsProof?: string;
+  readonly needsHostChecks?: boolean;
   readonly readyToMerge: boolean;
   readonly needsCaptainMerge: boolean;
   readonly reason: string;
@@ -58,7 +59,10 @@ export async function runInternalVerification(opts: {
   readonly worktreePath: string;
   readonly report?: Pick<WorkerReport, "commit" | "checks" | "evidence">;
   readonly rebaseTarget?: string;
-  readonly hostEvidence?: (head: string) => string | undefined;
+  readonly hostEvidence?: (head: string) => {
+    readonly liveProof?: string;
+    readonly checks: ReadonlyMap<string, { readonly result: "pass" | "fail"; readonly text: string }>;
+  };
   readonly onCandidate?: (change: ReviewChange) => void;
   readonly review: (change: ReviewChange) => Promise<ReviewRound>;
   readonly decisions: DecisionLayer;
@@ -86,9 +90,25 @@ export async function runInternalVerification(opts: {
   const rigor = opts.card.rigor ?? opts.repo.rigor;
   const { evidence, checks, commit } = opts.report ?? {};
   if (commit && commit !== diffData.head) return failure(`Reported commit ${commit} does not match current HEAD ${diffData.head}. Re-run checks and report for current HEAD.`);
-  const failedCheck = checks?.find((check) => check.result === "fail");
-  if (failedCheck) return failure(`Builder reported a failing check: ${failedCheck.command}.`);
-  if (rigor !== "quick" && !evidence?.trim() && !opts.hostEvidence?.(diffData.head) && !checks?.some((check) => check.result === "pass")) {
+  const host = opts.hostEvidence?.(diffData.head);
+  const hostChecks = Array.from(host?.checks.values() ?? []);
+  const blocked = new Set<string>();
+  for (const check of checks ?? []) {
+    if (check.result === "pass") continue;
+    const result = host?.checks.get(check.command)?.result;
+    if (result === "pass") continue;
+    if (result === "fail") return failure(`Host reported a failing check: ${check.command}.`);
+    if (!isUnrunCheck(check)) return failure(`Builder reported a failing check: ${check.command}.`);
+    blocked.add(check.command);
+  }
+  if (blocked.size) {
+    return {
+      verify: { status: "running", reviewRounds: 0, updatedAt: Date.now() },
+      needsHostChecks: true, readyToMerge: false, needsCaptainMerge: false,
+      reason: `Awaiting mate host checks at ${diffData.head}: ${Array.from(blocked).join("; ")}. Attach each result with fleet evidence ${opts.card.id} --command "<exact command>" --result <pass-or-fail> --summary "<observed result>", then retry fleet merge.`,
+    };
+  }
+  if (rigor !== "quick" && !evidence?.trim() && !host?.liveProof && !checks?.some((check) => check.result === "pass") && !hostChecks.some((check) => check.result === "pass")) {
     return failure("Verification evidence is required: report builder checks or attach same-head host live proof.");
   }
   let review: Partial<VerifySummary> = { reviewRounds: 0, reviewVerdict: "skipped" };
@@ -124,7 +144,8 @@ export async function runInternalVerification(opts: {
   let breakingVerdict: VerifySummary["breakingVerdict"];
   let needsCaptainMerge = opts.repo.mergePolicy === "ask_always";
   if (opts.repo.mergePolicy === "ask_on_breaking") {
-    const gate = await opts.decisions.screenBreakingChange(`${JSON.stringify(diffData.files)}\n\n${diffData.diff.slice(0, 4000)}`, review.reviewNotes ?? (formatReportEvidence({ evidence, checks, commit }) || opts.hostEvidence?.(diffData.head) || ""));
+    const context = [review.reviewNotes, formatReportEvidence({ evidence, checks, commit }), ...hostChecks.map((check) => check.text), host?.liveProof].filter(Boolean).join("\n");
+    const gate = await opts.decisions.screenBreakingChange(`${JSON.stringify(diffData.files)}\n\n${diffData.diff.slice(0, 4000)}`, context);
     breakingVerdict = gate.value;
     needsCaptainMerge = gate.value !== "non_breaking";
   }

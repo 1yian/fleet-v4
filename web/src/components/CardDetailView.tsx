@@ -277,7 +277,7 @@ export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, ini
                         {evidence && (
                           <div className="text-[11px] text-[var(--text-muted)] wrap-anywhere">
                             <div>{evidence.host} · <code>{evidence.head}</code></div>
-                            {evidence.command && <pre className="whitespace-pre-wrap">{evidence.command}</pre>}
+                            {evidence.command && <pre className="whitespace-pre-wrap">{evidence.command}{evidence.result && `: ${evidence.result}`}</pre>}
                             {evidence.files.map((file) => (
                               <a key={file.id} className="mr-3 underline" download={file.name} href={`/api/cards/${card.id}/evidence/${file.id}`}>{file.name}</a>
                             ))}

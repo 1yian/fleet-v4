@@ -79,6 +79,66 @@ async function setupReviewRepo(): Promise<void> {
   commit(REVIEW_WT, "feature.ts", "add large feature");
 }
 
+async function verifyHostCheckGate(): Promise<void> {
+  const path = join(E2E_ROOT, "host-check-repo");
+  mkdirSync(path);
+  fixture.init(path);
+  writeFileSync(join(path, "base.txt"), "base\n");
+  commit(path, "base.txt", "base");
+  const runtime = await createFleetInstance({ fleetHome: join(E2E_ROOT, "host-check-fleet"), startScheduler: false });
+  try {
+    const repo = runtime.configStore.upsertRepo({
+      id: "host-check-repo", name: "Host Checks", source: path, path,
+      hostId: runtime.configStore.getLocalHost().id, baseBranch: "main", delivery: "direct", mergePolicy: "ask_always", rigor: "standard",
+      mergeMethod: "squash", sandbox: false, cowPaths: [], startupScript: "", review_reviewer_per_round: "same", maxReviewRounds: 3,
+    });
+    const mate = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+    const command = "git diff --check main HEAD";
+    for (const result of ["fail", "not-runnable-in-sandbox"] as const) {
+      const branchName = `fleet/host-check-${result}`;
+      const worktreePath = join(E2E_ROOT, `host-check-${result}`);
+      fixture.worktree(path, worktreePath, branchName);
+      writeFileSync(join(worktreePath, "change.txt"), "change\n");
+      commit(worktreePath, "change.txt", "Add change");
+      const card = runtime.cards.create({ mate: "firstmate", title: `Host check: ${result}`, body: "Check committed diff", project: repo.id });
+      runtime.cards.updateExecution(card.id, { branchName, worktreePath });
+      const claimed = runtime.cards.claimCard(card.id)!;
+      const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, convId: "host-check-builder", epoch: claimed.epoch });
+      const attach = async (hostCommand: string, ...flags: string[]) => {
+        fixture.git(worktreePath, ...hostCommand.split(" ").slice(1));
+        const reply = await runtime.executeAxi(mate, ["evidence", card.id, "--summary", "Host diff check exited zero", "--kind", "checks", "--command", hostCommand, ...flags]);
+        assert(reply.exitCode === 0, reply.stdout);
+      };
+      const merge = () => runtime.executeAxi(mate, ["merge", card.id]);
+      if (result === "fail") {
+        await attach(command, "--result", "pass");
+        fixture.git(worktreePath, "commit", "--allow-empty", "-m", "Advance HEAD");
+        await attach(command);
+        await attach("git diff --check", "--result", "pass");
+      }
+      const head = fixture.git(worktreePath, "rev-parse", "HEAD");
+      const report = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Diff check needs a host run", "--commit", head, "--checks", `${command}=${result}`]);
+      assert(report.exitCode === 0, report.stdout);
+      const waiting = await merge();
+      if (result === "fail") {
+        assert(waiting.stdout.includes(`Builder reported a failing check: ${command}`), `Stale, untyped, or wrong-command host evidence cleared a failure: ${waiting.stdout}`);
+      } else {
+        assert(waiting.stdout.includes(`Awaiting mate host checks at ${head}: ${command}`), waiting.stdout);
+        assert(runtime.cards.get(card.id)?.holder === "firstmate" && runtime.cards.get(card.id)?.verify?.status === "running", "Unrun check must wait with the mate instead of failing verification");
+      }
+      await attach(command, "--result", "pass");
+      const cleared = await merge();
+      assert(cleared.stdout.includes("firstmate notified to request captain approval"), cleared.stdout);
+      const history = (await runtime.executeAxi(mate, ["card", card.id, "--full"])).stdout;
+      assert(history.includes(`${command},${result}`) && history.includes("result: pass"), `Card history must retain the builder and host results: ${history}`);
+    }
+    console.log("PASS: Same-HEAD host checks supersede builder failure or sandbox block; stale and mismatched evidence do not.");
+  } finally {
+    await runtime.stop();
+    runtime.cards.close();
+  }
+}
+
 async function screenshotWithFixturePaths(page: CdpPage, name: string): Promise<void> {
   if (!SHOTS) return;
   const roots = [...new Set([E2E_ROOT, realpathSync(E2E_ROOT)])];
@@ -1097,8 +1157,11 @@ async function run(): Promise<void> {
 }
 
 try {
-  if (LIVE || process.argv.includes("--fixture-child")) await run();
-  else await launchFastFixture();
+  if (process.argv.includes("--host-evidence-only")) await verifyHostCheckGate();
+  else if (LIVE || process.argv.includes("--fixture-child")) {
+    await verifyHostCheckGate();
+    await run();
+  } else await launchFastFixture();
 } catch (err) {
   console.error(err);
   process.exitCode = 1;

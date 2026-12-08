@@ -18,9 +18,22 @@ type EvidenceFile = Evidence["files"][number];
 export function liveHostEvidence(entries: readonly Entry[], head: string) {
   for (const entry of entries.toReversed()) {
     const evidence = readEvidence(entry);
-    if (evidence?.head === head && evidence.kind === "live-proof" && entry.text.trim()) return { entry, evidence };
+    if (evidence?.head === head && evidence.kind === "live-proof" && evidence.result !== "fail" && entry.text.trim()) return { entry, evidence };
   }
   return undefined;
+}
+
+export function hostCheckResults(entries: readonly Entry[], head: string) {
+  const checks = new Map<string, { result: NonNullable<Evidence["result"]>; text: string }>();
+  for (const entry of entries) {
+    const evidence = readEvidence(entry);
+    if (evidence?.head !== head || !evidence.command || !evidence.result) continue;
+    checks.set(evidence.command, {
+      result: evidence.result,
+      text: `${evidence.command}: ${evidence.result} (${entry.by} on ${evidence.host}): ${entry.text}`,
+    });
+  }
+  return checks;
 }
 
 async function readSource(path: string): Promise<Buffer> {
@@ -71,7 +84,7 @@ export async function recordHostEvidence(opts: {
         staged.push({ file: { id, name, mime: "text/plain" }, bytes: Buffer.from(scrub(text)) });
       }
     }
-    const evidence = EvidenceSchema.parse({ kind: args.kind, head, host: scrub(args.host?.trim() || hostname()), command: args.command && scrub(args.command), files: staged.map(({ file }) => file) });
+    const evidence = EvidenceSchema.parse({ kind: args.kind, head, host: scrub(args.host?.trim() || hostname()), command: args.command && scrub(args.command), result: args.result, files: staged.map(({ file }) => file) });
     if (staged.length && await headAtWorktree() !== head) throw new Error("Card HEAD changed while preparing evidence; verify the new commit and retry.");
     const card = cards.get(cardId);
     if (!card || card.worktreePath !== worktree || card.state === "done" || card.state === "canceled") throw new Error("Card no longer has the same active worktree.");

@@ -24,7 +24,7 @@ Use the `fleet` CLI via `bash` or `codemode` (`fleet` for live state, `fleet <co
    - The captain's stated facts are true; do not invent unasked compliance or security gates.
 3. **Use the normal landing flow.**
    - Land through `fleet merge` so verification, reviews, and the merge queue stay in sync.
-   - If a worker cannot exercise behavior inside its sandbox, run it on a host at the committed HEAD and attach `fleet evidence` before retrying `fleet merge`.
+   - If a worker cannot exercise behavior inside its sandbox, run it on a host at the committed HEAD and attach `fleet evidence` before retrying `fleet merge`. To supersede a failed or blocked worker check, use `--command "<exact worker command>" --result <pass-or-fail>` in addition to `--summary`. The reviewer still judges live proof.
 4. **Surface real decisions cleanly, one at a time.**
    - Settle holds in your court using charter and prior decisions (`fleet return` / `fleet review`). Lanes escalate to their parent via `fleet escalate`; only First Mate emits to the captain via `fleet emit`.
    - For unresolved review questions, emit on the builder card (`fleet emit --card <id> --review-finding <fid>`) in plain language with 2-3 concrete choices (one default, one `"effect":"decline"` to keep as built).

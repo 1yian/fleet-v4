@@ -25,9 +25,11 @@ When a worker cannot run a live check in its sandbox, a mate or the captain can 
 
 ```bash
 fleet evidence c-42 --summary "Opened the settings page; saved the change and confirmed it persisted." \
-  --command 'bun run e2e' --host maverick --file /tmp/e2e.log --kind live-proof
+  --command 'bun run e2e' --result pass --host maverick --file /tmp/e2e.log --kind live-proof
 fleet merge c-42
 ```
+
+Workers can report an unrun check with `--checks 'bun run e2e=blocked'` (also `not-run` or `not-runnable-in-sandbox`). The merge gate waits for the mate to run it. For a failed or unrun worker check, the latest explicit host result (`--result pass` or `--result fail`) for the exact same `--command` and commit takes precedence. Both results stay in the card history. Older attachments without a typed result remain proof but must be reattached with `--result` to override a check.
 
 `live-proof` is the default kind; `checks` and `screenshots` are recorded but do not satisfy the live-proof step. The reviewer still decides whether the submitted proof covers the behavior. Fleet shows the author, host, exact commit, and attachments in the card timeline and in `fleet card <id> --full`.
 

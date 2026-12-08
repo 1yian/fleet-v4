@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { encode as encodeToon } from "@toon-format/toon";
 import { EVIDENCE_KINDS, readEvidence, type Card, type CardAction, type Entry, type Evidence, type FleetPulse, type GenerativeUiSpec } from "../board/types.ts";
-import { formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema, reportWaitError, type WorkerReport } from "../board/reports.ts";
+import { CHECK_RESULTS, formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema, reportWaitError, type WorkerReport } from "../board/reports.ts";
 import { mateSkills, skillListing } from "./skills.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 
@@ -47,6 +47,7 @@ export interface AxiEvidenceInput {
   readonly summary: string;
   readonly files: readonly string[];
   readonly command?: string;
+  readonly result?: Evidence["result"];
   readonly host?: string;
 }
 
@@ -336,12 +337,13 @@ function renderCardsList(
 function parseReportChecks(raw: string): WorkerReport["checks"] | null {
   const checks: NonNullable<WorkerReport["checks"]> = [];
   const text = raw.trim();
-  const re = /(.+?)=(pass|fail)(?:\s+|$)/gsyu;
+  const re = new RegExp(`(.+?)=(${CHECK_RESULTS.join("|")})(?:\\s+|$)`, "gsyu");
   let end = 0;
   for (const match of text.matchAll(re)) {
     const command = match[1]!.trim();
-    if (!command) return null;
-    checks.push({ command, result: match[2] === "pass" ? "pass" : "fail" });
+    const result = CHECK_RESULTS.find((value) => value === match[2]);
+    if (!command || !result) return null;
+    checks.push({ command, result });
     end = match.index + match[0].length;
   }
   return end === text.length && checks.length ? checks : null;
@@ -407,7 +409,7 @@ async function runWorkerAxi(
       summary: { type: "string", required: true, desc: "What happened, in one or two sentences" },
       evidence: { type: "string", desc: "Observed verification or live proof, separate from the summary" },
       commit: { type: "string", desc: "Full verified commit SHA" },
-      checks: { type: "string", desc: 'Check results, e.g. "bun test=pass bun run lint=pass"' },
+      checks: { type: "string", desc: `Check results (${CHECK_RESULTS.join(", ")}), e.g. "bun test=pass bun run e2e=blocked"` },
       needs: { type: "string", desc: "What you need next" },
       pr: { type: "string", desc: "Full GitHub pull request URL" },
       "reply-to": { type: "string", desc: "Entry ID you are responding to" },
@@ -438,7 +440,7 @@ async function runWorkerAxi(
     }
     const rawChecks = get("checks");
     const checks = rawChecks === undefined ? undefined : parseReportChecks(rawChecks);
-    if (checks === null) return usageErr("--checks expects one or more <command>=pass|fail results.", help);
+    if (checks === null) return usageErr(`--checks expects one or more <command>=${CHECK_RESULTS.join("|")} results.`, help);
     const parsed = WorkerReportSchema.safeParse({ status, summary: get("summary"), evidence: get("evidence"), commit: get("commit"), checks,
       until: until === undefined ? undefined : Date.parse(until), needs: get("needs") ?? get("recommendation"), pr: get("pr"), replyTo: get("reply-to"),
     });
@@ -672,6 +674,7 @@ async function runMateAxi(
       summary: { type: "string", required: true, desc: "What you tested, expected, and observed" },
       file: { type: "repeat", desc: "Absolute daemon-local path to UTF-8 text or a pre-redacted PNG/JPEG" },
       command: { type: "string", desc: "Command that produced the evidence (recorded, not executed)" },
+      result: { type: "string", desc: "Host check result: pass or fail (requires --command)" },
       host: { type: "string", desc: "Machine where the proof ran (defaults to the Fleet daemon host)" },
       kind: { type: "string", desc: "live-proof (default), checks, or screenshots" },
     };
@@ -685,7 +688,10 @@ async function runMateAxi(
     if (!id || p.parsed.positionals.length !== 1 || !summary) return usageErr("A card id and nonempty --summary are required", help);
     const kind = EVIDENCE_KINDS.find((k) => k === (f["kind"] ?? "live-proof"));
     if (!kind) return usageErr("Invalid evidence kind", help);
-    const reply = await backend.recordEvidence(principal, id, { kind, summary, files: (f["file"] as string[] | undefined) ?? [], command: f["command"] as string | undefined, host: f["host"] as string | undefined });
+    const result = f["result"];
+    const command = (f["command"] as string | undefined)?.trim() || undefined;
+    if (result !== undefined && (result !== "pass" && result !== "fail" || !command)) return usageErr("--result must be pass or fail and requires --command", help);
+    const reply = await backend.recordEvidence(principal, id, { kind, summary, files: (f["file"] as string[] | undefined) ?? [], command, result, host: f["host"] as string | undefined });
     return reply.status === "failed" ? cmdErr(reply.message) : ok(reply);
   }
 

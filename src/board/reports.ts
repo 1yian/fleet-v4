@@ -4,12 +4,14 @@ import { CARD_STATES, type CardState, type Entry } from "./types.ts";
 export const REPORT_STATUSES = ["working", "note", "paused", "blocked", "needs-decision", "resolved", "in-review", "done", "merged", "failed", "stopped"] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
 
+export const CHECK_RESULTS = ["pass", "fail", "blocked", "not-run", "not-runnable-in-sandbox"] as const;
+
 export const WorkerReportSchema = z.object({
   status: z.enum(REPORT_STATUSES),
   summary: z.string().trim().min(1),
   evidence: z.string().trim().min(1).optional(),
   commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i, "Use the full commit SHA from git rev-parse HEAD").transform((s) => s.toLowerCase()).optional(),
-  checks: z.array(z.object({ command: z.string().trim().min(1), result: z.enum(["pass", "fail"]) })).optional(),
+  checks: z.array(z.object({ command: z.string().trim().min(1), result: z.enum(CHECK_RESULTS) })).optional(),
   until: z.number().int().optional(),
   needs: z.string().trim().min(1).optional(),
   pr: z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[0-9]+$/, "Use a full GitHub pull request URL").optional(),
@@ -60,13 +62,19 @@ function compact(text: string, limit: number): string {
 }
 
 export function formatReportLine(cardId: string, summary: string, report: RecordedReport): string {
+  const unrun = report.checks?.filter(isUnrunCheck).map((check) => check.command).join(", ");
   return `[fleet] ${cardId} ${report.status}: ${compact(summary, 240)}`
     + (report.commit ? ` (${report.commit.slice(0, 12)})` : "")
     + (report.pr ? ` (${compact(report.pr, 180)})` : "")
     + ` (card now ${report.stateAfter})`
     + (report.status === "paused" && report.until ? ` (until ${new Date(report.until).toISOString()})` : "")
     + (report.needs ? ` (needs ${compact(report.needs, 160)})` : "")
+    + (unrun ? ` (host run needed: ${compact(unrun, 160)})` : "")
     + (report.replyTo ? ` (replies ${compact(report.replyTo, 80)})` : "");
+}
+
+export function isUnrunCheck(check: NonNullable<WorkerReport["checks"]>[number]): boolean {
+  return check.result !== "pass" && check.result !== "fail";
 }
 
 export function formatReportEvidence(report: Pick<RecordedReport, "commit" | "checks" | "evidence">): string {

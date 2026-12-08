@@ -41,7 +41,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
-import { liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
+import { hostCheckResults, liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { reviewSummary } from "../runner/reviewVerdict.ts";
 import { restoreReviewTools, runReviewRound } from "./reviewRound.ts";
@@ -1287,7 +1287,10 @@ export class FleetRuntime {
     const ver = await runInternalVerification({
       card, repo, host, report, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
-      hostEvidence: (head) => liveHostEvidence(this.cards.listEntries(card.id), head)?.entry.text,
+      hostEvidence: (head) => {
+        const entries = this.cards.listEntries(card.id);
+        return { liveProof: liveHostEvidence(entries, head)?.entry.text, checks: hostCheckResults(entries, head) };
+      },
       onCandidate: (change) => {
         const previous = lastRebase?.meta?.candidateFingerprint ?? approvedFingerprint;
         if (typeof previous === "string" && previous !== change.fingerprint) yieldSlot();
@@ -1306,6 +1309,11 @@ export class FleetRuntime {
     const verify = { ...ver.verify, fingerprint: ver.fingerprint, pull: cur.verify?.pull };
     this.cards.updateExecution(card.id, { verify });
 
+    if (ver.needsHostChecks) {
+      yieldSlot();
+      this.cards.hold(card.id, card.mate, { by: "system:verify", reason: ver.reason, initiatedBy: opts.initiatedBy });
+      return { status: "pending", message: ver.reason };
+    }
     if (ver.needsProof) {
       yieldSlot();
       const head = ver.needsProof;
