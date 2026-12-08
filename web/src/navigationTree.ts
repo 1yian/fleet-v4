@@ -1,7 +1,14 @@
 import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
 import type { Card, Initiative, LaneConfig, RepoConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince">;
+type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "verify">;
+
+export interface Prerequisite {
+  id: string;
+  title: string;
+  exists: boolean;
+  problem?: "canceled" | "failed";
+}
 
 export interface NavNode {
   key: string;
@@ -14,9 +21,79 @@ export interface NavNode {
   cardCount: number;
   closedCount: number;
   status?: CardStatus;
+  prerequisites?: Prerequisite[];
+  railFrom?: string;
+  railTo?: string;
 }
 
 export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
+
+const rowRank = (n: NavNode) => n.closedCount ? 3 : n.status === "running" ? 0 : n.status === "captain" ? 1 : 2;
+const compareCards = (a: NavNode, b: NavNode) => rowRank(a) - rowRank(b) || a.card!.createdAt - b.card!.createdAt || a.key.localeCompare(b.key);
+
+// Sort sibling rows. An initiative stays together and acts as a single unit in
+// its project; dependencies that cross that boundary are still explicit badges.
+function orderRows(rows: NavNode[]): NavNode[] {
+  const owner = new Map<string, NavNode>();
+  const byId = new Map<string, NavNode>();
+  const members = (row: NavNode) => row.card ? [row] : row.children;
+  const best = new Map<NavNode, NavNode>();
+  const outgoing = new Map<NavNode, Set<NavNode>>();
+  const incoming = new Map<NavNode, number>();
+  const chainChildren = new Map<NavNode, NavNode[]>();
+  for (const row of rows) {
+    outgoing.set(row, new Set());
+    incoming.set(row, 0);
+    for (const leaf of members(row)) {
+      owner.set(leaf.card!.id, row);
+      byId.set(leaf.card!.id, leaf);
+      const current = best.get(row);
+      if (!current || compareCards(leaf, current) < 0) best.set(row, leaf);
+    }
+  }
+  const sorted = rows.toSorted((a, b) => compareCards(best.get(a)!, best.get(b)!));
+  for (const row of rows) {
+    for (const leaf of members(row)) {
+      for (const id of leaf.card!.needs) {
+        const parent = owner.get(id);
+        if (!parent || (parent === row && !row.card) || (!leaf.closedCount && byId.get(id)?.closedCount)) continue;
+        const edges = outgoing.get(parent)!;
+        if (edges.has(row)) continue;
+        edges.add(row);
+        incoming.set(row, incoming.get(row)! + 1);
+      }
+    }
+    const need = row.prerequisites?.[0];
+    if (row.status !== "waiting" || row.prerequisites?.length !== 1 || !need || need.problem) continue;
+    const parent = owner.get(need.id);
+    if (!parent?.card || parent === row) continue;
+    const children = chainChildren.get(parent) ?? [];
+    children.push(row);
+    chainChildren.set(parent, children);
+  }
+
+  const ordered: NavNode[] = [];
+  const remaining = new Set(sorted);
+  let continuation: NavNode | undefined;
+  while (remaining.size) {
+    let next: NavNode | undefined = continuation;
+    if (!next) for (const row of remaining) if (incoming.get(row) === 0) { next = row; break; }
+    // Old/corrupt data (or a cycle between grouped initiatives) can't always
+    // be ordered. Keep the remaining rows visible, without inventing rails.
+    if (!next) return ordered.concat([...remaining]);
+    remaining.delete(next);
+    ordered.push(next);
+    for (const child of outgoing.get(next)!) incoming.set(child, incoming.get(child)! - 1);
+    const children = chainChildren.get(next);
+    const child = children?.length === 1 ? children[0] : undefined;
+    continuation = child && remaining.has(child) && incoming.get(child) === 0 ? child : undefined;
+    if (continuation) {
+      next.railTo = continuation.card!.id;
+      continuation.railFrom = next.card!.id;
+    }
+  }
+  return ordered;
+}
 
 export function navigationTree(
   lanes: readonly LaneConfig[], cards: readonly TreeCard[], initiatives: readonly Initiative[],
@@ -42,8 +119,9 @@ export function navigationTree(
 
   const projectsByMate = new Map<NavNode, Map<string | null, NavNode>>();
   const reposById = new Map(repos.map((repo) => [repo.id, repo]));
-  const initById = new Map(initiatives.map((init, index) => [init.id, { init, index }]));
+  const initById = new Map(initiatives.map((init) => [init.id, init]));
   const initByProject = new Map<NavNode, Map<string, NavNode>>();
+  const cardsById = new Map(cards.map((card) => [card.id, card]));
   const now = Date.now();
   for (const c of cards) {
     const closed = isClosed(c);
@@ -60,8 +138,14 @@ export function navigationTree(
       });
       projects.set(c.project, group);
     }
-    const leaf = mk(`card:${c.id}`, c.title, { card: c, status: cardStatus(c, now), cardCount: 1, closedCount: Number(closed) });
-    const initiative = c.initiativeId ? initById.get(c.initiativeId)?.init : undefined;
+    const prerequisites = closed ? [] : [...new Set(c.needs)].flatMap((id): Prerequisite[] => {
+      const need = cardsById.get(id);
+      if (need?.state === "done") return [];
+      const problem = need?.state === "canceled" ? "canceled" : need?.state === "held" && need.verify?.status === "failed" ? "failed" : undefined;
+      return [{ id, title: need?.title ?? id, exists: !!need, problem }];
+    });
+    const leaf = mk(`card:${c.id}`, c.title, { card: c, status: cardStatus(c, now), cardCount: 1, closedCount: Number(closed), prerequisites });
+    const initiative = c.initiativeId ? initById.get(c.initiativeId) : undefined;
     if (initiative?.mate === c.mate) {
       // A cross-project initiative is shown in each bucket with only that bucket's cards.
       let nodes = initByProject.get(group);
@@ -70,17 +154,16 @@ export function navigationTree(
       if (!node) {
         node = mk(`${group.key}:initiative:${initiative.id}`, initiative.title, { initiative });
         nodes.set(initiative.id, node);
+        group.children.push(node);
       }
       node.children.push(leaf);
     } else {
       group.children.push(leaf);
     }
   }
-  for (const [group, nodes] of initByProject) {
-    const ordered = Array.from(nodes.entries()).sort(([a], [b]) => initById.get(a)!.index - initById.get(b)!.index);
-    group.children = [...ordered.map(([, node]) => node), ...group.children];
-  }
+  for (const nodes of initByProject.values()) for (const node of nodes.values()) node.children = orderRows(node.children);
   for (const [mate, groups] of projectsByMate) {
+    for (const group of groups.values()) group.children = orderRows(group.children);
     const projects = Array.from(groups.values()).filter((n) => n.project?.id !== null);
     projects.sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
     mate.children = mate.children.concat(projects);

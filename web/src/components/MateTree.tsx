@@ -1,5 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Check, ChevronRight, Layers, MessageSquare, Pencil, X } from "lucide-react";
+import { Check, ChevronRight, Hourglass, Layers, MessageSquare, Pencil, X } from "lucide-react";
 import type { Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
@@ -45,6 +45,29 @@ function RunningElapsed({ since }: { since: number }) {
   return <span className="ml-auto shrink-0 tabular-nums"><span className="sr-only">Running for </span>{formatElapsed(useContext(Now) - since)}</span>;
 }
 
+function isExpanded(n: NavNode, prefs: Record<string, boolean>) {
+  return (prefs[n.key] ?? (n.initiative ? prefs[`initiative:${n.initiative.id}`] : undefined)) !== false;
+}
+
+function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequisites"]>; onSelect: (v: NavView) => void }) {
+  const blocked = needs.some((need) => need.problem);
+  return (
+    <div className={`mb-1.5 ml-6 mr-2 flex w-fit max-w-[calc(100%-2rem)] flex-wrap items-center gap-x-1 rounded px-1.5 py-0.5 text-[11px] leading-tight font-normal ${blocked ? "bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] text-[var(--danger)]" : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"}`}>
+      <Hourglass size={11} className="shrink-0" aria-hidden />
+      <span>{blocked ? "Blocked by" : "After"}</span>
+      {needs.map(({ id, title, exists, problem }, index) => {
+        const label = `${title}${problem ? ` (${problem})` : exists ? "" : " (not on board)"}`;
+        return (
+          <span key={id} className="whitespace-nowrap" title={label}>
+            {exists ? <button type="button" aria-label={`Open prerequisite ${id}: ${label}`} onClick={() => onSelect({ kind: "card", cardId: id })} className="cursor-pointer underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:decoration-current">{id}</button> : id}
+            {index < needs.length - 1 ? "," : ""}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 export const MateTree = memo(function MateTree({
   lanes, cards, repos, hosts, localHostId, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save,
 }: {
@@ -63,11 +86,29 @@ export const MateTree = memo(function MateTree({
 }) {
   const [editingInitKey, setEditingInitKey] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
+  const [hoveredCard, setHoveredCard] = useState<string | null>(null);
+  const [focusedCard, setFocusedCard] = useState<string | null>(null);
   const showClosed = prefs.closed === true;
   const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed), [lanes, cards, initiatives, repos, showClosed]);
   const projectHosts = useMemo(() => new Map(repos.map(({ id, hostId }) => [id, hostId || localHostId])), [repos, localHostId]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const hasRunning = useMemo(() => cards.some((card) => card.state === "running"), [cards]);
+  const visibleCards = useMemo(() => {
+    const visible = new Map<string, NavNode>();
+    const visit = (n: NavNode) => {
+      if (n.card) visible.set(n.card.id, n);
+      else if (isExpanded(n, prefs)) n.children.forEach(visit);
+    };
+    visit(root);
+    return visible;
+  }, [root, prefs]);
+  const spotlight = (hoveredCard && visibleCards.has(hoveredCard) ? hoveredCard : focusedCard);
+  const related = new Set<string>();
+  if (spotlight && visibleCards.has(spotlight)) {
+    for (const need of visibleCards.get(spotlight)?.prerequisites ?? []) if (visibleCards.has(need.id)) related.add(need.id);
+    for (const [id, n] of visibleCards) if (n.prerequisites?.some((need) => need.id === spotlight)) related.add(id);
+    related.delete(spotlight);
+  }
 
   const renderChildren = (n: NavNode, expanded: boolean) =>
     n.children.length > 0 && (
@@ -88,9 +129,58 @@ export const MateTree = memo(function MateTree({
     </button>
   );
 
+  const hostLabel = (id: string) => hostLabels.get(id) ?? (id || "local");
+
   function row(n: NavNode): ReactNode {
     const { card, lane, project, initiative } = n;
-    const expanded = (prefs[n.key] ?? (initiative ? prefs[`initiative:${initiative.id}`] : undefined)) !== false;
+    const expanded = isExpanded(n, prefs);
+
+    if (card) {
+      const active = view.kind === "card" && view.cardId === card.id;
+      const status = n.status!;
+      const needs = n.prerequisites ?? [];
+      const blocked = needs.some((need) => need.problem);
+      const waiting = needs.length && card.state === "waiting"
+        ? `${blocked ? "Blocked by" : "Starts after"} ${(blocked ? needs.filter((need) => need.problem) : needs).map((need) => need.title).join(", ")}` : null;
+      const location = card.host && card.host !== (card.project ? projectHosts.get(card.project) : undefined) ? hostLabel(card.host) : null;
+      const runningSince = status === "running" ? card.runningSince : null;
+      const highlighted = related.has(card.id);
+      const dimmed = related.size > 0 && !highlighted && card.id !== spotlight;
+      return (
+        <li
+          key={n.key}
+          data-card-id={card.id}
+          onMouseEnter={() => setHoveredCard(card.id)}
+          onMouseLeave={() => setHoveredCard(null)}
+          onFocus={() => setFocusedCard(card.id)}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocusedCard(null); }}
+          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"} ${highlighted ? "bg-[var(--bg-hover)] ring-1 ring-inset ring-[var(--border-strong)]" : ""} ${dimmed ? "opacity-50" : ""}`}
+        >
+          {n.railFrom && <span aria-hidden data-dependency-rail="from" className="pointer-events-none absolute left-[10.5px] top-0 h-[9px] w-px bg-[var(--border-strong)]" />}
+          {n.railTo && <span aria-hidden data-dependency-rail="to" className="pointer-events-none absolute left-[10.5px] top-[21px] -bottom-0.5 w-px bg-[var(--border-strong)]" />}
+          <button
+            type="button"
+            aria-current={active ? "page" : undefined}
+            onClick={() => onSelect({ kind: "card", cardId: card.id })}
+            title={[card.id, n.title, CARD_STATUS_LABELS[status], location, waiting ?? (card.needs.length ? `needs ${card.needs.join(", ")}` : null)].filter(Boolean).join(" · ")}
+            className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
+          >
+            <CardStatusGlyph status={status} className="mt-0.5" />
+            <span className="min-w-0 flex-1">
+              <span className="line-clamp-2 leading-snug [overflow-wrap:anywhere]">{n.title}</span>
+              {(waiting || location || runningSince != null) && (
+                <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight font-normal text-[var(--text-muted)]">
+                  {waiting && <span className="truncate">{waiting}</span>}
+                  {location && <span className="truncate">{location}</span>}
+                  {runningSince != null && <RunningElapsed since={runningSince} />}
+                </span>
+              )}
+            </span>
+          </button>
+          {!!needs.length && !n.railFrom && <RelatedBadge needs={needs} onSelect={onSelect} />}
+        </li>
+      );
+    }
 
     if (initiative) {
       const isEditing = editingInitKey === n.key;
@@ -150,51 +240,34 @@ export const MateTree = memo(function MateTree({
       );
     }
 
-    const target: NavView | null = card ? { kind: "card", cardId: card.id }
-      : project ? (project.id === null ? null : { kind: "project", projectId: project.id, mateId: project.mateId })
-        : lane ? { kind: "lane", laneId: lane.id } : { kind: "chat", mateId: "firstmate" };
-    const active = card ? view.kind === "card" && view.cardId === card.id
-      : project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId
-        : (view.kind === "chat" && view.mateId === (lane?.id ?? "firstmate")) || (view.kind === "lane" && view.laneId === lane?.id);
+    const target: NavView | null = project ? (project.id === null ? null : { kind: "project", projectId: project.id, mateId: project.mateId })
+      : lane ? { kind: "lane", laneId: lane.id } : { kind: "chat", mateId: "firstmate" };
+    const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId
+      : (view.kind === "chat" && view.mateId === (lane?.id ?? "firstmate")) || (view.kind === "lane" && view.laneId === lane?.id);
     const status = n.status;
-    const statusTip = status ? `${card ? "" : "Most urgent card: "}${CARD_STATUS_LABELS[status]}` : null;
+    const statusTip = status ? `Most urgent card: ${CARD_STATUS_LABELS[status]}` : null;
     const EmptyBranchIcon = lane ? Layers : MessageSquare;
-    const needsTip = card?.needs.length ? `needs ${card.needs.join(", ")}` : null;
-    const projectHost = card?.project ? projectHosts.get(card.project) : undefined;
-    const hostLabel = (id: string) => hostLabels.get(id) ?? (id || "local");
-    const location = card?.host && card.host !== projectHost ? hostLabel(card.host) : null;
     const machine = project?.id != null ? (project.hostId !== undefined ? hostLabel(project.hostId || localHostId) : "Not configured") : null;
-    const runningSince = status === "running" ? card?.runningSince : null;
     const countTip = n.closedCount ? `${n.cardCount - n.closedCount} active · ${n.closedCount} closed` : `${n.cardCount} active cards`;
 
     return (
       <li key={n.key}>
         <div className={`flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)]"}`}>
-          {target && (n.children.length ? toggleBtn(n, expanded, project ? "project " : "") : <span className={`${card ? "w-1" : "w-[22px]"} shrink-0`} />)}
+          {target && (n.children.length ? toggleBtn(n, expanded, project ? "project " : "") : <span className="w-[22px] shrink-0" />)}
           <button
             type="button"
             onClick={() => target ? onSelect(target) : save(n.key, !expanded)}
             aria-current={active ? "page" : undefined}
             aria-expanded={target ? undefined : expanded}
-            title={[card?.id, n.title, statusTip, machine ?? location, needsTip].filter(Boolean).join(" · ")}
-            className={`fleet-press flex flex-1 min-w-0 gap-1.5 pr-2 text-left text-[13.5px] cursor-pointer ${card ? "items-start py-1.5" : `items-center ${project ? "py-1" : "py-2"}`}`}
+            title={[n.title, statusTip, machine].filter(Boolean).join(" · ")}
+            className={`fleet-press flex flex-1 min-w-0 items-center gap-1.5 pr-2 text-left text-[13.5px] cursor-pointer ${project ? "py-1" : "py-2"}`}
           >
             {!target && <ChevronRight size={14} aria-hidden className={`ml-1 mr-0.5 shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${expanded ? "rotate-90" : ""}`} />}
-            {status ? <CardStatusGlyph status={status} rollup={!card} className={card ? "mt-0.5" : ""} />
+            {status ? <CardStatusGlyph status={status} rollup />
               : <EmptyBranchIcon size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />}
-            {card ? (
-              <span className="min-w-0 flex-1">
-                <span className="line-clamp-2 leading-snug [overflow-wrap:anywhere]">{n.title}</span>
-                {(location || runningSince != null) && (
-                  <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight font-normal text-[var(--text-muted)]">
-                    {location && <span className="truncate">{location}</span>}
-                    {runningSince != null && <RunningElapsed since={runningSince} />}
-                  </span>
-                )}
-              </span>
-            ) : <span className={`truncate ${machine ? "shrink-0 max-w-[65%]" : ""}`}>{n.title}</span>}
+            <span className={`truncate ${machine ? "shrink-0 max-w-[65%]" : ""}`}>{n.title}</span>
             {machine && <span className="truncate font-normal text-[11px] text-[var(--text-muted)]">{machine}</span>}
-            {!card && <span title={countTip} className="ml-auto shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono tabular-nums text-[var(--text-muted)]">{n.cardCount}</span>}
+            <span title={countTip} className="ml-auto shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono tabular-nums text-[var(--text-muted)]">{n.cardCount}</span>
           </button>
         </div>
         {renderChildren(n, expanded)}
