@@ -37,12 +37,13 @@ describe("project navigation", () => {
     expect(project?.status).toBe("running");
   });
 
-  test("nests lanes then projects, splitting initiatives without duplicating cards or dropping needs", () => {
+  test("nests lanes then projects, grouping only buckets with multiple visible initiative cards", () => {
     const parentCard = card("running", "ship", "ship", null, fleet.id);
     const dependent = { ...card("waiting", "ship", "ship", null, app.id), needs: [parentCard.id] };
     const noProject = card("held");
+    const otherFleetCard = card("queued", "ship", "ship", null, fleet.id);
     const root = navigationTree([lane("parent"), lane("ship", "parent")], [
-      noProject, parentCard, dependent, card("queued", "firstmate", "firstmate", null, fleet.id),
+      noProject, parentCard, dependent, otherFleetCard, card("queued", "firstmate", "firstmate", null, fleet.id),
     ], [release], [fleet, app, unused]);
     const ship = root.children[0]!.children[0]!;
     expect(ship.lane?.id).toBe("ship");
@@ -51,10 +52,13 @@ describe("project navigation", () => {
     expect(projectGroups.map((n) => n.title)).toEqual(["App", "Fleet", "No project"]);
     expect(projectGroups.map((n) => n.project?.id)).toEqual([app.id, fleet.id, null]);
     expect(projectGroups[1]?.project?.hostId).toBe("laptop");
-    expect(projectGroups.map((n) => n.children[0]?.children[0]?.card)).toEqual([dependent, parentCard, noProject]);
-    expect(new Set([groups(root)[0]?.key, ...projectGroups.map((n) => n.key)]).size).toBe(4);
-    expect(new Set(projectGroups.map((n) => n.children[0]?.key)).size).toBe(3);
-    expect(root.cardCount).toBe(4);
+    const [appRow, fleetRow, unassignedRow] = projectGroups.map((n) => n.children[0]);
+    expect(appRow?.card).toEqual(dependent);
+    expect(appRow?.prerequisites?.map((n) => n.id)).toEqual([parentCard.id]);
+    expect(fleetRow?.initiative).toEqual(release);
+    expect(fleetRow?.children.map((n) => n.card)).toEqual([parentCard, otherFleetCard]);
+    expect(unassignedRow?.card).toEqual(noProject);
+    expect(root.cardCount).toBe(5);
   });
 
   test("shows a legacy singleton directly under its project, not as an initiative row", () => {
@@ -65,15 +69,25 @@ describe("project navigation", () => {
     expect(rows?.[0]?.card).toEqual(lone);
   });
 
-  test("counts a closed second card without nesting it under the initiative", () => {
+  test("only groups a mixed initiative when its closed card is shown", () => {
     const open = card("held", "ship", "ship", null, fleet.id);
     const done = card("done", "ship", "ship", null, fleet.id);
-    for (const showClosed of [false, true]) {
-      const rows = groups(navigationTree([], [open, done], [release], [fleet], showClosed))[0]?.children;
-      expect(rows?.[0]?.initiative).toEqual(release);
-      expect(rows?.[0]?.children.map(n => n.card)).toEqual([open]);
-      expect(rows?.slice(1).map(n => n.card)).toEqual(showClosed ? [done] : []);
-    }
+    const rows = (showClosed: boolean) => groups(navigationTree([], [open, done], [release], [fleet], showClosed))[0]!.children;
+    expect(rows(false).map((n) => n.card)).toEqual([open]);
+    expect(rows(true)).toHaveLength(1);
+    expect(rows(true)[0]?.initiative).toEqual(release);
+    expect(rows(true)[0]?.children.map((n) => n.card)).toEqual([open, done]);
+  });
+
+  test("groups closed-only initiatives only when history is shown", () => {
+    const done = card("done", "ship", "ship", null, fleet.id);
+    const canceled = { ...card("canceled", "ship", "ship", null, fleet.id), updatedAt: 1 };
+    const tree = (showClosed: boolean) => navigationTree([], [done, canceled], [release], [fleet], showClosed);
+    expect(tree(false).children).toEqual([]);
+    const rows = groups(tree(true))[0]!.children;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.initiative).toEqual(release);
+    expect(rows[0]?.children.map((n) => n.card)).toEqual([canceled, done]);
   });
 
   test("puts closed cards in their own lane and project, including missing and unassigned projects", () => {
@@ -90,27 +104,26 @@ describe("project navigation", () => {
       const [ship, , missing] = root.children;
       expect(ship?.children.map((n) => n.title)).toEqual(["App", "Fleet", "No project"]);
       const [laneApp, laneFleet, noProject] = ship!.children;
-      expect(laneFleet?.children.map((n) => n.title)).toEqual(["Release", "done"]);
+      expect(laneFleet?.children.map((n) => n.title)).toEqual(["Release"]);
       expect([ship?.closedCount, laneFleet?.cardCount, laneFleet?.closedCount]).toEqual([3, 2, 1]);
-      const history = [laneApp?.children[0], laneFleet?.children[1], missing?.children[0], noProject?.children.at(-1)];
+      const history = [laneApp?.children[0], laneFleet?.children[0]?.children[1], missing?.children[0], noProject?.children.at(-1)];
       expect(history.map((n) => n?.card)).toEqual([newer, older, missingProject, unassigned]);
       expect(history.every((n) => n && !n.children.length && !n.railFrom && !n.railTo)).toBe(true);
     }
   });
 
-  test("appends closed cards to their project in update order, outside initiatives and rails", () => {
+  test("appends ungrouped history to its project in update order, without rails", () => {
     const cards = [
-      { ...card("done", "ship", "ship", null, fleet.id), createdAt: 5, updatedAt: 10, needs: ["canceled-ship"] },
-      { ...card("canceled", "ship", "ship", null, fleet.id), createdAt: 1, updatedAt: 20 },
+      { ...card("done", "ship", "ship", null, fleet.id), initiativeId: null, createdAt: 5, updatedAt: 10, needs: ["canceled-ship"] },
+      { ...card("canceled", "ship", "ship", null, fleet.id), initiativeId: null, createdAt: 1, updatedAt: 20 },
       card("running", "ship", "ship", null, fleet.id),
       card("done", "other", "ship", null, app.id),
     ];
-    const hidden = navigationTree([], cards, [release], [fleet, app]);
-    expect(hidden.children.map((n) => n.title)).toEqual(["Fleet"]);
-    expect(hidden.children[0]?.children.map((n) => n.title)).toEqual(["Release"]);
     const shown = navigationTree([], cards, [release], [fleet, app], true);
     expect(shown.children.map((n) => n.title)).toEqual(["App", "Fleet"]);
-    expect(shown.children[1]?.children.map((n) => n.initiative?.id ?? n.card?.id)).toEqual(["release", "canceled-ship", "done-ship"]);
+    const rows = shown.children[1]!.children;
+    expect(rows.map((n) => n.card?.id)).toEqual(["running-ship", "canceled-ship", "done-ship"]);
+    expect(rows.every((n) => !n.railFrom && !n.railTo)).toBe(true);
   });
 
   test("keeps cards for a missing project in a named bucket, separate from No project", () => {
@@ -162,12 +175,13 @@ describe("sidebar dependencies", () => {
   test("labels forks, cross-project needs and initiative boundaries instead of drawing misleading rails", () => {
     const cards = [task("a", "queued"), task("b", "waiting", ["a"]), task("c", "waiting", ["a"]),
       task("d", "waiting", ["a"], { initiativeId: "release" }), task("e", "waiting", ["a"], { project: "other" }),
-      task("f", "done", [], { initiativeId: "release" })];
+      task("f", "queued", [], { initiativeId: "release", createdAt: 1 })];
     const root = navigationTree([], cards, [{ ...release, mate: "firstmate" }], [fleet]);
     const [project, other] = root.children;
     expect(project?.children[0]?.card?.id).toBe("a");
+    expect(project?.children.find((n) => n.initiative)?.children.map((n) => n.card?.id)).toEqual(["d", "f"]);
     const deps = [...project!.children.slice(1).flatMap((n) => n.initiative ? n.children : [n]), other!.children[0]!];
-    expect(deps.map((n) => [n.railFrom, n.prerequisites?.[0]?.id])).toEqual(Array(4).fill([undefined, "a"]));
+    expect(deps.filter((n) => n.card?.id !== "f").map((n) => [n.railFrom, n.prerequisites?.[0]?.id])).toEqual(Array(4).fill([undefined, "a"]));
   });
 
   test("retains canceled, failed and missing prerequisites without rail links", () => {

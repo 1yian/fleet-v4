@@ -29,7 +29,7 @@ export interface NavNode {
 
 export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
 
-const rowRank = (n: NavNode) => n.status === "running" ? 0 : n.status === "captain" ? 1 : 2;
+const rowRank = (n: NavNode) => n.status === "running" ? 0 : n.status === "captain" ? 1 : n.card && isClosed(n.card) ? 3 : 2;
 const compareCards = (a: NavNode, b: NavNode) => rowRank(a) - rowRank(b) || a.card!.createdAt - b.card!.createdAt || a.key.localeCompare(b.key);
 
 // Sort sibling rows. An initiative stays together and acts as a single unit in
@@ -91,6 +91,15 @@ function orderRows(rows: NavNode[]): NavNode[] {
   return ordered;
 }
 
+// History follows active rows in each bucket and does not participate in rails.
+function orderWithHistory(rows: NavNode[]): NavNode[] {
+  const active: NavNode[] = [];
+  const history: NavNode[] = [];
+  for (const row of rows) (row.card && isClosed(row.card) ? history : active).push(row);
+  history.sort((a, b) => b.card!.updatedAt - a.card!.updatedAt || a.key.localeCompare(b.key));
+  return orderRows(active).concat(history);
+}
+
 export function navigationTree(
   lanes: readonly LaneConfig[], cards: readonly TreeCard[], initiatives: readonly Initiative[],
   repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed = false,
@@ -116,10 +125,8 @@ export function navigationTree(
   for (const [child, parent] of parents) parent.children.push(child);
 
   const projectsByMate = new Map<NavNode, Map<string | null, NavNode>>();
-  const closedByProject = new Map<NavNode, NavNode[]>();
   const reposById = new Map(repos.map((repo) => [repo.id, repo]));
   const initById = new Map(initiatives.map((init) => [init.id, init]));
-  const initByProject = new Map<NavNode, Map<string, NavNode>>();
   // Choose one canonical row per ID before assigning projects or initiatives.
   const cardsById = new Map<string, TreeCard>();
   for (const card of cards) {
@@ -127,20 +134,12 @@ export function navigationTree(
     if (!previous || card.updatedAt >= previous.updatedAt) cardsById.set(card.id, card);
   }
   const reviewsByBuilder = new Map<string, TreeCard[]>();
-  // Size is board-wide, not limited by the project's bucket or the closed toggle.
-  const initiativeSizes = new Map<string, number>();
   for (const card of cardsById.values()) {
     const builderId = reviewBuilderId(card);
-    if (builderId) {
-      if (showClosed || !isClosed(card)) {
-        const reviews = reviewsByBuilder.get(builderId) ?? [];
-        reviews.push(card);
-        reviewsByBuilder.set(builderId, reviews);
-      }
-      continue;
-    }
-    const initiative = card.initiativeId ? initById.get(card.initiativeId) : undefined;
-    if (initiative?.mate === card.mate) initiativeSizes.set(initiative.id, (initiativeSizes.get(initiative.id) ?? 0) + 1);
+    if (!builderId || (!showClosed && isClosed(card))) continue;
+    const reviews = reviewsByBuilder.get(builderId) ?? [];
+    reviews.push(card);
+    reviewsByBuilder.set(builderId, reviews);
   }
   const now = Date.now();
   const laneIds = new Set(lanes.map((lane) => lane.id));
@@ -165,41 +164,44 @@ export function navigationTree(
     }
     const leaf = cardRow(c);
     leaf.children = (reviewsByBuilder.get(c.id) ?? []).map((review) => cardRow(review, c)).sort(compareCards);
-    if (closed) {
-      // Keep project history chronological, independent of initiatives and dependency rails.
-      let history = closedByProject.get(group);
-      if (!history) closedByProject.set(group, history = []);
-      history.push(leaf);
-      continue;
+    if (!closed) {
+      leaf.prerequisites = [...new Set(c.needs)].flatMap((id): Prerequisite[] => {
+        const need = cardsById.get(id);
+        if (need?.state === "done") return [];
+        const problem = need?.state === "canceled" ? "canceled" : need?.state === "held" && need.verify?.status === "failed" ? "failed" : undefined;
+        return [{ id, title: need?.title ?? id, exists: !!need, problem }];
+      });
     }
-    leaf.prerequisites = [...new Set(c.needs)].flatMap((id): Prerequisite[] => {
-      const need = cardsById.get(id);
-      if (need?.state === "done") return [];
-      const problem = need?.state === "canceled" ? "canceled" : need?.state === "held" && need.verify?.status === "failed" ? "failed" : undefined;
-      return [{ id, title: need?.title ?? id, exists: !!need, problem }];
-    });
-    const initiative = c.initiativeId ? initById.get(c.initiativeId) : undefined;
-    if (initiative?.mate === c.mate && (initiativeSizes.get(initiative.id) ?? 0) >= 2) {
-      // A cross-project initiative is shown in each bucket with only that bucket's cards.
-      let nodes = initByProject.get(group);
-      if (!nodes) initByProject.set(group, nodes = new Map());
-      let node = nodes.get(initiative.id);
-      if (!node) {
-        node = mk(`${group.key}:initiative:${initiative.id}`, initiative.title, { initiative });
-        nodes.set(initiative.id, node);
-        group.children.push(node);
-      }
-      node.children.push(leaf);
-    } else {
-      group.children.push(leaf);
-    }
+    group.children.push(leaf);
   }
-  for (const nodes of initByProject.values()) for (const node of nodes.values()) node.children = orderRows(node.children);
   for (const [mate, groups] of projectsByMate) {
     for (const group of groups.values()) {
-      const history = closedByProject.get(group) ?? [];
-      history.sort((a, b) => b.card!.updatedAt - a.card!.updatedAt || a.key.localeCompare(b.key));
-      group.children = orderRows(group.children).concat(history);
+      // Count only the filtered rows that can actually share this initiative header.
+      const nodes = new Map<string, NavNode>();
+      const rows: NavNode[] = [];
+      for (const leaf of group.children) {
+        const c = leaf.card!;
+        const initiative = c.initiativeId ? initById.get(c.initiativeId) : undefined;
+        if (!initiative || initiative.mate !== c.mate) {
+          rows.push(leaf);
+          continue;
+        }
+        let node = nodes.get(initiative.id);
+        if (!node) {
+          node = mk(`${group.key}:initiative:${initiative.id}`, initiative.title, { initiative });
+          nodes.set(initiative.id, node);
+        }
+        node.children.push(leaf);
+      }
+      for (const node of nodes.values()) {
+        if (node.children.length >= 2) {
+          node.children = orderWithHistory(node.children);
+          rows.push(node);
+        } else {
+          rows.push(node.children[0]!);
+        }
+      }
+      group.children = orderWithHistory(rows);
     }
     const projects = Array.from(groups.values()).filter((n) => n.project?.id !== null);
     projects.sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));

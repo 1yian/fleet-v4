@@ -72,6 +72,28 @@ test("turning closed cards on shows ten dimmed history rows per project, newest 
   expect(markup).toContain('aria-label="Open prerequisite one-1: one-1 (canceled)"');
 });
 
+test("the sidebar only renders an initiative header when both of its cards pass the filter", () => {
+  const release = { id: "release", mate: "firstmate", title: "Release", summary: "", createdAt: 0, updatedAt: 0 };
+  const cards = [card("open", "one", "running", 0), card("closed", "one", "done", 1)]
+    .map((c) => ({ ...c, initiativeId: release.id }));
+  const hidden = render(cards, false, [release]);
+  expect(hidden).not.toContain('aria-label="Collapse initiative Release"');
+  expect(hidden.match(/data-card-id="[^"]+"/g)).toEqual(['data-card-id="open"']);
+
+  const shown = render(cards, true, [release]);
+  expect(shown).toMatch(/aria-label="Collapse initiative Release".*?<ul[^>]*><li data-card-id="open".*?<li data-card-id="closed"/);
+  expect(shown.match(/data-card-id="[^"]+"/g)).toEqual(['data-card-id="open"', 'data-card-id="closed"']);
+});
+
+test("initiative history is paged and newest first", () => {
+  const release = { id: "release", mate: "firstmate", title: "Release", summary: "", createdAt: 0, updatedAt: 0 };
+  const cards = history.filter((c) => c.project === "one").map((c) => ({ ...c, initiativeId: release.id }));
+  const markup = render(cards, true, [release]);
+  const ids = [...markup.matchAll(/data-card-id="([^"]+)"/g)].map((match) => match[1]);
+  expect(ids).toEqual(Array.from({ length: 10 }, (_, i) => `one-${10 - i}`));
+  expect(markup).toMatch(/aria-label="Collapse initiative Release".*?Show older…/);
+});
+
 test("completing an open prerequisite removes the connector and all dependency text", () => {
   const prerequisite = card("c-10", "one", "queued", 0);
   const dependent = card("c-11", "one", "waiting", 0, [prerequisite.id]);

@@ -113,7 +113,7 @@ export const MateTree = memo(function MateTree({
   const [editTitle, setEditTitle] = useState("");
   const [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
   const shownChildren = useCallback((n: NavNode) => {
-    if (!n.project) return n.children;
+    if (!n.project && !n.initiative) return n.children;
     const historyStart = n.children.findIndex((row) => row.card && isClosed(row.card));
     return historyStart < 0 ? n.children : n.children.slice(0, historyStart + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE));
   }, [closedLimits]);
