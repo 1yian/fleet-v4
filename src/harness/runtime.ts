@@ -19,7 +19,7 @@ import { turnTranscript } from "./turnState.ts";
 import { readEvidence } from "../board/types.ts";
 import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
-import type { ConfigStore } from "../config/store.ts";
+import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { decisionProject, mentionedInitiative, referencedCards } from "../board/decisionProject.ts";
 import { InitiativeGrouping } from "../memory/initiativeGrouping.ts";
@@ -1358,7 +1358,7 @@ export class FleetRuntime {
         if (typeof previous === "string" && previous !== change.fingerprint) yieldSlot();
       },
       review: async (change) => {
-        const review = () => runReviewRound({ extensions: this.reviewExtensions, removedTools: this.dreamerRemovedTools, attachmentsDir: this.configStore.attachmentsDir, stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
+        const review = () => runReviewRound({ extraProtected: host.sshTarget ? [] : [join(this.configStore.fleetHome, "secrets"), expandHome(this.configStore.get().piAuthPath)], extensions: this.reviewExtensions, removedTools: this.dreamerRemovedTools, attachmentsDir: this.configStore.attachmentsDir, stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
         const round = await review();
         // Read already-attached host proof before asking the worker for another run.
         return change.head !== deltaHead && !this.stopped && round.verdict.code === "clear" && !round.proofAccepted && liveHostEvidence(this.cards.listEntries(card.id), change.head) ? review() : round;

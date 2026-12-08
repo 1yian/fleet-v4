@@ -23,7 +23,7 @@ import { reviewExec, type ReviewLaunch } from "./reviewSandbox.ts";
 import { expandHome } from "../config/store.ts";
 import { roleShimsDir } from "./sandbox.ts";
 
-export interface HostCommandResult { readonly ok: boolean; readonly exitCode: number; readonly stdout: string; readonly stderr: string; readonly durationMs: number; }
+export interface HostCommandResult { readonly signalCode?: NodeJS.Signals | number | null; readonly ok: boolean; readonly exitCode: number; readonly stdout: string; readonly stderr: string; readonly durationMs: number; }
 export interface HostToolPresence { readonly git: string | null; readonly bun: string | null; readonly node: string | null; readonly gh: string | null; readonly sandboxTool: string | null; }
 export interface HostProbeResult {
   readonly hostId: string; readonly label: string; readonly sshTarget: string | null; readonly reachable: boolean;
@@ -93,7 +93,7 @@ export async function runOnHost(host: HostConfig | undefined, command: string, o
   const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, opts?.timeoutMs ?? 60_000);
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   clearTimeout(timer);
-  return { ok: exitCode === 0, exitCode, stdout, stderr, durationMs: Date.now() - started };
+  return { ok: exitCode === 0 && !proc.signalCode, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - started };
 }
 
 export function runOnHostSync(host: HostConfig | undefined, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string> }): HostCommandResult {
