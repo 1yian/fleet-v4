@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState, type CSSProperties } from "react";
-import { House, Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun } from "lucide-react";
+import { House, Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun, X } from "lucide-react";
 import { BoardCardStatus } from "../cardStatusContext.ts";
 import { useMateStream } from "../liveStream.ts";
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
@@ -39,6 +39,7 @@ interface Props {
   onRenameInitiative?: (id: string, title: string) => Promise<void>;
   onDeleteInitiative?: (id: string) => Promise<void>;
   onCollapse?: () => void;
+  mobile?: boolean;
 }
 
 const WIDTH_KEY = "fleet-sidebar-width";
@@ -130,7 +131,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
 
 export function Sidebar({
   view, onSelect, pulse, lanes, cards, reviewProgress, triggers, mergeQueue, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
-  onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse,
+  onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
   const [newLaneName, setNewLaneName] = useState("");
@@ -149,20 +150,20 @@ export function Sidebar({
 
   return (
     <aside className="fleet-sidebar w-[min(260px,90vw)] shrink-0 h-full bg-[var(--bg-sidebar)] flex flex-col select-none">
-      <div className="h-14 px-3 flex items-center justify-between gap-1">
+      <div className="h-14 shrink-0 px-3 flex items-center justify-between gap-1">
         <button type="button" onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className="fleet-press flex items-center gap-2.5 rounded-lg px-1.5 py-1 text-left cursor-pointer hover:bg-[var(--bg-hover)]">
           <span className="h-6 w-6 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[13px] font-semibold tracking-tighter">F</span>
           <span className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">Fleet</span>
           <StatusDot tone={sseConnected ? "ok" : "warn"} pulse={!sseConnected} />
         </button>
         <div className="flex items-center gap-1">
-          <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer">
+          <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer">
             <Search className="h-3.5 w-3.5" />
             <span className="font-mono text-[11px]">⌘K</span>
           </button>
           {onCollapse && (
-            <button type="button" onClick={onCollapse} title="Close sidebar (Cmd+B)" aria-label="Close sidebar" className="fleet-press hidden md:inline-flex items-center justify-center rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
-              <PanelLeftClose className="h-4 w-4" />
+            <button type="button" onClick={onCollapse} title={mobile ? undefined : "Close sidebar (Cmd+B)"} aria-label={mobile ? "Close navigation" : "Close sidebar"} className={`fleet-press items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer ${mobile ? "inline-flex size-[44px]" : "hidden p-1.5 md:inline-flex"}`}>
+              {mobile ? <X aria-hidden className="h-5 w-5" /> : <PanelLeftClose aria-hidden className="h-4 w-4" />}
             </button>
           )}
         </div>

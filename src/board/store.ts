@@ -475,7 +475,10 @@ export class CardStore {
     })();
   }
 
-  listDependents(cardId: string): Card[] { return this.list().filter((c) => c.needs.includes(cardId)); }
+  listDependents(cardId: string): Card[] {
+    const rows = this.db.query(`${CARD_SELECT} WHERE EXISTS (SELECT 1 FROM json_each(c.needs_json) n WHERE n.value = ?) ORDER BY c.updated_at DESC`).all(cardId) as Row[];
+    return rows.map((r) => this.mapCard(r));
+  }
 
   create(input: CreateCardInput): Card {
     return this.db.transaction(() => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Brain, Cpu, FolderGit2, KeyRound, Layers, Loader2, Play, Plus, RefreshCw, Server, Sliders, Sparkles, Trash2 } from "lucide-react";
+import { Brain, Cpu, FolderGit2, KeyRound, Layers, Loader2, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
 import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, MergePolicy, RepoConfig, Rigor, SecretMeta } from "../types.ts";
 import { InstructionsSection } from "./InstructionsSection.tsx";
@@ -42,9 +42,9 @@ export function SettingsView({ data, initialTab = "general", projectId, theme, s
       </header>
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[1040px] px-5 sm:px-7 py-7 flex flex-col md:flex-row gap-7 md:gap-10">
-          <nav className="md:w-[220px] shrink-0 flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0">
+          <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0">
             {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
-              <button key={id} type="button" onClick={() => setTab(id)} className={`fleet-press flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}>
+              <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}>
                 <Icon className="h-4.5 w-4.5 text-[var(--text-muted)] shrink-0" /><span>{label}</span>
               </button>
             ))}
@@ -70,7 +70,7 @@ function GeneralSection({ data, theme, onToggleTheme, charterRevision, onRefresh
   return (
     <div className="space-y-6">
       <SettingSection title="Appearance">
-        <SettingRow label="Theme" description="Choose warm obsidian dark or crisp light surfaces.">
+        <SettingRow label="Theme">
           <SegmentedControl ariaLabel="Theme" size="xs" value={theme} onChange={onToggleTheme} options={[{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} />
         </SettingRow>
       </SettingSection>
@@ -152,7 +152,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           </button>
         </div>
         <Button variant="secondary" size="xs" disabled={busy === "scan"} onClick={async () => { setBusy("scan"); try { setDiscovered((await api.discoverRepos(form.hostId)).repos); } finally { setBusy(""); } }}>
-          {busy === "scan" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />} Scan machine
+          {busy === "scan" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />} Scan machine
         </Button>
       </div>
 
@@ -372,16 +372,22 @@ function MachinesSection({ data, onRefresh }: { data: BootstrapPayload; onRefres
               <Badge tone={tone}><StatusDot tone={tone} /> {!probe ? "Unchecked" : probe.reachable ? "Online" : "Offline"}</Badge>
               {host.sshTarget && probe?.reachable && !probe.shimsInstalled && <Button variant="secondary" size="xs" disabled={busyId === host.id} onClick={() => void runBusy(host.id, async () => { await api.bootstrapHost(host.id); })}>Bootstrap</Button>}
               <Button variant="ghost" size="xs" disabled={busyId === host.id} onClick={() => void runBusy(host.id, async () => { await api.probeHost(host.id); })}><RefreshCw className={`h-3 w-3 ${busyId === host.id ? "animate-spin" : ""}`} /> Probe</Button>
-              {host.sshTarget && <Button variant="ghost" size="xs" onClick={async () => { await api.deleteHost(host.id); await onRefresh(); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button>}
+              {host.sshTarget && <Button variant="ghost" size="xs" aria-label={`Remove machine ${host.label}`} onClick={async () => { await api.deleteHost(host.id); await onRefresh(); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button>}
             </SettingRow>
           );
         })}
       </SettingSection>
       <SettingSection title="Add SSH machine" description="Any Tailscale hostname or SSH config alias with key auth.">
         <div className="px-4 py-3">
-          <form onSubmit={(e) => { e.preventDefault(); addHost(sshTarget, label); }} className="flex flex-col sm:flex-row gap-2">
-            <Input value={sshTarget} onChange={(e) => setSshTarget(e.target.value)} placeholder="build-box or user@host" className="flex-1 font-mono text-[12px]" />
-            <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label (optional)" className="sm:w-44" />
+          <form onSubmit={(e) => { e.preventDefault(); addHost(sshTarget, label); }} className="flex flex-col sm:flex-row sm:flex-wrap sm:items-end gap-2">
+            <label className="grid gap-1 sm:flex-1 text-xs text-[var(--text-secondary)]">
+              SSH host
+              <Input value={sshTarget} onChange={(e) => setSshTarget(e.target.value)} placeholder="build-box or user@host" className="min-w-0 font-mono text-[12px]" />
+            </label>
+            <label className="grid gap-1 sm:w-44 text-xs text-[var(--text-secondary)]">
+              Label (optional)
+              <Input value={label} onChange={(e) => setLabel(e.target.value)} />
+            </label>
             <Button type="submit" variant="primary" size="sm" disabled={!sshTarget.trim() || busyId !== null}>{busyId === sshTarget ? "Connecting..." : "Connect"}</Button>
           </form>
         </div>
@@ -417,15 +423,18 @@ function LanesMemorySection({ data, onRefresh, onOpenLane }: Pick<Props, "data" 
     <div className="space-y-6">
       <SettingSection title="Lanes" description="Optional dedicated second mates with their own memory and project scope.">
         <div className="px-4 py-3">
-          <form onSubmit={async (e) => { e.preventDefault(); const clean = laneName.trim(); const id = clean.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); if (!clean || !id) return; await api.saveLane({ id, name: clean, description: "", allowedRepos: [], tier: "orchestrator" }); setLaneName(""); await Promise.all([onRefresh(), load()]); }} className="flex gap-2">
-            <Input value={laneName} onChange={(e) => setLaneName(e.target.value)} placeholder="New lane name (e.g. Release)" className="flex-1" />
+          <form onSubmit={async (e) => { e.preventDefault(); const clean = laneName.trim(); const id = clean.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); if (!clean || !id) return; await api.saveLane({ id, name: clean, description: "", allowedRepos: [], tier: "orchestrator" }); setLaneName(""); await Promise.all([onRefresh(), load()]); }} className="flex flex-wrap items-end gap-2">
+            <label className="grid flex-1 gap-1 text-xs text-[var(--text-secondary)]">
+              New lane name
+              <Input value={laneName} onChange={(e) => setLaneName(e.target.value)} placeholder="e.g. Release" className="min-w-0" />
+            </label>
             <Button type="submit" variant="primary" size="sm" disabled={!laneName.trim()}><Plus className="h-3.5 w-3.5" /> Create lane</Button>
           </form>
         </div>
         {data.config.lanes.length === 0 ? <SettingRow label="No lanes yet" description="First Mate handles all projects directly until you add a lane."><span /></SettingRow> : data.config.lanes.map((lane) => (
           <SettingRow key={lane.id} label={lane.name} description={lane.allowedRepos.length ? `Projects: ${lane.allowedRepos.join(", ")}` : "All configured projects"}>
             <Button variant="secondary" size="xs" aria-label={`${lane.name} lane configuration`} onClick={() => onOpenLane(lane.id)}>Lane configuration</Button>
-            <Button variant="ghost" size="xs" onClick={async () => { await api.deleteLane(lane.id); await Promise.all([onRefresh(), load()]); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button>
+            <Button variant="ghost" size="xs" aria-label={`Remove lane ${lane.name}`} onClick={async () => { await api.deleteLane(lane.id); await Promise.all([onRefresh(), load()]); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button>
           </SettingRow>
         ))}
       </SettingSection>
@@ -441,8 +450,11 @@ function LanesMemorySection({ data, onRefresh, onOpenLane }: Pick<Props, "data" 
               </button>
             ))}
           </div>
-          <div className="flex gap-2">
-            <Input value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="Add or forget a rule..." className="flex-1" />
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="grid w-full gap-1 sm:w-auto sm:flex-1 text-xs text-[var(--text-secondary)]">
+              Memory rule
+              <Input value={noteText} onChange={(e) => setNoteText(e.target.value)} className="min-w-0" />
+            </label>
             <Button variant="primary" size="sm" disabled={!noteText.trim()} onClick={() => void override("remember")}>Remember</Button>
             <Button variant="secondary" size="sm" disabled={!noteText.trim()} onClick={() => void override("forget")}>Forget</Button>
           </div>

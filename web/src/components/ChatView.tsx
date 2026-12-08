@@ -339,7 +339,7 @@ const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, on
         </div>
         {(msg.ui?.spec || msg.ui?.html) && <GenerativeUI spec={msg.ui.spec} html={msg.ui.html} uiState={msg.ui.uiState} onStateChange={(p) => void onChatUiState?.(msg.id, p)} />}
         {copy && (
-          <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}>
+          <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}>
             <CopyButton text={copy} label="Copy response" compact />
             {time && <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">{time}</span>}
           </div>
@@ -408,7 +408,7 @@ function ChatComposer({ chat, stopChat, onSubmit, composer }: {
   const action = composerAction(p.busy, content);
   const stopping = action === "stop";
   return (
-    <form onSubmit={handleSubmit} className="fleet-composer mx-auto w-full max-w-[var(--chat-max-w)]">
+    <form onSubmit={handleSubmit} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
       {sendFailed && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">Chat request failed. Check the conversation before resending.</p>}
       <AttachmentChips files={draft.files} remove={composer.remove}/>
       <textarea
@@ -418,7 +418,7 @@ function ChatComposer({ chat, stopChat, onSubmit, composer }: {
           e.preventDefault();
           if (composerAction(p.busy, content, "enter") === "send") e.currentTarget.form?.requestSubmit();
         }}
-        rows={1} placeholder={`Message ${p.mateName}...`}
+        rows={1} aria-label={`Message ${p.mateName}`} placeholder={`Message ${p.mateName}...`}
         className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]"
       />
       <div className="flex items-center justify-between gap-2 pt-0.5">
@@ -434,7 +434,7 @@ function ChatComposer({ chat, stopChat, onSubmit, composer }: {
           aria-label={stopping ? "Stop" : "Send message"}
           aria-keyshortcuts={stopping ? "Escape" : "Enter"}
           title={stopping ? "Stop (Esc)" : p.busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"}
-          className="fleet-press grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+          className="fleet-press grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
         >
           <ArrowUp aria-hidden="true" className={`col-start-1 row-start-1 h-4.5 w-4.5 transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-0" : "opacity-100"}`} />
           <span aria-hidden="true" className={`col-start-1 row-start-1 h-3 w-3 rounded-[2px] bg-current transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-100" : "opacity-0"}`} />
@@ -607,7 +607,7 @@ export function ChatView(p: ChatProps) {
             </div>
           </div>
           <div className="relative shrink-0">
-            <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-14 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}>
+            <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} tabIndex={showScrollBottom ? 0 : -1} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-14 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}>
               <ArrowDown className="h-4 w-4" />
             </button>
             <div className="fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6">{composer}</div>

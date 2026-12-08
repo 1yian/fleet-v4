@@ -65,9 +65,9 @@ function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply
         if (!setDraft("", draft, {files:[], error:undefined})) return;
         onReply(trimmed, draft.files?.map(f => f.id));
       }}
-      className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]"
+      className="fleet-field-shell flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]"
     >
-      <ReplyField composer={composer} placeholder={card.kindSource === "host:review" ? "Guide the reviewer…" : `Reply on ${card.id} (wakes ${card.holder})...`}/>
+      <ReplyField composer={composer} label={`Reply on ${card.id}`} placeholder={card.kindSource === "host:review" ? "Guide the reviewer…" : `Reply on ${card.id} (wakes ${card.holder})...`}/>
       <Button type="submit" size="xs" disabled={busy || !!draft.uploading || (!trimmed && !draft.files?.length)}>Reply <CornerDownLeft className="h-3.5 w-3.5" /></Button>
     </form>
   );
@@ -115,16 +115,16 @@ export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, ini
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="flex shrink-0 flex-col gap-2 border-b border-[var(--border-hairline)] px-4 py-2 sm:min-h-14 sm:flex-row sm:items-center sm:justify-between sm:px-7">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <SidebarOpenButton show={sidebarCollapsed} onClick={onToggleSidebar} />
-          <button type="button" onClick={onBack} className="fleet-press rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
+          <button type="button" onClick={onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] place-items-center rounded-lg sm:size-8 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
           <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
-          <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)] truncate">{card.title}</h1>
+          <h1 className="min-w-0 flex-1 text-[14px] font-semibold tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">{card.title}</h1>
           {waitingOnTriggers.length>0 && <p className="text-xs text-[var(--text-muted)]">Waiting on trigger {waitingOnTriggers.join(", ")}</p>}
           {queued ? <Badge>{queued.label}</Badge> : <CardStatusLabel card={card} pill />}
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0 empty:hidden">
           {!isCaptainHeld && card.project && card.branchName && isOpen && (
             <Button variant="primary" size="xs" disabled={busy} onClick={() => void runAction(async () => { const r = await api.mergeCard(card.id); setFeedback(r.message); setCard(r.card); })}><GitMerge className="h-3.5 w-3.5" /> Verify & Land</Button>
           )}
@@ -149,7 +149,7 @@ export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, ini
       {hasWorker && (
         <nav aria-label="Card views" className="flex items-center gap-3 px-5 sm:px-7 py-2 border-b border-[var(--border-hairline)]">
           <SegmentedControl ariaLabel="Card views" size="xs" value={tab} onChange={setTab} options={[{ value: "trace", label: "Worker trace" }, { value: "summary", label: `Summary${isCaptainHeld ? " · Decision" : ""}` }]} />
-          <span className="ml-auto text-[12px] text-[var(--text-muted)]">Read-only trace</span>
+          {tab === "trace" && <span className="ml-auto text-[12px] text-[var(--text-muted)]">Read only</span>}
         </nav>
       )}
 
@@ -195,19 +195,19 @@ export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, ini
                   )}
                   {card.verify.reviewNotes && <div className="text-[12.5px] text-[var(--text-secondary)]"><span className="font-medium text-[var(--text-primary)]">Review ({card.verify.reviewerModel || "reviewer"}):</span> {card.verify.reviewNotes}</div>}
                   {card.verify.verdict && card.verify.verdict.findings.length > 0 && (
-                    <div className="space-y-1.5">
+                    <ul aria-label="Review findings" className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
                       {card.verify.verdict.findings.map((f) => (
-                        <div key={f.id} className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-inset)] px-3 py-2 text-[12px] space-y-1">
+                        <li key={f.id} className="space-y-1.5 py-3 text-[13px]">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge tone={f.severity === "error" ? "danger" : f.severity === "warning" ? "warn" : "neutral"}>{f.severity}</Badge>
                             <span className="font-mono text-[var(--text-primary)]">{f.id}</span>
-                            <span className="font-mono text-[var(--text-muted)]">{f.file}:{f.line}</span>
+                            <span className="font-mono text-[var(--text-muted)] [overflow-wrap:anywhere]">{f.file}:{f.line}</span>
                             <Badge tone="neutral">{f.action}</Badge>
                           </div>
-                          <div className="text-[var(--text-secondary)]">{f.text}</div>
-                        </div>
+                          <p className="text-[14px] text-[var(--text-primary)]">{f.text}</p>
+                        </li>
                       ))}
-                    </div>
+                    </ul>
                   )}
                   {card.verify.landingMessage && <div className="text-[12.5px] text-[var(--ok)]">{card.verify.landingMessage}</div>}
                 </div>

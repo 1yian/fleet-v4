@@ -105,7 +105,10 @@ export class CdpPage {
     const page = new CdpPage(proc, ws, Boolean(opts.captureShots));
     await Promise.all([
       page.send("Runtime.enable"),
-      opts.captureShots ? page.setViewport(1440, 900, 2) : Promise.resolve(),
+      ...(opts.captureShots ? [
+        page.setViewport(1440, 900, 2),
+        page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }),
+      ] : []),
     ]);
     return page;
   }
@@ -147,7 +150,7 @@ export class CdpPage {
       if (val) return val;
       await Bun.sleep(2);
     }
-    const page = await this.eval<string>("location.href + '\\n' + (document.body?.innerText ?? '').slice(0, 600)").catch(() => "unavailable");
+    const page = await this.eval<string>("location.href + '\\nFocus: ' + document.activeElement?.tagName + ' ' + (document.activeElement?.getAttribute('aria-label') ?? '') + '\\n' + (document.body?.innerText ?? '').slice(0, 600)").catch(() => "unavailable");
     throw new Error(`Timed out waiting for ${label}. Page: ${page}\nBrowser errors: ${this.errors.join("; ")}`);
   }
 

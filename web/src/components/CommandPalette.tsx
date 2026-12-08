@@ -1,11 +1,10 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Cpu, FolderGit2, House, Inbox, Layers, Moon, Search, Server, Settings, Sun } from "lucide-react";
 import type { Card, LaneConfig } from "../types.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { BoardCardStatus } from "../cardStatusContext.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
-import { usePresence } from "./ui.tsx";
 
 interface Props {
   open: boolean;
@@ -17,14 +16,24 @@ interface Props {
   onToggleTheme: () => void;
 }
 
-export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, onToggleTheme }: Props) {
+export function CommandPalette({ open, ...props }: Props) {
+  return open ? <PaletteDialog {...props} /> : null;
+}
+
+function PaletteDialog({ onClose, lanes, cards, theme, onSelect, onToggleTheme }: Omit<Props, "open">) {
   const statusOf = useContext(BoardCardStatus);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
-  const { mounted, state } = usePresence(open, 170);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const activeRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => { if (open) { setQuery(""); setIndex(0); } }, [open]);
-  if (!mounted) return null;
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    inputRef.current?.focus();
+    return () => dialog.close();
+  }, []);
 
   const ic = "h-3.5 w-3.5";
   const items = [
@@ -51,20 +60,30 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
   const q = query.trim().toLowerCase();
   const filtered = q ? items.filter((i) => i.label.toLowerCase().includes(q) || i.meta.toLowerCase().includes(q)) : items;
   const clamped = Math.min(index, Math.max(0, filtered.length - 1));
+  const activeId = filtered[clamped]?.id;
+  useLayoutEffect(() => { activeRef.current?.scrollIntoView({ block: "nearest" }); }, [activeId]);
 
   return (
-    <div data-state={state} className="fleet-backdrop fixed inset-0 z-50 flex items-start justify-center bg-black/50 backdrop-blur-[4px] pt-[14vh] px-4" onClick={onClose}>
-      <div data-state={state} className="fleet-dialog w-full max-w-[560px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden" style={{ boxShadow: "var(--shadow-popover)" }} onClick={(e) => e.stopPropagation()}>
+    <dialog ref={dialogRef} aria-label="Command palette"
+      onCancel={(e) => { e.preventDefault(); onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      className="fixed inset-x-0 top-[min(14dvh,6rem)] mx-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[75dvh] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/45">
+      <div className="fleet-view-enter flex max-h-[75dvh] flex-col">
         <div className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-4.5 py-3.5">
           <Search className="h-4.5 w-4.5 text-[var(--text-muted)]" />
           <input
-            autoFocus
+            ref={inputRef}
+            role="combobox"
+            aria-label="Search commands"
+            aria-expanded="true"
+            aria-controls="fleet-palette-results"
+            aria-activedescendant={activeId ? `fleet-command-${activeId}` : undefined}
             value={query}
             onChange={(e) => { setQuery(e.target.value); setIndex(0); }}
             onKeyDown={(e) => {
-              if (e.key === "Escape") onClose();
-              else if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.min(filtered.length - 1, i + 1)); }
-              else if (e.key === "ArrowUp") { e.preventDefault(); setIndex((i) => Math.max(0, i - 1)); }
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "ArrowDown") { e.preventDefault(); setIndex(Math.min(Math.max(0, filtered.length - 1), clamped + 1)); }
+              else if (e.key === "ArrowUp") { e.preventDefault(); setIndex(Math.max(0, clamped - 1)); }
               else if (e.key === "Enter" && filtered[clamped]) { e.preventDefault(); filtered[clamped]!.run(); onClose(); }
             }}
             placeholder="Jump to chat, card, or setting..."
@@ -72,15 +91,18 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
           />
           <span className="font-mono text-[11.5px] text-[var(--text-muted)]">ESC</span>
         </div>
-        <div className="max-h-[380px] overflow-y-auto p-2">
-          {filtered.length === 0 ? (
-            <div className="py-8 text-center text-[13.5px] text-[var(--text-muted)]">No matches</div>
-          ) : (
-            filtered.map((item, idx) => (
+        {filtered.length === 0 && <p role="status" className="py-6 text-center text-[14px] text-[var(--text-secondary)]">No matching commands</p>}
+        <div id="fleet-palette-results" role="listbox" aria-label="Commands" className="min-h-0 max-h-[380px] overflow-y-auto p-2">
+          {filtered.map((item, idx) => (
               <button
                 key={item.id}
+                id={`fleet-command-${item.id}`}
+                ref={idx === clamped ? activeRef : undefined}
                 type="button"
-                onMouseEnter={() => setIndex(idx)}
+                role="option"
+                aria-selected={idx === clamped}
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { item.run(); onClose(); }}
                 className={`fleet-press w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-[14px] cursor-pointer ${idx === clamped ? "bg-[var(--bg-active)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
               >
@@ -90,10 +112,9 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
                 </span>
                 <span className="text-[12px] text-[var(--text-muted)] shrink-0 ml-3">{item.meta}</span>
               </button>
-            ))
-          )}
+          ))}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

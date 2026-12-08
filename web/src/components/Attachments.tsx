@@ -27,13 +27,13 @@ export function AttachmentChips({files,remove}: {files?: Attachment[]; remove?: 
     </span>;
   })}</div> : null;
 }
-export function ReplyField({composer, placeholder}: {composer: Composer; placeholder: string}) {
+export function ReplyField({composer, label, placeholder}: {composer: Composer; label: string; placeholder: string}) {
   const {draft,remove,setDraft,restoreCursor} = composer;
   return <div className="w-full">
     <AttachmentChips files={draft.files} remove={remove}/>
     <div className="flex items-center gap-2">
       <AttachmentPicker composer={composer}/>
-      <input ref={restoreCursor} value={draft.text} onChange={e => setDraft(e.target.value)} placeholder={placeholder}
+      <input aria-label={label} ref={restoreCursor} value={draft.text} onChange={e => setDraft(e.target.value)} placeholder={placeholder}
         className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"/>
     </div>
   </div>;

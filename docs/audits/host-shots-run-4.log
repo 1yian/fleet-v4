@@ -1,0 +1,12 @@
+Host run 4: f081868 (Fleet UI includes b87688d); captures committed at ae2d300.
+[1/8] Booting demo repos, Fleet v4 server & Chrome (fast+shots)...
+   PASS: DAG, cycle guard, safe cancel & Dreaming Initiative "OAuth rollout" (3 cards).
+   PASS: QuickJS codemode verified.
+   PASS: Scoped Pi tools, role AXIs, Proactive Dreamer & schedule/dedup verified.
+   PASS: Careful review loop, live proof, fingerprint carryover, rebase-and-reverify & child cleanup verified.
+   PASS: Managed clone, scrubber (2 leaks), 0 peers, safety approval & lanes.
+   PASS: First Mate chat, activity drawer & Generative UI verified.
+   PASS: Durable Mate wake-up verified.
+   PASS: Worker landed onto managed clone (summary 15.39ms) with personal checkout untouched.
+   PASS: Full UI flow (Trace, Lane, Initiatives, Verdict, Inbox/Snooze, Settings, Light/Mobile) zero errors.
+[8/8] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in 9.64s!
