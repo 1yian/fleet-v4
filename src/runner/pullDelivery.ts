@@ -8,10 +8,10 @@ export function pullBody(card: Card, evidence: string, fleetUrl: string): string
 }
 
 type Published = NonNullable<VerifySummary["pull"]>;
-type Snapshot = Omit<Published, "publishedAt"> & { failed: string[]; blocked: boolean };
+type Snapshot = Omit<Published, "publishedAt"> & { failed: string[]; blocked?: string; rebase?: string; calculating: boolean };
 export class InvalidPull extends Error {}
 const CI_REGISTRATION_GRACE_MS = 120_000;
-const fields = "baseRefName,headRefName,headRefOid,isCrossRepository,state,statusCheckRollup,mergeStateStatus,reviewDecision";
+const fields = "baseRefName,headRefName,headRefOid,isCrossRepository,state,statusCheckRollup,mergeable,mergeStateStatus,reviewDecision";
 export class PullDelivery {
   constructor(private repo: RepoConfig, private host: HostConfig | undefined, private branch: string) {
     if (!branch.startsWith("fleet/") || branch === repo.baseBranch) throw Error("Unsafe delivery branch.");
@@ -59,12 +59,20 @@ export class PullDelivery {
       if (["FAILURE","ERROR","TIMED_OUT","CANCELLED","ACTION_REQUIRED","STARTUP_FAILURE","STALE"].includes(result)) failed.push(check.name || check.context || "CI check");
       else if (!["SUCCESS","NEUTRAL","SKIPPED"].includes(result)) pending = true;
     }
-    return { url, state: p.state.toLowerCase(), head: p.headRefOid, failed, blocked: p.mergeStateStatus === "BLOCKED" || ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(p.reviewDecision), ci: failed.length ? "failed" : pending ? "pending" : "passed" };
+    const rebase = p.mergeable === "CONFLICTING" || p.mergeStateStatus === "DIRTY"
+      ? `GitHub PR conflicts with ${this.repo.baseBranch}.`
+      : p.mergeStateStatus === "BEHIND" ? `GitHub PR is behind ${this.repo.baseBranch}.` : undefined;
+    const blocked = !rebase && p.mergeStateStatus === "BLOCKED"
+      ? p.reviewDecision === "CHANGES_REQUESTED" ? "GitHub review changes requested"
+        : p.reviewDecision === "REVIEW_REQUIRED" ? "required GitHub approval" : "GitHub merge requirements"
+      : undefined;
+    const calculating = p.mergeable === "UNKNOWN" || p.mergeStateStatus === "UNKNOWN";
+    return { url, state: p.state.toLowerCase(), head: p.headRefOid, failed, blocked, rebase, calculating, ci: failed.length ? "failed" : pending ? "pending" : "passed" };
   }
 
   async merge(url: string, head: string) {
     // No --admin or --auto. GitHub is authoritative for required checks and reviews.
-    await this.run(`gh pr merge ${q(url)} --${this.repo.mergeMethod} --match-head-commit ${q(head)}`, "GitHub has not allowed the merge; check required approvals and branch protection.");
+    await this.run(`gh pr merge ${q(url)} --${this.repo.mergeMethod} --match-head-commit ${q(head)}`, "GitHub did not merge the verified PR head.");
   }
 
   async deleteBranch(head: string) {

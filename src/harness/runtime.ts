@@ -34,9 +34,9 @@ import { createWorkerExecutionEnv, ensureRoleShims, resolveGitCommonDir, roleShi
 import { readReviewChange } from "../runner/reviewChange.ts";
 import { InvalidPull, PullDelivery, pullBody } from "../runner/pullDelivery.ts";
 import type { MergeItem } from "../board/mergeQueue.ts";
-import { upstreamCandidate, applyUpstream } from "../runner/queueUpstream.ts";
+import { fetchOriginBase, applyUpstream } from "../runner/queueUpstream.ts";
 import { mechanicalRebase } from "../runner/mechanicalRebase.ts";
-import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
+import { landBranchOnBase, runInternalVerification, type LandingOutcome } from "../runner/verify.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
@@ -1311,12 +1311,13 @@ export class FleetRuntime {
     const entries = this.cards.listEntries(card.id);
     const report = latestWorkerReport(entries, card.epoch)?.report;
     const lastRebase = entries.findLast((e) => e.by === LANDING_REBASE);
-    const rebaseTarget = lastRebase?.meta?.rebaseTarget;
     const approvedFingerprint = lastRebase?.meta?.approvedFingerprint;
     const delta = entries.findLast(e => e.by === "system:landing-delta")?.meta;
     const deltaRange = typeof delta?.head === "string" && typeof delta.previous === "string" && typeof delta.base === "string"
       ? { candidate: delta.head, head: delta.previous, base: delta.base } : undefined;
     const deltaHead = deltaRange?.candidate;
+    const deltaTarget = expectedHead && expectedHead === deltaHead ? delta?.target : undefined;
+    const rebaseTarget = deltaTarget ?? lastRebase?.meta?.rebaseTarget;
 
     if (this.stopped) return parkedGate;
     if (!this.cards.mergeQueue.list(repo.id).some(item => item.id === cardId)) {
@@ -1376,14 +1377,8 @@ export class FleetRuntime {
     if ((repo.delivery === "pr" || card.verify?.pull) && (ver.readyToMerge || ver.needsCaptainMerge)) {
       const head = ver.verify.verifiedHead;
       try {
-        if (!head || ver.verify.verdict?.head !== head || ver.verify.verdict.code !== "clear" || (rigor === "careful" && !ver.verify.proofAccepted)) throw Error("No clear review covers the PR head.");
-        const pull = new PullDelivery(repo, host, card.branchName);
-        const fleetUrl = this.diagnostics.getRemoteApiUrl();
-        const reports = [report && formatReportEvidence(report), ...entries.flatMap(entry => {
-          const proof = readEvidence(entry);
-          return proof?.head === head ? [entry.text, ...proof.files.filter(f => f.mime.startsWith("image/")).map(f => `${fleetUrl}/api/cards/${card.id}/evidence/${f.id}`)] : [];
-        })].filter(Boolean).join("\n\n");
-        const published = await pull.publish(head, card, this.scrubber.scrubText(pullBody(card, reports, fleetUrl)));
+        if (!head || ver.verify.verdict?.head !== head || ver.verify.verdict.code !== "clear" || (rigor === "careful" && !ver.verify.proofAccepted && head !== deltaHead)) throw Error("No clear review covers the PR head.");
+        const published = await this.publishPull(repo, card, card.branchName, head);
         const live = this.cards.get(card.id);
         if (live?.state !== card.state || live.epoch !== card.epoch || live.holder !== card.holder) return { status: "failed", message: "Card changed while publishing its PR." };
         this.cards.updateExecution(card.id, { prUrl: published.url, verify: { ...verify, pull: published } });
@@ -1434,7 +1429,7 @@ export class FleetRuntime {
   }
 
   private async snapshotUpstream(repo: RepoConfig): Promise<void> {
-    const head = await upstreamCandidate(repo, this.configStore.getHost(repo.hostId));
+    const head = await fetchOriginBase(repo, this.configStore.getHost(repo.hostId), { unintegratedOnly: true });
     if (!head || this.stopped) return;
     const id = "origin/" + repo.baseBranch + "@" + head;
     if (!this.cards.mergeQueue.list(repo.id).some(i => i.id === id)) this.cards.mergeQueue.admit({ project: repo.id, kind: "upstream", id, phase: "ready", head, approval: null });
@@ -1569,17 +1564,38 @@ export class FleetRuntime {
     // The slot retains its old approved SHA until the rebased SHA passes the gate.
     const deltaHead = this.pendingDeltaHead(item);
     if (deltaHead) return this.reviewLandingDelta(repo, item, deltaHead);
-    const verify = card.verify, verifiedHead = item.head;
+    let verify = card.verify;
+    const verifiedHead = item.head;
     if (!verify || verify.verifiedHead !== verifiedHead || !card.branchName || !card.worktreePath) {
       this.cards.hold(card.id, card.mate, { by: "system:landing", reason: "Queued approval no longer matches the card." });
       return { status: "failed", message: "Invalid queued approval." };
     }
-    if (repo.delivery === "pr" || verify.pull) return this.advancePull(repo, card, verifiedHead, "merge");
-    const rebases = this.cards.listEntries(card.id).filter(e => e.by === LANDING_REBASE);
-    this.cards.updateExecution(card.id, { verify: { ...verify, status: "landing", updatedAt: Date.now() } });
-    let landing = verify.pendingRebase
-      ? { status: "behind" as const, message: "Resuming mechanical rebase checks.", rebaseTarget: verify.pendingRebase.target }
-      : await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
+    const prDelivery = repo.delivery === "pr" || Boolean(verify.pull);
+    let landing: LandingOutcome;
+    if (verify.pendingRebase) {
+      landing = { status: "behind", message: verify.landingMessage ?? "Resuming mechanical rebase checks.", rebaseTarget: verify.pendingRebase.target };
+    } else if (prDelivery) {
+      if (verify.pull && verify.pull.head !== verifiedHead) {
+        try {
+          const published = await this.publishPull(repo, card, card.branchName, verifiedHead);
+          const live = this.cards.get(card.id);
+          if (live?.state !== card.state || live.epoch !== card.epoch || live.holder !== card.holder) return { status: "failed", message: "Card changed while publishing its PR." };
+          verify = { ...verify, pull: published };
+          this.cards.updateExecution(card.id, { verify });
+        } catch (error) {
+          return this.holdPull(card, String(error));
+        }
+      }
+      const result = await this.advancePull(repo, { ...card, verify }, verifiedHead, "merge");
+      if (result.status !== "rebase") return result;
+      verify = this.cards.get(card.id)?.verify ?? verify;
+      const target = await fetchOriginBase(repo, host).catch(() => null);
+      if (!target) return this.holdPull(card, `${result.message} Cannot confirm origin base.`);
+      landing = { status: "behind", message: result.message, rebaseTarget: target };
+    } else {
+      this.cards.updateExecution(card.id, { verify: { ...verify, status: "landing", updatedAt: Date.now() } });
+      landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
+    }
     if (landing.status === "merged") {
       this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", landingMessage: landing.message, updatedAt: Date.now() } });
       const closed = this.cards.closeCard(card.id, landing.message, "system:landing");
@@ -1591,6 +1607,7 @@ export class FleetRuntime {
     if (!live || live.state !== card.state || live.holder !== card.holder || live.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${card.id} changed during landing.` };
     this.cards.updateExecution(card.id, { verify });
     if (landing.status === "behind" || landing.status === "conflict") {
+      const rebases = this.cards.listEntries(card.id).filter(e => e.by === LANDING_REBASE);
       if (landing.rebaseTarget && rebases.filter(e => e.meta?.rebaseTarget === landing.rebaseTarget).length >= MAX_SAME_BASE_ATTEMPTS) {
         const reason = `Builder could not reconcile the same base after ${MAX_SAME_BASE_ATTEMPTS} attempts. ${landing.message}`;
         this.cards.updateExecution(card.id, { verify: { ...verify, status: "failed", landingMessage: reason, updatedAt: Date.now() } });
@@ -1603,7 +1620,7 @@ export class FleetRuntime {
         let rb: Awaited<ReturnType<typeof mechanicalRebase>>;
         try {
           rb = await mechanicalRebase(repo, host, card.worktreePath, card.branchName, verifiedHead, target, verify.pendingRebase, pendingRebase => {
-            this.cards.updateExecution(card.id, { verify: { ...verify, pendingRebase, status: "landing", updatedAt: Date.now() } });
+            this.cards.updateExecution(card.id, { verify: { ...verify, pendingRebase, status: "landing", landingMessage: landing.message, updatedAt: Date.now() } });
           });
         } catch (err) {
           if (this.stopped) return parkedGate;
@@ -1616,19 +1633,25 @@ export class FleetRuntime {
         if (!currentCard || currentCard.epoch !== card.epoch || currentCard.holder !== card.holder || currentCard.state !== card.state) return { status: "failed", message: "Card changed during mechanical rebase." };
         if (rb.after) {
           const { before, after } = rb;
+          const reason = prDelivery ? `${landing.message} ` : "";
+          if (prDelivery && after.head === before.head) {
+            this.cards.updateExecution(card.id, { verify: { ...verify, pendingRebase: undefined, landingMessage: landing.message, updatedAt: Date.now() } });
+            return { status: "pending", message: `${landing.message} Branch already contains the fetched base; waiting for GitHub to refresh.` };
+          }
           if (after.fingerprint === (verify.fingerprint ?? before.fingerprint)) {
-            const carried = { ...verify, pendingRebase: undefined, verifiedHead: after.head, verdict: verify.verdict && { ...verify.verdict, head: after.head }, updatedAt: Date.now() };
+            const carried = { ...verify, pendingRebase: undefined, verifiedHead: after.head, verdict: verify.verdict && { ...verify.verdict, head: after.head }, landingMessage: landing.message, updatedAt: Date.now() };
             const next = { ...item, head: after.head };
             queue.admit(next, () => {
               this.cards.updateExecution(card.id, { verify: carried });
-              this.cards.addEntry(card.id, { by: "system:landing", kind: "verify", text: `Identical change: carried clear verdict from ${before.head} to ${after.head}.` });
+              this.cards.addEntry(card.id, { by: "system:landing", kind: "verify", text: `${reason}Identical change: carried clear verdict from ${before.head} to ${after.head}.` });
             });
             return this.stopped ? parkedGate : this.landApproved(repo, next, this.cards.get(card.id)!);
           }
-          this.cards.addEntry(card.id, { by: "system:landing-delta", kind: "verify", text: `Patch changed after mechanical rebase; reviewing delta at ${after.head}.`, meta: { head: after.head, previous: before.head, base: before.base } });
+          this.cards.addEntry(card.id, { by: "system:landing-delta", kind: "verify", text: `${reason}Patch changed after mechanical rebase; reviewing delta at ${after.head}.`, meta: { head: after.head, previous: before.head, base: before.base, target: after.base } });
           return this.reviewLandingDelta(repo, item, after.head);
         }
-        landing = { ...landing, message: this.scrubber.scrubText(rb.issue) };
+        const issue = this.scrubber.scrubText(rb.issue);
+        landing = { ...landing, message: prDelivery ? `${landing.message} ${issue}` : issue };
       }
       const onto = target ? `the new base commit ${target} (${repo.baseBranch})` : `the latest ${repo.baseBranch} base (fetch it from origin if configured)`;
       const instruction = `${landing.message} Rebase your branch onto ${onto} in this worktree. Resolve any conflicts preserving both the upstream changes and the task's intent; do not overwrite or push the base branch. Re-run the relevant checks, leave the rebased commits on the card branch with a clean worktree, and use fleet-worker report --status done with the new HEAD and check results so the gate can re-review and land. If you cannot safely resolve the rebase, report blocked with concrete evidence and stop.`;
@@ -1638,7 +1661,7 @@ export class FleetRuntime {
           // Only an unchanged patch can retain its captain approval.
           meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined, candidateFingerprint: verify.fingerprint, mechanical: false },
         });
-        this.cards.updateExecution(card.id, { verify: { status: "running", reviewRounds: verify.reviewRounds, landingMessage: landing.message, updatedAt: Date.now() } });
+        this.cards.updateExecution(card.id, { verify: { status: "running", reviewRounds: verify.reviewRounds, pull: verify.pull, landingMessage: landing.message, updatedAt: Date.now() } });
         this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
       });
       return { status: "pending", message: `${landing.message} Builder queued for rebase.` };
@@ -1647,13 +1670,25 @@ export class FleetRuntime {
     return { status: "failed", message: landing.message };
   }
 
+  private publishPull(repo: RepoConfig, card: Card, branch: string, head: string) {
+    const entries = this.cards.listEntries(card.id);
+    const report = latestWorkerReport(entries, card.epoch)?.report;
+    const fleetUrl = this.diagnostics.getRemoteApiUrl();
+    const reports = [report && formatReportEvidence(report), ...entries.flatMap(entry => {
+      const proof = readEvidence(entry);
+      return proof?.head === head ? [entry.text, ...proof.files.filter(f => f.mime.startsWith("image/")).map(f => `${fleetUrl}/api/cards/${card.id}/evidence/${f.id}`)] : [];
+    })].filter(Boolean).join("\n\n");
+    const pull = new PullDelivery(repo, this.configStore.getHost(repo.hostId), branch);
+    return pull.publish(head, card, this.scrubber.scrubText(pullBody(card, reports, fleetUrl)));
+  }
+
   private holdPull(card: Card, message: string): ActionReply {
     this.cards.updateCardUi(card.id, { actions: [] });
     this.cards.hold(card.id, card.mate, { by: "system:landing", reason: message, failed: true });
     return { status: "failed", message };
   }
 
-  private async advancePull(repo: RepoConfig, card: Card, head: string, mode: "merge" | "checks" | "watch"): Promise<ActionReply> {
+  private async advancePull(repo: RepoConfig, card: Card, head: string, mode: "merge" | "checks" | "watch", mergeFailure?: string): Promise<ActionReply | { status: "rebase"; message: string }> {
     const pending = { status: "pending", message: "Waiting on GitHub PR." } as const;
     const { branchName, verify } = card;
     const saved = verify?.pull;
@@ -1669,11 +1704,11 @@ export class FleetRuntime {
       const live = this.cards.get(card.id);
       if (this.stopped || (mode !== "merge" && this.mergeGates.has(card.id)) || live?.holder !== card.holder || live.epoch !== card.epoch || live.state !== card.state) return pending;
       const { state, ci } = status;
-      const waitingForApproval = state === "open" && ci === "passed" && status.blocked;
+      const waitingForApproval = state === "open" && ci === "passed" && Boolean(status.blocked);
       const observed = { ...saved, state, ci, waitingForApproval };
       if (saved.state !== state || saved.ci !== ci || Boolean(saved.waitingForApproval) !== waitingForApproval) {
         this.cards.updateExecution(card.id, { verify: { ...verify, pull: observed } });
-        if (waitingForApproval && !saved.waitingForApproval) this.cards.enqueueSystemWake(card.mate, "pr.blocked", `${card.id} waiting on GitHub approval or branch protection: ${prUrl}`, { cardId: card.id });
+        if (waitingForApproval && !saved.waitingForApproval) this.cards.enqueueSystemWake(card.mate, "pr.blocked", `${card.id} blocked by ${status.blocked}: ${prUrl}`, { cardId: card.id });
       }
       if (state === "closed") return this.holdPull(card, "GitHub PR closed without merging.");
       if (mode === "watch" && state === "open") return pending;
@@ -1694,6 +1729,7 @@ export class FleetRuntime {
         }
         return { status: "merged", branch: repo.baseBranch, message };
       }
+      if (status.rebase) return { status: mode === "merge" ? "rebase" : "pending", message: status.rebase };
       if (ci === "failed") {
         const message = this.scrubber.scrubText(`PR checks failed: ${status.failed.join(", ")}. Inspect ${prUrl}, add a fix commit to the same branch and report the checks.`);
         const rounds = this.cards.listEntries(card.id).filter(e => e.by === "system:review-fix" && e.meta?.ciFix).length;
@@ -1702,10 +1738,12 @@ export class FleetRuntime {
         this.cards.updateCardUi(card.id, { actions: [] });
         this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: message, meta: { ciFix: rounds + 1 } });
         this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
-      } else if (ci === "passed" && mode === "merge" && !status.blocked) {
-        await pull.merge(prUrl, head);
+      } else if (ci === "passed" && mode === "merge" && !status.blocked && !status.calculating) {
+        if (mergeFailure) return this.holdPull(card, mergeFailure);
+        try { await pull.merge(prUrl, head); }
+        catch (error) { return this.advancePull(repo, { ...card, verify: { ...verify, pull: observed } }, head, mode, String(error)); }
       }
-      return pending;
+      return status.blocked && waitingForApproval ? { status: "pending", message: `PR blocked by ${status.blocked}.` } : pending;
     } catch (error) {
       return this.holdPull(card, String(error));
     }

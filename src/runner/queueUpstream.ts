@@ -3,12 +3,12 @@ import { landingPreflight } from "./landingPreflight.ts";
 import { parseKeyValues, runOnHost, shellQuote } from "./hosts.ts";
 
 // Snapshot an immutable commit. Later fetches must not move a queued target.
-export async function upstreamCandidate(repo: RepoConfig, host?: HostConfig): Promise<string | null> {
+export async function fetchOriginBase(repo: RepoConfig, host?: HostConfig, { unintegratedOnly = false } = {}): Promise<string | null> {
   const base = shellQuote(repo.baseBranch || 'main');
   const result = await runOnHost(host, `git remote get-url origin >/dev/null 2>&1 || exit 0
     git fetch -q --no-write-fetch-head origin ${shellQuote(`+refs/heads/${repo.baseBranch || 'main'}:refs/remotes/origin/${repo.baseBranch || 'main'}`)} || exit 1
     sha=$(git rev-parse --verify refs/remotes/origin/${base}) || exit 1
-    git merge-base --is-ancestor "$sha" refs/heads/${base} || echo "$sha"`, { cwd: repo.path, timeoutMs: 60_000 });
+    ${unintegratedOnly ? `git merge-base --is-ancestor "$sha" refs/heads/${base} || ` : ''}echo "$sha"`, { cwd: repo.path, timeoutMs: 60_000 });
   if (!result.ok) throw Error('Cannot confirm origin base.');
   const sha = result.stdout.trim();
   return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(sha) ? sha : null;

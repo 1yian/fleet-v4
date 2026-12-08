@@ -208,7 +208,7 @@ export const MateTree = memo(function MateTree({
                 <span className="min-w-0 flex-1 truncate">{n.title}</span>
                 {time && <CardTime time={time} tooltip={tooltip} />}
               </span>
-              {card.verify?.pull && <span className="block text-[11px]">PR {card.verify.pull.state} · CI {card.verify.pull.ci}{card.verify.pull.waitingForApproval && " · waiting on GitHub approval/protection"}</span>}
+              {card.verify?.pull && <span className="block text-[11px]">PR {card.verify.pull.state} · CI {card.verify.pull.ci}{card.verify.pull.waitingForApproval && " · blocked by GitHub merge requirements"}</span>}
               {(queued?.label || detail) && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{queued?.label ?? detail}</span>}
             </span>
           </button>
