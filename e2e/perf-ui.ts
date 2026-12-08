@@ -2,6 +2,7 @@
 // HOME="$d" FLEET_HOME="$d" TRACE_PATH="$TMPDIR/ui-trace.json" bun e2e/perf-ui.ts
 // Never start the scheduler against the copied board. No live config, accounts or secrets required.
 import { chromium } from 'playwright';
+import type { LiveStreamState } from '../src/harness/runtime.ts';
 import { tmpdir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import { createFleetInstance } from '../src/cli.ts';
@@ -36,6 +37,31 @@ try {
     const ts: number[] = []; while(ts.length < 30) ts.push(await new Promise<number>(r => requestAnimationFrame(r)));
     return ts.slice(1).map((v,i) => v-ts[i]!).sort((a,b)=>a-b)[27];
   });
+  const startedAt = Date.now();
+  const publishDelta = (i: number) => {
+    const stream: LiveStreamState = {
+      mateId: 'firstmate', busy: true, startedAt, thinkingActive: true,
+      partialText: 'Testing '.repeat(i), partialThinking: 'Comparing the frame samples. '.repeat(i + 1),
+      activeTools: [
+        {id: 'scan', name: 'read', summary: 'Reading fixture trace', input: 'trace.json'},
+        {id: 'count', name: 'bash', summary: 'Counting fixture samples', input: 'wc -l samples.txt'},
+        {id: 'merge', name: 'bash', summary: '$ fleet merge c-4', input: 'fleet merge c-4'},
+      ].map(tool => ({...tool, status: 'running', startedAt, output: ''})),
+      turnContent: [
+        {type: 'text', text: '## Fixture analysis\n\n- Compare frame times\n- Inspect the live tools'},
+        {type: 'tools', callId: 'merge'},
+        {type: 'text', text: '```ts\nconst budgetMs = 33;\n```'},
+      ],
+    };
+    runtime.bus.publish('chat.stream', {stream});
+  };
+  publishDelta(0);
+  // Closed drawers omit the live tool rows; exercise the expanded view while typing.
+  await page.getByRole('button', {name: /^Reading fixture trace/, expanded: false}).click();
+  await page.getByText('Counting fixture samples', {exact: true}).waitFor();
+  await page.getByRole('heading', {name: 'Fixture analysis'}).waitFor();
+  await page.getByText('Merging c-4…', {exact: true}).waitFor();
+  await page.locator('textarea').last().focus();
   const initial = await page.evaluate(() => {
     const frames: number[] = [], input: number[] = [];
     Object.assign(window,{frameSamples: frames,input});
@@ -45,7 +71,7 @@ try {
   });
   const keys = page.keyboard.type('measuring input latency', {delay: 25});
   for(let i=1;i<=90;i++) {
-    runtime.bus.publish('chat.stream', {stream:{mateId:'firstmate',busy:true,partialText:'Testing '.repeat(i)}});
+    publishDelta(i);
     await Bun.sleep(16);
   }
   await keys;
