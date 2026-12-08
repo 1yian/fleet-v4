@@ -1,11 +1,12 @@
 import type { Card } from "./types.ts";
 
-export type CardStatus = Card["state"] | "captain" | "snoozed";
+export type CardStatus = Card["state"] | "captain" | "snoozed" | "declared-wait";
 
 export const CARD_STATUS_LABELS: Record<CardStatus, string> = {
   running: "Running",
   queued: "Queued",
   waiting: "Waiting on dependencies",
+  "declared-wait": "Waiting",
   held: "Needs mate attention",
   captain: "Waiting on captain",
   snoozed: "Snoozed",
@@ -25,6 +26,7 @@ export const STATUS_URGENCY: Record<CardStatus, number> = {
   running: 5,
   queued: 4,
   waiting: 3,
+  "declared-wait": 3,
   snoozed: 2,
   done: 1,
   canceled: 0,

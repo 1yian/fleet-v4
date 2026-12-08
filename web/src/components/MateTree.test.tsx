@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Card } from "../types.ts";
+import type { Card, Initiative } from "../types.ts";
 import { MateTree } from "./MateTree.tsx";
 
 const card = (id: string, project: string | null, state: Card["state"], updatedAt: number, needs: string[] = []): Card => ({
@@ -11,8 +11,8 @@ const card = (id: string, project: string | null, state: Card["state"], updatedA
   result: "", createdBy: "firstmate", kindSource: null, entryCount: 0, wait: null,
 });
 
-function render(cards: Card[], showClosed: boolean) {
-  return renderToStaticMarkup(<MateTree cards={cards} lanes={[]} repos={[]} hosts={[]} localHostId="" initiatives={[]} triggers={[]}
+function render(cards: Card[], showClosed: boolean, initiatives: Initiative[] = []) {
+  return renderToStaticMarkup(<MateTree cards={cards} lanes={[]} repos={[]} hosts={[]} localHostId="" initiatives={initiatives} triggers={[]}
     prefs={{}} save={() => {}} view={{ kind: "inbox" }} onSelect={() => {}} showClosed={showClosed} />);
 }
 
@@ -72,8 +72,35 @@ test("completing an open prerequisite removes the connector and all dependency t
 test("an unmet prerequisite outside the project gets a badge but no rail", () => {
   const markup = render([card("c-10", "one", "queued", 0), card("c-11", "two", "waiting", 0, ["c-10", "c-12"]),
     card("c-12", "two", "done", 0)], false);
-  expect(markup).toContain("Starts after c-10");
   expect(markup).toContain('aria-label="Open prerequisite c-10: c-10"');
+  expect(markup).not.toContain("Starts after");
   expect(markup).not.toContain("c-12");
   expect(markup).not.toContain("data-dependency-rail");
+});
+
+test("renders one row per card across initiative and dependency placements", () => {
+  const initiative = { id: "release", mate: "firstmate", title: "Release", summary: "", createdAt: 0, updatedAt: 0 };
+  const prerequisite = { ...card("c-52", "one", "held", 2), initiativeId: initiative.id, title: "Sign-in" };
+  const sameGroup = { ...card("c-53", "one", "waiting", 0, [prerequisite.id]), initiativeId: initiative.id };
+  const otherGroup = { ...card("c-54", "one", "waiting", 0, [prerequisite.id]), createdAt: -1 };
+  const stale = { ...prerequisite, project: "old project", initiativeId: null, title: "Old title", updatedAt: 1 };
+
+  for (const input of [[prerequisite, sameGroup, otherGroup], [prerequisite, stale, sameGroup, otherGroup]]) {
+    const markup = render(input, false, [initiative]);
+    expect(markup.match(/data-card-id="[^"]+"/g)).toEqual(['data-card-id="c-54"', 'data-card-id="c-52"', 'data-card-id="c-53"']);
+    expect(markup).not.toContain("Old title");
+    expect(markup).toContain('aria-label="Open prerequisite c-52: Sign-in"');
+    expect(markup.match(/data-dependency-rail=/g)).toHaveLength(2);
+    expect(markup).toContain("Starts after Sign-in");
+  }
+});
+
+test("a declared wait replaces the mate-attention glyph and shows its reason", () => {
+  const held = card("c-52", "one", "held", 0);
+  expect(render([held], false)).toContain('aria-label="Needs mate attention"');
+  const at = Date.now();
+  const markup = render([{ ...held, wait: { declaredBy: "firstmate", reason: "merge queue", at, until: at + 60_000 } }], false);
+  expect(markup).toContain('aria-label="Waiting"><title>Waiting</title><circle cx="7" cy="7" r="5"></circle></svg>');
+  expect(markup).toContain('class="truncate">waiting: merge queue');
+  expect(markup).not.toContain("Needs mate attention");
 });

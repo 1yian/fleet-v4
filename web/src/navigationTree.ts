@@ -35,7 +35,6 @@ const compareCards = (a: NavNode, b: NavNode) => rowRank(a) - rowRank(b) || a.ca
 // its project; dependencies that cross that boundary are still explicit badges.
 function orderRows(rows: NavNode[]): NavNode[] {
   const owner = new Map<string, NavNode>();
-  const members = (row: NavNode) => row.card ? [row] : row.children;
   const best = new Map<NavNode, NavNode>();
   const outgoing = new Map<NavNode, Set<NavNode>>();
   const incoming = new Map<NavNode, number>();
@@ -43,23 +42,19 @@ function orderRows(rows: NavNode[]): NavNode[] {
   for (const row of rows) {
     outgoing.set(row, new Set());
     incoming.set(row, 0);
-    for (const leaf of members(row)) {
-      owner.set(leaf.card!.id, row);
+    if (row.card) owner.set(row.card.id, row);
+    for (const leaf of row.card ? [row] : row.children) {
       const current = best.get(row);
       if (!current || compareCards(leaf, current) < 0) best.set(row, leaf);
     }
   }
   const sorted = rows.toSorted((a, b) => compareCards(best.get(a)!, best.get(b)!));
   for (const row of rows) {
-    for (const leaf of members(row)) {
-      for (const { id } of leaf.prerequisites ?? []) {
-        const parent = owner.get(id);
-        if (!parent || (parent === row && !row.card)) continue;
-        const edges = outgoing.get(parent)!;
-        if (edges.has(row)) continue;
-        edges.add(row);
-        incoming.set(row, incoming.get(row)! + 1);
-      }
+    for (const { id } of row.prerequisites ?? []) {
+      const parent = owner.get(id);
+      if (!parent) continue;
+      outgoing.get(parent)!.add(row);
+      incoming.set(row, incoming.get(row)! + 1);
     }
     if (row.status !== "waiting") continue;
     if (row.prerequisites?.length !== 1) continue;
@@ -78,8 +73,8 @@ function orderRows(rows: NavNode[]): NavNode[] {
   while (remaining.size) {
     let next: NavNode | undefined = continuation;
     if (!next) for (const row of remaining) if (incoming.get(row) === 0) { next = row; break; }
-    // Old/corrupt data (or a cycle between grouped initiatives) can't always
-    // be ordered. Keep the remaining rows visible, without inventing rails.
+    // Cyclic data can't always be ordered. Keep the remaining rows visible
+    // without inventing rails.
     if (!next) return ordered.concat([...remaining]);
     remaining.delete(next);
     ordered.push(next);
@@ -123,7 +118,12 @@ export function navigationTree(
   const reposById = new Map(repos.map((repo) => [repo.id, repo]));
   const initById = new Map(initiatives.map((init) => [init.id, init]));
   const initByProject = new Map<NavNode, Map<string, NavNode>>();
-  const cardsById = new Map(cards.map((card) => [card.id, card]));
+  // Choose one canonical row per ID before assigning projects or initiatives.
+  const cardsById = new Map<string, TreeCard>();
+  for (const card of cards) {
+    const previous = cardsById.get(card.id);
+    if (!previous || card.updatedAt >= previous.updatedAt) cardsById.set(card.id, card);
+  }
   // Size is board-wide, not limited by the project's bucket or the closed toggle.
   const initiativeSizes = new Map<string, number>();
   for (const card of cardsById.values()) {
@@ -131,7 +131,7 @@ export function navigationTree(
     if (initiative?.mate === card.mate) initiativeSizes.set(initiative.id, (initiativeSizes.get(initiative.id) ?? 0) + 1);
   }
   const now = Date.now();
-  for (const c of cards) {
+  for (const c of cardsById.values()) {
     const closed = isClosed(c);
     if (closed && !showClosed) continue;
     const mate = mates.get(c.mate) ?? root;
@@ -146,7 +146,7 @@ export function navigationTree(
       });
       projects.set(c.project, group);
     }
-    const leaf = mk(`card:${c.id}`, c.title, { card: c, status: cardStatus(c, now), cardCount: 1, closedCount: Number(closed) });
+    const leaf = mk(`card:${c.id}`, c.title, { card: c, status: !closed && c.wait ? "declared-wait" : cardStatus(c, now), cardCount: 1, closedCount: Number(closed) });
     if (closed) {
       // Keep project history chronological, independent of initiatives and dependency rails.
       let history = closedByProject.get(group);

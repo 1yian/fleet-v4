@@ -101,8 +101,6 @@ export const MateTree = memo(function MateTree({
 }) {
   const [editingInitKey, setEditingInitKey] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
-  const [hoveredCard, setHoveredCard] = useState<string | null>(null);
-  const [focusedCard, setFocusedCard] = useState<string | null>(null);
   const [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
   const shownChildren = useCallback((n: NavNode) => n.project && n.closedCount
     ? n.children.slice(0, n.children.length - n.closedCount + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE))
@@ -111,22 +109,6 @@ export const MateTree = memo(function MateTree({
   const projectHosts = useMemo(() => new Map(repos.map(({ id, hostId }) => [id, hostId || localHostId])), [repos, localHostId]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const clockActive = useMemo(() => cards.some((card) => card.state === "running" || card.wait), [cards]);
-  const visibleCards = useMemo(() => {
-    const visible = new Map<string, NavNode>();
-    const visit = (n: NavNode) => {
-      if (n.card) visible.set(n.card.id, n);
-      else if (isExpanded(n, prefs)) shownChildren(n).forEach(visit);
-    };
-    root.children.forEach(visit);
-    return visible;
-  }, [root, prefs, shownChildren]);
-  const spotlight = (hoveredCard && visibleCards.has(hoveredCard) ? hoveredCard : focusedCard);
-  const related = new Set<string>();
-  if (spotlight && visibleCards.has(spotlight)) {
-    for (const need of visibleCards.get(spotlight)?.prerequisites ?? []) if (visibleCards.has(need.id)) related.add(need.id);
-    for (const [id, n] of visibleCards) if (n.prerequisites?.some((need) => need.id === spotlight)) related.add(id);
-    related.delete(spotlight);
-  }
 
   const renderChildren = (n: NavNode, expanded: boolean) => {
     const children = shownChildren(n);
@@ -183,22 +165,15 @@ export const MateTree = memo(function MateTree({
       const active = view.kind === "card" && view.cardId === card.id;
       const status = n.status!;
       const needs = n.prerequisites ?? [];
-      const blocked = needs.filter((need) => need.problem);
-      const waiting = card.wait ? `waiting: ${card.wait.reason}` : needs.length && card.state === "waiting"
-        ? `${blocked.length ? "Blocked by" : "Starts after"} ${(blocked.length ? blocked : needs).map((need) => need.title).join(", ")}` : null;
+      const waiting = card.wait ? `waiting: ${card.wait.reason}` : n.railFrom
+        ? `Starts after ${needs[0]?.title ?? n.railFrom}` : null;
       const location = card.host && card.host !== (card.project ? projectHosts.get(card.project) : undefined) ? hostLabel(card.host) : null;
       const runningSince = status === "running" ? card.runningSince : null;
-      const highlighted = related.has(card.id);
-      const dimmed = related.size > 0 && !highlighted && card.id !== spotlight;
       return (
         <li
           key={n.key}
           data-card-id={card.id}
-          onMouseEnter={() => setHoveredCard(card.id)}
-          onMouseLeave={() => setHoveredCard(null)}
-          onFocus={() => setFocusedCard(card.id)}
-          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocusedCard(null); }}
-          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"} ${highlighted ? "bg-[var(--bg-hover)] ring-1 ring-inset ring-[var(--border-strong)]" : ""} ${dimmed ? "opacity-50" : n.closedCount ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""}`}
+          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"} ${n.closedCount ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""}`}
         >
           {n.railFrom && <span aria-hidden data-dependency-rail="from" className="pointer-events-none absolute left-[10.5px] top-0 h-[9px] w-px bg-[var(--border-strong)]" />}
           {n.railTo && <span aria-hidden data-dependency-rail="to" className="pointer-events-none absolute left-[10.5px] top-[21px] -bottom-0.5 w-px bg-[var(--border-strong)]" />}
@@ -206,7 +181,7 @@ export const MateTree = memo(function MateTree({
             type="button"
             aria-current={active ? "page" : undefined}
             onClick={() => onSelect({ kind: "card", cardId: card.id })}
-            title={[card.id, n.title, CARD_STATUS_LABELS[status], location, waiting ?? (needs.length ? `needs ${needs.map((need) => need.id).join(", ")}` : null)].filter(Boolean).join(" · ")}
+            title={[card.id, n.title, CARD_STATUS_LABELS[status], location, waiting].filter(Boolean).join(" · ")}
             className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
           >
             <CardStatusGlyph status={status} className="mt-0.5" />

@@ -7,6 +7,7 @@ const shapes: Record<CardStatus, ReactNode> = {
   running: <>{ring}<path d="M7 2a5 5 0 0 0 0 10Z" fill="currentColor" stroke="none" /></>,
   queued: ring,
   waiting: ring,
+  "declared-wait": ring,
   held: <>{ring}<circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none" /></>,
   captain: <circle cx="7" cy="7" r="5.75" fill="currentColor" stroke="none" />,
   snoozed: ring,
