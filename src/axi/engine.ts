@@ -48,7 +48,8 @@ export interface AxiBackend {
   readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly rigor?: Card["rigor"]; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<ActionReply>;
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
-  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean }) => Promise<ActionReply>;
+  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly reviewFindingId?: string }) => Promise<ActionReply>;
+  readonly settleReview: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, findingId: string, declined: boolean, answer: string) => ActionReply;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly requestMerge: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string) => Promise<ActionReply>;
@@ -511,6 +512,7 @@ async function runMateAxi(
     "  wait <id>          Declare or clear an external wait (default backstop: 4h)",
     "  needs <id>         Add prerequisite card IDs to an open card",
     "  emit               Surface a decision or proof card to the captain",
+    "  review <id>        Settle a pending review question without asking the captain",
     "  merge <id>         Run verification and merge gate for a card branch",
     "  close <id>         Mark a finished card done",
     "  cancel <id>        Cancel an obsolete card",
@@ -656,6 +658,7 @@ async function runMateAxi(
       title: { type: "string", required: true, desc: "Short decision or milestone title" },
       summary: { type: "string", required: true, desc: "Concise summary for the captain" },
       card: { type: "string", desc: "Existing card id to update" },
+      "review-finding": { type: "string", desc: "One pending review finding ID on the builder's --card" },
       recommendation: { type: "string", desc: "Recommended option" },
       consequences: { type: "string", desc: "Impact or risk" },
       actions: { type: "string", desc: "JSON array of 2-3 choices [{id,label,style,isDefault,declines,effect}]" },
@@ -683,8 +686,27 @@ async function runMateAxi(
       spec: specParsed.value,
       html: p.parsed.flags["html"] as string | undefined,
       forceAsk: Boolean(p.parsed.flags["force-ask"]),
+      reviewFindingId: p.parsed.flags["review-finding"] as string | undefined,
     });
     return ok(reply);
+  }
+
+  if (cmd === "review") {
+    const flags: FlagMap = {
+      finding: { type: "string", required: true, desc: "Pending finding ID" },
+      fix: { type: "string", desc: "Builder directive based on the captain's existing guidance" },
+      decline: { type: "string", desc: "Reason to keep the behavior as built" },
+    };
+    const help = formatCommandHelp(`${bin} review <card_id> --finding <id> (--fix <directive> | --decline <reason>)`, "Record the mate's resolution of a review question", flags, []);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const id = p.parsed.positionals[0];
+    const fix = (p.parsed.flags["fix"] as string | undefined)?.trim();
+    const decline = (p.parsed.flags["decline"] as string | undefined)?.trim();
+    if (!id || Number(Boolean(fix)) + Number(Boolean(decline)) !== 1) return usageErr("Provide a card ID and exactly one of --fix or --decline", help);
+    const reply = backend.settleReview(principal, id, p.parsed.flags["finding"] as string, Boolean(decline), decline || fix!);
+    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply);
   }
 
   if (cmd === "merge") {
@@ -862,7 +884,7 @@ async function runMateAxi(
     return ok({ ...reply, action });
   }
 
-  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, wait, needs, emit, merge, close, cancel, status, skill, setup, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, wait, needs, emit, review, merge, close, cancel, status, skill, setup, ui)`, topHelp);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {

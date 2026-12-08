@@ -92,7 +92,7 @@ const setup = {
 } as const;
 type SetupAction = keyof typeof setup;
 const aliases: Record<string, string> = { decide: "emit", view: "card" };
-const commands = new Set(["card", "cards", "status", "dispatch", "close", "cancel", "merge", "emit", "needs", "setup", "handoff", "ui"]);
+const commands = new Set(["card", "cards", "status", "dispatch", "close", "cancel", "merge", "emit", "review", "needs", "setup", "handoff", "ui"]);
 const booleanFlags = new Set(["all", "full", "probe", "probe-machines", "force-ask", "cancel-exclusive-needs", "sandbox", "guide"]);
 const string = (value: unknown) => typeof value === "string" && !value.includes(dynamic) ? value : undefined;
 const cardId = (value: unknown) => typeof value === "string" && /^c-\d+$/u.test(value) ? value : undefined;
@@ -168,6 +168,7 @@ function matches(call: Invocation, r: Record<string, unknown>) {
     case "close": return r.status === "done" || r.status === "already_done";
     case "cancel": return r.status === "canceled" || r.status === "already_canceled";
     case "merge": return Boolean(id && (r.status === "ok" || r.status === "merged" || r.status === "pending" || r.status === "failed"));
+    case "review":
     case "needs": return r.status === "updated";
     case "emit": return r.status === "surfaced" || r.status === "ok" || (r.status === "failed" && r.card === undefined);
     case "setup": return r.status === "ok" || r.status === "pending" || Array.isArray(r.status);
@@ -232,6 +233,7 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
       tone = msg && !surfaced && r.status !== "surfaced" ? "error" : "normal";
       text = tone === "error" ? item("Captain request held for", msg) : `Asked captain: ${line(string(r.title) ?? flag("title") ?? id ?? "Decision requested")}`;
       break;
+    case "review": text = item("Recorded review decision for"); tone = "quiet"; break;
     case "needs": {
       const deps = Array.isArray(r.needs) ? r.needs.filter(cardId) : call.list("add");
       text = deps.length && id ? `${id} now waits on ${deps.join(", ")}` : item("Updated dependencies for");

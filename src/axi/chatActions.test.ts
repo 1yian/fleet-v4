@@ -87,7 +87,7 @@ describe("Fleet shell chips", () => {
     const unused = () => { throw new Error("Unexpected AXI backend call"); };
     const backend: AxiBackend = {
       getPulse: unused, listCards: unused, getCardDetail: unused, getStatus: unused, dispatchCard: unused,
-      setWait: unused, assignInitiative: unused, addNeeds: unused, emitCard: unused, cancelCard: unused, runSetup: unused, attachUi: unused,
+      setWait: unused, assignInitiative: unused, addNeeds: unused, emitCard: unused, settleReview: unused, cancelCard: unused, runSetup: unused, attachUi: unused,
       workerHandoff: unused, dreamerAlert: unused, trigger: unused,
       closeCard: (_principal, _id, result) => ({ status: "done", message: "Card marked done", result }),
       requestMerge: async () => ({ status: "merged", message: "Landed", branch: "main" }),

@@ -12,6 +12,7 @@ import {
 type Row = Record<string, unknown>;
 
 export const CHASE_BASE_MS = 5 * 60_000;
+export const REVIEW_QUESTION_REMINDER_MS = 2 * 60 * 60_000;
 export const CHASE_MAX_INTERVAL_MS = 2 * 60 * 60_000;
 export const CHASE_MAX_COUNT = 10;
 export const WORKER_ACTIVE_LEASE_MS = 3 * 60_000;
@@ -144,7 +145,7 @@ export class CardStore {
         if (cardId) this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND card_id = ?)").run(wake.mate, coalesceType, cardId);
         else this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND card_id IS NULL)").run(wake.mate, coalesceType);
       }
-      this.db.query("INSERT INTO mate_inbox(seq, mate, note) VALUES (?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.replaceAll(/\s+/gu, " ").slice(0, 240));
+      this.db.query("INSERT INTO mate_inbox(seq, mate, note) VALUES (?, ?, ?)").run(lastInsertRowid, wake.mate, type === "review.question" ? wake.note : wake.note.replaceAll(/\s+/gu, " ").slice(0, 240));
     }
     this.bus.publish(type, { cardId, ...payload });
   }
@@ -152,6 +153,10 @@ export class CardStore {
   enqueueSystemWake(mate: string, type: string, note: string, payload: Record<string, unknown> = {}): void {
     const cardId = typeof payload["cardId"] === "string" ? payload["cardId"] : null;
     this.emit(type, cardId, payload, { mate, note, coalesceKind: cardId ? undefined : type });
+  }
+
+  enqueueReviewQuestions(card: Card, note: string): void {
+    this.emit("review.question", card.id, {}, { mate: card.mate, note, coalesceKind: "review.question" });
   }
 
   pendingWakesByMate(): Array<{ readonly mate: string; readonly earliestAt: number; readonly hasBatch: boolean }> {
@@ -166,7 +171,8 @@ export class CardStore {
       this.db.query(`DELETE FROM mate_inbox WHERE mate = ? AND seq IN (
         SELECT m.seq FROM mate_inbox m JOIN events e ON e.seq = m.seq JOIN cards c ON c.id = COALESCE(e.card_id, json_extract(e.payload_json, '$.cardId'))
         WHERE (c.state IN ('done','canceled') AND e.type != 'card.reopened')
-          OR (e.type IN ('card.chased','card.stalled_child') AND NOT (${CHASE_ELIGIBLE}))
+          OR (e.type IN ('card.chased','card.stalled_child') AND (NOT (${CHASE_ELIGIBLE}) OR json_extract(c.verify_json, '$.awaitingReviewAnswers') = 1))
+          OR (e.type IN ('review.question','review.question_reminder') AND (c.state != 'held' OR c.holder != c.mate OR json_extract(c.verify_json, '$.awaitingReviewAnswers') IS NOT 1))
       )`).run(mate, now, now);
       if (pipelineActive) {
         const chases = this.db.query("SELECT m.seq, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.type IN ('card.chased','card.stalled_child')").all(mate) as { seq: number; card_id: string }[];
@@ -252,13 +258,24 @@ export class CardStore {
     const maxCount = opts?.maxCount ?? CHASE_MAX_COUNT;
     const expired = this.db.query("SELECT id FROM cards WHERE json_extract(wait_json, '$.until') <= ?").all(now) as { id: string }[];
     for (const { id } of expired) this.clearWait(id, "expired", now);
-    const rows = this.db.query(`SELECT c.id, c.title, c.holder, c.updated_at FROM cards c WHERE ${CHASE_ELIGIBLE} AND c.updated_at <= ?`).all(now, now, now - baseMs) as Array<{ id: string; title: string; holder: string; updated_at: number }>;
+    const rows = this.db.query(`SELECT c.id, c.title, c.holder, c.mate, c.updated_at, json_extract(c.verify_json, '$.awaitingReviewAnswers') AS review_pending FROM cards c WHERE ${CHASE_ELIGIBLE} AND c.updated_at <= ?`).all(now, now, now - Math.min(baseMs, REVIEW_QUESTION_REMINDER_MS)) as Array<{ id: string; title: string; holder: string; mate: string; updated_at: number; review_pending: number | null }>;
     const hasPendingWake = (cardId: string, mate: string) =>
       Boolean(this.db.query("SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.card_id = ? LIMIT 1").get(mate, cardId));
     let count = 0;
     this.db.transaction(() => {
       for (const r of rows) {
-        if (opts?.pipelineActive?.(r.id) || hasPendingWake(r.id, r.holder)) continue;
+        if (opts?.pipelineActive?.(r.id)) continue;
+        if (r.review_pending) {
+          if (hasPendingWake(r.id, r.mate)) continue;
+          const prev = this.db.query("SELECT last_chased_at FROM card_chases WHERE card_id = ? AND mate = ?").get(r.id, r.mate) as { last_chased_at: number } | null;
+          if (now - Math.max(prev?.last_chased_at ?? 0, r.updated_at) >= REVIEW_QUESTION_REMINDER_MS) {
+            this.db.query("INSERT INTO card_chases (card_id, mate, last_chased_at, chase_count) VALUES (?, ?, ?, 0) ON CONFLICT(card_id, mate) DO UPDATE SET last_chased_at = excluded.last_chased_at").run(r.id, r.mate, now);
+            this.emit("review.question_reminder", r.id, {}, { mate: r.mate, note: `${r.id}: Review questions still need your judgment. Use fleet card ${r.id} --full to see the findings and decisions.` });
+            count++;
+          }
+          continue; // Review questions never use the generic parent/captain escalation.
+        }
+        if (r.updated_at > now - baseMs || hasPendingWake(r.id, r.holder)) continue;
         const ageMs = now - r.updated_at;
         const mins = Math.max(1, Math.round(ageMs / 60_000));
         const prev = this.db.query("SELECT last_chased_at, chase_count FROM card_chases WHERE card_id = ? AND mate = ?").get(r.id, r.holder) as { last_chased_at: number; chase_count: number } | null;
@@ -548,7 +565,7 @@ export class CardStore {
   }
 
   listEntries(cardId: string, includeInternal = true): Entry[] {
-    const sql = `SELECT * FROM entries WHERE card_id = ?${includeInternal ? "" : " AND internal = 0"} ORDER BY created_at ASC`;
+    const sql = `SELECT * FROM entries WHERE card_id = ?${includeInternal ? "" : " AND internal = 0"} ORDER BY created_at ASC, rowid ASC`;
     return (this.db.query(sql).all(cardId) as Row[]).map((r) => ({
       id: r.id as string, cardId: r.card_id as string, by: r.by as string, kind: r.kind as EntryKind,
       text: r.text as string, internal: r.internal === 1, meta: parseJson(r.meta_json, null), createdAt: r.created_at as number,

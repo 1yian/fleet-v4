@@ -105,7 +105,10 @@ test("review auto-fix stays silent; question and clear notes belong to the build
   const verify = { status: "failed", reviewRounds: 1, updatedAt: Date.now(), verdict: v } as const;
   expect(routeFindings(cards, builder, verify)).toBe(true); expect(drain()).toEqual([]);
   v.findings = [{ ...finding, action: "ask-user" }];
+  cards.setWait(builder.id, mate, { reason: "Waiting for review" });
   expect(routeFindings(cards, builder, verify)).toBe(true);
-  expect(drain()).toEqual([expect.stringContaining(`${builder.id}: Captain decision pending`)]);
+  expect(cards.list({ holder: "captain" })).toEqual([]);
+  expect(cards.get(builder.id)).toMatchObject({ state: "held", holder: mate, wait: null });
+  expect(drain()).toEqual([expect.stringContaining(`${builder.id}: Review questions for your judgment`)]);
   expect(reviewSummary({ ...v, code: "clear", findings: [{ ...finding, severity: "info", action: "no-op" }] })).toBe("review clear at 2c3e436 · low risk · 1 info note");
 });

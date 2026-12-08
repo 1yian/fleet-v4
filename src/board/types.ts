@@ -72,6 +72,7 @@ export const CardUiPayloadSchema = z.object({
   actions: z.array(CardActionSchema).default([]),
   uiState: z.record(z.string(), z.unknown()).default({}),
   pendingChange: PendingRepoChangeSchema.optional(),
+  reviewQuestion: z.object({ head: z.string(), findingId: z.string() }).optional(),
 });
 export type CardUiPayload = z.infer<typeof CardUiPayloadSchema>;
 
@@ -88,6 +89,7 @@ export interface VerifySummary {
   readonly proofAccepted?: boolean;
   readonly status: "idle" | "running" | "passed" | "failed" | "landing" | "merged";
   readonly reviewRounds: number;
+  readonly awaitingReviewAnswers?: boolean;
   readonly reviewerModel?: string;
   readonly verdict?: import("../runner/reviewVerdict.ts").ReviewVerdict;
   readonly reviewVerdict?: "approved" | "changes_requested" | "skipped";

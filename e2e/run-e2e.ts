@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
-import { resolveReviewQuestion, routeFindings } from "../src/harness/reviewHandoff.ts";
+import { routeFindings } from "../src/harness/reviewHandoff.ts";
 import { runReviewRound } from "../src/harness/reviewRound.ts";
 import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
 import { MateTurns } from "../src/harness/turnState.ts";
@@ -457,6 +457,8 @@ async function run(): Promise<void> {
         rigor: "careful",
         state: "held",
       });
+      // Keep this decision independent of the other fixtures' captain decisions.
+      runtime.cards.assignCardInitiative(reviewBuilder.id, null);
       const boundBuilder = runtime.cards.updateExecution(reviewBuilder.id, { worktreePath: REVIEW_WT, branchName: "fleet/review-builder" })!;
 
       for (const badReview of [async () => { throw new Error("timeout"); }, async () => null, async () => ({ verdict: { ...clearSample, head: "0".repeat(40) } })]) {
@@ -493,16 +495,21 @@ async function run(): Promise<void> {
       });
       runtime.cards.updateExecution(uiPreviewCard.id, { worktreePath: REVIEW_WT, branchName: "fleet/review-builder", verify: askVerify });
 
-      runtime.cards.updateExecution(boundBuilder.id, { verify: askVerify });
-      assert(routeFindings(runtime.cards, runtime.cards.get(boundBuilder.id)!, askVerify), "routeFindings should create captain question child");
-      const qChild = runtime.cards.list({ mate: "firstmate" }).find((c) => c.branchFrom === boundBuilder.id && c.createdBy === "system:review-question")!;
-      assert(qChild && qChild.state === "held" && qChild.holder === "captain", "Question child must be held by captain");
-      assert(runtime.cards.enqueueStaleChases(() => null, { baseMs: 0, now: Date.now() + 60_000 }) >= 0, "Stale chase check ran");
-      assert(!runtime.cards.listEntries(boundBuilder.id).some((e) => e.text.includes("still waiting")), "Builder chase must be suppressed while captain question child is held");
-
-      assert(resolveReviewQuestion(runtime.cards, qChild, "Decline F2; apply F1"), "resolveReviewQuestion should answer captain question");
-      assert(runtime.cards.get(qChild.id)?.state === "done", "Question child should close when captain answers");
-      assert(runtime.cards.get(boundBuilder.id)?.state === "queued" && runtime.cards.get(boundBuilder.id)?.attempts === 0, "Builder should re-queue with reset attempts after captain answer");
+      assert(routeFindings(runtime.cards, boundBuilder, askVerify), "routeFindings should hand review questions to the mate");
+      assert(runtime.cards.get(boundBuilder.id)?.holder === "firstmate", "Builder must be held by its mate first");
+      assert(!runtime.cards.list().some((c) => c.branchFrom === boundBuilder.id), "System must not create a decision child");
+      const reviewMate = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+      const surfaced = await runtime.executeAxi(reviewMate, ["emit", "--card", boundBuilder.id, "--review-finding", "F2", "--title", "Upload size", "--summary", "Should we accept larger uploads?", "--recommendation", "Keep the current limit.", "--actions", JSON.stringify([
+        { id: "as-built", label: "Keep the current limit", isDefault: true, effect: "decline" },
+        { id: "raise-limit", label: "Double the upload limit", effect: "reply" },
+      ])]);
+      assert(surfaced.stdout.includes("status: surfaced"), `Mate failed to emit decision: ${surfaced.stdout}`);
+      const question = runtime.cards.get(boundBuilder.id)!;
+      assert(question.holder === "captain" && question.cardUi?.summary === "Should we accept larger uploads?", "Captain sees a mate-authored question on the builder card");
+      await runtime.resolveCaptainCard(question.id, { promptId: question.cardUi!.promptId, actionId: "as-built" });
+      assert(runtime.cards.listEntries(boundBuilder.id).some((e) => e.by === "captain" && e.meta?.["reviewDisposition"] === "declined"), "As-built choice should be recorded as a review decline");
+      const resumedBuilder = runtime.cards.get(boundBuilder.id);
+      assert(resumedBuilder?.state === "queued" && resumedBuilder.holder === reviewBuilder.mate && resumedBuilder.attempts === 0, "Builder should re-queue with reset attempts after captain answer");
       runtime.cards.hold(boundBuilder.id, "firstmate", { initiatedBy: "firstmate" });
 
       const rTools = new ReviewWorkerTools((s) => s);

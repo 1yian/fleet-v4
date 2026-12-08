@@ -46,10 +46,14 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
   const entries = cards.listEntries(builder.id);
   const history = entries.filter((e) => e.by === "system:review" && e.kind === "verify").map((e) => e.meta?.["round"] as ReviewRound | undefined).filter((r): r is ReviewRound => !!r);
   const previous = history.at(-1);
+  // A decline can leave the head unchanged, but the old verdict predates the decision.
+  const lastRoundIndex = entries.findLastIndex((e) => e.by === "system:review" && e.kind === "verify" && !!e.meta?.["round"]);
+  const reconsider = previous?.verdict.code === "findings" && previous.verdict.head === change.head &&
+    entries.slice(lastRoundIndex + 1).some((e) => e.meta?.["head"] === change.head && Array.isArray(e.meta?.["reviewIds"]));
   const proof = previous?.verdict.code === "clear" && previous.verdict.head === change.head && !previous.proofAccepted ? extractLiveProof(entries, builder.id, change.head) : undefined;
   if (!proof && previous?.verdict.code === "clear" && previous.verdict.head === change.head) return previous;
   if (!proof && previous?.fingerprint === change.fingerprint) {
-    if (previous.verdict.head === change.head) return previous;
+    if (previous.verdict.head === change.head && !reconsider) return previous;
     if (previous.verdict.code === "clear") {
       const carried = { ...previous, verdict: { ...previous.verdict, head: change.head }, base: change.base };
       cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: `Identical change: carried clear verdict from ${previous.verdict.head} to ${change.head}.`, meta: { round: carried } });
@@ -68,7 +72,7 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
     title: `Review: ${builder.title}`, body: `Independent review of ${builder.id}`, createdBy: "system:review",
     kindSource: "host:review", state: "held", holder: "reviewer",
   });
-  const assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proof ? previous?.verdict.head : undefined, previousBase: previous?.base };
+  const assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proof && !reconsider ? previous?.verdict.head : undefined, previousBase: previous?.base };
   let key: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

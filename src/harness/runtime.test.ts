@@ -6,8 +6,62 @@ import { join } from "node:path";
 import { createFleetInstance } from "../cli.ts";
 import { RepoConfigSchema } from "../config/schema.ts";
 import { readReviewChange } from "../runner/reviewChange.ts";
+import { routeFindings } from "./reviewHandoff.ts";
+import type { VerifySummary } from "../board/types.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+
+test("the mate can surface a single review choice and settle the rest without re-asking", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-mate-review-"));
+  let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
+  try {
+    writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json") }));
+    runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
+    const { cards } = runtime;
+    const builder = cards.create({ mate: "delivery", title: "Builder", body: "Update exports", state: "running" });
+    const head = "a".repeat(40);
+    const finding = { severity: "warning", action: "ask-user", file: "src/export.ts", line: 7, text: "Raw reviewer output" } as const;
+    const verify: VerifySummary = { status: "failed", reviewRounds: 1, updatedAt: Date.now(), verdict: {
+      head, code: "findings", risk: "medium", note: "Review findings", findings: [
+        { ...finding, id: "format" }, { ...finding, id: "time" }, { ...finding, id: "name" }, { ...finding, id: "empty", action: "auto-fix" },
+      ],
+    } };
+    cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: "Review history marker" });
+    expect(routeFindings(cards, builder, verify)).toBe(true);
+    expect(cards.list({ holder: "captain" })).toEqual([]);
+    expect(cards.list()).toHaveLength(1);
+    const mate = runtime.mintAxiToken({ role: "mate", mateId: builder.mate });
+    const other = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+    const ask = ["emit", "--card", builder.id, "--review-finding", "format", "--title", "Export format", "--summary", "Should downloads stay in spreadsheet format?", "--recommendation", "Keep spreadsheet downloads.", "--actions", JSON.stringify([
+      { id: "as-built", label: "Keep spreadsheet downloads", isDefault: true, effect: "decline" },
+      { id: "pdf", label: "Switch downloads to PDF", effect: "reply" },
+    ])];
+    expect((await runtime.executeAxi(mate, ["merge", builder.id])).stdout).toContain("Waiting for delivery to handle review questions");
+    expect((await runtime.executeAxi(other, ask)).stdout).toContain("status: failed");
+    expect((await runtime.executeAxi(mate, ask)).stdout).toContain("status: surfaced");
+    const question = cards.get(builder.id)!;
+    expect(question).toMatchObject({ holder: "captain", cardUi: { summary: "Should downloads stay in spreadsheet format?" } });
+    expect((await runtime.executeAxi(mate, ask)).stdout).toContain("status: failed");
+    await runtime.resolveCaptainCard(builder.id, { promptId: "stale", actionId: "as-built" });
+    expect(cards.get(builder.id)?.holder).toBe("captain");
+    await runtime.resolveCaptainCard(builder.id, { promptId: question.cardUi!.promptId, actionId: "as-built" });
+    expect(cards.get(builder.id)).toMatchObject({ state: "held", holder: builder.mate, cardUi: { actions: [] } });
+    expect(cards.listEntries(builder.id)).toContainEqual(expect.objectContaining({ by: "captain", kind: "answer", meta: { reviewIds: ["format"], head, reviewDisposition: "declined" } }));
+    expect((await runtime.executeAxi(mate, ["review", builder.id, "--finding", "format", "--fix", "Switch to PDF"])).exitCode).not.toBe(0);
+    expect((await runtime.executeAxi(mate, ["review", builder.id, "--finding", "time", "--fix", "Use the timezone from the charter"])).exitCode).toBe(0);
+    expect((await runtime.executeAxi(mate, ["review", builder.id, "--finding", "name", "--decline", "The captain wants names unchanged"])).exitCode).toBe(0);
+    expect(cards.get(builder.id)).toMatchObject({ state: "queued", attempts: 0, verify: { awaitingReviewAnswers: false } });
+    expect(cards.nextWakeBatch(builder.mate)).toBeNull();
+    const directive = cards.listEntries(builder.id).find((e) => e.by === "system:review-fix")!.text;
+    for (const text of ["Review history marker", "Keep spreadsheet downloads", "Use the timezone from the charter", "The captain wants names unchanged", '"id":"empty"']) expect(directive).toContain(text);
+    const repeated = { ...verify, verdict: { ...verify.verdict!, findings: [{ ...finding, id: "format" }, { ...finding, id: "name", action: "auto-fix" as const }] } };
+    expect(routeFindings(cards, cards.get(builder.id)!, repeated)).toBe(false);
+    expect(cards.listEntries(builder.id).filter((e) => e.by === "system:review-fix")).toHaveLength(1);
+  } finally {
+    runtime?.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("standard fleet merge accepts a worker handoff as verification evidence", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-merge-evidence-"));

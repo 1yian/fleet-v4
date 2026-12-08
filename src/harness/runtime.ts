@@ -14,7 +14,7 @@ import { encode as encodeToon } from "@toon-format/toon";
 import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput } from "../axi/engine.ts";
 import type { EventBus } from "../board/bus.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
-import type { Card, CardAction, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
+import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -33,7 +33,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
-import { holdVerificationFailure, resolveReviewQuestion, reviewDecision, routeFindings } from "./reviewHandoff.ts";
+import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { reviewSummary } from "../runner/reviewVerdict.ts";
 import { latestBuilderReport, runReviewRound } from "./reviewRound.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
@@ -500,6 +500,13 @@ export class FleetRuntime {
         catch (err) { return { status: "failed", message: `Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}` }; }
       },
       emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", { ...args, holder: "captain" }, p.mateId),
+      settleReview: (p, cardId, findingId, declined, answer) => {
+        const card = this.cards.get(cardId);
+        if (!card || card.mate !== p.mateId || card.holder !== p.mateId || this.mergeGates.has(cardId) || !recordReviewAnswer(this.cards, card, findingId, p.mateId, declined, this.scrubber.scrubText(answer))) {
+          return { status: "failed", message: `No matching review question held by ${p.mateId} on ${cardId}.` };
+        }
+        return { status: "updated", card: cardId, message: `Recorded decision for ${findingId}.` };
+      },
       closeCard: (p, cardId, result) => {
         const existing = this.cards.get(cardId);
         if (!existing) return { status: "not_found", message: `Card ${cardId} not found.` };
@@ -911,10 +918,11 @@ export class FleetRuntime {
     return { status: "dispatched", card: card.id, title, host: card.host, rigor: card.rigor ?? (card.project ? this.configStore.getRepo(card.project)?.rigor : undefined) ?? "standard", message: `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${title}"${card.host ? `, machine=${card.host}` : ""}).` };
   }
 
-  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly holder?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange }, fallbackMateId = "firstmate"): Promise<ActionReply> {
+  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly holder?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange; readonly reviewFindingId?: string }, fallbackMateId = "firstmate"): Promise<ActionReply> {
     const meta = this.conversationMeta.get(convId);
     const mateId = meta?.mateId ?? fallbackMateId;
     const targetCardId = args.cardId ?? meta?.cardId;
+    const reviewHead = targetCardId ? this.cards.get(targetCardId)?.verify?.verdict?.head : undefined;
 
     if (targetCardId && !args.forceAsk && args.actions?.length) {
       const prior = this.cards.listPriorCaptainDecisions(targetCardId);
@@ -925,12 +933,24 @@ export class FleetRuntime {
     }
     if (targetCardId && this.mergeGates.has(targetCardId)) return { status: "failed", message: `Merge gate in progress for ${targetCardId}.` };
 
+    const existing = targetCardId ? this.cards.get(targetCardId) : null;
+    const findingId = args.reviewFindingId;
+    let reviewQuestion: CardUiPayload["reviewQuestion"];
+    if (findingId !== undefined || existing?.verify?.awaitingReviewAnswers) {
+      if (!findingId || !args.cardId || !existing?.verify?.awaitingReviewAnswers || existing.mate !== mateId || existing.state !== "held" || existing.holder !== mateId || !reviewHead || existing.verify.verdict?.head !== reviewHead || !pendingReviewFindings(this.cards, existing).some((f) => f.id === findingId)) {
+        return { status: "failed", message: "Use --card and --review-finding for one pending review question held by your lane." };
+      }
+      const actions = args.actions ?? [];
+      if (!args.recommendation?.trim() || actions.length < 2 || actions.length > 3 || actions.filter((a) => a.isDefault).length !== 1 || new Set(actions.map((a) => a.id)).size !== actions.length || actions.filter((a) => a.effect === "decline").length !== 1 || actions.some((a) => !a.id.trim() || !a.label.trim() || (a.effect !== "reply" && a.effect !== "decline") || (a.declines && a.effect !== "decline"))) {
+        return { status: "failed", message: "A review question needs a recommendation and 2–3 distinct choices, with one default, one as-built option (effect: decline), and all other options using effect: reply." };
+      }
+      reviewQuestion = { head: reviewHead, findingId };
+    }
     const cardUi = {
       summary: this.scrubber.scrubText(args.summary), recommendation: args.recommendation ? this.scrubber.scrubText(args.recommendation) : undefined,
       consequences: args.consequences ? this.scrubber.scrubText(args.consequences) : undefined, spec: args.spec, html: args.html,
-      actions: [...(args.actions ?? [])], uiState: {}, pendingChange: args.pendingChange,
+      actions: [...(args.actions ?? [])], uiState: {}, pendingChange: args.pendingChange, reviewQuestion,
     };
-    const existing = targetCardId ? this.cards.get(targetCardId) : null;
     if (existing?.state === "done" || existing?.state === "canceled") return { status: "failed", message: `Card ${existing.id} is already closed.` };
     let card: Card;
     if (targetCardId && existing) {
@@ -974,7 +994,8 @@ export class FleetRuntime {
     if (card?.state === "held" && card.holder === "captain") {
       return { status: "pending", message: card.cardUi?.actions.some(isMergeChoice) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
     }
-    const question = card && reviewDecision(this.cards, card);
+    if (card?.state === "held" && card.verify?.awaitingReviewAnswers) return { status: "pending", message: `Waiting for ${card.mate} to handle review questions on ${card.id}.` };
+    const question = card && legacyReviewDecision(this.cards, card);
     if (question?.state === "held" && question.holder === "captain") return { status: "pending", message: `Waiting on captain review decision ${question.id}.` };
     if (this.mergeGates.has(cardId)) return { status: "pending", message: `Merge gate already in progress for ${cardId}.` };
     this.mergeGates.add(cardId);
@@ -1037,7 +1058,6 @@ export class FleetRuntime {
     }
     if (!ver.readyToMerge && !ver.needsCaptainMerge) {
       if (routeFindings(this.cards, card, ver.verify)) {
-        this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "running", updatedAt: Date.now() } });
         return { status: "pending", message: `Review findings routed for ${card.id}.` };
       }
       holdVerificationFailure(this.cards, card, ver.verify, ver.reason, opts?.initiatedBy);
@@ -1093,6 +1113,15 @@ export class FleetRuntime {
     if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
 
     const summary = input.reply ? `${action?.label ?? input.actionId ?? "Reply"}: ${input.reply}` : (action?.label ?? input.actionId ?? "Reply");
+    const reviewQuestion = card.cardUi?.reviewQuestion;
+    if (reviewQuestion) {
+      if (input.promptId !== card.cardUi?.promptId || reviewQuestion.head !== card.verify?.verdict?.head || (!action && !input.reply?.trim())) return card;
+      const answer = this.scrubber.scrubText(`${card.cardUi?.summary}\nCaptain chose: ${summary}`);
+      if (recordReviewAnswer(this.cards, card, reviewQuestion.findingId, "captain", action?.effect === "decline", answer)) {
+        this.cards.updateCardUi(cardId, { actions: [], reviewQuestion: undefined });
+      }
+      return this.cards.get(cardId);
+    }
     this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { promptId: input.promptId, actionId: input.actionId, uiState: input.uiState } });
 
     if(card.createdBy.startsWith('trigger-review:') && (action?.id==='pause'||action?.id==='keep')) {
@@ -1100,7 +1129,7 @@ export class FleetRuntime {
       if(action.id==='pause' && this.cards.triggers.list(card.mate).some(t=>t.id===id && t.state==='active')) this.cards.triggers.manage(id,'pause',card.mate);
       this.cards.closeCard(cardId,summary,'captain'); return this.cards.get(cardId);
     }
-    const resolvedReview = resolveReviewQuestion(this.cards, card, summary);
+    const resolvedReview = resolveLegacyReviewQuestion(this.cards, card, summary);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
     if (resolvedReview) return this.cards.get(cardId);
     if (card.project && action?.id === "review-carefully") {
