@@ -1,0 +1,1 @@
+PASS Linux: read file and detached HEAD, wrote scratch, denied credential read/link, Git credential lookup, network and checkout/git-ref writes.
