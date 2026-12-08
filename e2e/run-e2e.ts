@@ -658,27 +658,27 @@ async function run(): Promise<void> {
     const recoveryChecksPromise = (async () => {
       const chaseMate = "recovery-lane";
       const chaseCard = runtime.cards.create({ mate: chaseMate, title: "Verify recovery escalation", body: "Stays held until chased.", state: "held", holder: chaseMate, createdBy: "captain" });
-      runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: chaseCard.updatedAt + 5_000 });
+      runtime.cards.enqueueStaleChases({ baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: chaseCard.updatedAt + 5_000 });
       const initBatch = runtime.cards.nextWakeBatch(chaseMate);
       assert(initBatch && initBatch.notes.length === 1, "Undelivered initial wake must pause chasing");
       runtime.cards.acknowledgeWakeBatch(chaseMate, initBatch.id, initBatch.notes);
       const deliveredAt = Date.now();
-      runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: deliveredAt + 500 });
+      runtime.cards.enqueueStaleChases({ baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: deliveredAt + 500 });
       assert(runtime.cards.nextWakeBatch(chaseMate) === null, "Chase #1 must not fire before baseMs");
-      runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: deliveredAt + 1_100 });
+      runtime.cards.enqueueStaleChases({ baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: deliveredAt + 1_100 });
       const b1 = runtime.cards.nextWakeBatch(chaseMate);
       assert(b1 && b1.notes.length === 1, "Chase #1 should fire at baseMs");
       runtime.cards.acknowledgeWakeBatch(chaseMate, b1.id, b1.notes);
       const d1 = Date.now();
-      runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: d1 + 1_500 });
+      runtime.cards.enqueueStaleChases({ baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: d1 + 1_500 });
       assert(runtime.cards.nextWakeBatch(chaseMate) === null, "Chase #2 must respect 2x exponential backoff");
-      runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: d1 + 2_100 });
+      runtime.cards.enqueueStaleChases({ baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: d1 + 2_100 });
       const b2 = runtime.cards.nextWakeBatch(chaseMate);
       assert(b2 && b2.notes.length === 1, "Chase #2 should fire at 2*baseMs");
       runtime.cards.acknowledgeWakeBatch(chaseMate, b2.id, b2.notes);
-      runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: Date.now() + 4_100 });
+      runtime.cards.enqueueStaleChases({ baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: Date.now() + 4_100 });
       const stalled = runtime.cards.get(chaseCard.id)!;
-      assert(stalled.state === "held" && stalled.holder === "captain" && stalled.cardUi?.actions.length === 2, `Expected captain stall card at cap, got ${stalled.state}/${stalled.holder}`);
+      assert(stalled.state === "held" && stalled.holder === "firstmate", `Expected First Mate stall card at cap, got ${stalled.state}/${stalled.holder}`);
       runtime.cards.cancelCard(chaseCard.id, "Cleanup", "captain");
 
       const coalesceMate = "coalesce-lane";

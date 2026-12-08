@@ -181,7 +181,7 @@ export class ConfigStore {
     else {
       this.ensureCharter(
         lane.id,
-        `# ${lane.name} Lane Charter\n\n${lane.description || `Domain owner for ${lane.name}.`}\n\n- Operate on autopilot for routine verified changes within your allowed repos.\n- Escalate product trade-offs, breaking changes, or external commitments to First Mate or the captain.\n`,
+        `# ${lane.name} Lane Charter\n\n${lane.description || `Domain owner for ${lane.name}.`}\n\n- Operate on autopilot for routine verified changes within your allowed repos.\n- Escalate product trade-offs, breaking changes, or external commitments one level to your parent mate.\n`,
       );
     }
     return lane;

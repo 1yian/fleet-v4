@@ -505,10 +505,17 @@ export class FleetRuntime {
         try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; }
         catch (err) { return { status: "failed", message: `Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}` }; }
       },
-      emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", { ...args, holder: "captain" }, p.mateId),
+      escalate: (id, mate, summary) => {
+        const card = this.cards.get(id);
+        if (card?.state !== "held" || card.holder !== mate || this.mergeGates.has(id)) throw new Error("Only the current holder may escalate.");
+        const parent = this.cards.parentMate(mate);
+        if (!parent) throw new Error("First Mate uses fleet emit to reach the captain.");
+        return this.cards.hold(id, parent, { by: mate, reason: this.scrubber.scrubText(summary || "Needs your judgment.") })!;
+      },
+      emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", args, p.mateId),
       settleReview: (p, cardId, findingId, declined, answer) => {
         const card = this.cards.get(cardId);
-        if (!card || card.mate !== p.mateId || card.holder !== p.mateId || this.mergeGates.has(cardId) || !recordReviewAnswer(this.cards, card, findingId, p.mateId, declined, this.scrubber.scrubText(answer))) {
+        if (!card || card.holder !== p.mateId || this.mergeGates.has(cardId) || !recordReviewAnswer(this.cards, card, findingId, p.mateId, declined, this.scrubber.scrubText(answer))) {
           return { status: "failed", message: `No matching review question held by ${p.mateId} on ${cardId}.` };
         }
         return { status: "updated", card: cardId, message: `Recorded decision for ${findingId}.` };
@@ -617,9 +624,9 @@ export class FleetRuntime {
           title: `Confirm safety change: ${existing.name}`, summary: `Requested to ${weakenings.join(" and ")} for ${existing.name}. Security policy changes require captain confirmation.`,
           recommendation: "Approve only if this repo genuinely requires relaxed boundaries.",
           actions: [{ id: "approve", label: "Approve change", style: "primary", isDefault: true, declines: false, effect: "approve" }, { id: "decline", label: "Keep current policy", style: "secondary", isDefault: false, declines: true, effect: "decline" }],
-          holder: "captain", pendingChange: { kind: "update_repo", repoId: existing.id, patch },
+          pendingChange: { kind: "update_repo", repoId: existing.id, patch },
         }, fallbackMateId);
-        return { status: decision.status === "surfaced" ? "pending" : "failed", id: existing.id, ...(decision.card ? { card: decision.card } : {}), message: decision.status === "surfaced" ? `Surfaced captain confirmation card before relaxing safety settings on '${existing.id}'.` : decision.message };
+        return { status: decision.status === "surfaced" ? "pending" : "failed", id: existing.id, ...(decision.card ? { card: decision.card } : {}), message: decision.status === "surfaced" ? `Prepared confirmation card for mate review before relaxing safety settings on '${existing.id}'.` : decision.message };
       }
       const updated = this.applyRepoPatch(existing, patch);
       await this.diagnostics.run();
@@ -924,15 +931,18 @@ export class FleetRuntime {
     return { status: "dispatched", card: card.id, title, host: card.host, rigor: card.rigor ?? (card.project ? this.configStore.getRepo(card.project)?.rigor : undefined) ?? "standard", message: `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${title}"${card.host ? `, machine=${card.host}` : ""}).` };
   }
 
-  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly holder?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange; readonly reviewFindingId?: string }, fallbackMateId = "firstmate"): Promise<ActionReply> {
+  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange; readonly reviewFindingId?: string }, mateId: string): Promise<ActionReply> {
     const meta = this.conversationMeta.get(convId);
-    const mateId = meta?.mateId ?? fallbackMateId;
     const targetCardId = args.cardId ?? meta?.cardId;
-    const reviewHead = targetCardId ? this.cards.get(targetCardId)?.verify?.verdict?.head : undefined;
+    const holder = args.pendingChange ? mateId : "captain";
+    if (holder === "captain" && mateId !== "firstmate") return { status: "failed", message: "Only First Mate emits to the captain. Use fleet escalate <card>." };
+    const draft = targetCardId ? this.cards.get(targetCardId) : null;
+    const reviewHead = draft?.verify?.verdict?.head;
+    const choices = args.actions ?? (draft?.state === "held" && draft.holder === mateId ? draft.cardUi?.actions : undefined);
 
-    if (targetCardId && !args.forceAsk && args.actions?.length) {
+    if (targetCardId && !args.forceAsk && choices?.length) {
       const prior = this.cards.listPriorCaptainDecisions(targetCardId);
-      if (prior.length && (await this.decisions.screenRepeatDecision({ title: args.title, summary: args.summary, actions: args.actions.map((a) => a.label) }, prior)).value === "already_decided") {
+      if (prior.length && (await this.decisions.screenRepeatDecision({ title: args.title, summary: args.summary, actions: choices.map((a) => a.label) }, prior)).value === "already_decided") {
         this.bus.publish("decision.repeat_bounced", { cardId: targetCardId, priorCardId: prior[0]!.cardId });
         return { status: "failed", message: `Bounced by repeat-decision gate: captain already decided this in ${prior[0]!.cardId} ("${prior[0]!.decision}"). Apply that prior decision, or re-emit with force_ask: true if facts materially changed.` };
       }
@@ -940,10 +950,11 @@ export class FleetRuntime {
     if (targetCardId && this.mergeGates.has(targetCardId)) return { status: "failed", message: `Merge gate in progress for ${targetCardId}.` };
 
     const existing = targetCardId ? this.cards.get(targetCardId) : null;
+    if (targetCardId && (!existing || (holder === "captain" && (existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain"))))) return { status: "failed", message: "The card must be escalated to First Mate before emitting." };
     const findingId = args.reviewFindingId;
     let reviewQuestion: CardUiPayload["reviewQuestion"];
     if (findingId !== undefined || existing?.verify?.awaitingReviewAnswers) {
-      if (!findingId || !args.cardId || !existing?.verify?.awaitingReviewAnswers || existing.mate !== mateId || existing.state !== "held" || existing.holder !== mateId || !reviewHead || existing.verify.verdict?.head !== reviewHead || !pendingReviewFindings(this.cards, existing).some((f) => f.id === findingId)) {
+      if (!findingId || !args.cardId || !existing?.verify?.awaitingReviewAnswers || existing.state !== "held" || existing.holder !== mateId || !reviewHead || existing.verify.verdict?.head !== reviewHead || !pendingReviewFindings(this.cards, existing).some((f) => f.id === findingId)) {
         return { status: "failed", message: "Use --card and --review-finding for one pending review question held by your lane." };
       }
       const actions = args.actions ?? [];
@@ -955,15 +966,15 @@ export class FleetRuntime {
     const cardUi = {
       summary: this.scrubber.scrubText(args.summary), recommendation: args.recommendation ? this.scrubber.scrubText(args.recommendation) : undefined,
       consequences: args.consequences ? this.scrubber.scrubText(args.consequences) : undefined, spec: args.spec, html: args.html,
-      actions: [...(args.actions ?? [])], uiState: {}, pendingChange: args.pendingChange, reviewQuestion,
+      actions: [...(choices ?? [])], uiState: {}, pendingChange: args.pendingChange ?? existing?.cardUi?.pendingChange, reviewQuestion,
     };
     if (existing?.state === "done" || existing?.state === "canceled") return { status: "failed", message: `Card ${existing.id} is already closed.` };
     let card: Card;
     if (targetCardId && existing) {
-      this.cards.hold(targetCardId, args.holder ?? "captain", { cardUi, reason: args.summary, by: mateId });
+      this.cards.hold(targetCardId, holder, { cardUi, reason: args.summary, by: mateId });
       card = this.cards.updateTitle(targetCardId, args.title.slice(0, 36), args.summary.slice(0, 100))!;
     } else {
-      card = this.cards.create({ mate: mateId, title: args.title.slice(0, 36), searchDescription: args.summary.slice(0, 100), body: this.scrubber.scrubText(args.summary), state: "held", holder: args.holder ?? "captain", cardUi, createdBy: mateId });
+      card = this.cards.create({ mate: mateId, title: args.title.slice(0, 36), searchDescription: args.summary.slice(0, 100), body: this.scrubber.scrubText(args.summary), state: "held", holder, cardUi, createdBy: mateId });
     }
     if (meta?.role === "mate") this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-dcard`, mateId, role: "assistant", text: this.scrubber.scrubText(args.summary), ts: Date.now(), cardId: card.id });
     const title = this.scrubber.scrubText(args.title);
@@ -973,18 +984,10 @@ export class FleetRuntime {
   private async handleWorkerHandoff(cardId: string, mateId: string, args: { readonly summary: string; readonly recommendation?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }): Promise<string> {
     if (this.mergeGates.has(cardId)) return `Merge gate in progress for ${cardId}.`;
     const clean = this.scrubber.scrubText(args.summary);
-    const card = this.cards.hold(cardId, mateId, {
+    this.cards.hold(cardId, mateId, {
       cardUi: { summary: clean, recommendation: args.recommendation ? this.scrubber.scrubText(args.recommendation) : undefined, actions: [...(args.actions ?? [])], spec: args.spec, html: args.html, uiState: {} },
       reason: clean, by: `worker:${cardId}`,
     });
-    if (card && args.actions?.length) {
-      const prior = this.cards.listPriorCaptainDecisions(card.id);
-      const bounced = prior.length > 0 && (await this.decisions.screenRepeatDecision({ title: card.title, summary: args.summary, actions: args.actions.map((a) => a.label) }, prior)).value === "already_decided";
-      const cur = this.cards.get(card.id);
-      if (!bounced && cur?.state === "held" && cur.holder === mateId && cur.cardUi?.promptId === card.cardUi?.promptId && !this.mergeGates.has(card.id)) {
-        this.cards.hold(card.id, "captain", { reason: `Escalated decision from worker ${card.id}: ${clean}`, by: mateId });
-      }
-    }
     return `Card ${cardId} handed off and worker hibernated.`;
   }
 
@@ -1021,7 +1024,8 @@ export class FleetRuntime {
     if (card?.state === "held" && card.holder === "captain") {
       return { status: "pending", message: card.cardUi?.actions.some(isMergeChoice) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
     }
-    if (card?.state === "held" && card.verify?.awaitingReviewAnswers) return { status: "pending", message: `Waiting for ${card.mate} to handle review questions on ${card.id}.` };
+    if (card?.state === "held" && card.verify?.awaitingReviewAnswers) return { status: "pending", message: `Waiting for ${card.holder} to handle review questions on ${card.id}.` };
+    if (card?.state === "held" && card.holder !== card.mate) return { status: "pending", message: `Merge deferred: resolve the escalated hold with ${card.holder} first.` };
     const question = card && legacyReviewDecision(this.cards, card);
     if (question?.state === "held" && question.holder === "captain") return { status: "pending", message: `Waiting on captain review decision ${question.id}.` };
     if (this.mergeGates.has(cardId)) return { status: "pending", message: `Merge gate already in progress for ${cardId}.` };
@@ -1106,16 +1110,16 @@ export class FleetRuntime {
     const captainApproved = (opts.captainApproved && (!recovering || opts.approvedHead === ver.verify.verifiedHead)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
     if (ver.needsCaptainMerge && !captainApproved) {
       if (ver.verify.verdict?.code === "clear") this.cards.enqueueSystemWake(card.mate, "review.ready", `${card.id} ${reviewSummary(ver.verify.verdict)}`, { cardId: card.id });
-      this.cards.hold(card.id, "captain", {
+      this.cards.hold(card.id, card.mate, {
         cardUi: {
           summary: `Verification passed for ${card.title}. ${ver.reason}`, recommendation: `Merge ${card.branchName} into ${repo.baseBranch}.`,
           consequences: ver.verify.breakingVerdict === "breaking" ? "Flagged as a potentially breaking change." : `Will land branch ${card.branchName} onto ${repo.baseBranch}.`,
           actions: [{ id: "merge", label: `Merge into ${repo.baseBranch}`, style: "primary", isDefault: true, declines: false, effect: "merge" }, ...(rigor === "careful" ? [] : [{ id: "review-carefully", label: "Review carefully", style: "secondary" as const, isDefault: false, declines: false, effect: "reply" as const }]), { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" }],
           uiState: {},
         },
-        reason: ver.reason, by: card.mate,
+        reason: `${card.id} ready to merge; project requires captain approval.`, by: "system:verify",
       });
-      return { status: "pending", message: `Card ${card.id} verified green; waiting on captain merge approval.` };
+      return { status: "pending", message: `Card ${card.id} verified green; ${card.mate} notified to request captain approval.` };
     }
     if (!ver.readyToMerge && !ver.needsCaptainMerge) {
       if (routeFindings(this.cards, card, ver.verify)) {
@@ -1289,7 +1293,7 @@ export class FleetRuntime {
     this.cards.resurfaceExpiredSnoozes();
     if (Date.now() - this.lastChaseAt >= 60_000) {
       this.lastChaseAt = Date.now();
-      this.cards.enqueueStaleChases((mateId) => (mateId === "firstmate" ? null : (cfg.lanes.find((l) => l.id === mateId)?.parentMateId ?? "firstmate")), { pipelineActive });
+      this.cards.enqueueStaleChases({ pipelineActive });
       if (!this.dreamingBusy) {
         if (this.dreaming.isNightlyDue()) {
           this.dreamingBusy = true;

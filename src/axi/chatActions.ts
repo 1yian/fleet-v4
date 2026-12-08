@@ -92,7 +92,7 @@ const setup = {
 } as const;
 type SetupAction = keyof typeof setup;
 const aliases: Record<string, string> = { decide: "emit", view: "card" };
-const commands = new Set(["card", "cards", "status", "dispatch", "close", "cancel", "merge", "emit", "review", "needs", "setup", "handoff", "ui"]);
+const commands = new Set(["card", "cards", "status", "dispatch", "close", "cancel", "merge", "escalate", "emit", "review", "needs", "setup", "handoff", "ui"]);
 const booleanFlags = new Set(["all", "full", "probe", "probe-machines", "force-ask", "cancel-exclusive-needs", "sandbox", "guide"]);
 const string = (value: unknown) => typeof value === "string" && !value.includes(dynamic) ? value : undefined;
 const cardId = (value: unknown) => typeof value === "string" && /^c-\d+$/u.test(value) ? value : undefined;
@@ -164,6 +164,7 @@ function matches(call: Invocation, r: Record<string, unknown>) {
   const id = cardId(r.card) ?? cardId(record(r.card).id);
   if (call.card && id && call.card !== id) return false;
   switch (call.command) {
+    case "escalate": return r.status === "escalated";
     case "dispatch": return r.status === "dispatched";
     case "close": return r.status === "done" || r.status === "already_done";
     case "cancel": return r.status === "canceled" || r.status === "already_canceled";
@@ -233,6 +234,7 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
       tone = msg && !surfaced && r.status !== "surfaced" ? "error" : "normal";
       text = tone === "error" ? item("Captain request held for", msg) : `Asked captain: ${line(string(r.title) ?? flag("title") ?? id ?? "Decision requested")}`;
       break;
+    case "escalate": text = item("Escalated", string(r.holder)); break;
     case "review": text = item("Recorded review decision for"); tone = "quiet"; break;
     case "needs": {
       const deps = Array.isArray(r.needs) ? r.needs.filter(cardId) : call.list("add");
@@ -240,7 +242,7 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
       break;
     }
     case "setup": {
-      if (r.status === "pending" || msg?.startsWith("Surfaced captain confirmation")) text = `Asked captain to update project${targetId ? ` ${line(targetId)}` : ""}`;
+      if (r.status === "pending") text = `Prepared confirmation for project${targetId ? ` ${line(targetId)}` : ""}`;
       else if (/^(?:Provide |Could not |Invalid |review_reviewer_per_round)|not found\.|SSH probe failed:/u.test(msg ?? "")) { text = line(msg, 140); tone = "error"; }
       else text = config ? `${config[0]}${targetId ? ` ${line(targetId)}` : ""}${sub === "update-repo" && call.has("startup-script") ? " (startup script)" : ""}` : "Ran Fleet setup";
       break;

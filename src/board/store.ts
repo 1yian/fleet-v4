@@ -72,7 +72,8 @@ export class CardStore {
   readonly triggers: TriggerStore;
   private counter = 0;
 
-  constructor(fleetHome: string, private readonly bus: EventBus, projectHost:(owner:string,project:string)=>string|null=()=>null, scrub:(s:string)=>string=s=>s) {
+  constructor(fleetHome: string, private readonly bus: EventBus, projectHost:(owner:string,project:string)=>string|null=()=>null, scrub:(s:string)=>string=s=>s,
+    private readonly laneParent: (mate: string) => string = () => "firstmate") {
     this.dbPath = join(fleetHome, "board", "fleet.db");
     this.db = new Database(this.dbPath, { create: true });
     this.db.run("PRAGMA journal_mode = WAL");
@@ -84,13 +85,13 @@ export class CardStore {
         return typeof v==='string'||typeof v==='number'?String(v):'';
       }));
       if(t.spec.do!=='wake') return this.create({mate:t.owner,title:t.spec.note,body,rigor:t.spec.rigor,createdBy:'trigger:'+t.id,
-        ...(t.spec.do==='dispatch'?{project:t.spec.project,host:projectHost(t.owner,t.spec.project!)}:{state:'held',holder:'captain',cardUi:{summary:body,actions:[],uiState:{}}})}).id;
+        ...(t.spec.do==='dispatch'?{project:t.spec.project,host:projectHost(t.owner,t.spec.project!)}:{state:'held',holder:t.owner,cardUi:{summary:body,actions:[],uiState:{}}})}).id;
       this.emit("trigger.fired", null, { id: t.id }, { mate:t.owner, note:body }); return "wake";
     }, () => this.bus.publish("trigger.updated", {}), t=>{
       if(t.spec.do==='wake') return;
       if(t.spec.do==='dispatch') projectHost(t.owner,t.spec.project!);
       const summary=t.owner+' created '+t.id+' ('+t.spec.when+' → '+t.spec.do+'): '+t.spec.note;
-      this.create({mate:t.owner,title:'New automation: '+t.spec.note,body:summary,state:'held',holder:'captain',createdBy:'trigger-review:'+t.id,
+      this.create({mate:t.owner,title:'New automation: '+t.spec.note,body:summary,state:'held',holder:t.owner,createdBy:'trigger-review:'+t.id,
         cardUi:{summary,uiState:{},actions:['Keep','Pause'].map((label,i)=>({id:label.toLowerCase(),label,style:i?'secondary':'primary',isDefault:!i,declines:false,effect:'approve'}))}});
     });
     const cols = this.db.query("PRAGMA table_info(cards)").all() as Array<{ name: string }>;
@@ -180,7 +181,7 @@ export class CardStore {
         SELECT m.seq FROM mate_inbox m JOIN events e ON e.seq = m.seq JOIN cards c ON c.id = COALESCE(e.card_id, json_extract(e.payload_json, '$.cardId'))
         WHERE (c.state IN ('done','canceled') AND e.type != 'card.reopened')
           OR (e.type IN ('card.chased','card.stalled_child') AND (NOT (${CHASE_ELIGIBLE}) OR json_extract(c.verify_json, '$.awaitingReviewAnswers') = 1))
-          OR (e.type IN ('review.question','review.question_reminder') AND (c.state != 'held' OR c.holder != c.mate OR json_extract(c.verify_json, '$.awaitingReviewAnswers') IS NOT 1))
+          OR (e.type IN ('review.question','review.question_reminder') AND (c.state != 'held' OR c.holder != m.mate OR json_extract(c.verify_json, '$.awaitingReviewAnswers') IS NOT 1))
       )`).run(mate, now, now);
       if (pipelineActive) {
         const chases = this.db.query("SELECT m.seq, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.type IN ('card.chased','card.stalled_child')").all(mate) as { seq: number; card_id: string }[];
@@ -257,7 +258,6 @@ export class CardStore {
   }
 
   enqueueStaleChases(
-    parentOfMate: (mateId: string) => string | null,
     opts?: { readonly pipelineActive?: (id: string) => boolean; readonly baseMs?: number; readonly maxIntervalMs?: number; readonly maxCount?: number; readonly now?: number },
   ): number {
     const now = opts?.now ?? Date.now();
@@ -274,11 +274,11 @@ export class CardStore {
       for (const r of rows) {
         if (opts?.pipelineActive?.(r.id)) continue;
         if (r.review_pending) {
-          if (hasPendingWake(r.id, r.mate)) continue;
-          const prev = this.db.query("SELECT last_chased_at FROM card_chases WHERE card_id = ? AND mate = ?").get(r.id, r.mate) as { last_chased_at: number } | null;
+          if (hasPendingWake(r.id, r.holder)) continue;
+          const prev = this.db.query("SELECT last_chased_at FROM card_chases WHERE card_id = ? AND mate = ?").get(r.id, r.holder) as { last_chased_at: number } | null;
           if (now - Math.max(prev?.last_chased_at ?? 0, r.updated_at) >= REVIEW_QUESTION_REMINDER_MS) {
-            this.db.query("INSERT INTO card_chases (card_id, mate, last_chased_at, chase_count) VALUES (?, ?, ?, 0) ON CONFLICT(card_id, mate) DO UPDATE SET last_chased_at = excluded.last_chased_at").run(r.id, r.mate, now);
-            this.emit("review.question_reminder", r.id, {}, { mate: r.mate, note: `${r.id}: Review questions still need your judgment. Use fleet card ${r.id} --full to see the findings and decisions.` });
+            this.db.query("INSERT INTO card_chases (card_id, mate, last_chased_at, chase_count) VALUES (?, ?, ?, 0) ON CONFLICT(card_id, mate) DO UPDATE SET last_chased_at = excluded.last_chased_at").run(r.id, r.holder, now);
+            this.emit("review.question_reminder", r.id, {}, { mate: r.holder, note: `${r.id}: Review questions still need your judgment. Use fleet card ${r.id} --full to see the findings and decisions.` });
             count++;
           }
           continue; // Review questions never use the generic parent/captain escalation.
@@ -291,30 +291,22 @@ export class CardStore {
         const anchor = prev?.last_chased_at ?? r.updated_at;
         const intervalMs = Math.min(baseMs * 2 ** holderChases, maxIntervalMs);
         if (now - anchor >= intervalMs) {
-          if (holderChases >= maxCount) {
-            this.hold(r.id, "captain", {
+          const parent = this.parentMate(r.holder);
+          if (holderChases >= maxCount && parent) {
+            this.hold(r.id, parent, {
               by: "system:chase",
               reason: `Held by ${r.holder} for ${mins}m across ${holderChases} reminders without action.`,
-              cardUi: {
-                summary: `"${r.title}" has waited with ${r.holder} for ${mins}m (${holderChases} reminders without action).`,
-                recommendation: `Return to ${r.holder} with guidance or cancel the card.`,
-                actions: [
-                  { id: "retry", label: `Return to ${r.holder}`, style: "primary", isDefault: true, declines: false, effect: "reply" },
-                  { id: "decline", label: "Cancel card", style: "danger", isDefault: false, declines: true, effect: "decline" },
-                ],
-                uiState: {},
-              },
             });
             count++;
             continue;
           }
-          holderChases++;
+          holderChases = Math.min(holderChases + 1, maxCount);
           const nextIntervalMs = Math.min(baseMs * 2 ** holderChases, maxIntervalMs);
           this.db.query("INSERT INTO card_chases (card_id, mate, last_chased_at, chase_count) VALUES (?, ?, ?, ?) ON CONFLICT(card_id, mate) DO UPDATE SET last_chased_at = excluded.last_chased_at, chase_count = excluded.chase_count").run(r.id, r.holder, now, holderChases);
           this.emit("card.chased", r.id, { holder: r.holder, ageMs, attempt: holderChases, nextIntervalMs }, { mate: r.holder, note: `${r.id} ${r.title} - reminder #${holderChases}: held in your court for ${mins}m without action.`, coalesceKind: "card.chased" });
           count++;
         }
-        const parentMate = holderChases >= 1 && ageMs >= baseMs * 3 ? parentOfMate(r.holder) : null;
+        const parentMate = holderChases >= 1 && ageMs >= baseMs * 3 ? this.parentMate(r.holder) : null;
         if (parentMate && parentMate !== "captain" && parentMate !== r.holder && !hasPendingWake(r.id, parentMate)) {
           const pPrev = this.db.query("SELECT last_chased_at, chase_count FROM card_chases WHERE card_id = ? AND mate = ?").get(r.id, parentMate) as { last_chased_at: number; chase_count: number } | null;
           const pChases = pPrev?.chase_count ?? 0;
@@ -477,6 +469,8 @@ export class CardStore {
       const hasUnmet = needs.some((n) => (this.db.query("SELECT state FROM cards WHERE id = ?").get(n) as { state: CardState } | null)?.state !== "done");
       const state: CardState = input.state ?? (hasUnmet ? "waiting" : input.project ? "queued" : "held");
       const holder = input.holder ?? input.mate;
+      if (input.mate === "captain") throw new Error("Cards must belong to a mate.");
+      if (holder === "captain" || (state === "held" && input.kindSource !== "host:review")) this.requireClimb(input.mate, input.mate, holder, input.createdBy ?? input.mate);
       const cardUiJson = input.cardUi ? JSON.stringify(CardUiPayloadSchema.parse({ ...input.cardUi, promptId: randomUUID() })) : null;
       this.db.query(`INSERT INTO cards (id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, created_by, created_at, updated_at, rigor, kind_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, input.title.slice(0, 80), (input.searchDescription ?? "").slice(0, 140),
@@ -684,11 +678,28 @@ export class CardStore {
     return card;
   }
 
+  parentMate(mate: string): string | null {
+    return mate === "firstmate" ? null : this.laneParent(mate);
+  }
+
+  private requireClimb(mate: string, current: string, target: string, by: string): void {
+    if (target === "captain" && by !== "firstmate" && by !== "captain") {
+      throw new Error("Only First Mate may emit to the captain; escalate it one level at a time.");
+    }
+    if (current === "captain" && target === mate && by === "captain") return; // Answer, not escalation.
+    if (current === target) return;
+    if (current === "firstmate" && target === "captain") return;
+    if (current !== "captain" && target !== "captain" && this.parentMate(current) === target) return;
+    throw new Error("A hold climbs one level, never down; escalate it one level at a time.");
+  }
+
   hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string; readonly failed?: boolean; readonly wakeNote?: string }): Card | null {
     return this.db.transaction(() => {
       const existing = this.get(id);
       if (!existing) return null;
       const by = opts?.by ?? "system:board";
+      this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
+      if (existing.state !== "held" && holder !== existing.mate) throw new Error("Hold with the card's mate first.");
       if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") {
         this.addEntry(id, { by, kind: "status", text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}` });
       }

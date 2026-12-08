@@ -36,7 +36,7 @@ function startReview(code: "blocked" | "findings" | "clear" | null = null, build
       const child = cards.list().find((c) => c.branchFrom === builder.id);
       expect(child).toMatchObject({ state: "held", holder: "reviewer", kindSource: "host:review", project: builder.project, conversationId: "42" });
       expect(cards.pendingWakesByMate()).toEqual([]);
-      if (builder.state === "running") expect(cards.enqueueStaleChases(() => "firstmate", { baseMs: 1, now: Date.now() + 60_000 })).toBe(0);
+      if (builder.state === "running") expect(cards.enqueueStaleChases({ baseMs: 1, now: Date.now() + 60_000 })).toBe(0);
       expect(cards.pendingWakesByMate()).toEqual([]);
       return {
         wait: async () => {
@@ -97,13 +97,13 @@ test("ask-user findings wake the mate once; the two-hour backstop never escalate
   expect(wake.notes).toEqual([expect.stringContaining(JSON.stringify(verdict.findings))]);
   cards.acknowledgeWakeBatch("delivery", wake.id, wake.notes);
   const now = cards.listRecentWakes()[0]!.deliveredAt;
-  expect(cards.enqueueStaleChases(() => "firstmate", { baseMs: 1, maxCount: 0, now: now + REVIEW_QUESTION_REMINDER_MS - 1 })).toBe(0);
+  expect(cards.enqueueStaleChases({ baseMs: 1, maxCount: 0, now: now + REVIEW_QUESTION_REMINDER_MS - 1 })).toBe(0);
   for (let i = 1; i <= 5; i++) {
-    expect(cards.enqueueStaleChases(() => "firstmate", { baseMs: 1, maxCount: 0, now: now + i * REVIEW_QUESTION_REMINDER_MS })).toBe(1);
+    expect(cards.enqueueStaleChases({ baseMs: 1, maxCount: 0, now: now + i * REVIEW_QUESTION_REMINDER_MS })).toBe(1);
     expect(cards.pendingWakesByMate().map(({ mate }) => mate)).toEqual(["delivery"]);
     const reminder = cards.nextWakeBatch("delivery")!;
     expect(reminder.notes).toEqual([expect.stringContaining("Review questions still need your judgment")]);
-    expect(cards.enqueueStaleChases(() => "firstmate", { now: now + (i + 1) * REVIEW_QUESTION_REMINDER_MS })).toBe(0);
+    expect(cards.enqueueStaleChases({ now: now + (i + 1) * REVIEW_QUESTION_REMINDER_MS })).toBe(0);
     cards.acknowledgeWakeBatch("delivery", reminder.id, reminder.notes);
   }
   expect(cards.list({ holder: "captain" })).toEqual([]);
@@ -134,7 +134,7 @@ test("legacy review cards migrate without disabling ordinary stale chases", () =
   cards = new CardStore(home, new EventBus());
 
   expect(cards.get(child.id)).toMatchObject({ holder: "reviewer", kindSource: "host:review", project: builder.project });
-  expect(cards.enqueueStaleChases(() => null, { baseMs: 1, now: Date.now() + 60_000 })).toBe(1);
+  expect(cards.enqueueStaleChases({ baseMs: 1, now: Date.now() + 60_000 })).toBe(1);
   expect(cards.pendingWakesByMate().map(({ mate }) => mate)).toEqual(["firstmate"]);
   expect(cards.nextWakeBatch("firstmate")?.notes).toEqual([expect.stringContaining(`${builder.id} Builder - reminder`)]);
 });

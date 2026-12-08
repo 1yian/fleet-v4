@@ -18,6 +18,9 @@ test("the mate can surface a single review choice and settle the rest without re
     writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json") }));
     runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
     const { cards } = runtime;
+    runtime.configStore.upsertLane({ id: "engineering", name: "Engineering", description: "", tier: "orchestrator", allowedRepos: [] });
+    runtime.configStore.upsertLane({ id: "delivery", name: "Delivery", description: "", tier: "orchestrator", allowedRepos: [], parentMateId: "engineering" });
+    const parent = runtime.mintAxiToken({ role: "mate", mateId: "engineering" });
     const builder = cards.create({ mate: "delivery", title: "Builder", body: "Update exports", state: "running" });
     const head = "a".repeat(40);
     const finding = { severity: "warning", action: "ask-user", file: "src/export.ts", line: 7, text: "Raw reviewer output" } as const;
@@ -38,7 +41,14 @@ test("the mate can surface a single review choice and settle the rest without re
     ])];
     expect((await runtime.executeAxi(mate, ["merge", builder.id])).stdout).toContain("Waiting for delivery to handle review questions");
     expect((await runtime.executeAxi(other, ask)).stdout).toContain("status: failed");
-    expect((await runtime.executeAxi(mate, ask)).stdout).toContain("status: surfaced");
+    expect((await runtime.executeAxi(mate, ask)).stdout).toContain("Only First Mate");
+    expect((await runtime.executeAxi(other, ["escalate", builder.id])).exitCode).not.toBe(0);
+    expect((await runtime.executeAxi(mate, ["escalate", builder.id, "--summary", "Unresolved export format"])).exitCode).toBe(0);
+    expect(cards.get(builder.id)?.holder).toBe("engineering");
+    expect((await runtime.executeAxi(other, ask)).stdout).toContain("status: failed");
+    expect((await runtime.executeAxi(parent, ["escalate", builder.id])).exitCode).toBe(0);
+    expect(cards.get(builder.id)?.holder).toBe("firstmate");
+    expect((await runtime.executeAxi(other, ask)).stdout).toContain("status: surfaced");
     const question = cards.get(builder.id)!;
     expect(question).toMatchObject({ holder: "captain", cardUi: { summary: "Should downloads stay in spreadsheet format?" } });
     expect((await runtime.executeAxi(mate, ask)).stdout).toContain("status: failed");
@@ -185,11 +195,12 @@ test("standard fleet merge accepts a worker handoff as verification evidence", a
     const worker = runtime.mintAxiToken({ role: "worker", mateId: card.mate, cardId: card.id, convId: "worker-test", epoch: claimed.epoch });
     const mate = runtime.mintAxiToken({ role: "mate", mateId: card.mate });
     const summary = "Verified with git diff --check; no whitespace errors.";
-    expect((await runtime.executeAxi(worker, ["handoff", "--summary", summary])).exitCode).toBe(0);
+    expect((await runtime.executeAxi(worker, ["handoff", "--summary", summary, "--actions", JSON.stringify([{ id: "check", label: "Review evidence" }])])).exitCode).toBe(0);
     expect(runtime.cards.listEntries(card.id)).toContainEqual(expect.objectContaining({ by: `worker:${card.id}`, kind: "escalation", text: summary }));
 
+    expect(runtime.cards.get(card.id)).toMatchObject({ holder: card.mate, cardUi: { actions: [{ id: "check" }] } });
     const merge = await runtime.executeAxi(mate, ["merge", card.id]);
-    expect(merge.stdout).toContain("verified green; waiting on captain merge approval");
+    expect(merge.stdout).toContain("firstmate notified to request captain approval");
     expect(runtime.cards.get(card.id)?.verify?.status).toBe("passed");
     expect(git(path, "rev-parse", baseBranch)).toBe(base);
   } finally {
@@ -286,7 +297,13 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
     const createSpy = spyOn(lookup, "createConversation");
     expect(await fleet["runMergeGate"](card.id, { allowRunning: true })).toMatchObject({ status: "pending" });
     if (captainApproval) {
-      expect(fleet.cards.get(card.id)).toMatchObject({ state: "held", holder: "captain" });
+      expect(fleet.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate });
+      const batch = fleet.cards.nextWakeBatch(card.mate)!;
+      expect(batch.notes).toContainEqual(expect.stringContaining("project requires captain approval"));
+      fleet.cards.acknowledgeWakeBatch(card.mate, batch.id, batch.notes);
+      const mate = fleet.mintAxiToken({ role: "mate", mateId: card.mate });
+      const emit = await fleet.executeAxi(mate, ["emit", "--card", card.id, "--title", "Merge builder change", "--summary", "Verification passed; approve landing?"]);
+      expect(emit.stdout).toContain("status: surfaced");
       await fleet.resolveCaptainCard(card.id, { actionId: "merge" });
       const decision = fleet.cards.nextWakeBatch(card.mate)!;
       expect(decision.notes).toEqual([`${card.id} captain decision: Merge into ${baseBranch}`]);

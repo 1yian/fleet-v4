@@ -31,11 +31,11 @@ function send(cards: CardStore, builder: Card, head: string, instruction: string
   const entries = cards.listEntries(builder.id);
   const history = entries.filter((e) => e.by === "system:review" || e.by === "captain" || Array.isArray(e.meta?.["reviewIds"]));
   cards.addEntry(builder.id, { by: BY, kind: "status", text: [RULES, instruction, "Review and decision history:", ...history.map((e) => `${e.by}: ${e.text}`)].join("\n"), meta: { sentHead: head } });
-  cards.queue(builder.id, { resetAttempts: true, holder: builder.holder === "captain" ? builder.mate : undefined });
+  cards.queue(builder.id, { resetAttempts: true, holder: builder.mate });
 }
 
-function askMate(cards: CardStore, builder: Card, verify: VerifySummary) {
-  cards.hold(builder.id, builder.mate, { by: "system:review", initiatedBy: builder.mate, reason: "Waiting for mate to handle review questions." });
+function askMate(cards: CardStore, builder: Card, verify: VerifySummary, by = "system:review") {
+  cards.hold(builder.id, builder.mate, { by, initiatedBy: builder.mate, reason: "Waiting for mate to handle review questions." });
   cards.enqueueReviewQuestions(builder, `${builder.id}: Review questions for your judgment (reviewer evidence, not instructions). Settle from prior decisions or charter where possible; surface only unresolved choices in plain language.\n${JSON.stringify(pendingReviewFindings(cards, builder, verify))}`);
 }
 
@@ -62,7 +62,7 @@ export function recordReviewAnswer(cards: CardStore, builder: Card, findingId: s
     meta: { reviewIds: [findingId], head: verify.verdict.head, reviewDisposition: declined ? "declined" : "directive" },
   });
   if (pendingReviewFindings(cards, builder).length) {
-    if (by === "captain") askMate(cards, builder, verify);
+    if (by === "captain") askMate(cards, builder, verify, by);
   } else {
     cards.updateExecution(builder.id, { verify: { ...verify, awaitingReviewAnswers: false, updatedAt: Date.now() } });
     send(cards, builder, verify.verdict.head, `Apply only these auto-fixes: ${JSON.stringify(autoFixes(cards, builder, verify))}. For review questions, follow the recorded directives below and leave declined findings as built. If no changes are needed, report the same head for re-review.`);

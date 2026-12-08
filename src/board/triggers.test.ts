@@ -67,7 +67,8 @@ test("board event dispatch and cursor commit together, creates Keep/Pause FYI", 
     body: "Review {{event.card.id}}",
     repeat: true,
   });
-  expect(board.listInbox()[0]?.cardUi?.actions.map((a) => a.label)).toEqual(["Keep", "Pause"]);
+  expect(board.listInbox()).toEqual([]);
+  expect(board.list({ holder: "a" })[0]?.cardUi?.actions.map((a) => a.label)).toEqual(["Keep", "Pause"]);
   const c = board.create({ mate: "a", project: "p", title: "source", body: "" });
   board.closeCard(c.id, "done", "a");
   board.close();
@@ -159,7 +160,7 @@ test("changed mode persists baseline across restart and cron uses configured zon
 });
 test("linking a held card suppresses an already queued stale chase at delivery", () => {
   const card = board.create({ mate: "a", holder: "a", state: "held", createdBy: "a", title: "wait", body: "" });
-  expect(board.enqueueStaleChases(() => null, { baseMs: 1, now: Date.now() + 1000 })).toBe(1);
+  expect(board.enqueueStaleChases({ baseMs: 1, now: Date.now() + 1000 })).toBe(2);
   board.triggers.add("a", { when: "every:1h", note: "ready", link: [card.id] });
   expect(board.nextWakeBatch("a")).toBeNull();
 });
@@ -169,8 +170,8 @@ test("links suppress stale chase only until first fire; owners isolated", async 
   const t = board.triggers.add("a", { when: "every:1m", note: "ready", link: [c.id], repeat: true }, now);
   expect(() => board.triggers.manage(t.id, "pause", "b")).toThrow();
   expect(board.triggers.list("b")).toEqual([]);
-  const chase = () => board.enqueueStaleChases(() => null, { baseMs: 1, now: now + 10000 });
+  const chase = () => board.enqueueStaleChases({ baseMs: 1, now: now + 10000 });
   expect(chase()).toBe(0);
   await tick(now + 60000);
-  expect(chase()).toBe(1);
+  expect(chase()).toBe(2);
 });

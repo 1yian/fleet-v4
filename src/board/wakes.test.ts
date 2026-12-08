@@ -26,6 +26,24 @@ function drain() {
   return batch.notes;
 }
 
+test("decisions move from lane to parent to First Mate; only First Mate emits", () => {
+  cards.close();
+  cards = new CardStore(home, new EventBus(), undefined, undefined, id => id === "build" ? "delivery" : "firstmate");
+  const { id } = cards.create({ ...base, mate: "build" });
+  for (const by of ["system:board", "worker:c-1", "delivery"]) {
+    expect(() => cards.create({ ...base, holder: "captain", createdBy: by })).toThrow("Only First Mate");
+    expect(() => cards.hold(id, "captain", { by })).toThrow("Only First Mate");
+  }
+  expect(() => cards.hold(id, "captain", { by: mate })).toThrow("one level");
+  expect(() => cards.hold(id, mate, { by: "build" })).toThrow("one level");
+  cards.enqueueStaleChases({ baseMs: 1, maxCount: 0, now: Date.now() + 1000 });
+  expect(cards.get(id)?.holder).toBe("delivery");
+  expect(() => cards.hold(id, "build", { by: "delivery" })).toThrow("never down");
+  cards.hold(id, mate, { by: "delivery" });
+  expect(() => cards.hold(id, "captain", { by: "system:chase" })).toThrow("Only First Mate");
+  expect(cards.hold(id, "captain", { by: mate })?.mate).toBe("build");
+});
+
 test("only actionable held cards are chased", () => {
   const need = cards.create({ ...base, state: "queued" });
   cards.create({ ...base, needs: [need.id], state: "held" });
@@ -34,7 +52,7 @@ test("only actionable held cards are chased", () => {
   const pipeline = cards.create(base);
   cards.claimCard(need.id);
   const actionable = cards.create(base);
-  cards.enqueueStaleChases(() => null, { now: Date.now() + 3_600_000, pipelineActive: id => id === pipeline.id });
+  cards.enqueueStaleChases({ now: Date.now() + 3_600_000, pipelineActive: id => id === pipeline.id });
   expect(drain()).toEqual([expect.stringContaining(`${actionable.id} Builder - reminder`)]);
 });
 
@@ -43,7 +61,7 @@ test("declared wait persists and releases exactly one deadline backstop", () => 
   const { wait } = cards.setWait(id, mate, { reason: "upstream" });
   cards.close(); cards = new CardStore(home, new EventBus());
   expect(cards.get(id)?.wait).toEqual(wait);
-  const tick = (now: number) => cards.enqueueStaleChases(() => null, { now });
+  const tick = (now: number) => cards.enqueueStaleChases({ now });
   tick(wait!.until - 1);
   expect(drain()).toEqual([]);
   tick(wait!.until); tick(wait!.until);
