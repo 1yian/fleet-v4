@@ -304,30 +304,46 @@ async function verifyHostCheckGate(): Promise<void> {
       assert(log.includes("Checking [REDACTED:FLEET_E2E_HOST_INPUT]") && !log.includes(".host-only-input"), "Expected full scrubbed host log attachment");
     }
     const dependency = "fleet-host-check-cache-fixture";
-    const cache = join(path, "node_modules", dependency);
-    mkdirSync(cache, { recursive: true });
-    writeFileSync(join(cache, "index.js"), 'module.exports = "dependency resolved from cache";\n');
+    writeFileSync(join(path, ".gitignore"), "node_modules/\n");
+    const vendor = join(path, "vendor");
+    mkdirSync(vendor);
+    writeFileSync(join(vendor, "package.json"), JSON.stringify({ name: dependency, version: "1.0.0" }));
+    writeFileSync(join(vendor, "index.js"), 'module.exports = "cold install";\n');
+    writeFileSync(join(path, "package.json"), JSON.stringify({ dependencies: { [dependency]: "file:./vendor" } }));
+    const locked = await runCmd(["bun", "install", "--lockfile-only"], path);
+    assert(locked.exitCode === 0, locked.stderr);
+    fixture.git(path, "add", ".gitignore", "package.json", "vendor", "bun.lock");
+    fixture.git(path, "commit", "-qm", "Declare offline host-check dependency");
+    const managed = runtime.configStore.managedRepoPath("cached", repo.hostId);
+    fixture.clone(path, managed);
     const cacheCheck = `bun --no-install -e ${shellQuote(`console.log(require("${dependency}"))`)}`;
-    const cached = runtime.configStore.upsertRepo({ ...repo, id: "cached", cowPaths: ["node_modules"], hostChecks: [{ command: cacheCheck }] });
-    const card = runtime.cards.create({ mate: "firstmate", title: "Verify cached dependencies", body: "Run the dependency check on the host.", project: cached.id });
-    const branchName = `fleet/${card.id}`;
-    const worktreePath = join(E2E_ROOT, card.id);
-    fixture.worktree(path, worktreePath, branchName);
-    writeFileSync(join(worktreePath, "verify-cache.txt"), "verify cache\n");
-    commit(worktreePath, "verify-cache.txt", "Verify cached dependencies");
-    const head = fixture.git(worktreePath, "rev-parse", "HEAD");
-    runtime.cards.updateExecution(card.id, { branchName, worktreePath });
-    const claimed = runtime.cards.claimCard(card.id)!;
-    const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, convId: "cache-check-builder", epoch: claimed.epoch });
-    const report = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Dependency check needs the host", "--commit", head, "--checks", `${cacheCheck}=blocked`]);
-    assert(report.exitCode === 0, report.stdout);
-    const merge = await runtime.executeAxi(runtime.mintAxiToken({ role: "mate", mateId: "firstmate" }), ["merge", card.id]);
-    const entries = runtime.cards.listEntries(card.id);
-    const check = entries.filter(e => e.by === "system:host-check").map(readEvidence).find(e => e?.command === cacheCheck);
-    assert(check?.head === head && check.result === "pass", `Host dependency check did not pass: ${merge.stdout}\n${entries.map(e => e.text).join("\n")}`);
-    const log = readFileSync(join(runtime.configStore.evidenceDir, card.id, check.files[0]!.id), "utf8");
-    assert(log.trimEnd().split("\n").at(-1) === "dependency resolved from cache", `Expected the cached dependency's output: ${log}`);
-    console.log("PASS: Host checks retain manual fallback, route failure to builder, survive restart, and resolve cached dependencies without startup.");
+    const cached = runtime.configStore.upsertRepo({ ...repo, id: "cached", path: managed, cowPaths: ["node_modules"], hostChecks: [{ command: cacheCheck }] });
+    for (const warm of [true, false]) {
+      const card = runtime.cards.create({ mate: "firstmate", title: "Verify cached dependencies", body: "Run the dependency check on the host.", project: cached.id });
+      const branchName = `fleet/${card.id}`;
+      const worktreePath = join(runtime.configStore.workspacesDir, card.id);
+      fixture.worktree(managed, worktreePath, branchName);
+      if (warm) {
+        const cache = join(worktreePath, "node_modules", dependency);
+        mkdirSync(cache, { recursive: true });
+        writeFileSync(join(cache, "index.js"), 'module.exports = "worker cache";\n');
+      }
+      writeFileSync(join(worktreePath, "verify-cache.txt"), String(warm));
+      commit(worktreePath, "verify-cache.txt", "Verify cached dependencies");
+      const head = fixture.git(worktreePath, "rev-parse", "HEAD");
+      runtime.cards.updateExecution(card.id, { branchName, worktreePath });
+      const claimed = runtime.cards.claimCard(card.id)!;
+      const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, convId: "cache-check-builder", epoch: claimed.epoch });
+      const report = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Dependency check needs the host", "--commit", head, "--checks", `${cacheCheck}=blocked`]);
+      assert(report.exitCode === 0, report.stdout);
+      const merge = await runtime.executeAxi(runtime.mintAxiToken({ role: "mate", mateId: "firstmate" }), ["merge", card.id]);
+      const entries = runtime.cards.listEntries(card.id);
+      const check = entries.filter(e => e.by === "system:host-check").map(readEvidence).find(e => e?.command === cacheCheck);
+      assert(check?.head === head && check.result === "pass", `Host dependency check did not pass: ${merge.stdout}\n${entries.map(e => e.text).join("\n")}`);
+      const log = readFileSync(join(runtime.configStore.evidenceDir, card.id, check.files[0]!.id), "utf8");
+      assert(log.trimEnd().split("\n").at(-1) === (warm ? "worker cache" : "cold install"), `Expected the cached dependency's output: ${log}`);
+    }
+    console.log("PASS: Host checks retain manual fallback, route failure to builder, survive restart, reuse worker dependencies, and install on cold checkouts.");
   } finally {
     server.stop(true);
     await runtime.stop();
@@ -409,8 +425,6 @@ async function launchFastFixture(): Promise<void> {
 }
 
 async function run(): Promise<void> {
-  const build = Bun.spawn([process.execPath, "run", "build:web"], { cwd: resolve(import.meta.dirname, ".."), stdout: "inherit", stderr: "inherit" });
-  assert(await build.exited === 0, "Could not build the web bundle for browser E2E");
   if (!LIVE) {
     const config = new ConfigStore(E2E_HOME);
     config.update({ hosts: [{ ...config.getLocalHost(), id: "laptop", label: "Laptop (local)" }] });
