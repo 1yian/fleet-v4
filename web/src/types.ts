@@ -203,6 +203,15 @@ export interface VerifySummary {
   updatedAt: number;
 }
 
+export interface Initiative {
+  id: string;
+  mate: string;
+  title: string;
+  summary: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Card {
   id: string;
   mate: string;
@@ -213,7 +222,7 @@ export interface Card {
   holder: string;
   project: string | null;
   host: string | null;
-  parentId: string | null;
+  initiativeId: string | null;
   branchFrom: string | null;
   worktreePath: string | null;
   branchName: string | null;
@@ -227,7 +236,6 @@ export interface Card {
   verify: VerifySummary | null;
   createdAt: number;
   updatedAt: number;
-  children?: { total: number; done: number; running: number; held: number; failed: number };
 }
 
 export interface CardEntry {
@@ -331,6 +339,7 @@ export interface BootstrapPayload {
   config: FleetConfig;
   pulse: FleetPulse;
   cards: Card[];
+  initiatives: Initiative[];
   inbox: Card[];
   snoozed: Card[];
   accounts: AccountStatus[];

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun } from "lucide-react";
-import type { Card, DiagnosticsReport, FleetPulse, LaneConfig } from "../types.ts";
+import type { Card, DiagnosticsReport, FleetPulse, Initiative, LaneConfig } from "../types.ts";
 import { MateTree } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, StatusDot } from "./ui.tsx";
@@ -18,12 +18,16 @@ interface Props {
   pulse: FleetPulse;
   lanes: LaneConfig[];
   cards: Card[];
+  initiatives: Initiative[];
   diagnostics?: DiagnosticsReport;
   theme: "dark" | "light";
   sseConnected: boolean;
   onToggleTheme: () => void;
   onOpenPalette: () => void;
   onCreateLane: (name: string) => Promise<void>;
+  onRenameInitiative?: (id: string, title: string) => Promise<void>;
+  onDeleteInitiative?: (id: string) => Promise<void>;
+  onClusterInitiatives?: () => Promise<void>;
   onCollapse?: () => void;
 }
 
@@ -33,12 +37,16 @@ export function Sidebar({
   pulse,
   lanes,
   cards,
+  initiatives,
   diagnostics,
   theme,
   sseConnected,
   onToggleTheme,
   onOpenPalette,
   onCreateLane,
+  onRenameInitiative,
+  onDeleteInitiative,
+  onClusterInitiatives,
   onCollapse,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
@@ -153,7 +161,16 @@ export function Sidebar({
             </form>
           </Collapsible>
 
-          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} />
+          <MateTree
+            view={view}
+            onSelect={onSelect}
+            lanes={lanes}
+            cards={cards}
+            initiatives={initiatives}
+            onRenameInitiative={onRenameInitiative}
+            onDeleteInitiative={onDeleteInitiative}
+            onClusterInitiatives={onClusterInitiatives}
+          />
         </div>
       </div>
 

@@ -9,17 +9,17 @@ import {
   type CardAttachment,
   type CardState,
   type CardUiPayload,
-  type ChildRollup,
   type Entry,
   type EntryKind,
   type FleetPulse,
+  type Initiative,
   type VerifySummary,
   type WakeLogRecord,
 } from "./types.ts";
 
 interface CardRow {
   id: string;
-  parent_id: string | null;
+  initiative_id: string | null;
   branch_from: string | null;
   mate: string;
   title: string;
@@ -50,6 +50,15 @@ interface CardRow {
   entry_count: number;
 }
 
+interface InitiativeRow {
+  id: string;
+  mate: string;
+  title: string;
+  summary: string;
+  created_at: number;
+  updated_at: number;
+}
+
 interface EntryRow {
   id: string;
   card_id: string;
@@ -78,7 +87,7 @@ interface HoldOptions {
 
 export interface CreateCardInput {
   readonly id?: string;
-  readonly parentId?: string | null;
+  readonly initiativeId?: string | null;
   readonly branchFrom?: string | null;
   readonly mate: string;
   readonly title: string;
@@ -123,9 +132,19 @@ export class CardStore {
 
   private initSchema(): void {
     this.db.run(`
+      CREATE TABLE IF NOT EXISTS initiatives (
+        id TEXT PRIMARY KEY,
+        mate TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_initiatives_mate ON initiatives(mate, updated_at DESC);
+
       CREATE TABLE IF NOT EXISTS cards (
         id TEXT PRIMARY KEY,
-        parent_id TEXT,
+        initiative_id TEXT,
         branch_from TEXT,
         mate TEXT NOT NULL,
         title TEXT NOT NULL,
@@ -155,7 +174,6 @@ export class CardStore {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_cards_state_holder ON cards(state, holder);
-      CREATE INDEX IF NOT EXISTS idx_cards_parent ON cards(parent_id);
 
       CREATE TABLE IF NOT EXISTS entries (
         id TEXT PRIMARY KEY,
@@ -202,6 +220,11 @@ export class CardStore {
         created_at INTEGER NOT NULL
       );
     `);
+    const columns = this.db.query("PRAGMA table_info(cards)").all() as Array<{ name: string }>;
+    if (!columns.some((col) => col.name === "initiative_id")) {
+      this.db.run("ALTER TABLE cards ADD COLUMN initiative_id TEXT");
+    }
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_cards_initiative ON cards(initiative_id)");
   }
 
   close(): void {
@@ -376,11 +399,11 @@ export class CardStore {
     return count;
   }
 
-  private mapCard(row: CardRow, rollups?: Map<string, ChildRollup>): Card {
+  private mapCard(row: CardRow): Card {
     const parsedUi = row.card_ui_json ? CardUiPayloadSchema.safeParse(parseJson(row.card_ui_json, null)) : null;
     return {
       id: row.id,
-      parentId: row.parent_id,
+      initiativeId: row.initiative_id ?? null,
       branchFrom: row.branch_from,
       mate: row.mate,
       title: row.title,
@@ -409,31 +432,143 @@ export class CardStore {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       entryCount: row.entry_count,
-      children: rollups?.get(row.id),
     };
   }
 
-  private computeRollups(now = Date.now()): Map<string, ChildRollup> {
-    const rows = this.db
-      .query("SELECT parent_id, state, holder, snooze_until FROM cards WHERE parent_id IS NOT NULL")
-      .all() as Array<{ parent_id: string; state: CardState; holder: string; snooze_until: number | null }>;
-    const map = new Map<string, { total: number; done: number; running: number; heldCaptain: number; snoozed: number; open: number }>();
-    for (const r of rows) {
-      let cur = map.get(r.parent_id);
-      if (!cur) {
-        cur = { total: 0, done: 0, running: 0, heldCaptain: 0, snoozed: 0, open: 0 };
-        map.set(r.parent_id, cur);
-      }
-      cur.total += 1;
-      if (r.state === "done") cur.done += 1;
-      if (r.state === "running") cur.running += 1;
-      if (r.state !== "done" && r.state !== "canceled") cur.open += 1;
-      if (r.state === "held" && r.holder === "captain") {
-        if (r.snooze_until !== null && r.snooze_until > now) cur.snoozed += 1;
-        else cur.heldCaptain += 1;
+  private mapInitiative(row: InitiativeRow): Initiative {
+    return {
+      id: row.id,
+      mate: row.mate,
+      title: row.title,
+      summary: row.summary,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listInitiatives(mate?: string): Initiative[] {
+    const rows = mate
+      ? (this.db
+          .query("SELECT * FROM initiatives WHERE mate = ? ORDER BY updated_at DESC")
+          .all(mate) as InitiativeRow[])
+      : (this.db.query("SELECT * FROM initiatives ORDER BY updated_at DESC").all() as InitiativeRow[]);
+    return rows.map((r) => this.mapInitiative(r));
+  }
+
+  getInitiative(id: string): Initiative | null {
+    const row = this.db.query("SELECT * FROM initiatives WHERE id = ?").get(id) as InitiativeRow | null;
+    return row ? this.mapInitiative(row) : null;
+  }
+
+  upsertInitiative(input: { readonly id?: string; readonly mate: string; readonly title: string; readonly summary?: string }): Initiative {
+    const now = Date.now();
+    const id = input.id ?? `init-${randomUUID().slice(0, 8)}`;
+    const title = input.title.trim().slice(0, 48) || "Untitled initiative";
+    const summary = (input.summary ?? "").trim().slice(0, 160);
+    const existing = this.getInitiative(id);
+    if (existing) {
+      this.db
+        .query("UPDATE initiatives SET title = ?, summary = ?, updated_at = ? WHERE id = ?")
+        .run(title, summary || existing.summary, now, id);
+    } else {
+      this.db
+        .query("INSERT INTO initiatives (id, mate, title, summary, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(id, input.mate, title, summary, now, now);
+    }
+    const item = this.getInitiative(id)!;
+    this.emit("initiative.updated", null, { initiative: item });
+    return item;
+  }
+
+  renameInitiative(id: string, title: string, summary?: string): Initiative | null {
+    const existing = this.getInitiative(id);
+    if (!existing) return null;
+    const nextTitle = title.trim().slice(0, 48) || existing.title;
+    const nextSummary = summary !== undefined ? summary.trim().slice(0, 160) : existing.summary;
+    this.db
+      .query("UPDATE initiatives SET title = ?, summary = ?, updated_at = ? WHERE id = ?")
+      .run(nextTitle, nextSummary, Date.now(), id);
+    const updated = this.getInitiative(id)!;
+    this.emit("initiative.updated", null, { initiative: updated });
+    return updated;
+  }
+
+  deleteInitiative(id: string): boolean {
+    return this.db.transaction(() => {
+      const existing = this.getInitiative(id);
+      if (!existing) return false;
+      this.db.query("UPDATE cards SET initiative_id = NULL WHERE initiative_id = ?").run(id);
+      this.db.query("DELETE FROM initiatives WHERE id = ?").run(id);
+      this.emit("initiative.deleted", null, { id });
+      return true;
+    })();
+  }
+
+  assignCardInitiative(cardId: string, initiativeId: string | null): Card | null {
+    const existing = this.get(cardId);
+    if (!existing) return null;
+    if (initiativeId !== null && !this.getInitiative(initiativeId)) {
+      throw new Error(`Initiative ${initiativeId} not found.`);
+    }
+    const now = Date.now();
+    this.db.query("UPDATE cards SET initiative_id = ?, updated_at = ? WHERE id = ?").run(initiativeId, now, cardId);
+    if (initiativeId) {
+      this.db.query("UPDATE initiatives SET updated_at = ? WHERE id = ?").run(now, initiativeId);
+    }
+    const updated = this.get(cardId)!;
+    this.emit("card.initiative_updated", cardId, { card: updated, initiativeId });
+    return updated;
+  }
+
+  private createsCycle(cardId: string, depIds: readonly string[]): boolean {
+    const visited = new Set<string>();
+    const stack = [...depIds];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (cur === cardId) return true;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      const row = this.db.query("SELECT needs_json FROM cards WHERE id = ?").get(cur) as { needs_json: string } | null;
+      if (!row) continue;
+      for (const next of parseJson<string[]>(row.needs_json, [])) {
+        stack.push(next);
       }
     }
-    return map;
+    return false;
+  }
+
+  addNeeds(cardId: string, depIds: readonly string[]): Card {
+    return this.db.transaction(() => {
+      const card = this.get(cardId);
+      if (!card) throw new Error(`Card ${cardId} not found.`);
+      if (card.state === "done" || card.state === "canceled") {
+        throw new Error(`Cannot add dependencies to closed card ${cardId}.`);
+      }
+      const uniqueNew = [...new Set(depIds.map((d) => d.trim()).filter(Boolean))];
+      for (const depId of uniqueNew) {
+        if (!this.get(depId)) throw new Error(`Dependency card ${depId} not found.`);
+      }
+      const merged = [...new Set([...card.needs, ...uniqueNew])];
+      if (this.createsCycle(cardId, merged)) {
+        throw new Error(`Adding dependencies [${uniqueNew.join(", ")}] to ${cardId} would create a cycle.`);
+      }
+      const hasUnmet = merged.some((depId) => this.get(depId)?.state !== "done");
+      const now = Date.now();
+      const nextState: CardState =
+        hasUnmet && (card.state === "held" || card.state === "queued") ? "waiting" : card.state;
+      this.db
+        .query(
+          "UPDATE cards SET needs_json = ?, state = ?, claim_by = CASE WHEN ? = 'waiting' THEN NULL ELSE claim_by END, lease_until = CASE WHEN ? = 'waiting' THEN NULL ELSE lease_until END, updated_at = ? WHERE id = ?",
+        )
+        .run(JSON.stringify(merged), nextState, nextState, nextState, now, cardId);
+      const updated = this.get(cardId)!;
+      this.emit("card.needs_updated", cardId, { card: updated, needs: merged });
+      return updated;
+    })();
+  }
+
+  listDependents(cardId: string): Card[] {
+    return this.list().filter((c) => c.needs.includes(cardId));
   }
 
   create(input: CreateCardInput): Card {
@@ -443,7 +578,10 @@ export class CardStore {
   private createInTransaction(input: CreateCardInput): Card {
     const now = Date.now();
     const id = input.id ?? this.nextId();
-    const needs = [...(input.needs ?? [])];
+    const needs = [...new Set((input.needs ?? []).map((n) => n.trim()).filter(Boolean))];
+    for (const needId of needs) {
+      if (needId === id) throw new Error(`Card ${id} cannot depend on itself.`);
+    }
     const hasUnmetNeeds = needs.some((needId) => {
       const row = this.db.query("SELECT state FROM cards WHERE id = ?").get(needId) as { state: CardState } | null;
       return row?.state !== "done";
@@ -457,14 +595,14 @@ export class CardStore {
     this.db
       .query(
         `INSERT INTO cards (
-          id, parent_id, branch_from, mate, title, search_description, body,
+          id, initiative_id, branch_from, mate, title, search_description, body,
           state, holder, project, host, needs_json, direct_resume, card_ui_json,
           attachments_json, created_by, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
-        input.parentId ?? null,
+        input.initiativeId ?? null,
         input.branchFrom ?? null,
         input.mate,
         input.title.slice(0, 80),
@@ -503,15 +641,14 @@ export class CardStore {
       )
       .get(id) as CardRow | null;
     if (!row) return null;
-    const rollups = this.computeRollups();
-    return this.mapCard(row, rollups);
+    return this.mapCard(row);
   }
 
   list(filter?: {
     readonly state?: CardState;
     readonly holder?: string;
     readonly mate?: string;
-    readonly parentId?: string | null;
+    readonly initiativeId?: string | null;
     readonly query?: string;
   }): Card[] {
     const clauses: string[] = [];
@@ -528,11 +665,11 @@ export class CardStore {
       clauses.push("c.mate = ?");
       params.push(filter.mate);
     }
-    if (filter?.parentId !== undefined) {
-      if (filter.parentId === null) clauses.push("c.parent_id IS NULL");
+    if (filter?.initiativeId !== undefined) {
+      if (filter.initiativeId === null) clauses.push("c.initiative_id IS NULL");
       else {
-        clauses.push("c.parent_id = ?");
-        params.push(filter.parentId);
+        clauses.push("c.initiative_id = ?");
+        params.push(filter.initiativeId);
       }
     }
     if (filter?.query && filter.query.trim()) {
@@ -547,8 +684,7 @@ export class CardStore {
          FROM cards c ${where} ORDER BY c.updated_at DESC`,
       )
       .all(...params) as CardRow[];
-    const rollups = this.computeRollups();
-    return rows.map((row) => this.mapCard(row, rollups));
+    return rows.map((row) => this.mapCard(row));
   }
 
   listInbox(mode: "active" | "snoozed" | "all" = "active"): Card[] {
@@ -745,11 +881,18 @@ export class CardStore {
     const card = this.get(cardId);
     if (!card) return [];
     const targetIds = new Set<string>([cardId]);
-    if (card.parentId) {
-      targetIds.add(card.parentId);
-      for (const sibling of this.list({ parentId: card.parentId })) {
-        targetIds.add(sibling.id);
+    for (const needId of card.needs) targetIds.add(needId);
+    for (const dep of this.listDependents(cardId)) targetIds.add(dep.id);
+    if (card.initiativeId) {
+      for (const peer of this.list({ initiativeId: card.initiativeId })) {
+        targetIds.add(peer.id);
       }
+    }
+    if (card.project) {
+      const sameProject = this.db
+        .query("SELECT id FROM cards WHERE project = ? ORDER BY updated_at DESC LIMIT 20")
+        .all(card.project) as Array<{ id: string }>;
+      for (const row of sameProject) targetIds.add(row.id);
     }
     const placeholders = [...targetIds].map(() => "?").join(",");
     const rows = this.db
@@ -900,11 +1043,11 @@ export class CardStore {
     return cards;
   }
 
-  closeCard(id: string, result: string, by = "firstmate"): { readonly card: Card; readonly unlocked: Card[]; readonly wokenParent: Card | null } | null {
+  closeCard(id: string, result: string, by = "firstmate"): { readonly card: Card; readonly unlocked: Card[] } | null {
     return this.db.transaction(() => this.closeCardInTransaction(id, result, by))();
   }
 
-  private closeCardInTransaction(id: string, result: string, by = "firstmate"): { readonly card: Card; readonly unlocked: Card[]; readonly wokenParent: Card | null } | null {
+  private closeCardInTransaction(id: string, result: string, by = "firstmate"): { readonly card: Card; readonly unlocked: Card[] } | null {
     const existing = this.get(id);
     if (!existing) return null;
     const now = Date.now();
@@ -920,15 +1063,24 @@ export class CardStore {
     const card = this.get(id)!;
     this.emit("card.done", id, { card, result });
     const unlocked = this.unlockDependents(id);
-    const wokenParent = existing.state === "done" || existing.state === "canceled" ? null : this.checkParentCompletion(card.parentId);
-    return { card, unlocked, wokenParent };
+    return { card, unlocked };
   }
 
-  cancelCard(id: string, reason: string, by = "captain"): { readonly card: Card; readonly canceledChildren: Card[]; readonly wokenParent: Card | null } | null {
-    return this.db.transaction(() => this.cancelCardInTransaction(id, reason, by))();
+  cancelCard(
+    id: string,
+    reason: string,
+    by = "captain",
+    opts?: { readonly cancelExclusiveNeeds?: boolean },
+  ): { readonly card: Card; readonly canceledDeps: Card[]; readonly impactedDependents: Card[] } | null {
+    return this.db.transaction(() => this.cancelCardInTransaction(id, reason, by, opts))();
   }
 
-  private cancelCardInTransaction(id: string, reason: string, by = "captain"): { readonly card: Card; readonly canceledChildren: Card[]; readonly wokenParent: Card | null } | null {
+  private cancelCardInTransaction(
+    id: string,
+    reason: string,
+    by = "captain",
+    opts?: { readonly cancelExclusiveNeeds?: boolean },
+  ): { readonly card: Card; readonly canceledDeps: Card[]; readonly impactedDependents: Card[] } | null {
     const existing = this.get(id);
     if (!existing) return null;
     const now = Date.now();
@@ -941,18 +1093,48 @@ export class CardStore {
     if (reason) {
       this.addEntry(id, { by, kind: "status", text: `Canceled: ${reason}` });
     }
-    const canceledChildren: Card[] = [];
-    const children = this.list({ parentId: id });
-    for (const child of children) {
-      if (child.state !== "done" && child.state !== "canceled") {
-        const res = this.cancelCardInTransaction(child.id, `Parent card ${id} canceled`, by);
-        if (res) canceledChildren.push(res.card);
+
+    const impactedDependents: Card[] = [];
+    for (const candidate of this.list({ state: "waiting" })) {
+      if (!candidate.needs.includes(id)) continue;
+      this.db
+        .query("UPDATE cards SET state = 'held', holder = ?, claim_by = NULL, lease_until = NULL, updated_at = ? WHERE id = ?")
+        .run(candidate.mate, now, candidate.id);
+      this.addEntry(candidate.id, {
+        by: "board",
+        kind: "status",
+        text: `Prerequisite ${id} was canceled (${reason || "no reason"}).`,
+      });
+      const held = this.get(candidate.id)!;
+      this.emit(
+        "card.dependency_canceled",
+        candidate.id,
+        { card: held, canceledNeed: id },
+        {
+          mate: held.mate,
+          note: `${held.id} ${held.title} - prerequisite ${id} was canceled (${reason || "no reason"}).`,
+        },
+      );
+      impactedDependents.push(held);
+    }
+
+    const canceledDeps: Card[] = [];
+    if (opts?.cancelExclusiveNeeds && existing.needs.length > 0) {
+      const openCards = this.list().filter((c) => c.id !== id && c.state !== "done" && c.state !== "canceled");
+      for (const needId of existing.needs) {
+        const need = this.get(needId);
+        if (!need || need.state === "done" || need.state === "canceled") continue;
+        const shared = openCards.some((other) => other.needs.includes(needId));
+        if (!shared) {
+          const res = this.cancelCardInTransaction(needId, `Dependent card ${id} canceled`, by, opts);
+          if (res) canceledDeps.push(res.card, ...res.canceledDeps);
+        }
       }
     }
+
     const card = this.get(id)!;
     this.emit("card.canceled", id, { card, reason });
-    const wokenParent = existing.state === "done" || existing.state === "canceled" ? null : this.checkParentCompletion(card.parentId);
-    return { card, canceledChildren, wokenParent };
+    return { card, canceledDeps, impactedDependents };
   }
 
   private unlockDependents(doneId: string): Card[] {
@@ -961,27 +1143,19 @@ export class CardStore {
     for (const candidate of waiting) {
       if (!candidate.needs.includes(doneId)) continue;
       const allDone = candidate.needs.every((needId) => this.get(needId)?.state === "done");
-      if (allDone) {
+      if (!allDone) continue;
+      if (candidate.project) {
         const queued = this.queue(candidate.id);
         if (queued) unlocked.push(queued);
+      } else {
+        const held = this.hold(candidate.id, candidate.mate, {
+          by: "board",
+          reason: `All prerequisite tasks (${candidate.needs.join(", ")}) finished.`,
+        });
+        if (held) unlocked.push(held);
       }
     }
     return unlocked;
-  }
-
-  private checkParentCompletion(parentId: string | null): Card | null {
-    if (!parentId) return null;
-    const parent = this.get(parentId);
-    if (!parent || parent.state === "done" || parent.state === "canceled") return null;
-    const children = this.list({ parentId });
-    if (children.length === 0) return null;
-    const allClosed = children.every((c) => c.state === "done" || c.state === "canceled");
-    if (!allClosed) return null;
-    this.emit("card.parent_ready", parent.id, { card: parent }, {
-      mate: parent.mate,
-      note: `${parent.id} ${parent.title} - board: all child cards have finished.`,
-    });
-    return parent;
   }
 
   recentEvents(limit = 60): BoardEvent[] {

@@ -581,6 +581,14 @@ export class FleetRuntime {
         onStatusCheck: async (_convId, probeMachines) => this.handleToolStatus(probeMachines),
         onSetupAction: async (convId, args) => this.handleToolSetup(convId, args),
         onDispatchCard: async (convId, args) => this.handleToolDispatch(convId, args),
+        onAddNeeds: async (_convId, cardId, needs) => {
+          try {
+            const updated = this.cards.addNeeds(cardId, needs);
+            return `Updated ${updated.id} dependencies: needs=[${updated.needs.join(", ")}] (state=${updated.state}).`;
+          } catch (err) {
+            return `Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        },
         onEmitCard: async (convId, args) => this.handleToolEmitCard(convId, args),
         onListCards: (_convId, holder) => {
           const list = this.cards.list(holder ? { holder } : undefined);
@@ -589,7 +597,7 @@ export class FleetRuntime {
             .slice(0, 30)
             .map(
               (c) =>
-                `[${c.id}] ${c.state} holder=${c.holder}${c.project ? ` project=${c.project}` : ""}${c.host ? ` machine=${c.host}` : ""}${c.parentId ? ` parent=${c.parentId}` : ""} | ${c.title}`,
+                `[${c.id}] ${c.state} holder=${c.holder}${c.project ? ` project=${c.project}` : ""}${c.host ? ` machine=${c.host}` : ""}${c.needs.length > 0 ? ` needs=${c.needs.join(",")}` : ""}${c.initiativeId ? ` initiative=${c.initiativeId}` : ""} | ${c.title}`,
             )
             .join("\n");
         },
@@ -597,6 +605,8 @@ export class FleetRuntime {
           const card = this.cards.get(cardId);
           if (!card) return `Card ${cardId} not found.`;
           const entries = this.cards.listEntries(cardId, true);
+          const unblocks = this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state }));
+          const initiative = card.initiativeId ? this.cards.getInitiative(card.initiativeId) : null;
           return JSON.stringify(
             {
               card: {
@@ -606,6 +616,9 @@ export class FleetRuntime {
                 holder: card.holder,
                 project: card.project,
                 host: card.host,
+                needs: card.needs,
+                unblocks,
+                initiative: initiative ? { id: initiative.id, title: initiative.title } : null,
                 branchName: card.branchName,
                 result: card.result,
                 verify: card.verify,
@@ -621,17 +634,28 @@ export class FleetRuntime {
           const closed = this.cards.closeCard(cardId, this.scrubber.scrubText(result), meta?.mateId ?? "firstmate");
           if (!closed) return `Card ${cardId} not found.`;
           this.cleanupCardWorktreeIfPresent(closed.card);
-          return `Card ${cardId} marked done.`;
+          const unlockedNote =
+            closed.unlocked.length > 0 ? ` Unblocked: ${closed.unlocked.map((c) => c.id).join(", ")}.` : "";
+          return `Card ${cardId} marked done.${unlockedNote}`;
         },
-        onCancelCard: async (convId, cardId, reason) => {
+        onCancelCard: async (convId, cardId, reason, cancelExclusiveNeeds) => {
           const meta = this.conversationMeta.get(convId);
-          const canceled = this.cards.cancelCard(cardId, this.scrubber.scrubText(reason), meta?.mateId ?? "firstmate");
+          const canceled = this.cards.cancelCard(cardId, this.scrubber.scrubText(reason), meta?.mateId ?? "firstmate", {
+            cancelExclusiveNeeds,
+          });
           if (!canceled) return `Card ${cardId} not found.`;
           this.cleanupCardWorktreeIfPresent(canceled.card);
-          for (const child of canceled.canceledChildren) {
-            this.cleanupCardWorktreeIfPresent(child);
+          for (const dep of canceled.canceledDeps) {
+            this.cleanupCardWorktreeIfPresent(dep);
           }
-          return `Card ${cardId} canceled (${canceled.canceledChildren.length} children canceled).`;
+          const parts: string[] = [];
+          if (canceled.canceledDeps.length > 0) {
+            parts.push(`${canceled.canceledDeps.length} exclusive prerequisite(s) canceled`);
+          }
+          if (canceled.impactedDependents.length > 0) {
+            parts.push(`${canceled.impactedDependents.length} waiting dependent(s) woken for review`);
+          }
+          return `Card ${cardId} canceled${parts.length > 0 ? ` (${parts.join("; ")})` : ""}.`;
         },
         onHandoff: async (convId, args) => this.handleWorkerHandoff(convId, args),
         onMergeRequest: async (convId, cardId) => this.handleMergeRequest(convId, cardId),
@@ -1163,6 +1187,7 @@ export class FleetRuntime {
     if (recent.trim()) {
       void this.dreaming.synthesizeRollout(scope, recent);
     }
+    void this.dreaming.clusterInitiatives(mateId);
     return this.appendChatMessage(mateId, {
       id: `m-${Date.now().toString(36)}-sys`,
       mateId,
@@ -1178,16 +1203,23 @@ export class FleetRuntime {
       .slice(-30)
       .map((m) => `${m.role}: ${m.text}`)
       .join("\n");
-    const res = await this.dreaming.synthesizeRollout(scope, recent);
+    const [res, clustered] = await Promise.all([
+      this.dreaming.synthesizeRollout(scope, recent),
+      this.dreaming.clusterInitiatives(mateId),
+    ]);
     const convId = this.mateConversations.get(mateId);
     if (convId !== undefined) {
       this.dreaming.refreshFrozenSummary(String(convId), scope);
     }
+    const initSummary =
+      clustered.created > 0 || clustered.assigned > 0
+        ? ` Grouped ${clustered.assigned} card(s) across ${clustered.initiatives.length} initiative(s).`
+        : "";
     return this.appendChatMessage(mateId, {
       id: `m-${Date.now().toString(36)}-sys`,
       mateId,
       role: "system",
-      text: `Memory updated (${scope}): ${res.changesSummary}`,
+      text: `Memory updated (${scope}): ${res.changesSummary}${initSummary}`,
       ts: Date.now(),
     });
   }
@@ -1197,7 +1229,7 @@ export class FleetRuntime {
     readonly title?: string;
     readonly body: string;
     readonly project?: string | null;
-    readonly parentId?: string | null;
+    readonly initiativeId?: string | null;
     readonly branchFrom?: string | null;
     readonly needs?: readonly string[];
     readonly createdBy?: string;
@@ -1222,7 +1254,7 @@ export class FleetRuntime {
       body: this.scrubber.scrubText(input.body),
       project: input.project ?? null,
       host: targetHostId,
-      parentId: input.parentId ?? null,
+      initiativeId: input.initiativeId ?? null,
       branchFrom: input.branchFrom ?? null,
       needs: input.needs ?? [],
       createdBy: input.createdBy ?? input.mate,
@@ -1237,7 +1269,6 @@ export class FleetRuntime {
       readonly body: string;
       readonly project?: string;
       readonly mate?: string;
-      readonly parentId?: string;
       readonly branchFrom?: string;
       readonly needs?: readonly string[];
     },
@@ -1260,7 +1291,6 @@ export class FleetRuntime {
       title: args.title,
       body: args.body,
       project: args.project ?? null,
-      parentId: args.parentId ?? null,
       branchFrom: args.branchFrom ?? null,
       needs: args.needs ?? [],
       createdBy: meta?.mateId ?? "firstmate",

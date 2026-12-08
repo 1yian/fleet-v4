@@ -8,6 +8,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 const EXTRACT_PROMPT_PATH = resolve(import.meta.dirname, "../../prompts/dream-extract.md");
 const CONSOLIDATE_PROMPT_PATH = resolve(import.meta.dirname, "../../prompts/dream-consolidate.md");
 const PROACTIVE_PROMPT_PATH = resolve(import.meta.dirname, "../../prompts/dreamer-proactive.md");
+const INITIATIVES_PROMPT_PATH = resolve(import.meta.dirname, "../../prompts/dream-initiatives.md");
 
 export interface MemorySnapshot {
   readonly scope: string;
@@ -322,8 +323,126 @@ export class DreamingService {
       createdAt: now.getTime(),
       content: checkpointMarkdown,
     };
+    await this.clusterInitiatives().catch(() => {});
     this.bus.publish("dream.proactive", { kind, wakeFirstMate, wakeSummary, checkpointId: checkpoint.id });
     return { checkpoint, wakeFirstMate, wakeSummary };
+  }
+
+  async clusterInitiatives(
+    mate?: string,
+  ): Promise<{ readonly created: number; readonly assigned: number; readonly initiatives: ReturnType<CardStore["listInitiatives"]> }> {
+    const allCards = mate ? this.cards.list({ mate }) : this.cards.list();
+    const mates = mate ? [mate] : [...new Set(allCards.map((c) => c.mate))];
+    let totalCreated = 0;
+    let totalAssigned = 0;
+
+    const selection = await this.router.resolve("compact");
+    const model = selection ? this.router.models.getModel(selection.provider, selection.modelId) : undefined;
+    if (!selection || !model) {
+      return { created: 0, assigned: 0, initiatives: this.cards.listInitiatives(mate) };
+    }
+
+    const prompt = readFileSync(INITIATIVES_PROMPT_PATH, "utf8");
+
+    for (const mateId of mates) {
+      const mateCards = allCards.filter((c) => c.mate === mateId).slice(0, 60);
+      const ungrouped = mateCards.filter((c) => !c.initiativeId);
+      const existingInitiatives = this.cards.listInitiatives(mateId);
+      if (ungrouped.length === 0) continue;
+      if (ungrouped.length < 2 && existingInitiatives.length === 0) continue;
+
+      const cardById = new Map(mateCards.map((c) => [c.id, c]));
+      const initById = new Map(existingInitiatives.map((i) => [i.id, i]));
+
+      const payload = {
+        mate: mateId,
+        existing_initiatives: existingInitiatives.map((i) => ({
+          id: i.id,
+          title: i.title,
+          summary: i.summary,
+          cards: mateCards
+            .filter((c) => c.initiativeId === i.id)
+            .slice(0, 8)
+            .map((c) => ({ id: c.id, title: c.title, project: c.project, state: c.state })),
+        })),
+        ungrouped_cards: ungrouped.map((c) => ({
+          id: c.id,
+          title: c.title,
+          description: c.searchDescription || c.body.slice(0, 120),
+          project: c.project,
+          state: c.state,
+          needs: c.needs,
+        })),
+      };
+
+      try {
+        const res = await this.router.models.completeSimple(
+          model,
+          {
+            systemPrompt: prompt,
+            messages: [{ role: "user", content: this.scrubber.scrubText(JSON.stringify(payload, null, 2)), timestamp: Date.now() }],
+          },
+          { signal: AbortSignal.timeout(25_000) },
+        );
+        if (res.usage) {
+          this.router.recordUsage(selection.provider, {
+            inputTokens: res.usage.input,
+            outputTokens: res.usage.output,
+            costUsd: res.usage.cost?.total,
+          });
+        }
+        const raw = res.content
+          .filter((b): b is { type: "text"; text: string } => b.type === "text")
+          .map((b) => b.text)
+          .join("");
+        const match = /\{[\s\S]*\}/u.exec(raw);
+        if (!match) continue;
+        const parsed = JSON.parse(match[0]) as {
+          assign?: Array<{ cardId?: string; initiativeId?: string }>;
+          create?: Array<{ title?: string; summary?: string; cardIds?: string[] }>;
+        };
+
+        const claimed = new Set<string>();
+        for (const item of parsed.assign ?? []) {
+          if (!item.cardId || !item.initiativeId) continue;
+          if (claimed.has(item.cardId)) continue;
+          const card = cardById.get(item.cardId);
+          if (!card || card.initiativeId) continue;
+          if (!initById.has(item.initiativeId)) continue;
+          this.cards.assignCardInitiative(card.id, item.initiativeId);
+          claimed.add(card.id);
+          totalAssigned += 1;
+        }
+
+        for (const group of parsed.create ?? []) {
+          const title = this.scrubber.scrubText(group.title ?? "").trim();
+          const summary = this.scrubber.scrubText(group.summary ?? "").trim();
+          const validCardIds = [...new Set(group.cardIds ?? [])].filter((id) => {
+            if (claimed.has(id)) return false;
+            const c = cardById.get(id);
+            return Boolean(c && !c.initiativeId);
+          });
+          if (!title || validCardIds.length < 2) continue;
+          const created = this.cards.upsertInitiative({ mate: mateId, title, summary });
+          totalCreated += 1;
+          for (const cid of validCardIds) {
+            this.cards.assignCardInitiative(cid, created.id);
+            claimed.add(cid);
+            totalAssigned += 1;
+          }
+        }
+      } catch {}
+    }
+
+    const initiatives = this.cards.listInitiatives(mate);
+    if (totalCreated > 0 || totalAssigned > 0) {
+      this.bus.publish("dream.initiatives_updated", {
+        mate: mate ?? "all",
+        created: totalCreated,
+        assigned: totalAssigned,
+      });
+    }
+    return { created: totalCreated, assigned: totalAssigned, initiatives };
   }
 
   listCheckpoints(limit = 20): DreamerCheckpoint[] {

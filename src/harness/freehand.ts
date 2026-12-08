@@ -74,11 +74,11 @@ export interface FleetToolCallbacks {
       readonly body: string;
       readonly project?: string;
       readonly mate?: string;
-      readonly parentId?: string;
       readonly branchFrom?: string;
       readonly needs?: readonly string[];
     },
   ) => Promise<string>;
+  readonly onAddNeeds: (conversationId: string, cardId: string, needs: readonly string[]) => Promise<string>;
   readonly onEmitCard: (
     conversationId: string,
     args: {
@@ -97,7 +97,12 @@ export interface FleetToolCallbacks {
   readonly onListCards: (conversationId: string, holder?: string) => string;
   readonly onViewCard: (conversationId: string, cardId: string) => string;
   readonly onCloseCard: (conversationId: string, cardId: string, result: string) => Promise<string>;
-  readonly onCancelCard: (conversationId: string, cardId: string, reason: string) => Promise<string>;
+  readonly onCancelCard: (
+    conversationId: string,
+    cardId: string,
+    reason: string,
+    cancelExclusiveNeeds?: boolean,
+  ) => Promise<string>;
   readonly onHandoff: (
     conversationId: string,
     args: {
@@ -306,15 +311,14 @@ export function createFreehandExtension(opts: {
 
   const dispatchTool = defineTool({
     name: "fleet_dispatch",
-    description: "Mates only: create a new Card and dispatch an isolated Worker (with project) or delegate to a child Lane.",
+    description: "Mates only: create a flat Card and dispatch an isolated Worker (with project) or delegate to a child Lane. Use needs for real prerequisites.",
     parameters: obj({
       title: opt(str({ description: "Optional short title (<=36 chars). Omit to auto-title." })),
       body: str({ description: "Clear task goal, acceptance criteria, and constraints." }),
       project: opt(str({ description: "Project ID to run an isolated worker in." })),
       mate: opt(str({ description: "Target Lane ID (omit to own it yourself)." })),
-      parent_id: opt(str({ description: "Optional parent Card ID to nest this card under." })),
       branch_from: opt(str({ description: "Optional Card ID to branch worktree commits from." })),
-      needs: opt(arr(str(), { description: "Optional dependency Card IDs that must finish first." })),
+      needs: opt(arr(str(), { description: "Optional dependency Card IDs that must finish before this card runs or wakes." })),
     }),
     execute: async (args, api) => {
       const convKey = String(api.conversationId);
@@ -327,10 +331,27 @@ export function createFreehandExtension(opts: {
         body: args.body,
         project: args.project,
         mate: args.mate,
-        parentId: args.parent_id,
         branchFrom: args.branch_from,
         needs: args.needs,
       });
+      return { output: [{ type: "text", text: res }] };
+    },
+  });
+
+  const addNeedsTool = defineTool({
+    name: "fleet_add_needs",
+    description: "Mates only: attach prerequisite Card IDs to an existing open Card (cycle-checked; puts queued/held cards into waiting until needs finish).",
+    parameters: obj({
+      card_id: str({ description: "Card ID that should wait on the dependencies." }),
+      needs: arr(str(), { description: "Prerequisite Card IDs that must complete first." }),
+    }),
+    execute: async (args, api) => {
+      const convKey = String(api.conversationId);
+      const meta = opts.callbacks.getMeta(convKey);
+      if (meta?.role === "worker") {
+        return { output: [{ type: "text", text: "Workers cannot edit card dependencies." }], isError: true };
+      }
+      const res = await opts.callbacks.onAddNeeds(convKey, args.card_id, args.needs);
       return { output: [{ type: "text", text: res }] };
     },
   });
@@ -428,13 +449,19 @@ export function createFreehandExtension(opts: {
 
   const cancelCardTool = defineTool({
     name: "fleet_cancel",
-    description: "Mates only: cancel an obsolete card (cascades to open children).",
+    description: "Mates only: cancel an obsolete card (wakes any waiting dependents; optionally cancels exclusive unmet needs).",
     parameters: obj({
       card_id: str(),
       reason: str(),
+      cancel_exclusive_needs: opt(bool({ description: "Also cancel unmet prerequisite cards not needed by any other open card." })),
     }),
     execute: async (args, api) => {
-      const res = await opts.callbacks.onCancelCard(String(api.conversationId), args.card_id, args.reason);
+      const res = await opts.callbacks.onCancelCard(
+        String(api.conversationId),
+        args.card_id,
+        args.reason,
+        args.cancel_exclusive_needs,
+      );
       return { output: [{ type: "text", text: res }] };
     },
   });
@@ -550,6 +577,7 @@ export function createFreehandExtension(opts: {
       uiGuideTool,
       emitUiTool,
       dispatchTool,
+      addNeedsTool,
       emitCardTool,
       listCardsTool,
       viewCardTool,

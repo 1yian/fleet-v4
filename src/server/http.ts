@@ -156,6 +156,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
             config,
             pulse: runtime.cards.getPulse(),
             cards: runtime.cards.list(),
+            initiatives: runtime.cards.listInitiatives(),
             inbox: runtime.cards.listInbox("active"),
             snoozed: runtime.cards.listInbox("snoozed"),
             accounts,
@@ -324,7 +325,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
             title?: string;
             body: string;
             project?: string | null;
-            parentId?: string | null;
+            initiativeId?: string | null;
             branchFrom?: string | null;
             needs?: string[];
           }>(req);
@@ -333,12 +334,72 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
             title: body.title,
             body: body.body,
             project: body.project ?? null,
-            parentId: body.parentId ?? null,
+            initiativeId: body.initiativeId ?? null,
             branchFrom: body.branchFrom ?? null,
             needs: body.needs ?? [],
             createdBy: "captain",
           });
           return json({ card }, 201);
+        }
+
+        if (method === "GET" && path === "/api/initiatives") {
+          const mate = url.searchParams.get("mate") ?? undefined;
+          return json({ initiatives: runtime.cards.listInitiatives(mate) });
+        }
+
+        if (method === "POST" && path === "/api/initiatives") {
+          const body = await readJson<{ mate?: string; title?: string; summary?: string; cardIds?: string[] }>(req);
+          if (!body.title?.trim()) return json({ error: "title is required" }, 400);
+          const initiative = runtime.cards.upsertInitiative({
+            mate: body.mate ?? "firstmate",
+            title: body.title,
+            summary: body.summary,
+          });
+          for (const cid of body.cardIds ?? []) {
+            if (runtime.cards.get(cid)) runtime.cards.assignCardInitiative(cid, initiative.id);
+          }
+          return json({ initiative }, 201);
+        }
+
+        const initMatch = /^\/api\/initiatives\/([^/]+)$/u.exec(path);
+        if (initMatch) {
+          const initId = decodeURIComponent(initMatch[1]!);
+          if (method === "PATCH") {
+            const body = await readJson<{ title?: string; summary?: string }>(req);
+            const updated = runtime.cards.renameInitiative(initId, body.title ?? "", body.summary);
+            if (!updated) return json({ error: "Initiative not found" }, 404);
+            return json({ initiative: updated });
+          }
+          if (method === "DELETE") {
+            const ok = runtime.cards.deleteInitiative(initId);
+            if (!ok) return json({ error: "Initiative not found" }, 404);
+            return json({ ok });
+          }
+        }
+
+        const cardNeedsMatch = /^\/api\/cards\/([^/]+)\/needs$/u.exec(path);
+        if (method === "POST" && cardNeedsMatch) {
+          const cardId = decodeURIComponent(cardNeedsMatch[1]!);
+          const body = await readJson<{ needs?: string[] }>(req);
+          try {
+            const card = runtime.cards.addNeeds(cardId, body.needs ?? []);
+            return json({ card });
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+          }
+        }
+
+        const cardInitMatch = /^\/api\/cards\/([^/]+)\/initiative$/u.exec(path);
+        if (method === "PATCH" && cardInitMatch) {
+          const cardId = decodeURIComponent(cardInitMatch[1]!);
+          const body = await readJson<{ initiativeId: string | null }>(req);
+          try {
+            const card = runtime.cards.assignCardInitiative(cardId, body.initiativeId ?? null);
+            if (!card) return json({ error: "Card not found" }, 404);
+            return json({ card });
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+          }
         }
 
         const cardDetailMatch = /^\/api\/cards\/([^/]+)(?:\/(summary|diff|worker-logs))?$/u.exec(path);
@@ -351,7 +412,11 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           const summary = () => ({
             card,
             entries: runtime.cards.listEntries(cardId, true),
-            children: runtime.cards.list({ parentId: cardId }),
+            initiative: card.initiativeId ? runtime.cards.getInitiative(card.initiativeId) : null,
+            needsCards: card.needs
+              .map((id) => runtime.cards.get(id))
+              .filter((c): c is NonNullable<typeof c> => Boolean(c)),
+            unblocksCards: runtime.cards.listDependents(cardId),
           });
           if (section === "summary") return json(summary());
           const repo = card.project ? runtime.configStore.getRepo(card.project) : undefined;
@@ -650,6 +715,12 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
             .join("\n");
           const checkpoint = await runtime.dreaming.runProactiveDreamer(body.kind ?? "heartbeat", recentChat);
           return json({ checkpoint });
+        }
+
+        if (method === "POST" && path === "/api/dreamer/cluster") {
+          const body = await readJson<{ mate?: string }>(req).catch(() => ({ mate: undefined }));
+          const result = await runtime.dreaming.clusterInitiatives(body.mate);
+          return json(result);
         }
 
         if (existsSync(WEB_DIST_DIR)) {

@@ -324,6 +324,105 @@ async function run(): Promise<void> {
     await page.screenshot({ path: join(SHOTS_DIR, "02c-lane-view.png"), fullPage: false });
     console.log("   PASS: Hierarchical sidebar tree, Lane config view & live Worker trace verified!");
 
+    console.log("[5b/8] Testing dependency DAG (needs), cycle guard, safe cancel & Dreaming Initiatives...");
+    const depA = runtime.cards.create({
+      mate: "firstmate",
+      title: "OAuth token rotation",
+      body: "Add refresh token rotation and revocation storage for OAuth login.",
+      state: "held",
+      holder: "firstmate",
+    });
+    const depB = runtime.cards.create({
+      mate: "firstmate",
+      title: "OAuth session middleware",
+      body: "Validate rotated OAuth access tokens on protected API routes.",
+      state: "held",
+      holder: "firstmate",
+    });
+    const joinCard = runtime.cards.create({
+      mate: "firstmate",
+      title: "OAuth rollout verification",
+      body: "Verify OAuth token rotation and session middleware end to end.",
+      needs: [depA.id],
+    });
+    assert(joinCard.state === "waiting", `Join card should start waiting, got ${joinCard.state}`);
+
+    const addNeedRes = await fetch(`${BASE_URL}/api/cards/${encodeURIComponent(joinCard.id)}/needs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ needs: [depB.id] }),
+    });
+    assert(addNeedRes.ok, "POST /api/cards/:id/needs should succeed");
+    const addedNeedData = (await addNeedRes.json()) as { card: { needs: string[]; state: string } };
+    assert(addedNeedData.card.needs.includes(depA.id) && addedNeedData.card.needs.includes(depB.id), "needs must merge cleanly");
+
+    const cycleRes = await fetch(`${BASE_URL}/api/cards/${encodeURIComponent(depA.id)}/needs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ needs: [joinCard.id] }),
+    });
+    assert(cycleRes.status === 400, `Cycle dependency must be rejected with 400, got ${cycleRes.status}`);
+
+    const soloCard = runtime.cards.create({
+      mate: "firstmate",
+      title: "Update README badge",
+      body: "Fix broken CI status badge link in README.",
+      state: "held",
+      holder: "firstmate",
+    });
+
+    const clusterRes = await apiJson<{ created: number; assigned: number; initiatives: Array<{ id: string; title: string }> }>(
+      "/api/dreamer/cluster",
+      { method: "POST", body: JSON.stringify({ mate: "firstmate" }) },
+    );
+    assert(
+      clusterRes.initiatives.length >= 1 && clusterRes.assigned >= 2,
+      `Dreaming must cluster related OAuth cards into an Initiative, got ${JSON.stringify(clusterRes)}`,
+    );
+    const oauthInit = clusterRes.initiatives[0]!;
+    console.log(`   PASS: Dreaming created Initiative "${oauthInit.title}" (${clusterRes.assigned} cards grouped).`);
+
+    runtime.cards.closeCard(depA.id, "Rotation implemented", "firstmate");
+    assert(runtime.cards.get(joinCard.id)?.state === "waiting", "Join card must stay waiting while depB is open");
+    runtime.cards.closeCard(depB.id, "Middleware implemented", "firstmate");
+    const unlockedJoin = runtime.cards.get(joinCard.id)!;
+    assert(
+      unlockedJoin.state === "held" && unlockedJoin.holder === "firstmate",
+      `Join coordination card must transition to held/firstmate once all needs finish, got ${unlockedJoin.state}/${unlockedJoin.holder}`,
+    );
+
+    const cancelPrereq = runtime.cards.create({
+      mate: "firstmate",
+      title: "Draft legacy migration",
+      body: "Temporary prerequisite to test cancel wake.",
+      state: "held",
+      holder: "firstmate",
+    });
+    const cancelDep = runtime.cards.create({
+      mate: "firstmate",
+      title: "Run legacy migration",
+      body: "Depends on draft legacy migration.",
+      needs: [cancelPrereq.id],
+    });
+    assert(cancelDep.state === "waiting", "Dependent card should wait on prereq");
+    const cancelResult = runtime.cards.cancelCard(cancelPrereq.id, "Obsolete approach", "captain");
+    assert(
+      cancelResult?.impactedDependents.some((d) => d.id === cancelDep.id),
+      "Canceling a prerequisite must wake waiting dependents instead of leaving them stuck",
+    );
+    assert(runtime.cards.get(cancelDep.id)?.state === "held", "Impacted dependent must move to held for Mate review");
+    runtime.cards.cancelCard(cancelDep.id, "Cleanup", "captain");
+    runtime.cards.cancelCard(soloCard.id, "Cleanup", "captain");
+
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector(`aside button:has-text("${oauthInit.title}")`);
+    await page.click(`aside button:has-text("OAuth rollout verification")`);
+    await page.waitForSelector('text=Needs (2)');
+    await page.waitForSelector('select[aria-label="Card initiative"]');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(SHOTS_DIR, "02d-initiatives-and-deps.png"), fullPage: false });
+    console.log("   PASS: Sidebar Initiatives, Card Initiative selector & clickable Needs verified!");
+
     console.log("[6/8] Testing Inbox, silent Not now snooze, and Settings tabs...");
     const decisionCard = runtime.cards.create({
       mate: "firstmate",

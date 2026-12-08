@@ -329,12 +329,25 @@ export function App() {
           pulse={data.pulse}
           lanes={data.config.lanes}
           cards={data.cards}
+          initiatives={data.initiatives}
           diagnostics={data.diagnostics}
           theme={theme}
           sseConnected={sseConnected}
           onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
           onOpenPalette={() => setPaletteOpen(true)}
           onCreateLane={handleCreateLane}
+          onRenameInitiative={async (id, title) => {
+            await api.renameInitiative(id, title);
+            await refreshBootstrap();
+          }}
+          onDeleteInitiative={async (id) => {
+            await api.deleteInitiative(id);
+            await refreshBootstrap();
+          }}
+          onClusterInitiatives={async () => {
+            await api.clusterInitiatives();
+            await refreshBootstrap();
+          }}
           onCollapse={() => setSidebarCollapsed(true)}
         />
       </div>
@@ -353,6 +366,7 @@ export function App() {
               pulse={data.pulse}
               lanes={data.config.lanes}
               cards={data.cards}
+              initiatives={data.initiatives}
               diagnostics={data.diagnostics}
               theme={theme}
               sseConnected={sseConnected}
@@ -362,6 +376,18 @@ export function App() {
                 setPaletteOpen(true);
               }}
               onCreateLane={handleCreateLane}
+              onRenameInitiative={async (id, title) => {
+                await api.renameInitiative(id, title);
+                await refreshBootstrap();
+              }}
+              onDeleteInitiative={async (id) => {
+                await api.deleteInitiative(id);
+                await refreshBootstrap();
+              }}
+              onClusterInitiatives={async () => {
+                await api.clusterInitiatives();
+                await refreshBootstrap();
+              }}
             />
           </div>
         </div>
@@ -439,6 +465,7 @@ export function App() {
           <CardDetailView
             key={view.cardId}
             initialCard={data.cards.find((c) => c.id === view.cardId)}
+            initiatives={data.initiatives}
             cardId={view.cardId}
             refreshTick={refreshTick}
             sidebarCollapsed={sidebarCollapsed}

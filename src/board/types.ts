@@ -98,18 +98,18 @@ export interface VerifySummary {
   readonly updatedAt: number;
 }
 
-export interface ChildRollup {
-  readonly total: number;
-  readonly done: number;
-  readonly running: number;
-  readonly heldCaptain: number;
-  readonly snoozed: number;
-  readonly open: number;
+export interface Initiative {
+  readonly id: string;
+  readonly mate: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
 }
 
 export interface Card {
   readonly id: string;
-  readonly parentId: string | null;
+  readonly initiativeId: string | null;
   readonly branchFrom: string | null;
   readonly mate: string;
   readonly title: string;
@@ -138,7 +138,6 @@ export interface Card {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly entryCount: number;
-  readonly children?: ChildRollup;
 }
 
 export interface Entry {

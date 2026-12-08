@@ -10,6 +10,7 @@ import type {
   DreamerCheckpoint,
   HostConfig,
   HostProbeResult,
+  Initiative,
   LaneConfig,
   LiveStreamState,
   MemoryScope,
@@ -62,7 +63,9 @@ export const api = {
     req<{
       card: Card;
       entries: CardEntry[];
-      children: Card[];
+      initiative: Initiative | null;
+      needsCards: Card[];
+      unblocksCards: Card[];
     }>(`/api/cards/${encodeURIComponent(cardId)}/summary`),
   getWorkerLogs: (cardId: string) =>
     req<{ workerLogs: ChatMessage[] }>(`/api/cards/${encodeURIComponent(cardId)}/worker-logs`),
@@ -80,10 +83,37 @@ export const api = {
     title?: string;
     body: string;
     project?: string | null;
-    parentId?: string | null;
+    initiativeId?: string | null;
     branchFrom?: string | null;
     needs?: string[];
   }) => req<{ card: Card }>("/api/cards", { method: "POST", body: JSON.stringify(payload) }),
+  addCardNeeds: (cardId: string, needs: string[]) =>
+    req<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/needs`, {
+      method: "POST",
+      body: JSON.stringify({ needs }),
+    }),
+  assignCardInitiative: (cardId: string, initiativeId: string | null) =>
+    req<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/initiative`, {
+      method: "PATCH",
+      body: JSON.stringify({ initiativeId }),
+    }),
+  createInitiative: (payload: { mate?: string; title: string; summary?: string; cardIds?: string[] }) =>
+    req<{ initiative: Initiative }>("/api/initiatives", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  renameInitiative: (id: string, title: string, summary?: string) =>
+    req<{ initiative: Initiative }>(`/api/initiatives/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title, summary }),
+    }),
+  deleteInitiative: (id: string) =>
+    req<{ ok: boolean }>(`/api/initiatives/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  clusterInitiatives: (mate?: string) =>
+    req<{ created: number; assigned: number; initiatives: Initiative[] }>("/api/dreamer/cluster", {
+      method: "POST",
+      body: JSON.stringify({ mate }),
+    }),
   resolveCard: (cardId: string, payload: CaptainAnswer) =>
     req<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/resolve`, {
       method: "POST",

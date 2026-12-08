@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, CheckCircle2, CornerDownLeft, FileCode2, GitBranch, GitMerge, PanelLeftOpen, Server, Terminal, XCircle } from "lucide-react";
-import type { CaptainAnswer, Card, CardEntry, ChatMessage } from "../types.ts";
+import { ArrowLeft, CheckCircle2, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, PanelLeftOpen, Server, Sparkles, Terminal, XCircle } from "lucide-react";
+import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
@@ -10,6 +10,7 @@ import { Badge, Button, SegmentedControl, StatusDot } from "./ui.tsx";
 interface Props {
   cardId: string;
   initialCard?: Card;
+  initiatives?: Initiative[];
   refreshTick: number;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
@@ -25,6 +26,7 @@ interface Props {
 export function CardDetailView({
   cardId,
   initialCard,
+  initiatives = [],
   refreshTick,
   sidebarCollapsed,
   onToggleSidebar,
@@ -40,7 +42,8 @@ export function CardDetailView({
   const [tab, setTab] = useState<"trace" | "summary">(initiallyCaptainHeld ? "summary" : "trace");
   const [card, setCard] = useState<Card | null>(initialCard ?? null);
   const [entries, setEntries] = useState<CardEntry[]>([]);
-  const [children, setChildren] = useState<Card[]>([]);
+  const [needsCards, setNeedsCards] = useState<Card[]>([]);
+  const [unblocksCards, setUnblocksCards] = useState<Card[]>([]);
   const [workerLogs, setWorkerLogs] = useState<ChatMessage[]>([]);
   const [diff, setDiff] = useState<{ stat: string; diff: string; files: string[]; dirty: boolean } | null>(null);
   const [diffState, setDiffState] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -56,7 +59,8 @@ export function CardDetailView({
         if (!active) return;
         setCard(res.card);
         setEntries(res.entries);
-        setChildren(res.children);
+        setNeedsCards(res.needsCards);
+        setUnblocksCards(res.unblocksCards);
         void api
           .getWorkerLogs(cardId)
           .then((logs) => {
@@ -354,26 +358,95 @@ export function CardDetailView({
             </section>
           )}
 
-          {children.length > 0 && (
+          {initiatives.filter((i) => i.mate === card.mate).length > 0 && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
+              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                Initiative
+              </span>
+              <select
+                aria-label="Card initiative"
+                value={card.initiativeId ?? ""}
+                onChange={async (e) => {
+                  const nextId = e.target.value || null;
+                  setBusy(true);
+                  try {
+                    const res = await api.assignCardInitiative(card.id, nextId);
+                    setCard(res.card);
+                    await onRefresh();
+                  } catch (err) {
+                    setFeedback(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                disabled={busy}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)] cursor-pointer"
+              >
+                <option value="">Ungrouped</option>
+                {initiatives
+                  .filter((i) => i.mate === card.mate)
+                  .map((init) => (
+                    <option key={init.id} value={init.id}>
+                      {init.title}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
+
+          {(needsCards.length > 0 || unblocksCards.length > 0) && (
             <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden">
-              <div className="px-4 py-2.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
-                Child Cards ({children.length})
-              </div>
-              {children.map((ch) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => onOpenCard(ch.id)}
-                  className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <StatusDot tone={ch.state === "done" ? "ok" : ch.state === "running" ? "info" : "neutral"} />
-                    <span className="font-mono text-[11.5px] text-[var(--text-muted)]">{ch.id}</span>
-                    <span className="text-[13px] text-[var(--text-primary)] truncate">{ch.title}</span>
-                  </span>
-                  <Badge tone={ch.state === "done" ? "ok" : "neutral"}>{ch.state}</Badge>
-                </button>
-              ))}
+              {needsCards.length > 0 && (
+                <div>
+                  <div className="px-4 py-2.5 flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Link2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    Needs ({needsCards.length})
+                  </div>
+                  <div className="divide-y divide-[var(--border-hairline)]">
+                    {needsCards.map((dep) => (
+                      <button
+                        key={dep.id}
+                        type="button"
+                        onClick={() => onOpenCard(dep.id)}
+                        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <StatusDot tone={dep.state === "done" ? "ok" : dep.state === "running" ? "info" : "neutral"} />
+                          <span className="font-mono text-[11.5px] text-[var(--text-muted)]">{dep.id}</span>
+                          <span className="text-[13px] text-[var(--text-primary)] truncate">{dep.title}</span>
+                        </span>
+                        <Badge tone={dep.state === "done" ? "ok" : "neutral"}>{dep.state}</Badge>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {unblocksCards.length > 0 && (
+                <div>
+                  <div className="px-4 py-2.5 flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Link2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    Unblocks ({unblocksCards.length})
+                  </div>
+                  <div className="divide-y divide-[var(--border-hairline)]">
+                    {unblocksCards.map((dep) => (
+                      <button
+                        key={dep.id}
+                        type="button"
+                        onClick={() => onOpenCard(dep.id)}
+                        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <StatusDot tone={dep.state === "done" ? "ok" : dep.state === "running" ? "info" : "neutral"} />
+                          <span className="font-mono text-[11.5px] text-[var(--text-muted)]">{dep.id}</span>
+                          <span className="text-[13px] text-[var(--text-primary)] truncate">{dep.title}</span>
+                        </span>
+                        <Badge tone={dep.state === "done" ? "ok" : "neutral"}>{dep.state}</Badge>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </section>
           )}
 
