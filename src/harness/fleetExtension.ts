@@ -1,6 +1,8 @@
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { routedCompaction } from './routedCompaction.ts';
+import type { ModelRouter } from '../router/modelRouter.ts';
 import { defineExtension, defineTool, GenerationTask, hook, section, ToolTask, type Extension } from "@earendil-works/pi-durable";
 import { skillPrompt } from "../axi/skills.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -89,6 +91,7 @@ const isInside = (target: string, root: string): boolean => {
 };
 
 export function createPiBaseExtension(opts: {
+  readonly router?: ModelRouter;
   readonly fleetHome: string;
   readonly scrubber: SecretScrubber;
   readonly callbacks: FleetHarnessCallbacks;
@@ -134,6 +137,7 @@ export function createPiBaseExtension(opts: {
     name: "fleet-base",
     sections,
     hooks: [
+      routedCompaction(() => opts.router),
       hook(ToolTask, {
         beforeTool: (call, api) => {
           const k = String(api.conversationId);

@@ -86,7 +86,7 @@ async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
   }
 }
 
-const AXI_COMMANDS = new Set(["queue", "trigger", "cards", "card", "view", "dispatch", "initiative", "needs", "emit", "decide", "evidence", "merge", "close", "cancel", "setup", "ui", "status"]);
+const AXI_COMMANDS = new Set(["models", "queue", "trigger", "cards", "card", "view", "dispatch", "initiative", "needs", "emit", "decide", "evidence", "merge", "close", "cancel", "setup", "ui", "status"]);
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -112,7 +112,7 @@ async function main(): Promise<void> {
       "  fleet lock --slots N -- <cmd...>           Run a heavy command under the host semaphore",
       "", "AXI commands (against live daemon):",
       "  fleet queue [project] | queue <up|down|yield> <project> <id>",
-      "  fleet trigger | cards | card <id> | dispatch | initiative | needs | emit | evidence | merge | close | cancel | status | setup | ui",
+      "  fleet models | trigger | cards | card <id> | dispatch | initiative | needs | emit | evidence | merge | close | cancel | status | setup | ui",
     ].join("\n"));
     return;
   }

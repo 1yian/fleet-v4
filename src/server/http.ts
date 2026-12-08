@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { boardReviewProgress } from "../board/reviewPresentation.ts";
 import { readEvidence } from "../board/types.ts";
-import { HostConfigSchema, LaneConfigSchema, MERGE_POLICIES, RepoConfigSchema, type MergePolicy } from "../config/schema.ts";
+import { situations } from "../router/modelRouter.ts";
+import { RoutingTierSchema, HostConfigSchema, LaneConfigSchema, MERGE_POLICIES, RepoConfigSchema, type MergePolicy } from "../config/schema.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { checkSandboxReadiness } from "../runner/sandbox.ts";
@@ -72,6 +73,20 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const res = await runtime.executeAxi(token, args);
       const status = res.exitCode === 0 ? 200 : res.exitCode === 2 ? 400 : 422;
       return new Response(res.stdout, { status, headers: { "Content-Type": "text/plain; charset=utf-8", ...CORS } });
+    }],
+    ["GET", /^\/api\/models$/u, async () => json(await runtime.routingStatus())],
+    ["PUT", /^\/api\/models\/(\w+)$/u, async ({ req, m }) => {
+      const tier = dec(m);
+      const operator = runtime.getOperatorToken();
+      if (!operator || req.headers.get("authorization") !== `Bearer ${operator}`) return json({error:"Captain operator token required"},403);
+      if (!Object.hasOwn(situations,tier)) return notFound();
+      const parsed = RoutingTierSchema.extend({chain:z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).max(64)}).strict().nullable().safeParse(await req.json());
+      if (!parsed.success) return json({error:"Invalid routing chain"},400);
+      const tiers = {...runtime.configStore.get().tiers};
+      if (parsed.data) tiers[tier] = parsed.data; else delete tiers[tier];
+      runtime.configStore.update({tiers});
+      runtime.router.applyTiers(tiers);
+      return json({ok:true});
     }],
     ["GET", /^\/api\/accounts$/u, async () => json({accounts: await runtime.router.getAccountStatuses(), agy: process.env.FLEET_ANTIGRAVITY === '1' ? !!Bun.which('agy') : null})],
     ["POST", /^\/api\/accounts\/login$/u, async ({req}) => {
@@ -305,7 +320,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     async fetch(req, listener) {
       const url = new URL(req.url);
       const attachments = /^\/api\/attachments(?:\/([^/]+))?$/u.exec(url.pathname);
-      const privateAccountRoute = /^\/api\/accounts(?:\/|$)/u.test(url.pathname) &&
+      const privateAccountRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) &&
         (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
       if (privateAccountRoute || attachments) {
         // Same-origin GET fetches may omit Origin; use the browser's Referer

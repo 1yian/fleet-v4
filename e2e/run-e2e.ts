@@ -857,7 +857,7 @@ async function run(): Promise<void> {
     await page.waitForText("Connected machines");
     await page.screenshot(join(SHOTS_DIR, "06-settings-machines.png"));
 
-    await page.clickText("nav button", "Models & Safety");
+    await page.clickText("nav button", "Models");
     await page.waitForText("Connected model accounts");
     await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
 

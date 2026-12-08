@@ -52,8 +52,8 @@ export class DreamingService {
     return scope === "global" ? join(this.opts.memoryDir, "global") : join(this.opts.memoryDir, "lanes", scope);
   }
 
-  private async completeJson<T>(promptFile: string, content: string, timeoutMs = 30_000): Promise<T | null> {
-    const res = await this.opts.router.completeText("compact", {
+  private async completeJson<T>(promptFile: string, content: string, timeoutMs = 30_000, tier = "dreaming"): Promise<T | null> {
+    const res = await this.opts.router.completeText(tier, {
       systemPrompt: readFileSync(promptPath(promptFile), "utf8"),
       prompt: content,
       timeoutMs,
@@ -247,7 +247,7 @@ export class DreamingService {
     recentFirstMateText: string,
   ): Promise<{ readonly checkpoint: DreamerCheckpoint; readonly wakeFirstMate: boolean; readonly wakeSummary: string }> {
     const startedAt = new Date();
-    const res = await this.opts.router.completeText("compact", {
+    const res = await this.opts.router.completeText("dreaming", {
       systemPrompt: readFileSync(promptPath("dreamer-proactive.md"), "utf8"),
       prompt: this.buildProactiveContext(kind, recentFirstMateText),
       timeoutMs: 45_000,
@@ -289,7 +289,7 @@ export class DreamingService {
           create?: Array<{ title: string; summary: string; cardIds: string[] }>;
           rename?: Array<{ id: string; title: string; summary: string }>;
           retire?: string[];
-        }>("dream-initiatives.md", this.opts.scrubber.scrubText(JSON.stringify(payload)), 25_000);
+        }>("dream-initiatives.md", this.opts.scrubber.scrubText(JSON.stringify(payload)), 25_000, "initiatives");
         if (!plan || !["assign", "create", "rename", "retire"].some(key => key in plan)) throw new Error("Missing clustering plan");
         for (const { cardId, initiativeId } of plan.assign ?? []) {
           if (known.has(initiativeId) && this.opts.cards.getInitiative(initiativeId) && snapshot.get(cardId)?.initiativeId !== initiativeId

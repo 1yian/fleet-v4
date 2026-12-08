@@ -59,6 +59,7 @@ export interface AxiBackend {
   readonly manageQueue: (mate: string, project: string, id: string, action: "up" | "down" | "yield") => boolean;
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
   readonly getCardDetail: (cardId: string) => { readonly waitingOnTriggers?:readonly string[]; readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
+  readonly getModels?: () => Promise<Record<string, unknown>>;
   readonly getAccounts: () => Promise<readonly unknown[]>;
   readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
   readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly rigor?: Card["rigor"]; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<ActionReply>;
@@ -582,6 +583,7 @@ async function runMateAxi(
     "  close <id>         Mark a finished card done",
     "  cancel <id>        Cancel an obsolete card",
     "  queue [project]    Show approved landings in order (queue --help for controls)",
+    "  models             Show routing and health (read-only)",
     "  accounts           List model accounts (read-only)",
     "  status             Inspect live Fleet health, machines, projects, and issues",
     "  skill [name]       List available skills or read a procedure",
@@ -652,6 +654,12 @@ async function runMateAxi(
     const {["max-fires"]:max,["timeout-ms"]:timeout,...input}=p.parsed.flags;
     if(timeout!==undefined) input['timeoutMs']=timeout;
     try { return ok(backend.trigger(principal.mateId,rest[0]??"ls",p.parsed.positionals[0]??"",max===undefined?input:{...input,maxFires:max})); } catch(e) { return usageErr(String(e),help); }
+  }
+  if (cmd === "models") {
+    const help = formatCommandHelp(`${bin} models`, "Show current routing and health (read-only)", {}, []);
+    if (rest[0] === "--help") return ok(help);
+    if (rest.length || !backend.getModels) return usageErr("Read-only command", help);
+    return ok(await backend.getModels());
   }
   if (cmd === "accounts") {
     const help = formatCommandHelp(`${bin} accounts [list|status]`, "List account status (read-only)", {}, [`${bin} accounts`]);

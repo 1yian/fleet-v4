@@ -7,6 +7,8 @@ import { Badge, Button, Input, SegmentedControl, Select, SettingRow, SettingSect
 
 import { AccountsView } from "./AccountsView.tsx";
 
+import { RoutingView } from "./RoutingView.tsx";
+
 export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models" | "accounts";
 
 interface Props {
@@ -23,7 +25,7 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }>
   { id: "machines", label: "Machines", icon: Server },
   { id: "lanes", label: "Lanes & Memory", icon: Layers },
   { id: "accounts", label: "Accounts", icon: KeyRound },
-  { id: "models", label: "Models & Safety", icon: Cpu },
+  { id: "models", label: "Models", icon: Cpu },
 ];
 
 const Notice = ({ text }: { text: string | null }) =>
@@ -451,6 +453,7 @@ function LanesMemorySection({ data, onRefresh, onOpenLane }: Pick<Props, "data" 
 function ModelsSafetySection({ data }: { data: BootstrapPayload }) {
   return (
     <div className="space-y-6">
+      <RoutingView />
       <SettingSection title="Safety & Classification">
         <SettingRow label="OS Sandbox" description={`${data.sandbox.platform} · ${data.sandbox.tool}`}><Badge tone={data.sandbox.available ? "ok" : "warn"}>{data.sandbox.available ? "Ready" : "Unavailable"}</Badge></SettingRow>
         <SettingRow label="Fast classifier (Jev)" description={`${data.jev.answered} answered · ${data.jev.abstained} abstained · ${data.jev.fallbackCalls} fallback`}><Badge tone={data.jev.jevStatus === "ready" ? "ok" : "warn"}>{data.jev.jevStatus}</Badge></SettingRow>

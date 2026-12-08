@@ -79,6 +79,13 @@ const DEFAULT_TIERS: Record<string, readonly string[]> = {
   ],
 };
 
+export const situations = {
+  orchestrator: "First Mate & lanes", default: "Workers — standard", deep: "Workers — deep", quick: "Workers — quick",
+  reviewer: "Reviewer", compact: "Compaction", dreaming: "Dreaming & memory", initiatives: "Initiative grouping",
+  decisions: "Decisions / classifier", titles: "Thread titles",
+};
+const baseTier: Record<string,string> = { dreaming: "compact", initiatives: "quick", decisions: "quick", titles: "quick" };
+
 function modelFamily(provider: string): ModelFamily {
   if (provider.startsWith("anthropic") || provider.includes("claude"))
     return "anthropic";
@@ -121,6 +128,10 @@ export class ModelRouter {
   private readonly tierChains = new Map<string, readonly string[]>(
     Object.entries(DEFAULT_TIERS),
   );
+  private inherited: Record<string, readonly string[]> = {};
+  private overrides: FleetConfig["tiers"] = {};
+  private recent = new Map<string, { requests: number; lastAt: number }>();
+  get useTypeSafe() { return this.overrides.decisions?.useTypeSafe !== false; }
   private readonly cooldowns = new Map<string, number>();
   private readonly usage = new Map<
     string,
@@ -161,10 +172,19 @@ export class ModelRouter {
     for (const [alias, ids] of Object.entries(tiersFile.accounts ?? {}))
       this.accountAliases.set(alias, ids);
     for (const [name, entry] of Object.entries(tiersFile.tiers ?? {})) {
-      if (entry.chain?.length) this.tierChains.set(name, entry.chain);
+      if (entry.chain?.length) this.inherited[name] = entry.chain;
     }
-    for (const [name, entry] of Object.entries(config.tiers))
-      this.tierChains.set(name, entry.chain);
+    this.applyTiers(config.tiers);
+  }
+
+  applyTiers(tiers: FleetConfig["tiers"]) {
+    this.overrides = tiers;
+    this.stickyByKey.clear();
+    this.tierChains.clear();
+    for (const [name, chain] of Object.entries({ ...DEFAULT_TIERS, ...this.inherited })) this.tierChains.set(name, chain);
+    for (const [name, entry] of Object.entries(tiers)) this.tierChains.set(name, entry.chain);
+    for (const [name, base] of Object.entries(baseTier))
+      if (!this.tierChains.has(name)) this.tierChains.set(name, this.tierChains.get(base)!);
   }
 
   private subscriptions() {
@@ -307,7 +327,9 @@ export class ModelRouter {
       readonly cacheReadTokens?: number;
       readonly costUsd?: number;
     },
+    tier?: string,
   ): void {
+    if (tier) this.recent.set(tier, { requests: (this.recent.get(tier)?.requests ?? 0) + 1, lastAt: Date.now() });
     const cur = this.usage.get(providerId) ?? {
       requests: 0,
       inputTokens: 0,
@@ -350,7 +372,7 @@ export class ModelRouter {
           { role: "user", content: opts.prompt, timestamp: Date.now() },
         ],
       },
-      { signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000) },
+      { signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000), reasoning: selection.thinkingLevel === 'off' ? undefined : selection.thinkingLevel },
     );
     if (res.usage) {
       this.recordUsage(selection.provider, {
@@ -358,7 +380,7 @@ export class ModelRouter {
         outputTokens: res.usage.output,
         cacheReadTokens: res.usage.cacheRead,
         costUsd: res.usage.cost?.total,
-      });
+      }, tier);
     }
     if (res.stopReason !== "stop")
       throw new Error(`Model completion ended with ${res.stopReason}.`);
@@ -371,7 +393,7 @@ export class ModelRouter {
   }
 
   private expandEntry(
-    spec: string,
+    spec: string, preview = false,
   ): Array<{
     provider: string;
     modelId: string;
@@ -380,9 +402,10 @@ export class ModelRouter {
     const [left, thinkingRaw] = spec.split(":");
     const slash = left ? left.indexOf("/") : -1;
     if (!left || slash < 1) return [];
-    const providerKey = left.slice(0, slash);
+    const [providerKey, pin] = left.slice(0, slash).split('@') as [string, string?];
     const modelId = left.slice(slash + 1);
     const thinking = (thinkingRaw as ModelThinkingLevel | undefined) ?? "low";
+    if (pin) return [{ provider: pin, modelId, thinking }];
     const group =
       this.accountAliases.get(providerKey) ??
       [...this.accountAliases.values()].find((members) =>
@@ -397,7 +420,7 @@ export class ModelRouter {
       )
         providers.push(id);
     if (providers.length > 1) {
-      const shift = this.roundRobinIndex++ % providers.length;
+      const shift = (preview ? this.roundRobinIndex : this.roundRobinIndex++) % providers.length;
       providers.push(...providers.splice(0, shift));
     }
     providers.sort(
@@ -446,7 +469,7 @@ export class ModelRouter {
     if (opts?.stickyKey) {
       const cached = this.stickyByKey.get(opts.stickyKey);
       if (
-        cached &&
+        cached && cached.tier === tier &&
         active.has(cached.provider) &&
         ![...active].some(
           (id) =>
@@ -458,24 +481,29 @@ export class ModelRouter {
       )
         return cached;
     }
-    const chain =
-      this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [];
     const available = (await this.models.getAvailable()).filter((m) =>
       active.has(m.provider),
     );
+    const chosen = this.choose(tier, available, preferred, opts?.excludeFamily);
+    if (chosen && opts?.stickyKey) this.stickyByKey.set(opts.stickyKey, chosen);
+    return chosen;
+  }
+
+  private choose(tier: string, available: readonly Model<Api>[], preferred: Set<string>, excludeFamily?: ModelFamily, preview = false) {
+    const now = Date.now();
+    const chain = this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [];
     const byKey = new Map<string, Model<Api>>(
       available.map((m) => [`${m.provider}/${m.id}`, m]),
     );
 
-    const pick = (enforceFamily: boolean): ModelSelection | null => {
+    const pick = (): ModelSelection | null => {
       for (const spec of chain) {
-        for (const c of this.expandEntry(spec)) {
+        for (const c of this.expandEntry(spec, preview)) {
           if ((this.cooldowns.get(c.provider) ?? 0) > now) continue;
           const fam = modelFamily(c.provider);
           if (
-            enforceFamily &&
-            opts?.excludeFamily &&
-            fam === opts.excludeFamily
+            excludeFamily &&
+            fam === excludeFamily
           )
             continue;
           const exact = byKey.get(`${c.provider}/${c.modelId}`);
@@ -495,13 +523,11 @@ export class ModelRouter {
     const fallbackPool = available.filter(
       (m) =>
         (this.cooldowns.get(m.provider) ?? 0) <= now &&
-        (!opts?.excludeFamily ||
-          modelFamily(m.provider) !== opts.excludeFamily),
+        (!excludeFamily || modelFamily(m.provider) !== excludeFamily),
     );
-    const anyModel = fallbackPool.find(m => preferred.has(m.provider)) ?? fallbackPool[0] ?? available[0];
+    const anyModel = chain.some(spec => spec.split("/")[0]?.includes("@")) ? undefined : fallbackPool.find(m => preferred.has(m.provider)) ?? fallbackPool[0];
     const chosen =
-      pick(true) ??
-      pick(false) ??
+      pick() ??
       (anyModel
         ? {
             provider: anyModel.provider,
@@ -511,8 +537,28 @@ export class ModelRouter {
             family: modelFamily(anyModel.provider),
           }
         : null);
-    if (chosen && opts?.stickyKey) this.stickyByKey.set(opts.stickyKey, chosen);
     return chosen;
+  }
+
+  async routingStatus(activeClassifier: string | null = null) {
+    const accounts = await this.getAccountStatuses();
+    const catalog = (await this.models.getAvailable()).filter(m => accounts.some(a => a.id === m.provider));
+    const active = catalog.filter(m => accounts.some(a => a.id === m.provider && a.healthy));
+    const preferred = new Set(accounts.filter(a => a.preferred).map(a => a.id));
+    const rows = Object.entries(situations).map(([tier, label]) => {
+      const chain = this.tierChains.get(tier)!;
+      const origin = this.overrides[tier] || this.inherited[tier] ? tier : baseTier[tier] ?? tier;
+      const source = this.overrides[origin] ? "fleet.yaml" : this.inherited[origin] ? "Pi tiers.json" : "Built-in";
+      const resolved = this.choose(tier, active, preferred, undefined, true);
+      const matches = (spec:string, pool: readonly Model<Api>[]) => this.expandEntry(spec,true).some(c => pool.some(m => m.provider === c.provider && m.id === c.modelId));
+      return { tier, label, chain, classifier: tier === "decisions" ? activeClassifier : null, source: source + (origin === tier ? "" : " · " + origin), overridden: !!this.overrides[tier],
+        connected: chain.some(s => matches(s,catalog)), resolved, failover: !!resolved && !this.expandEntry(chain[0]!,true).some(c => c.provider===resolved.provider && c.modelId===resolved.modelId),
+        usage: this.recent.get(tier) ?? null, differentFamily: this.overrides.reviewer?.differentFamily !== false, useTypeSafe: this.useTypeSafe };
+    });
+    // Expose account groups, not credentials, so drafts can validate inherited aliases and offer pins.
+    const keys = new Set([...this.accountAliases.keys(), ...catalog.map(m => m.provider), ...catalog.map(m => accountBase(m.provider) ?? m.provider)]);
+    const groups = Object.fromEntries([...keys].map(key => [key, this.expandEntry(`${key}/_`, true).map(c => c.provider)]));
+    return { rows, groups, accounts, models: catalog.map(m => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, id: m.id })) };
   }
 
   async resolveReviewer(
@@ -520,7 +566,7 @@ export class ModelRouter {
     tier = "reviewer",
   ): Promise<ModelSelection | null> {
     return this.resolve(tier, {
-      excludeFamily: builderProvider ? modelFamily(builderProvider) : undefined,
+      excludeFamily: this.overrides.reviewer?.differentFamily !== false && builderProvider ? modelFamily(builderProvider) : undefined,
     });
   }
 

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import type { ConversationId, Harness, InputSubmissionDraft } from "@earendil-works/pi-durable";
+import { AssistantEntry, type ConversationId, type Harness, type InputSubmissionDraft } from "@earendil-works/pi-durable";
 import type { CardStore } from "../board/store.ts";
 import { formatReportEvidence, latestWorkerReport } from "../board/reports.ts";
 import type { Card } from "../board/types.ts";
@@ -88,7 +88,7 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
     throw new Error(`Reached max review rounds (${opts.maxRounds}) without clearing; escalate to mate.`);
   }
   const builderModel = entries.filter((e) => e.by === "system:runner" && e.meta?.["provider"]).at(-1)?.meta;
-  const tier = String(builderModel?.["tier"] ?? "default");
+  const tier = "reviewer";
   let child = cards.list({ mate: builder.mate }).find((c) => c.branchFrom === builder.id && c.createdBy === "system:review");
   if (!child) child = cards.create({
     mate: builder.mate, initiativeId: builder.initiativeId, initiativeSource: "auto", branchFrom: builder.id, project: builder.project,
@@ -165,6 +165,12 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
     assignment = (resumed && opts.tools.assignments.get(key)) || bindReview(cards, opts.tools, builder.id, cp);
     const run = await conv.submit({ type: "input", content: cp.prompt, requestId: cp.requestId }, ctx);
     const settled = await Promise.race([run.wait(ctx), new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new Error("Review timed out.")); if (!opts.stopped?.()) void conv.abort(ctx).catch(() => {}); }, 300_000); })]);
+    if (settled.status === "done" && settled.type === "input" && settled.answer) {
+      const response = (await conv.commit(tx => tx.entry(AssistantEntry, settled.answer), ctx))?.model?.[0];
+      if (response?.role === "assistant") opts.router.recordUsage(response.provider, {
+        inputTokens: response.usage.input, outputTokens: response.usage.output, cacheReadTokens: response.usage.cacheRead, costUsd: response.usage.cost?.total,
+      }, tier);
+    }
     if (opts.stopped?.()) throw new Error("Review parked for restart.");
     if (settled.status !== "done" || !assignment.verdict) throw new Error("Review turn ended without a completed typed verdict.");
     const round: ReviewRound = { proofAccepted: Boolean(proof && assignment.verdict.code === "clear"), proofAuthor: proof?.host ? proof.author : undefined, proofEntryId: proof?.id, verdict: assignment.verdict, model, base: change.base, fingerprint: change.fingerprint, round: proof ? (previous?.round ?? 1) : (previous?.round ?? 0) + 1 };

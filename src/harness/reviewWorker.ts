@@ -1,3 +1,5 @@
+import { routedCompaction } from './routedCompaction.ts';
+import type { ModelRouter } from '../router/modelRouter.ts';
 import { arr, obj, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { runReviewerAxi } from "../axi/reviewer.ts";
@@ -11,7 +13,7 @@ export interface ReviewAssignment {
 }
 export class ReviewWorkerTools {
   readonly assignments = new Map<string, ReviewAssignment>();
-  constructor(private readonly scrub: (s: string) => string) {}
+  constructor(private readonly scrub: (s: string) => string, private readonly router?: () => ModelRouter) {}
   async execute(id: string, args: readonly string[]) {
     const r = this.assignments.get(id);
     if (!r || r.verdict) throw new Error("No open review assignment.");
@@ -38,5 +40,5 @@ export class ReviewWorkerTools {
       },
     });
   }
-  readonly extension = defineExtension({ name: "fleet-review", tools: [defineTool({ name: "fleet_review", description: "Run fleet-review with argv (no shell quoting). Use [\"--help\"] for the read and typed verdict commands. Page reads until EOF.", parameters: obj({ argv: arr(str()) }), execute: async (a, api) => { const result = await this.execute(String(api.conversationId), a.argv); return { output: [{ type: "text" as const, text: this.scrub(result.stdout) }], isError: result.exitCode !== 0 }; } })] });
+  readonly extension = defineExtension({ name: "fleet-review", hooks: [routedCompaction(() => this.router?.())], tools: [defineTool({ name: "fleet_review", description: "Run fleet-review with argv (no shell quoting). Use [\"--help\"] for the read and typed verdict commands. Page reads until EOF.", parameters: obj({ argv: arr(str()) }), execute: async (a, api) => { const result = await this.execute(String(api.conversationId), a.argv); return { output: [{ type: "text" as const, text: this.scrub(result.stdout) }], isError: result.exitCode !== 0 }; } })] });
 }

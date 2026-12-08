@@ -160,6 +160,7 @@ export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, ini
           <div className="fleet-view-enter mx-auto max-w-[820px] space-y-5">
             <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
               {card.project && <Badge tone="neutral">{card.project}</Badge>}
+              {entries.filter(e=>e.by==="system:runner" && typeof e.meta?.tier==="string").slice(-1).map(e=><Badge key={e.id} tone="neutral">tier: {String(e.meta?.tier)}</Badge>)}
               {card.rigor && <Badge tone={card.rigor === "careful" ? "warn" : "neutral"}>rigor: {card.rigor}</Badge>}
               {card.host && <Badge tone="neutral"><Server className="h-3 w-3" /> {card.host}</Badge>}
               {card.branchName && <Badge tone="neutral" className="font-mono"><GitBranch className="h-3 w-3" /> {card.branchName}</Badge>}

@@ -76,14 +76,20 @@ export class DecisionLayer {
     return { value, outcome, source, reason, latencyMs: Date.now() - started };
   }
 
+  async activeClassifier() {
+    if (!this.router.useTypeSafe || this.jevStatus === "key-rejected") return null;
+    const model = this.router.models.getModelOfType("classifier", "typesafe", this.jevModelId);
+    return model && await this.router.models.checkAuth("typesafe") ? model : null;
+  }
+
   async decide<T extends string>(question: DecisionQuestion<T>): Promise<DecisionAnswer<T>> {
     const started = Date.now();
     const timeoutMs = question.timeoutMs ?? 15_000;
     try {
-      const jevModel = this.router.models.getModelOfType("classifier", "typesafe", this.jevModelId);
-      if (!jevModel || !await this.router.models.checkAuth("typesafe")) {
-        this.jevStatus = "unconfigured";
-      } else if (this.jevStatus !== "key-rejected") {
+      const jevModel = await this.activeClassifier();
+      if (!jevModel) {
+        if (this.jevStatus !== "key-rejected") this.jevStatus = "unconfigured";
+      } else {
         const res = await this.router.models.classify(
           jevModel,
           {
@@ -92,6 +98,7 @@ export class DecisionLayer {
           },
           { signal: AbortSignal.timeout(timeoutMs) },
         );
+        this.router.recordUsage("typesafe", {inputTokens: res.usage?.input, outputTokens: res.usage?.output, costUsd: res.usage?.cost?.total}, "decisions");
         const ans = res.answers?.["choice"];
         if (res.stopReason === "stop" && ans?.type === "choice" && ans.choice in question.criteria) {
           this.jevStatus = "ready";
@@ -127,7 +134,7 @@ export class DecisionLayer {
 
     try {
       this.fallbackCalls += 1;
-      const res = await this.router.completeText("quick", { prompt, timeoutMs });
+      const res = await this.router.completeText("decisions", { prompt, timeoutMs });
       if (!res) return this.finish("failed", question.abstain, "none", started, "no-model");
       const source = `adapted:${res.selection.provider}/${res.selection.modelId}`;
       const token = res.text.replaceAll(/[`"'.,]/gu, "").split(/\s+/u)[0];

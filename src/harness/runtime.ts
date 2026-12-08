@@ -109,7 +109,7 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
   const clean = rawPrompt.replaceAll(/\s+/gu, " ").trim();
   const fallback = { title: clean.length > 36 ? `${clean.slice(0, 33).trim()}...` : clean || "New task", searchDescription: clean.slice(0, 100) || "Fleet task" };
   try {
-    const out = await router.completeText("quick", { systemPrompt: PROMPT("thread-title.md"), prompt: `Task:\n${clean.slice(0, 800)}`, timeoutMs: 12_000 });
+    const out = await router.completeText("titles", { systemPrompt: PROMPT("thread-title.md"), prompt: `Task:\n${clean.slice(0, 800)}`, timeoutMs: 12_000 });
     const parsed = out?.text ? (JSON.parse(out.text.replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "").trim()) as { title?: string; searchDescription?: string }) : null;
     return { title: parsed?.title?.trim().slice(0, 36) || fallback.title, searchDescription: parsed?.searchDescription?.trim().slice(0, 100) || fallback.searchDescription };
   } catch {
@@ -132,7 +132,7 @@ export class FleetRuntime {
   readonly dreaming: DreamingService;
   readonly diagnostics: DiagnosticsEngine;
   readonly optchat: OptChatArchive;
-  private readonly reviewTools = new ReviewWorkerTools((s) => this.scrubber.scrubText(s));
+  private readonly reviewTools = new ReviewWorkerTools((s) => this.scrubber.scrubText(s), () => this.router);
   private readonly captainInboxes = new Map<string, CaptainInbox>();
   private readonly mateTurns: MateTurns;
   private readonly pollIntervalMs: number;
@@ -259,8 +259,8 @@ export class FleetRuntime {
   getLiveStream(mateId: string): LiveStreamState { return this.liveStreams.get(mateId) ?? { mateId, busy: false, partialText: "", partialThinking: "", activeTools: [] }; }
   private setLiveStream(state: LiveStreamState): void { this.liveStreams.set(state.mateId, state); this.bus.publish("chat.stream", { stream: state }); }
 
-  private recordUsageFromMessage(provider: string, msg: { readonly role?: string; readonly usage?: { input: number; output: number; cacheRead: number; cost?: { total: number } } } | undefined): void {
-    if (msg?.role === "assistant" && msg.usage) this.router.recordUsage(provider, { inputTokens: msg.usage.input, outputTokens: msg.usage.output, cacheReadTokens: msg.usage.cacheRead, costUsd: msg.usage.cost?.total });
+  private recordUsageFromMessage(provider: string, tier: string, msg: { readonly role?: string; readonly usage?: { input: number; output: number; cacheRead: number; cost?: { total: number } } } | undefined): void {
+    if (msg?.role === "assistant" && msg.usage) this.router.recordUsage(provider, { inputTokens: msg.usage.input, outputTokens: msg.usage.output, cacheReadTokens: msg.usage.cacheRead, costUsd: msg.usage.cost?.total }, tier);
   }
 
   runDiagnostics(opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> { return this.diagnostics.run(opts); }
@@ -354,6 +354,7 @@ export class FleetRuntime {
     };
 
     const baseExt = createPiBaseExtension({
+      router: this.router,
       fleetHome: this.configStore.fleetHome,
       scrubber: this.scrubber,
       matePrompt: PROMPT("mate.md"),
@@ -460,6 +461,10 @@ export class FleetRuntime {
 
   getRegisteredTools(role: "mate" | "worker" | "dreamer" = "mate"): readonly string[] { return this.roleToolNames[role]; }
 
+  async routingStatus() {
+    const classifier = await this.decisions.activeClassifier();
+    return this.router.routingStatus(classifier ? `${classifier.provider}/${classifier.id}` : null);
+  }
   getOperatorToken(): string { return this.operatorToken; }
 
   mintAxiToken(principal: AxiPrincipal): string {
@@ -519,6 +524,7 @@ export class FleetRuntime {
           unblocks: this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state })),
         };
       },
+      getModels: async () => { const {rows, accounts} = await this.routingStatus(); return {routing:rows, accounts}; },
       getAccounts: () => this.router.getAccountStatuses(),
       getStatus: async (probe) => {
         const r = await this.diagnostics.run({ probeRemoteHosts: probe });
@@ -742,7 +748,7 @@ export class FleetRuntime {
     if (!this.convAxiToken.has(convKey)) this.mintAxiToken({ role: "mate", mateId, convId: convKey });
   }
 
-  private async ensureMateConversation(mateId: string): Promise<{ readonly conv: Conversation; readonly selectionLabel: string }> {
+  private async ensureMateConversation(mateId: string): Promise<{ readonly conv: Conversation; readonly selectionLabel: string; readonly tier: string }> {
     const lane = this.configStore.get().lanes.find((l) => l.id === mateId);
     const sel = await this.router.resolve(lane?.tier || "orchestrator", { stickyKey: `mate:${mateId}` });
     if (!sel) throw new Error("No authenticated LLM model available. Check ~/.pi/agent/auth.json.");
@@ -755,7 +761,7 @@ export class FleetRuntime {
     }
     this.bindMate(mateId, String(conv.id));
     await conv.configure({ maxTurns: null, model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), extensions: this.mateExtensions }, BACKGROUND_CONTEXT);
-    return { conv, selectionLabel: `${sel.provider}/${sel.modelId}` };
+    return { conv, tier: sel.tier, selectionLabel: `${sel.provider}/${sel.modelId}` };
   }
 
   async stopChat(mateId: string) { await this.captainInboxes.get(mateId)?.stop(); }
@@ -805,7 +811,7 @@ export class FleetRuntime {
       this.optchat.append(mateId, role, text);
     }
 
-    const { conv, selectionLabel } = await this.ensureMateConversation(mateId);
+    const { conv, selectionLabel, tier } = await this.ensureMateConversation(mateId);
     const convKey = String(conv.id);
     let startedAt = Date.now();
     const liveTools = new Map<string, ChatToolTrace>();
@@ -855,7 +861,7 @@ export class FleetRuntime {
           answer = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
           const firstMsg = answer?.model?.[0];
           finalText = extractBlocks(firstMsg?.content, "text");
-          this.recordUsageFromMessage(selectionLabel.split("/")[0]!, firstMsg as never);
+          this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, firstMsg as never);
         } else if (settled.status === "unanswered") finalText = `Turn ended unanswered (${settled.reason}).`;
 
         const cleanText = this.scrubber.scrubText(finalText || "Done.");
@@ -943,7 +949,7 @@ export class FleetRuntime {
   async runProactiveDreamer(kind: "heartbeat" | "daily" = "heartbeat") {
     if (kind === "heartbeat") await this.dreaming.clusterInitiatives();
     const recentText = this.getChatHistory("firstmate").slice(-25).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
-    const sel = (await this.router.resolve("default")) ?? (await this.router.resolve("compact"));
+    const sel = await this.router.resolve("dreaming");
     if (!sel) return this.dreaming.runProactiveDreamer(kind, recentText);
 
     const startedAt = new Date();
@@ -968,7 +974,7 @@ export class FleetRuntime {
         const answer = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
         const firstMsg = answer?.model?.[0];
         checkpointMd = extractBlocks(firstMsg?.content, "text");
-        this.recordUsageFromMessage(sel.provider, firstMsg as never);
+        this.recordUsageFromMessage(sel.provider, sel.tier, firstMsg as never);
       }
       const wakeSummary = alerts[0] ?? "";
       return await this.dreaming.saveProactiveCheckpoint(kind, checkpointMd, Boolean(wakeSummary), wakeSummary, startedAt);
@@ -1819,7 +1825,8 @@ export class FleetRuntime {
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
 
-      if (!card.conversationId) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${sel.provider}/${sel.modelId}`, meta: { tier: sel.tier, provider: sel.provider, model: `${sel.provider}/${sel.modelId}` } });
+      const previousRoute = this.cards.listEntries(card.id).findLast(e => e.by === "system:runner" && e.meta?.tier)?.meta;
+      if (previousRoute?.tier !== sel.tier || previousRoute?.model !== `${sel.provider}/${sel.modelId}`) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${sel.provider}/${sel.modelId}`, meta: { tier: sel.tier, provider: sel.provider, model: `${sel.provider}/${sel.modelId}` } });
       const notes = this.cards.listEntries(card.id, false);
       const directive = notes.findLast((e) => e.by === LANDING_REBASE || e.by === "system:review-fix" || e.by === "captain");
       // Lease or shutdown notices must not replace a pending rebase instruction.
@@ -1836,7 +1843,7 @@ export class FleetRuntime {
         conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, extensions: this.workerExtensions } }, BACKGROUND_CONTEXT);
         this.cards.updateExecution(card.id, { conversationId: String(conv.id) });
       } else {
-        await conv.configure({ maxTurns: null, extensions: this.workerExtensions, cwd: worktreePath }, BACKGROUND_CONTEXT);
+        await conv.configure({ maxTurns: null, model:{provider:sel.provider,modelId:sel.modelId}, thinkingLevel:sel.thinkingLevel, extensions: this.workerExtensions, cwd: worktreePath }, BACKGROUND_CONTEXT);
       }
       const convKey = String(conv.id);
       workerConvKey = convKey;
@@ -1891,7 +1898,7 @@ export class FleetRuntime {
           const firstMsg = (await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT))?.model?.[0];
           replyText = extractBlocks(firstMsg?.content, "text");
           thinkingText = extractBlocks(firstMsg?.content, "thinking");
-          this.recordUsageFromMessage(sel.provider, firstMsg as never);
+          this.recordUsageFromMessage(sel.provider, sel.tier, firstMsg as never);
         }
         const cleanReply = this.scrubber.scrubText(replyText);
         this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrubber.scrubText(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });

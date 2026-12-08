@@ -45,6 +45,8 @@ export const HostConfigSchema = z.object({
 export type HostConfig = z.infer<typeof HostConfigSchema>;
 
 export const RoutingTierSchema = z.object({
+  differentFamily: z.boolean().optional(),
+  useTypeSafe: z.boolean().optional(),
   description: z.string().default(""),
   chain: z.array(z.string().min(1)).min(1),
 });

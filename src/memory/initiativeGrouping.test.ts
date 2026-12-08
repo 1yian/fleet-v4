@@ -19,6 +19,7 @@ function fixture(choice: string, replies: Array<string | (() => string)> = []) {
   const cards = new CardStore(home, bus);
   cleanup.push(() => { cards.close(); rmSync(home, { recursive: true, force: true }); });
   const router = {
+    useTypeSafe: true, recordUsage() {},
     models: { getModelOfType: () => choice === "unavailable" ? null : ({}), checkAuth: () => true, classify: () => ({ stopReason: "stop", answers: { choice: { type: "choice", choice, confidence: 0.95 } } }) },
     completeText: () => {
       const reply = replies.shift();
