@@ -1,3 +1,4 @@
+import { MergeQueueView } from "./MergeQueueView.tsx";
 import { memo, useMemo } from "react";
 import { isClosed } from "../navigationTree.ts";
 import type { Card, FleetConfig, SecretMeta } from "../types.ts";
@@ -8,8 +9,8 @@ const mergePolicyLabels = { auto: "Automatic", ask_on_breaking: "Ask on breaking
 const RECENT_LIMIT = 10;
 
 export const ProjectView = memo(function ProjectView({
-  id, config, cards, localHostId, secrets, sidebarCollapsed, onToggleSidebar, onSelect,
-}: { id: string; config: Pick<FleetConfig, "repos" | "hosts">; cards: Card[]; localHostId: string; secrets: Pick<SecretMeta, "scope" | "name">[] } & WorkspaceDetailNav) {
+  id, config, cards, queue = [], localHostId, secrets, sidebarCollapsed, onToggleSidebar, onSelect,
+}: { queue?: import("../../../src/board/mergeQueue.ts").MergeItem[]; id: string; config: Pick<FleetConfig, "repos" | "hosts">; cards: Card[]; localHostId: string; secrets: Pick<SecretMeta, "scope" | "name">[] } & WorkspaceDetailNav) {
   const repo = config.repos.find((r) => r.id === id);
   const hostId = repo?.hostId || localHostId;
   const machine = config.hosts.find((h) => h.id === hostId)?.label ?? (hostId || "local");
@@ -40,6 +41,7 @@ export const ProjectView = memo(function ProjectView({
       </div>
       {repo ? (
         <>
+          <MergeQueueView project={id} rows={queue} />
           <SettingSection title="Configuration" description="Read-only project settings.">
             <dl className="divide-y divide-[var(--border-hairline)]">
               {fields.map(([label, value]) => (

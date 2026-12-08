@@ -327,6 +327,103 @@ test("standard fleet merge accepts a worker handoff as verification evidence", a
   }
 });
 
+test("project queue reserves the builder's place, permits captain edits, and resumes an interrupted landing", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-queue-"));
+  const {path,worktreePath,baseBranch,branchName} = fixture(root);
+  const reopen = () => createFleetInstance({fleetHome:root,startScheduler:false});
+  let rt = await reopen();
+  try {
+    const repo = RepoConfigSchema.parse({id:"fixture",name:"Fixture",path,baseBranch,mergePolicy:"auto",rigor:"quick"});
+    rt.configStore.upsertRepo(repo);
+    const make = (wt:string, branch:string) => {
+      const c = rt.cards.create({project:repo.id,mate:"firstmate",title:branch,body:"Change",state:"held",holder:"firstmate"});
+      rt.cards.updateExecution(c.id,{worktreePath:wt,branchName:branch});
+      return c.id;
+    };
+    const head = make(worktreePath,branchName);
+    const original = await readReviewChange(worktreePath,baseBranch);
+    rt.cards.updateExecution(head,{rigor:"careful"});
+    rt.cards.addEntry(head,{by:"system:review",kind:"verify",text:"Original review",meta:{round:{
+      round:1, model:"test/model", base:original.base, fingerprint:original.fingerprint, proofAccepted:true,
+      verdict:{code:"clear",risk:"low",head:original.head,note:"OK",findings:[]}
+    }}});
+    rt.cards.addEntry(head,{by:`worker:${head}`,kind:"reply",text:"Initial checks passed."});
+    git(path,"commit","--allow-empty","-m","Local advance");
+    expect((await rt["runMergeGate"](head)).status).toBe("pending");
+    const add = async (name:string) => {
+      const wt = join(root,name);
+      git(path,"worktree","add","-b",name,wt);
+      writeFileSync(join(wt,name),name); git(wt,"add",name); git(wt,"commit","-m",name);
+      const id = make(wt,name);
+      expect((await rt["runMergeGate"](id)).status).toBe("pending");
+      return id;
+    };
+    const second = await add("second"), removed = await add("removed");
+    const ids = () => rt.cards.mergeQueue.list(repo.id).map(r => r.id);
+    expect(ids()).toEqual([head,second,removed]);
+    const mate = rt.mintAxiToken({ role: "mate", mateId: "firstmate" });
+    const inspection = await rt.executeAxi(mate, ["queue", repo.id]);
+    expect(inspection.exitCode).toBe(0);
+    expect(inspection.stdout.indexOf(head)).toBeLessThan(inspection.stdout.indexOf(second));
+    expect(inspection.stdout).toContain(second);
+    expect(rt.manageQueue(repo.id,second,"up")).toBe(false);
+    expect(rt.manageQueue(repo.id,removed,"up")).toBe(true);
+    expect(ids()).toEqual([head,removed,second]);
+    expect(rt.manageQueue(repo.id,removed,"remove")).toBe(true);
+    expect(rt.cards.get(removed)?.holder).toBe("firstmate");
+
+    const origin = join(root,"origin");
+    git(root,"clone",path,origin); git(origin,"config","user.name","Fixture"); git(origin,"config","user.email","fleet@example.invalid");
+    git(path,"remote","add","origin",origin);
+    writeFileSync(join(origin,"upstream"),"incoming"); git(origin,"add","upstream"); git(origin,"commit","-m","Incoming change");
+    await rt["observeUpstream"](repo);
+    expect(rt.cards.mergeQueue.list(repo.id).map(r=>r.kind)).toEqual(["card","card","upstream"]);
+
+    const rebase = async (id:string,wt:string) => {
+      expect(rt.cards.claimCard(id)?.state).toBe("running");
+      git(wt,"rebase",baseBranch);
+      return rt["runMergeGate"](id,{allowRunning:true});
+    };
+    expect(rt.cards.claimCard(head)?.state).toBe("running");
+    git(worktreePath,"rebase",baseBranch);
+    writeFileSync(join(worktreePath,"resolution"),"updated patch"); git(worktreePath,"add","resolution"); git(worktreePath,"commit","--amend","--no-edit");
+    const reviewed = git(worktreePath,"rev-parse","HEAD");
+    const prompts:string[] = [];
+    rt.router.resolveReviewer = async () => ({provider:"test",modelId:"model",family:"other",thinkingLevel:"low",tier:"default"} as const);
+    const reviewer = {id:42,submit:async ({content}:{content:string})=>({wait:async ()=>{
+      prompts.push(content);
+      const verdict = {code:"clear",risk:"low",head:reviewed,note:"OK",findings:[]};
+      expect((await rt["reviewTools"].execute("42",["verdict",JSON.stringify(verdict)])).exitCode).toBe(0);
+      return {status:"done"};
+    }})};
+    rt["harness"] = {createConversation:async()=>reviewer,conversation:async()=>reviewer} as never;
+    expect((await rt["runMergeGate"](head,{allowRunning:true})).status).toBe("pending");
+    expect(prompts[0]).toContain(`Read changes since ${original.head}`);
+    expect(ids()[0]).toBe(head);
+    rt.cards.claimCard(head);
+    rt.cards.addEntry(head,{by:`worker:${head}`,kind:"reply",text:`LIVE PROOF ${reviewed}: exercised the resolution`});
+    expect((await rt["runMergeGate"](head,{allowRunning:true})).status).toBe("merged");
+    expect(prompts[1]).toContain("Independent live-proof review");
+    expect(rt.cards.get(second)?.holder).toBe("merge-queue");
+    await rt["drainQueue"](repo);
+    expect(rt.cards.get(second)?.holder).toBe("worker");
+    // Lose the process between the Git ref change and card.done.
+    spyOn(rt.cards,"closeCard").mockImplementationOnce(() => { throw Error("power loss"); });
+    await expect(rebase(second,join(root,"second"))).rejects.toThrow("power loss");
+    expect(git(path,"rev-parse","HEAD")).toBe(git(join(root,"second"),"rev-parse","HEAD"));
+    git(path,"commit","--allow-empty","-m","External commit during restart");
+    rt.cards.close();
+    rt = await reopen();
+    expect(ids()[0]).toBe(second);
+    await rt["drainQueue"](repo);
+    expect(ids()).toEqual([]);
+    expect(rt.cards.get(second)?.state).toBe("done");
+    expect(git(path,"show","HEAD:second")).toBe("second");
+    expect(git(path,"show","HEAD:upstream")).toBe("incoming");
+    expect(git(path,"show","HEAD:change.txt")).toBe("Builder change");
+  } finally { rt.cards.close(); rmSync(root,{recursive:true,force:true}); }
+}, 30_000);
+
 test.each(["upstream", "local base and missing conversation", "captain approval", "conflict", "rebase cap"] as const)("landing rebase: %s", async (scenario) => {
   const root = mkdtempSync(join(tmpdir(), "fleet-landing-rebase-"));
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
@@ -353,7 +450,7 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
     };
     git(root, "init", "-b", baseBranch, origin);
     initUser(origin);
-    const base = commitFile(origin, "task.txt", "Original\n");
+    commitFile(origin, "task.txt", "Original\n");
     git(root, "clone", origin, path);
     initUser(path);
     git(path, "worktree", "add", "-b", branchName, worktreePath);
@@ -451,13 +548,14 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
     }
     if (missing) expect(prompts[0]).toContain(card.body);
     if (conflict || capped) {
+      expect(fleet.cards.mergeQueue.list(repo.id)).toEqual([]);
       expect(fleet.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate });
       const wake = fleet.cards.nextWakeBatch(card.mate)!;
       expect(wake.notes).toHaveLength(1);
-      expect(wake.notes[0]).toContain(conflict ? "Cannot safely reconcile task.txt" : "Exceeded 3 rebase-and-reverify landing cycles");
+      expect(wake.notes[0]).toContain(conflict ? "Cannot safely reconcile task.txt" : "Builder could not reconcile the same base after 3 attempts");
       fleet.cards.acknowledgeWakeBatch(card.mate, wake.id, wake.notes);
       expect(fleet.cards.nextWakeBatch(card.mate)).toBeNull();
-      expect(git(path, "rev-parse", baseBranch)).toBe(base);
+      expect(git(path, "rev-parse", baseBranch)).toBe(advanced);
     } else {
       const landed = git(path, "rev-parse", baseBranch);
       expect(fleet.cards.get(card.id)).toMatchObject({ state: "done", conversationId: missing ? "43" : "42", verify: { status: "merged", verifiedHead: landed } });

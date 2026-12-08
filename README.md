@@ -19,6 +19,12 @@ bun run src/cli.ts status
 bun run src/cli.ts lock --slots 2 -- <heavy command>
 ```
 
+## Merge queue
+
+Fleet queues approved card commits in approval order per project. Inspect the order with `fleet queue [project]` or in the project view. The head keeps its place while its builder rebases and the usual review, proof and approval steps run again. A different project can land independently. Queue order and approved commits survive a daemon restart.
+
+Fleet checks origin before verifying new candidates and once per minute. Incoming commits join the same queue: Fleet fast-forwards the project base or integrates cleanly diverged histories without pushing. If integration conflicts or the checkout is not clean and on its base branch, the upstream item blocks; reconcile the checkout and retry it in the project view. The captain can move waiting items up or remove them using the operator token. Fleet does not reorder an active landing.
+
 ## Triggers
 
 Mates can leave one-shot watches or repeating automations on the board, without keeping a turn alive. For example:

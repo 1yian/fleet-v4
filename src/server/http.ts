@@ -76,10 +76,16 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       }
       return json(op==='edit'?runtime.cards.triggers.edit(dec(m),spec):runtime.cards.triggers.manage(dec(m),op));
     }],
+    ["POST", /^\/api\/queue\/([^/]+)$/u, async ({req,m}) => {
+      const operator = runtime.getOperatorToken();
+      if (!operator || req.headers.get("authorization") !== `Bearer ${operator}`) return json({error:"Captain operator token required"},403);
+      const {id,action} = await readJson<{id:string;action:string}>(req);
+      return runtime.manageQueue(dec(m),id,action) ? json({ok:true}) : json({error:"Queue changed or landing in progress."},409);
+    }],
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
       return json({
-        config: runtime.configStore.get(), triggers:runtime.cards.triggers.list(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list(), initiatives: runtime.cards.listInitiatives(),
+        config: runtime.configStore.get(), mergeQueue:runtime.cards.mergeQueue.list(), triggers:runtime.cards.triggers.list(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list(), initiatives: runtime.cards.listInitiatives(),
         inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), accounts, jev: runtime.decisions.getStats(),
         sandbox: checkSandboxReadiness(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40),
       });

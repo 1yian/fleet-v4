@@ -1,0 +1,30 @@
+import type { HostConfig, RepoConfig } from "../config/schema.ts";
+import { runOnHost, shellQuote } from "./hosts.ts";
+
+// Snapshot an immutable commit. Later fetches must not move a queued target.
+export async function upstreamCandidate(repo: RepoConfig, host?: HostConfig): Promise<string | null> {
+  const base = shellQuote(repo.baseBranch || 'main');
+  const result = await runOnHost(host, `git remote get-url origin >/dev/null 2>&1 || exit 0
+    git fetch -q --no-write-fetch-head origin ${shellQuote(`+refs/heads/${repo.baseBranch || 'main'}:refs/remotes/origin/${repo.baseBranch || 'main'}`)} || exit 1
+    sha=$(git rev-parse --verify refs/remotes/origin/${base}) || exit 1
+    git merge-base --is-ancestor "$sha" refs/heads/${base} || echo "$sha"`, { cwd: repo.path, timeoutMs: 60_000 });
+  if (!result.ok) throw Error('Cannot confirm origin base.');
+  const sha = result.stdout.trim();
+  return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(sha) ? sha : null;
+}
+
+export async function applyUpstream(repo: RepoConfig, host: HostConfig | undefined, sha: string): Promise<boolean> {
+  // Don't switch branches or disturb dirty work. Already applied is success after a restart.
+  const base = shellQuote(repo.baseBranch || 'main');
+  const result = await runOnHost(host, `git merge-base --is-ancestor ${shellQuote(sha)} refs/heads/${base} && exit 0
+    test "$(git symbolic-ref HEAD)" = refs/heads/${base} && test -z "$(git status --porcelain)" || exit 1
+    local_head=$(git rev-parse HEAD) || exit 1
+    target=${shellQuote(sha)}
+    if ! git merge-base --is-ancestor "$local_head" "$target"; then
+      # Merge in the object database first. On conflict leave the checkout and index untouched.
+      tree=$(git merge-tree --write-tree "$local_head" "$target") || exit 1
+      target=$(git -c user.name=Fleet -c user.email=fleet@localhost commit-tree "$tree" -p "$local_head" -p "$target" -m 'Integrate queued upstream changes') || exit 1
+    fi
+    git merge -q --ff-only "$target"`, { cwd: repo.path, timeoutMs: 60_000 });
+  return result.ok;
+}

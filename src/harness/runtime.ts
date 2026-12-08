@@ -28,6 +28,8 @@ import {
 } from "../runner/hosts.ts";
 import { createWorkerExecutionEnv, ensureRoleShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
 import { readReviewChange } from "../runner/reviewChange.ts";
+import type { MergeItem } from "../board/mergeQueue.ts";
+import { upstreamCandidate, applyUpstream } from "../runner/queueUpstream.ts";
 import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -46,7 +48,7 @@ import { workerNudge, workerSettlement } from "./workerSettlement.ts";
 import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
 
 const LANDING_REBASE = "system:landing-rebase";
-const MAX_LANDING_REBASES = 3;
+const MAX_SAME_BASE_ATTEMPTS = 3;
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
 const slugify = (raw: string) => raw.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-").replace(/^-|-$/gu, "");
 
@@ -147,6 +149,9 @@ export class FleetRuntime {
   private readonly workerLogByCard = new Map<string, ChatMessage[]>();
   private readonly dreamerAlerts = new Map<string, string[]>();
   private dreamingBusy = false;
+  private readonly landingProjects = new Set<string>();
+  private readonly upstreamScans = new Map<string, Promise<void>>();
+  private lastUpstreamPoll = 0;
   private triggerTicks=new Set<Promise<void>>();
   private stopTriggerEvents?:()=>void;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -476,6 +481,7 @@ export class FleetRuntime {
   private createAxiBackend(): AxiBackend {
     return {
       getPulse: () => this.cards.getPulse(),
+      listQueue: project => this.cards.mergeQueue.list(project),
       listCards: (filter) => this.cards.list(filter),
       getCardDetail: (cardId) => {
         const card = this.cards.get(cardId);
@@ -1026,6 +1032,7 @@ export class FleetRuntime {
 
   private async runMergeGate(cardId: string, opts: GateOptions = {}, recovering = false): Promise<ActionReply> {
     const card = this.cards.get(cardId);
+    if (card?.holder === "merge-queue") return { status:"pending",message:"Waiting in merge queue." };
     if (card?.state === "queued" && card.holder === "worker") return { status: "pending", message: `Builder work queued for ${cardId}; the merge gate will retry after verification.` };
     if ((card?.state === "running" || this.activeWorkers.has(cardId)) && !opts?.allowRunning) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
     if (card?.state === "held" && card.holder === "captain") {
@@ -1040,7 +1047,10 @@ export class FleetRuntime {
     const options = opts.captainApproved ? { ...opts, approvedHead: opts.approvedHead ?? card.verify?.verifiedHead } : opts;
     this.cards.checkpointGate(cardId, "merge", { epoch: card.epoch, state: card.state, holder: card.holder, options });
     if (this.stopped) return parkedGate;
-    const run = this.verifyAndLand(cardId, options, recovering).finally(() => {
+    const run = this.verifyAndLand(cardId, options, recovering).then(result => {
+      if (!this.stopped && result.status === "failed" && card.project) this.cards.mergeQueue.remove(card.project,cardId);
+      return result;
+    }).finally(() => {
       if (!this.stopped) {
         this.cards.checkpointGate(cardId, "merge", null);
         // A recovered gate can exit before invoking review (e.g. a dirty tree).
@@ -1085,12 +1095,22 @@ export class FleetRuntime {
 
     const entries = this.cards.listEntries(card.id);
     const evidence = latestBuilderReport(entries, card.id)?.text;
-    const rebases = entries.filter((e) => e.by === LANDING_REBASE);
-    const lastRebase = rebases.at(-1);
+    const lastRebase = entries.findLast((e) => e.by === LANDING_REBASE);
     const rebaseTarget = lastRebase?.meta?.rebaseTarget;
     const approvedFingerprint = lastRebase?.meta?.approvedFingerprint;
 
     if (this.stopped) return parkedGate;
+    if (!this.cards.mergeQueue.list(repo.id).some(item => item.id === cardId)) {
+      try { await this.observeUpstream(repo); }
+      catch {
+        if (this.stopped) return parkedGate;
+        const live = this.cards.get(card.id);
+        if (live?.epoch === card.epoch && live.state === card.state && live.holder === card.holder) {
+          this.cards.hold(card.id, card.mate, { by: "system:landing", reason: "Cannot confirm origin base.", initiatedBy: opts.initiatedBy });
+        }
+        return { status: "failed", message: "Cannot confirm origin base." };
+      }
+    }
     const ver = await runInternalVerification({
       card, repo, host, evidence, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
@@ -1141,22 +1161,105 @@ export class FleetRuntime {
       this.cards.hold(card.id, card.mate, { by: "system:review", reason: "No clear verdict covers the merge candidate." });
       return { status: "failed", message: "Merge held: missing clear verdict." };
     }
-    this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "landing", updatedAt: Date.now() } });
-    const landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead });
+    const queue = this.cards.mergeQueue;
+    queue.admit({ project: repo.id, id: card.id, kind: "card", phase: "ready", head: verifiedHead, approval: captainApproved ? ver.fingerprint ?? null : null }, () => this.cards.parkForLanding(card.id));
+    return this.drainQueue(repo, card.id);
+  }
+
+  private observeUpstream(repo: RepoConfig): Promise<void> {
+    const existing = this.upstreamScans.get(repo.id);
+    if (existing) return existing;
+    const scan = this.snapshotUpstream(repo).finally(() => this.upstreamScans.delete(repo.id));
+    this.upstreamScans.set(repo.id, scan);
+    return scan;
+  }
+
+  private async snapshotUpstream(repo: RepoConfig): Promise<void> {
+    const head = await upstreamCandidate(repo, this.configStore.getHost(repo.hostId));
+    if (!head || this.stopped) return;
+    const id = "origin/" + repo.baseBranch + "@" + head;
+    if (!this.cards.mergeQueue.list(repo.id).some(i => i.id === id)) this.cards.mergeQueue.admit({ project: repo.id, kind: "upstream", id, phase: "ready", head, approval: null });
+  }
+
+  manageQueue(project: string, id: string, action: string): boolean {
+    const queue = this.cards.mergeQueue;
+    const rows = queue.list(project);
+    const index = rows.findIndex(row => row.id === id);
+    const item = rows[index];
+    if (!item || (index === 0 && this.landingProjects.has(project))) return false;
+    if (item.phase === "builder" && (this.activeWorkers.has(id) || this.mergeGates.has(id))) return false;
+
+    if (action === "up") {
+      if (!index || (index === 1 && (this.landingProjects.has(project) || rows[0]?.phase === "builder"))) return false;
+      queue.moveUp(project, id);
+    } else if (action === "remove") {
+      queue.remove(project, id, () => {
+        const card = this.cards.get(id);
+        if (card && (card.holder === "merge-queue" || (item.phase === "builder" && card.state === "queued"))) {
+          this.cards.hold(id, card.mate, { by: "captain", reason: "Removed from merge queue." });
+        }
+      });
+    } else if (action === "retry" && item.phase === "blocked") {
+      queue.admit({ ...item, phase: "ready" });
+    } else return false;
+    return true;
+  }
+
+  private async drainQueue(repo: RepoConfig, requested?: string): Promise<ActionReply> {
+    const pending = { status: "pending", message: "Waiting in merge queue." } as const;
+    if (this.landingProjects.has(repo.id)) return pending;
+    this.landingProjects.add(repo.id);
+    try {
+      const queue = this.cards.mergeQueue;
+      while (!this.stopped) {
+        const item = queue.list(repo.id)[0];
+        if (!item) break;
+        if (item.kind === "upstream") {
+          if (item.phase === "blocked") break;
+          if (!await applyUpstream(repo, this.configStore.getHost(repo.hostId), item.head).catch(() => false)) {
+            queue.admit({ ...item, phase: "blocked" });
+            this.bus.publish("merge_queue.blocked", { project: repo.id, reason: "Cannot integrate upstream on a clean base. Reconcile manually, then retry."});
+            break;
+          }
+          queue.remove(repo.id,item.id);
+          continue;
+        }
+        const card = this.cards.get(item.id);
+        if (!card || card.state === "done" || card.state === "canceled") { queue.remove(repo.id,item.id); continue; }
+        if (item.phase === "builder") break;
+        if (card.holder !== "merge-queue") { queue.remove(repo.id,item.id); continue; }
+        const result = await this.landApproved(repo, item, card);
+        if (!this.stopped && result.status === "failed") queue.remove(repo.id, item.id);
+        if (requested === item.id) return result;
+      }
+      return pending;
+    } finally { this.landingProjects.delete(repo.id); }
+  }
+
+  private async landApproved(repo: RepoConfig, item: MergeItem, card: Card): Promise<ActionReply> {
+    const queue = this.cards.mergeQueue, host = this.configStore.getHost(repo.hostId);
+    const verify = card.verify, verifiedHead = item.head;
+    if (!verify || verify.verifiedHead !== verifiedHead || !card.branchName || !card.worktreePath) {
+      this.cards.hold(card.id, card.mate, { by: "system:landing", reason: "Queued approval no longer matches the card." });
+      return { status: "failed", message: "Invalid queued approval." };
+    }
+    const rebases = this.cards.listEntries(card.id).filter(e => e.by === LANDING_REBASE);
+    this.cards.updateExecution(card.id, { verify: { ...verify, status: "landing", updatedAt: Date.now() } });
+    const landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
     if (landing.status === "merged") {
-      this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "merged", landingMessage: landing.message, updatedAt: Date.now() } });
+      this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", landingMessage: landing.message, updatedAt: Date.now() } });
       const closed = this.cards.closeCard(card.id, landing.message, "system:landing");
       if (closed) this.cleanupCardWorktreeIfPresent(closed.card);
       return { status: "merged", branch: repo.baseBranch || "main", message: landing.message };
     }
     if (this.stopped) return parkedGate;
-    const live = this.cards.get(cardId);
-    if (!live || live.state !== card.state || live.holder !== card.holder || live.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${cardId} changed during landing.` };
-    this.cards.updateExecution(card.id, { verify: ver.verify });
+    const live = this.cards.get(card.id);
+    if (!live || live.state !== card.state || live.holder !== card.holder || live.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${card.id} changed during landing.` };
+    this.cards.updateExecution(card.id, { verify });
     if (landing.status === "behind" || landing.status === "conflict") {
-      if (rebases.length >= MAX_LANDING_REBASES) {
-        const reason = `Exceeded ${MAX_LANDING_REBASES} rebase-and-reverify landing cycles. ${landing.message}`;
-        this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "failed", landingMessage: reason, updatedAt: Date.now() } });
+      if (landing.rebaseTarget && rebases.filter(e => e.meta?.rebaseTarget === landing.rebaseTarget).length >= MAX_SAME_BASE_ATTEMPTS) {
+        const reason = `Builder could not reconcile the same base after ${MAX_SAME_BASE_ATTEMPTS} attempts. ${landing.message}`;
+        this.cards.updateExecution(card.id, { verify: { ...verify, status: "failed", landingMessage: reason, updatedAt: Date.now() } });
         this.cards.hold(card.id, card.mate, { reason, by: "system:landing" });
         return { status: "failed", message: reason };
       }
@@ -1164,17 +1267,18 @@ export class FleetRuntime {
       const target = landing.rebaseTarget;
       const onto = target ? `the new base commit ${target} (${repo.baseBranch})` : `the latest ${repo.baseBranch} base (fetch it from origin if configured)`;
       const instruction = `${landing.message} Rebase your branch onto ${onto} in this worktree. Resolve any conflicts preserving both the upstream changes and the task's intent; do not overwrite or push the base branch. Re-run the relevant checks, leave the rebased commits on the card branch with a clean worktree, and report the results ending with FLEET_DONE on its own line so the gate can re-review and land. If you cannot safely resolve the rebase, use fleet-worker handoff with concrete evidence and stop.`;
-      this.cards.addEntry(card.id, {
-        by: LANDING_REBASE, kind: "status", text: instruction,
-        // An unchanged patch can retain captain approval, but changed conflict
-        // resolutions go through the normal merge policy again.
-        meta: { rebaseTarget: target, approvedFingerprint: captainApproved ? ver.fingerprint : undefined },
+      queue.admit({ ...item, phase: "builder" }, () => {
+        this.cards.addEntry(card.id, {
+          by: LANDING_REBASE, kind: "status", text: instruction,
+          // Only an unchanged patch can retain its captain approval.
+          meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined },
+        });
+        this.cards.updateExecution(card.id, { verify: { status: "running", reviewRounds: verify.reviewRounds, landingMessage: landing.message, updatedAt: Date.now() } });
+        this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
       });
-      this.cards.updateExecution(card.id, { verify: { status: "running", reviewRounds: ver.verify.reviewRounds, landingMessage: landing.message, updatedAt: Date.now() } });
-      this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
-      return { status: "pending", message: `${landing.message} Builder queued for rebase (cycle ${rebases.length + 1}/${MAX_LANDING_REBASES}).` };
+      return { status: "pending", message: `${landing.message} Builder queued for rebase.` };
     }
-    this.cards.hold(card.id, card.mate, { reason: landing.message, by: "system:landing", initiatedBy: opts?.initiatedBy });
+    this.cards.hold(card.id, card.mate, { reason: landing.message, by: "system:landing" });
     return { status: "failed", message: landing.message };
   }
 
@@ -1285,6 +1389,15 @@ export class FleetRuntime {
   private async tick(): Promise<void> {
     if (this.stopped) return;
     const cfg = this.configStore.get();
+    const pollOrigin = Date.now() - this.lastUpstreamPoll >= 60_000;
+    if (pollOrigin) this.lastUpstreamPoll = Date.now();
+    for (const repo of cfg.repos) {
+      const work = (async () => {
+        if (pollOrigin) await this.observeUpstream(repo).catch(() => this.bus.publish("merge_queue.fetch_failed", {project:repo.id}));
+        await this.drainQueue(repo);
+      })().catch(() => { this.bus.publish("merge_queue.error",{project:repo.id}); });
+      this.triggerTicks.add(work); void work.finally(() => this.triggerTicks.delete(work));
+    }
     const triggerTick=this.cards.triggers.tick(async s=>{
       const host=cfg.hosts.find(h=>h.id===(s.machine??this.hostId));
       if ((s.machine && !host) || host?.enabled===false) throw Error("Machine unavailable");

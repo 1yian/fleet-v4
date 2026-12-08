@@ -42,6 +42,7 @@ export type ActionReply = Record<string, unknown> & { readonly status: string; r
 export interface AxiBackend {
   readonly trigger:(owner:string,op:string,id:string,flags:Record<string,unknown>)=>Record<string,unknown>;
   readonly getPulse: () => FleetPulse;
+  readonly listQueue: (project?: string) => import("../board/mergeQueue.ts").MergeItem[];
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
   readonly getCardDetail: (cardId: string) => { readonly waitingOnTriggers?:readonly string[]; readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
   readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
@@ -519,6 +520,7 @@ async function runMateAxi(
     "  merge <id>         Run verification and merge gate for a card branch",
     "  close <id>         Mark a finished card done",
     "  cancel <id>        Cancel an obsolete card",
+    "  queue [project]    Show approved landings in order",
     "  status             Inspect live Fleet health, machines, projects, and issues",
     "  skill [name]       List available skills or read a procedure",
     "  setup <action>     Configure machines, projects, lanes, or charters",
@@ -551,6 +553,7 @@ async function runMateAxi(
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
 
   const rest = args.slice(1);
+  if (cmd === "queue") return ok({ queue: backend.listQueue(rest[0]) });
   if (cmd === "cards") return renderCardsList(backend, bin, rest, true);
 
   if (cmd === "card" || cmd === "view") {

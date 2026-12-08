@@ -1,3 +1,4 @@
+import { MergeQueue } from "./mergeQueue.ts";
 import { TriggerStore } from "./triggers.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -56,7 +57,7 @@ CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type T
 const PIPELINE_OWNER_ACTORS = new Set(["system:review", "system:verify", "system:landing", "system:runner", "system:lease", "system:board", "board"]);
 
 const CHASE_ELIGIBLE = `c.state = 'held' AND c.holder != 'captain' AND c.claim_by IS NULL AND c.wait_json IS NULL
-  AND c.kind_source IS NOT 'host:review' AND c.created_by != 'system:review-question'
+  AND c.holder != 'merge-queue' AND c.kind_source IS NOT 'host:review' AND c.created_by != 'system:review-question'
   AND NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done')
   AND NOT EXISTS (SELECT 1 FROM cards q WHERE q.branch_from = c.id AND q.state = 'held' AND q.holder = 'captain')
   AND (c.snooze_until IS NULL OR c.snooze_until <= ?)
@@ -71,6 +72,7 @@ const parseJson = <T>(raw: unknown, fb: T): T => {
 export class CardStore {
   readonly dbPath: string;
   private readonly db: Database;
+  readonly mergeQueue: MergeQueue;
   readonly triggers: TriggerStore;
   private counter = 0;
 
@@ -81,6 +83,7 @@ export class CardStore {
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA foreign_keys = ON");
     this.db.run(SCHEMA_SQL);
+    this.mergeQueue = new MergeQueue(this.db, () => this.bus.publish("merge_queue.updated", {}));
     this.triggers = new TriggerStore(this.db, (t,event) => {
       const body=scrub((t.spec.body??t.spec.note).replace(/\{\{event\.([\w.]+)\}\}/gu,(_,path:string)=>{
         let v:unknown=event; for(const k of path.split('.')) v=v && typeof v==='object' && Object.hasOwn(v,k)?(v as Row)[k]:undefined;
@@ -680,6 +683,14 @@ export class CardStore {
     return card;
   }
 
+  // Called inside MergeQueue.admit's transaction after all approval gates.
+  parkForLanding(id: string): void {
+    const card = this.patchCard(id, { state: "held", holder: "merge-queue", claim_by: null, lease_until: null, snooze_until: null });
+    if (!card) throw new Error("Cannot park missing card.");
+    this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
+    this.emit("card.held", id, { card, holder: card.holder });
+  }
+
   parentMate(mate: string): string | null {
     return mate === "firstmate" ? null : this.laneParent(mate);
   }
@@ -712,6 +723,7 @@ export class CardStore {
         this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
       }
       if (existing.state !== "held" && holder !== existing.mate && !reviewerHold) throw new Error("Hold with the card's mate first.");
+      if (existing.project && (by === `worker:${id}` || by === "system:runner" || opts?.failed)) this.mergeQueue.remove(existing.project, id);
       if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") {
         this.addEntry(id, { by, kind: "status", text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}` });
       }

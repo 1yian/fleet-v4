@@ -22,6 +22,7 @@ const send = <T>(method: string, path: string, body?: unknown) =>
   req<T>(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 
 export const api = {
+  manageQueue:(project:string,id:string,action:string,token:string)=>req(`/api/queue/${enc(project)}`,{method:"POST",headers:{Authorization:`Bearer ${token}`},body:JSON.stringify({id,action})}),
   triggerDetail:(id:string)=>req<{log:Array<{occurrence:string;time:number;result:string;tail:string}>}>(`/api/triggers/${enc(id)}`),
   trigger:(id:string,op:string,token:string,spec?:unknown,owner?:string)=>req<{id:string}>(`/api/triggers/${enc(id)}`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:JSON.stringify({op,spec,owner})}),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),

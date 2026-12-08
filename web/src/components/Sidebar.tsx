@@ -26,6 +26,7 @@ interface Props {
   repos: RepoConfig[];
   hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
+  mergeQueue?: import("../types.ts").BootstrapPayload["mergeQueue"];
   triggers:import("../types.ts").Trigger[];
   initiatives: Initiative[];
   diagnostics?: DiagnosticsReport;
@@ -127,7 +128,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
 }
 
 export function Sidebar({
-  view, onSelect, pulse, lanes, cards, triggers, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
+  view, onSelect, pulse, lanes, cards, triggers, mergeQueue, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
   onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
@@ -213,7 +214,7 @@ export function Sidebar({
               />
             </form>
           </Collapsible>
-          <MateTree triggers={triggers} view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
+          <MateTree mergeQueue={mergeQueue} triggers={triggers} view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
         </div>
       </div>
 

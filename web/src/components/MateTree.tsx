@@ -86,9 +86,10 @@ function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequ
 }
 
 export const MateTree = memo(function MateTree({
-  triggers, lanes, cards, repos, hosts, localHostId, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed,
+  mergeQueue = [], triggers, lanes, cards, repos, hosts, localHostId, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed,
 }: {
   lanes: LaneConfig[];
+  mergeQueue?: import("../types.ts").BootstrapPayload["mergeQueue"];
   triggers:import("../types.ts").Trigger[];
   cards: Card[];
   repos: RepoConfig[];
@@ -266,6 +267,7 @@ export const MateTree = memo(function MateTree({
       : lane ? { kind: "lane", laneId: lane.id } : null;
     const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId
       : lane && ((view.kind === "chat" && view.mateId === lane.id) || (view.kind === "lane" && view.laneId === lane.id));
+    const queue = mergeQueue.filter(r => r.project === project?.id);
     const machine = project?.id != null ? (project.hostId !== undefined ? hostLabel(project.hostId || localHostId) : "Not configured") : null;
 
     return (
@@ -285,6 +287,7 @@ export const MateTree = memo(function MateTree({
           </button>
           {target && (n.children.length > 0 || lane) && toggleBtn(n, expanded, project ? "project " : "")}
         </div>
+        {project?.id && <small className="block ml-7 truncate text-[var(--text-muted)]">Merge queue: {queue.length} · landing: {queue[0]?.id ?? "—"}</small>}
         {lane && expanded && <div className="ml-7 text-xs text-[var(--text-muted)]">{triggerControls(lane.id)}</div>}
         {renderChildren(n, expanded)}
       </li>

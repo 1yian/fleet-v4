@@ -208,7 +208,7 @@ export function App() {
 
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const sharedSidebarProps = {
-    view, onSelect: selectView, pulse: data.pulse, triggers: data.triggers, lanes: data.config.lanes, cards: data.cards, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
+    view, onSelect: selectView, pulse: data.pulse, mergeQueue:data.mergeQueue, triggers: data.triggers, lanes: data.config.lanes, cards: data.cards, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
     diagnostics: data.diagnostics, theme, sseConnected,
     onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
     onCreateLane: handleCreateLane,
@@ -267,7 +267,7 @@ export function App() {
             <LaneView key={view.laneId} id={view.laneId} config={data.config} cards={data.cards} charterRevision={charterRevision} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />
           )}
           {view.kind === "project" && (
-            <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets}
+            <ProjectView queue={data.mergeQueue?.filter(r=>r.project===view.projectId)} key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets}
               localHostId={data.diagnostics.server.localHostId} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />
           )}
           {view.kind === "inbox" && (
@@ -276,6 +276,7 @@ export function App() {
           {view.kind === "card" && (
             <CardDetailView
               key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives}
+              queuePosition={(data.mergeQueue?.filter(r=>r.project===data.cards.find(c=>c.id===view.cardId)?.project).findIndex(r=>r.id===view.cardId) ?? -1)+1}
               waitingOnTriggers={data.triggers.filter(t=>t.state==='active' && !t.fires && t.spec.link.includes(view.cardId)).map(t=>t.id)}
               cardId={view.cardId} refreshTick={refreshTick} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
               onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
