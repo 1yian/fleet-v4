@@ -1,7 +1,7 @@
 import { useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import { useState } from "react";
-import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip, Sparkles } from "lucide-react";
+import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip } from "lucide-react";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
@@ -95,20 +95,20 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
         <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{card.cardUi?.summary || card.body}</p>
 
         {(card.cardUi?.recommendation || card.cardUi?.consequences) && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <dl className="grid grid-cols-1 gap-x-6 gap-y-3 border-l-2 border-[var(--border-strong)] pl-3 sm:grid-cols-2">
             {card.cardUi.recommendation && (
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
-                <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ok)]"><Sparkles className="h-3.5 w-3.5" /> Recommendation</div>
-                <div className="mt-1 text-[13.5px] text-[var(--text-secondary)]">{card.cardUi.recommendation}</div>
+              <div>
+                <dt className="text-[13px] font-medium text-[var(--text-primary)]">Recommendation</dt>
+                <dd className="mt-1 text-[14px] text-[var(--text-secondary)]">{card.cardUi.recommendation}</dd>
               </div>
             )}
             {card.cardUi.consequences && (
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
-                <div className="text-[12px] font-medium text-[var(--text-muted)]">Consequences</div>
-                <div className="mt-1 text-[13.5px] text-[var(--text-secondary)]">{card.cardUi.consequences}</div>
+              <div>
+                <dt className="text-[13px] font-medium text-[var(--text-primary)]">Consequences</dt>
+                <dd className="mt-1 text-[14px] text-[var(--text-secondary)]">{card.cardUi.consequences}</dd>
               </div>
             )}
-          </div>
+          </dl>
         )}
 
         {(card.cardUi?.spec || card.cardUi?.html) && (
@@ -150,11 +150,11 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
                     type="button"
                     disabled={busy}
                     onClick={() => void handleAction(action.id)}
-                    className={`fleet-press rounded-lg px-3.5 py-2 text-[13.5px] font-medium disabled:opacity-50 cursor-pointer ${
+                    className={`fleet-press min-h-[44px] sm:min-h-0 rounded-lg px-3.5 py-2 text-[13.5px] font-medium disabled:opacity-50 cursor-pointer ${
                       action.isDefault || action.style === "primary"
                         ? "bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
                         : action.style === "danger" || action.declines
-                          ? "border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20"
+                          ? "border border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]"
                           : "border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
@@ -166,8 +166,9 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
                 <button
                   type="button"
                   disabled={busy}
+                  aria-expanded={isSnoozed ? undefined : showSnooze}
                   onClick={() => (isSnoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze((v) => !v))}
-                  className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                  className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   <Clock className="h-4 w-4" />
                   {isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}
@@ -190,9 +191,9 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
                   e.preventDefault();
                   if (hasReply) void handleAction();
                 }}
-                className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors"
+                className="fleet-field-shell flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors"
               >
-                <ReplyField composer={composer} placeholder="Or reply with direction (wakes worker or Mate)..."/>
+                <ReplyField composer={composer} label="Decision reply" placeholder="Or reply with direction (wakes worker or Mate)..."/>
                 <button type="submit" disabled={busy || !!draft.uploading || !hasReply} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">
                   Send <CornerDownLeft className="h-3.5 w-3.5" />
                 </button>

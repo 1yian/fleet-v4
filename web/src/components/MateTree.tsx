@@ -190,7 +190,7 @@ export const MateTree = memo(function MateTree({
         <li
           key={n.key}
           data-card-id={card.id}
-          className={`relative flex flex-col text-[var(--text-secondary)] ${isClosed(card) ? "opacity-65 hover:opacity-100 focus-within:opacity-100" : ""}`}
+          className={`relative flex flex-col ${isClosed(card) ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]"}`}
         >
           {n.railFrom && <span aria-hidden data-dependency-rail="from" className="pointer-events-none absolute left-[10.5px] top-0 h-[9px] w-px bg-[var(--border-strong)]" />}
           {n.railTo && <span aria-hidden data-dependency-rail="to" className="pointer-events-none absolute left-[10.5px] top-[21px] -bottom-0.5 w-px bg-[var(--border-strong)]" />}
@@ -200,12 +200,12 @@ export const MateTree = memo(function MateTree({
             aria-current={active ? "page" : undefined}
             onClick={() => onSelect({ kind: "card", cardId: card.id })}
             title={tooltip}
-            className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
+            className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
           >
             <CardStatusGlyph status={status} label={queued?.label} className="mt-0.5" />
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-1.5 leading-snug">
-                <span className="min-w-0 flex-1 truncate">{n.title}</span>
+                <span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>
                 {time && <CardTime time={time} tooltip={tooltip} />}
               </span>
               {card.verify?.pull && <span className="block text-[11px]">PR {card.verify.pull.state} · CI {card.verify.pull.ci}{card.verify.pull.waitingForApproval && " · waiting on GitHub approval/protection"}</span>}
@@ -292,6 +292,8 @@ export const MateTree = memo(function MateTree({
             onClick={() => target ? onSelect(target) : save(n.key, !expanded)}
             aria-current={active ? "page" : undefined}
             aria-expanded={target ? undefined : expanded}
+            data-project-id={project?.id ?? undefined}
+            data-mate-id={project?.mateId}
             title={[n.title, machine].filter(Boolean).join(" · ")}
             className={`fleet-press flex flex-1 min-w-0 items-center gap-1.5 px-2 text-left text-[13.5px] cursor-pointer ${project ? "py-1" : "py-2"}`}
           >

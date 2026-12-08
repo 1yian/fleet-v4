@@ -133,15 +133,18 @@ export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string
           title={earlier !== null ? "Statistics for loaded activity" : "Worker activity"}
         >
           <strong className="text-[var(--text-primary)]">{earlier !== null ? "Loaded activity" : "Activity"}</strong>
-          <span>{first && end ? elapsed(end - first) : "—"}</span>
+          <span>{first && end ? elapsed(end - first) : "Unknown"}</span>
           <span>{fileCount(["read"])} read</span>
           <span>{fileCount(["edit", "write"])} edited</span>
           <span>{commits} commits</span>
           <span>{lastTest || "No test run"}</span>
-          <span className="truncate text-[var(--text-secondary)]">{current}</span>
+          {stream?.busy && <span className="truncate text-[var(--text-secondary)]">{current}</span>}
         </div>
       </header>
       <div
+        role="region"
+        aria-label="Worker transcript"
+        tabIndex={0}
         ref={viewport}
         onScroll={(e) => {
           const el = e.currentTarget;

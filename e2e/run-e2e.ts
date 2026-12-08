@@ -36,7 +36,7 @@ const REVIEW_WT = join(E2E_ROOT, "review-loop-wt");
 const CHROME_PROFILE = join(E2E_ROOT, "chrome-profile");
 const SHOTS_DIR = LIVE && SHOTS
   ? mkdtempSync(join(tmpdir(), "fleet-v4-live-shots-"))
-  : resolve(import.meta.dirname, "screenshots");
+  : resolve(process.env["FLEET_SHOTS_DIR"] ?? join(import.meta.dirname, "screenshots"));
 const LOOPBACK = "127.0.0.1";
 let baseUrl: string;
 
@@ -220,6 +220,7 @@ async function launchFastFixture(): Promise<void> {
       GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
       GIT_CONFIG_NOSYSTEM: "1",
       FLEET_E2E_SHOTS: SHOTS ? "1" : "0",
+      FLEET_SHOTS_DIR: SHOTS_DIR,
     },
     stdout: "inherit", stderr: "inherit",
   });
@@ -255,12 +256,26 @@ async function run(): Promise<void> {
   const server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0 });
   baseUrl = `http://${LOOPBACK}:${server.port}`;
   runtime.configStore.update({ host: LOOPBACK, port: server.port });
-  const pagePromise = CdpPage.launch({ userDataDir: CHROME_PROFILE, captureShots: SHOTS, sandbox: SANDBOX });
+  const pagePromise = CdpPage.launch({ userDataDir: CHROME_PROFILE, captureShots: SHOTS, sandbox: SANDBOX }).then(async (page) => {
+    await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (!LIVE) {
+      await page.send("Network.enable");
+      await page.send("Network.setBlockedURLs", { urls: ["https://fonts.googleapis.com/*", "https://fonts.gstatic.com/*"] });
+    }
+    return page;
+  });
   await Promise.all([runtime.start(), demoRepoReady]);
   let page: CdpPage | null = null;
   let pageClosePromise: Promise<void> | null = null;
 
   try {
+    if (SHOTS) {
+      page = await pagePromise;
+      await page.goto(baseUrl);
+      await page.waitForSelector('textarea[placeholder*="Message First Mate"]');
+      await page.screenshot(join(SHOTS_DIR, "01-empty-chat.png"));
+    }
+
     const secretPlain = "sk-live-fleetdemo-9876543210xyz";
     const secretB64 = Buffer.from(secretPlain).toString("base64");
 
@@ -811,14 +826,8 @@ async function run(): Promise<void> {
     })();
 
     page = await pagePromise;
-    if (SHOTS) await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-    if (!LIVE) {
-      await page.send("Network.enable");
-      await page.send("Network.setBlockedURLs", { urls: ["https://fonts.googleapis.com/*", "https://fonts.gstatic.com/*"] });
-    }
     await page.goto(baseUrl);
     await page.waitForSelector('textarea[placeholder*="Message First Mate"]');
-    await page.screenshot(join(SHOTS_DIR, "01-empty-chat.png"));
 
     const chatPrompt =
       "Check Fleet status by running `fleet status`, then give me a tight 2-sentence status summary and run `fleet ui --spec ...` with a metrics tile row for our machines and projects.";
@@ -1007,6 +1016,11 @@ async function run(): Promise<void> {
     await page.waitForText("Connected machines");
     await page.screenshot(join(SHOTS_DIR, "06-settings-machines.png"));
 
+    if (SHOTS) {
+      await page.clickText("nav button", "Lanes & Memory");
+      await page.waitForText("New lane name");
+      await page.screenshot(join(SHOTS_DIR, "06b-settings-lanes.png"));
+    }
     await page.clickText("nav button", "Models");
     await page.waitForText("Connected model accounts");
     await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
@@ -1014,8 +1028,12 @@ async function run(): Promise<void> {
     const history = (project: string) => Array.from({ length: 11 }, (_, i) => runtime.cards.create({
       mate: "firstmate", project, title: `${project} closed ${i}`, body: "Sidebar history fixture", state: i % 2 ? "canceled" : "done",
     }));
-    const primaryHistory = history("sidebar-primary");
+    const primaryProject = "sidebar-primary";
+    const primaryHistory = history(primaryProject);
     const secondaryHistory = history("sidebar-secondary");
+    const projectButton = (id: string) => `button[data-project-id="${id}"][data-mate-id="firstmate"]`;
+    const projectGroup = (id: string) => `aside li:has(> div > ${projectButton(id)})`;
+    const showOlder = (page: CdpPage, id: string) => page.clickText(`${projectGroup(id)} li > button:not([inert] *)`, /^\s*Show older…\s*$/);
     const satisfied = primaryHistory[0]!;
     const blockedBy = primaryHistory[1]!;
     const open = runtime.cards.create({ mate: "firstmate", project: blockedBy.project, title: "Sidebar open task", body: "Sidebar dependency fixture", state: "held", needs: [satisfied.id, blockedBy.id] });
@@ -1038,8 +1056,7 @@ async function run(): Promise<void> {
     await page.clickText(`${toggle}[aria-checked="false"]`, "Show closed cards");
     await page.waitFor(`${primary}.length === 10 && ${secondary}.length === 10`, "ten closed cards per project");
     await page.screenshot(join(SHOTS_DIR, "closed-sidebar-after.png"));
-    const primaryGroup = 'aside li:has(> div > button[title^="sidebar-primary"])';
-    await page.clickText(`${primaryGroup} button`, "Show older…");
+    await showOlder(page, primaryProject);
     await page.waitFor(`${primary}.length === 11 && ${secondary}.length === 10`, "older history only in the selected project");
     await page.screenshot(join(SHOTS_DIR, "closed-sidebar-expanded.png"));
     await page.eval("window.sidebarBeforeReload = true");
@@ -1051,7 +1068,8 @@ async function run(): Promise<void> {
     await page.clickSelector(options);
     await page.clickText(`${toggle}[aria-checked="false"]`, "Show closed cards");
     await page.waitFor(`${primary}.length === 10`, "closed cards visible again");
-    const demoGroup = 'aside li:has(> div > button[title^="Demo App"])';
+    const demoProject = projectButton("demo-app");
+    const demoGroup = projectGroup("demo-app");
     const nestedReviewRow = `${builderRow} ${reviewRow}`;
     await page.waitForSelector(`${builderRow} ul:not([inert]) > ${reviewRow}`);
     assert(await page.eval(`document.querySelectorAll(${JSON.stringify(`aside ${reviewRow}`)}).length === 1`), "The review must appear only under its builder");
@@ -1069,22 +1087,28 @@ async function run(): Promise<void> {
     const hasTrace = `Boolean(document.querySelector(${JSON.stringify(traceButton)}))`;
     const demoHistoryCount = runtime.cards.list().filter((card) => card.mate === "firstmate" && card.project === "demo-app" && !reviewBuilderId(card) && (card.state === "done" || card.state === "canceled")).length;
     for (let shown = 10; shown < demoHistoryCount && !(await page.eval<boolean>(hasTrace)); shown += 10) {
-      await page.clickText(`${demoGroup} button`, "Show older…");
+      await showOlder(page, "demo-app");
     }
     await page.clickSelector(traceButton);
     await page.waitForSelector(`${traceButton}[aria-current="page"]`);
-    await page.waitForText("Worker trace");
+    const transcript = 'main [aria-label="Worker transcript"]';
+    await page.waitForSelector(transcript);
+    await page.waitForSelector(`${transcript} section`);
     if (SHOTS) {
       await page.waitForText("Worktree:");
       await screenshotWithFixturePaths(page, "02b-worker-trace.png");
     }
 
+    await page.clickSelector(`aside ${demoProject}`);
+    await page.waitForSelector(`aside ${demoProject}[aria-current="page"]`);
+    await page.waitForText("Project configuration");
     if (SHOTS) {
+      await page.screenshot(join(SHOTS_DIR, "06c-project.png"));
       const prereq = runtime.cards.create({ mate: "firstmate", project: "demo-app", title: "Draft release notes", body: "Summarize changes for the release.", state: "held", holder: "firstmate" });
       const dependent = runtime.cards.create({ mate: "firstmate", project: "demo-app", title: "Publish release notes", body: "Publish the approved draft.", needs: [prereq.id] });
       await page.clickSelector(options);
       await page.clickText(`${toggle}[aria-checked="true"]`, "Show closed cards");
-      await page.clickSelector('aside button[title^="Demo App ·"]');
+      await page.clickSelector(`aside ${demoProject}`);
       await page.waitForText("Project configuration");
       await page.waitForText(dependent.title);
       await page.screenshot(join(SHOTS_DIR, "project-detail.png"));
@@ -1099,16 +1123,36 @@ async function run(): Promise<void> {
     await page.clickText(home, /^\s*Home/);
     await page.waitForSelector(`${home}[aria-current="page"]`);
     await page.clickText('aside nav[aria-label="Main navigation"] button', /^\s*Inbox/);
-    await page.clickSelector('aside button[title^="Command Palette"]');
-    const palette = 'input[placeholder="Jump to chat, card, or setting..."]';
+    const paletteTrigger = 'aside button[aria-label="Open command palette"]';
+    const palette = 'dialog[open] input[role="combobox"]';
+    await page.eval(`document.querySelector(${JSON.stringify(paletteTrigger)}).focus()`);
+    await page.clickSelector(paletteTrigger);
+    await page.waitForSelector(`${palette}:focus`);
+    if (SHOTS) await page.screenshot(join(SHOTS_DIR, "06d-command-palette.png"));
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+    await page.waitForSelector(`${palette}[aria-activedescendant="fleet-command-inbox"]`);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await page.waitForSelector(`${paletteTrigger}:focus`);
+    await page.clickSelector(paletteTrigger);
+    await page.waitForSelector(`${palette}:focus`);
     await page.fill(palette, "Home");
     await page.pressEnter(palette);
     await page.waitForSelector(`${home}[aria-current="page"]`);
     await page.clickSelector('button[title*="Switch to light mode"]');
+    await page.waitForSelector("html:not(.dark)");
     await page.screenshot(join(SHOTS_DIR, "08-light-mode.png"));
     await page.clickSelector('button[title*="Switch to dark mode"]');
+    await page.waitForSelector("html.dark");
     await page.setViewport(390, 844, SHOTS ? 2 : 1);
+    const mobileNav = 'button[aria-label="Open navigation"]';
+    await page.waitFor(`document.querySelector(${JSON.stringify(mobileNav)}).getBoundingClientRect().width >= 44`, "mobile navigation target");
     await page.screenshot(join(SHOTS_DIR, "09-mobile.png"));
+    await page.eval(`document.querySelector(${JSON.stringify(mobileNav)}).focus()`);
+    await page.clickSelector(mobileNav);
+    await page.waitForSelector('dialog[open] button[aria-label="Close navigation"]:focus');
+    if (SHOTS) await page.screenshot(join(SHOTS_DIR, "09b-mobile-navigation.png"));
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await page.waitForSelector(`${mobileNav}:focus[aria-expanded="false"]`);
 
     assert(page.errors.length === 0, `Browser page errors encountered: ${page.errors.join("; ")}`);
     pageClosePromise = page.close();

@@ -1,0 +1,63 @@
+[1/8] Booting demo repos, Fleet v4 server & Chrome (fast+shots)...
+   PASS: DAG, cycle guard, safe cancel & Dreaming Initiative "OAuth rollout" (3 cards).
+   PASS: Scoped Pi tools, role AXIs, Proactive Dreamer & schedule/dedup verified.
+   PASS: QuickJS codemode verified.
+   PASS: Managed clone, scrubber (2 leaks), 0 peers, safety approval & lanes.
+   PASS: First Mate chat, activity drawer & Generative UI verified.
+   PASS: Careful review loop, live proof, fingerprint carryover, rebase-and-reverify & child cleanup verified.
+   PASS: Durable Mate wake-up verified.
+   PASS: Worker landed onto managed clone (summary 17.42ms) with personal checkout untouched.
+135 |       const val = await this.eval<T>(fnExpr);
+136 |       if (val) return val;
+137 |       await Bun.sleep(2);
+138 |     }
+139 |     const body = await this.eval<string>("document.body ? document.body.innerText.slice(0, 600) : ''").catch(() => "");
+140 |     throw new Error(`Timed out waiting for ${label}. Page text: ${body}`);
+                    ^
+error: Timed out waiting for click aside [data-card-id="c-43"] ~ li button "Show older…". Page text: F
+Fleet
+⌘K
+Home
+Needs attention
+Inbox
+Workspace
+Engineering
+0
++ New trigger
+Quality
+0
++ New trigger
+Demo App
+maverick (local)
+2
+No-op verify check
+Add multiply helper with test
+Review Loop Repo
+maverick (local)
+4
+OAuth rollout
+1
+Careful review builder task
+Cancel child cleanup
+Upload size
+Review: Upload size
+sidebar-primary
+Not configured
+12
+OAuth rollout
+1
+Sidebar open task
+Blocked by
+c-22
+sidebar-primary closed 9
+sidebar-primary closed 10
+sidebar-primary closed 7
+sidebar-primary closed 8
+sidebar-primary closed 5
+sidebar-primary closed 6
+sidebar-primary closed 4
+sidebar-primary closed 3
+sideb
+      at waitFor (/Users/yian/.fleet-v4/workspaces/c-97/e2e/cdp.ts:140:15)
+      at async clickText (/Users/yian/.fleet-v4/workspaces/c-97/e2e/cdp.ts:163:16)
+      at async run (/Users/yian/.fleet-v4/workspaces/c-97/e2e/run-e2e.ts:809:16)

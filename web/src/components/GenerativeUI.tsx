@@ -12,11 +12,7 @@ interface Props {
 
 const str = (v: unknown, fb = "") => (typeof v === "string" ? v : typeof v === "number" ? String(v) : fb);
 const arr = <T = Record<string, unknown>>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
-const TONE: Record<string, string> = {
-  good: "text-emerald-600 dark:text-emerald-400",
-  warn: "text-amber-600 dark:text-amber-400",
-  bad: "text-rose-600 dark:text-rose-400",
-};
+const TONE: Record<string, string> = { good: "text-[var(--ok)]", warn: "text-[var(--warn)]", bad: "text-[var(--danger)]" };
 
 function SearchableTable({ columns, rows, searchable }: { columns: string[]; rows: string[][]; searchable?: boolean }) {
   const [query, setQuery] = useState("");
@@ -27,7 +23,7 @@ function SearchableTable({ columns, rows, searchable }: { columns: string[]; row
       {(searchable || rows.length > 5) && (
         <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5 bg-[var(--bg-elevated)]">
           <Search className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter rows..." className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
+          <input aria-label="Filter rows" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter rows..." className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
           <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">{filtered.length}/{rows.length}</span>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
 import type { BootstrapPayload, CaptainAnswer, ChatMessage, LiveBusEvent, LiveStreamState } from "./types.ts";
@@ -15,7 +15,6 @@ import { boardCardStatus } from "./cardStatus.ts";
 import { BoardCardStatus } from "./cardStatusContext.ts";
 import { publishStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
-import { usePresence } from "./components/ui.tsx";
 
 const SettingsView = lazy(() => import("./components/SettingsView.tsx").then(m => ({ default: m.SettingsView })));
 
@@ -27,7 +26,22 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("fleet-sidebar-collapsed") === "1");
-  const mobileDrawer = usePresence(mobileNavOpen, 210);
+  const mobileDrawer = useRef<HTMLDialogElement>(null);
+  const mobileNavTrigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!mobileNavOpen || !mobileDrawer.current) return;
+    const drawer = mobileDrawer.current;
+    const desktop = matchMedia("(min-width: 48rem)");
+    const closeOnDesktop = () => { if (desktop.matches) setMobileNavOpen(false); };
+    drawer.showModal();
+    drawer.querySelector<HTMLButtonElement>('[aria-label="Close navigation"]')?.focus();
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => {
+      desktop.removeEventListener("change", closeOnDesktop);
+      drawer.close();
+      if (!desktop.matches) mobileNavTrigger.current?.focus();
+    };
+  }, [mobileNavOpen]);
   const navigationPrefs = useNavigationPrefs();
 
   const [chatHistory, setChatHistory] = useState<Record<string, ChatMessage[]>>({});
@@ -220,10 +234,10 @@ export function App() {
 
   return (
     <BoardCardStatus.Provider value={boardCardStatus(data.cards, new Set(data.config.lanes.map((lane) => lane.id)), data.reviewProgress)}>
-    <div className="h-screen w-screen overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
+    <div className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
       <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <button type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" className="rounded-lg p-2 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
+          <button ref={mobileNavTrigger} type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
           <span className="h-6 w-6 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[13px] font-semibold">F</span>
           <span className="text-[15px] font-semibold tracking-tight">Fleet</span>
         </div>
@@ -233,19 +247,20 @@ export function App() {
               {data.pulse.needsYou} inbox
             </button>
           )}
-          <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" className="rounded-lg p-2 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
+          <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
         </div>
       </div>
 
       <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarCollapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={() => setSidebarCollapsed(true)} />
 
-      {mobileDrawer.mounted && (
-        <div className="fixed inset-0 z-50 flex md:hidden">
-          <div data-state={mobileDrawer.state} className="fleet-backdrop absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={() => setMobileNavOpen(false)} />
-          <div data-state={mobileDrawer.state} className="fleet-drawer relative z-10 h-full">
-            <Sidebar {...sharedSidebarProps} onOpenPalette={() => { setMobileNavOpen(false); setPaletteOpen(true); }} />
-          </div>
-        </div>
+      {mobileNavOpen && (
+        <dialog ref={mobileDrawer} aria-label="Navigation"
+          onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }}
+          onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }}
+          className="fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none bg-[var(--bg-sidebar)] text-[var(--text-primary)] backdrop:bg-black/45">
+          <Sidebar {...sharedSidebarProps} onCollapse={() => setMobileNavOpen(false)} mobile
+            onOpenPalette={() => { setMobileNavOpen(false); setPaletteOpen(true); }} />
+        </dialog>
       )}
 
       <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarCollapsed ? "md:pl-1.5" : ""}`}>

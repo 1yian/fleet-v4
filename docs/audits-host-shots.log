@@ -1,0 +1,66 @@
+[1/8] Booting demo repos, Fleet v4 server & Chrome (fast+shots)...
+   PASS: DAG, cycle guard, safe cancel & Dreaming Initiative "OAuth rollout" (3 cards).
+   PASS: Scoped Pi tools, role AXIs, Proactive Dreamer & schedule/dedup verified.
+   PASS: QuickJS codemode verified.
+   PASS: Managed clone, scrubber (2 leaks), 0 peers, safety approval & lanes.
+   PASS: Worker landed onto managed clone (summary 2.07ms) with personal checkout untouched.
+   PASS: Careful review loop, live proof, fingerprint carryover, rebase-and-reverify & child cleanup verified.
+   PASS: First Mate chat, activity drawer & Generative UI verified.
+   PASS: Durable Mate wake-up verified.
+132 |       const val = await this.eval<T>(fnExpr);
+133 |       if (val) return val;
+134 |       await Bun.sleep(2);
+135 |     }
+136 |     const body = await this.eval<string>("document.body ? document.body.innerText.slice(0, 600) : ''").catch(() => "");
+137 |     throw new Error(`Timed out waiting for ${label}. Page text: ${body}`);
+                    ^
+error: Timed out waiting for click aside button "Demo App". Page text: F
+Fleet
+⌘K
+Home
+Needs attention
+Inbox
+Workspace
+Engineering
+0
++ New trigger
+Quality
+0
++ New trigger
+Review Loop Repo
+maverick (local)
+1
+OAuth rollout
+1
+Careful review builder task
+No project
+2
+OAuth rollout
+2
+OAuth rollout verification
+Verify wake delivery
++ New trigger
+Settings
+Settings
+General
+Projects
+Machines
+Lanes & Memory
+Models & Safety
+Lanes
+
+Optional dedicated second mates with their own memory and project scope.
+
+Create lane
+Engineering
+Projects: demo-app
+Lane configuration
+Quality
+Projects: demo-app
+Lane configuration
+Memory & Dreaming
+
+Learned preferences and operational facts, upd
+      at waitFor (/Users/yian/.fleet-v4/workspaces/c-93/e2e/cdp.ts:137:15)
+      at async clickText (/Users/yian/.fleet-v4/workspaces/c-93/e2e/cdp.ts:160:16)
+      at async run (/Users/yian/.fleet-v4/workspaces/c-93/e2e/run-e2e.ts:776:18)

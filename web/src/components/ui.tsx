@@ -41,7 +41,7 @@ export function usePresence(open: boolean, exitMs = 180): { mounted: boolean; st
 
 export function Collapsible({ open, children, className = "" }: { open: boolean; children: ReactNode; className?: string }) {
   return (
-    <div className={`fleet-collapse ${className}`} data-open={open ? "true" : "false"} aria-hidden={!open}>
+    <div className={`fleet-collapse ${className}`} data-open={open ? "true" : "false"} inert={!open}>
       <div className="fleet-collapse-inner">{children}</div>
     </div>
   );
@@ -146,8 +146,8 @@ export function Textarea({ className = "", ...props }: TextareaHTMLAttributes<HT
 export function SettingSection({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="space-y-3">
-      <div className="flex items-end justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <div className="flex-1 min-w-[min(100%,16rem)]">
           <h2 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]">{title}</h2>
           {description && <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">{description}</p>}
         </div>

@@ -17,20 +17,20 @@
   --border-strong: rgba(13, 13, 13, 0.18);
   --text-primary: #0d0d0d;
   --text-secondary: #5d5d5d;
-  --text-muted: #8f8f8f;
+  --text-muted: #636363;
   --accent-bg: #0d0d0d;
   --accent-fg: #ffffff;
   --accent-hover: #2d2d2d;
   --brand: #4f46e5;
   --brand-soft: rgba(79, 70, 229, 0.09);
   --brand-border: rgba(79, 70, 229, 0.25);
-  --ok: #008635;
+  --ok: #006e30;
   --ok-soft: rgba(4, 184, 76, 0.12);
-  --warn: #b9480d;
+  --warn: #9c3b0a;
   --warn-soft: rgba(251, 106, 34, 0.12);
-  --danger: #e02e2a;
+  --danger: #b42320;
   --danger-soft: rgba(250, 66, 62, 0.12);
-  --info: #0284c7;
+  --info: #036a9e;
   --info-soft: rgba(2, 132, 199, 0.11);
   --shimmer-highlight: #d8d8d8;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(13, 13, 13, 0.05);
@@ -75,7 +75,7 @@
   --border-strong: rgba(255, 255, 255, 0.18);
   --text-primary: #ededed;
   --text-secondary: #afafaf;
-  --text-muted: #7e7e7e;
+  --text-muted: #9a9a9a;
   --accent-bg: #ffffff;
   --accent-fg: #0d0d0d;
   --accent-hover: #e3e3e3;
@@ -110,6 +110,19 @@ html, body, #root {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11"; font-size: 15px; line-height: 1.6;
   -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
 }
+#root :is(button, a, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+#root :is(input, textarea, select):focus-visible:where(:not(.fleet-field-shell *)) {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+.fleet-field-shell:focus-within:has(:is(input, textarea, select):focus-visible) {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
 code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; }
 .tabular-nums { font-variant-numeric: tabular-nums; }
 
@@ -126,7 +139,7 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 @keyframes fleet-pop-in { from { opacity: 0; transform: scale(0.84); } to { opacity: 1; transform: scale(1); } }
 @keyframes fleet-stream-dot { 0%, 100% { opacity: 0.9; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.76); } }
 
-.animate-pulse-soft { animation: pulse-soft 2s ease-in-out infinite; }
+.animate-pulse-soft { animation: pulse-soft 2s ease-in-out 2; }
 .fleet-msg-enter { animation: fleet-msg-in var(--dur-enter) var(--ease-enter) both; }
 .fleet-view-enter { animation: fleet-view-in 240ms var(--ease-enter) both; }
 .fleet-pop-in { animation: fleet-pop-in 220ms var(--ease-spring) both; }
@@ -134,11 +147,11 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
   display: inline-block; color: var(--text-muted);
   background: currentColor linear-gradient(110deg, currentColor 25%, var(--shimmer-highlight) 50%, currentColor 75%) -120% top / 55% 200% no-repeat;
   background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-  animation: fleet-shimmer 2.4s linear infinite;
+  animation: fleet-shimmer 2.4s linear 2;
 }
 .fleet-streaming-dot {
   display: inline-block; width: 9px; height: 9px; border-radius: 9999px; background: var(--text-primary);
-  vertical-align: middle; margin-left: 6px; animation: fleet-stream-dot 1.15s ease-in-out infinite;
+  vertical-align: middle; margin-left: 6px; animation: fleet-stream-dot 1.15s ease-in-out 4;
 }
 .fleet-press { transition: transform var(--dur-fast) var(--ease-enter), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, opacity var(--dur-fast) ease; }
 .fleet-press:active:not(:disabled) { transform: scale(0.97); }
@@ -199,7 +212,7 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-prose blockquote { position: relative; margin: 1em 0; padding: 0.25em 0 0.25em 1.15rem; color: var(--text-secondary); }
 .fleet-prose blockquote::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; border-radius: 9999px; background: var(--border-strong); }
 .fleet-prose a { color: var(--brand); text-decoration: underline; text-underline-offset: 3px; transition: opacity var(--dur-fast) ease; }
-.fleet-prose a:hover { opacity: 0.8; }
+.fleet-prose a:hover { text-decoration-thickness: 2px; }
 .fleet-prose hr { border: 0; border-top: 1px solid var(--border-subtle); margin: 1.5rem 0; }
 
 .fleet-table-wrap { width: 100%; overflow-x: auto; margin: 1.25rem 0; }
@@ -213,6 +226,10 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-prose tbody tr:last-child td { border-bottom: 0; }
 .fleet-prose table:has(th:nth-child(4)) :is(th, td) { min-width: 9em; }
 .fleet-inline-code { background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-hairline); padding: 1.5px 5.5px; border-radius: 5px; font-size: 0.875em; font-weight: 500; overflow-wrap: anywhere; }
+
+@media (prefers-reduced-transparency: reduce) {
+  .fleet-composer-fade { background: var(--chat-canvas); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }

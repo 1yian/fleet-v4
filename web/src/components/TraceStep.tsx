@@ -13,7 +13,7 @@ export function TraceStep({ step, ...nav }: { step: Step } & FleetNav) {
       <details onToggle={(e) => setOpen(e.currentTarget.open)} className="text-[13px]">
         <summary
           title={new Date(tool.startedAt).toLocaleString()}
-          className={`cursor-pointer rounded px-2 leading-[30px] hover:bg-[var(--bg-hover)] truncate ${tool.status === "error" ? "text-[var(--danger,#f87171)]" : "text-[var(--text-secondary)]"}`}
+          className={`cursor-pointer rounded px-2 leading-[30px] hover:bg-[var(--bg-hover)] [overflow-wrap:anywhere] sm:truncate ${tool.status === "error" ? "text-[var(--danger,#f87171)]" : "text-[var(--text-secondary)]"}`}
         >
           {tool.status === "running" ? liveLabel(step) : <>{verb} <code className="text-[12px]">{target}</code></>} {note && note !== "running" && <> · {note}</>}
           {tool.status === "error" && !note.includes("failed") && " · failed"}
@@ -25,7 +25,7 @@ export function TraceStep({ step, ...nav }: { step: Step } & FleetNav) {
                 {tool.patch.split("\n").map((line, i) => (
                   <div
                     key={i}
-                    className={line.startsWith("+") ? "text-green-400" : line.startsWith("-") ? "text-red-400" : "text-[var(--text-muted)]"}
+                    className={line.startsWith("+") ? "text-[var(--ok)]" : line.startsWith("-") ? "text-[var(--danger)]" : "text-[var(--text-muted)]"}
                   >
                     {line || " "}
                   </div>
