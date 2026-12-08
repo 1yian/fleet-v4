@@ -2,6 +2,7 @@ import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, GenerationTask, hook, section, ToolTask, type Extension } from "@earendil-works/pi-durable";
+import { skillPrompt } from "../axi/skills.ts";
 import { detectBlockedMergeCommand } from "../runner/sandbox.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { OptChatArchive } from "./optchat.ts";
@@ -111,6 +112,7 @@ export function createPiBaseExtension(opts: {
         ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "")
         : opts.matePrompt.replaceAll("$FLEET_MATE", m.mateId).replaceAll("$FLEET_PARENT", m.parentId);
     }),
+    section("skills", (i) => skillPrompt(callbacks.getMeta(String(i.conversationId)))),
     section("ecosystem", (i) => {
       if (callbacks.getMeta(String(i.conversationId))?.role !== "mate") return undefined;
       const snap = callbacks.getEcosystemSnapshot().trim();

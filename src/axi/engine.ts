@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { encode as encodeToon } from "@toon-format/toon";
 import type { Card, CardAction, Entry, FleetPulse, GenerativeUiSpec } from "../board/types.ts";
+import { mateSkills, skillListing } from "./skills.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 
 const UI_GUIDE_PATH = resolve(import.meta.dirname, "../../prompts/ui-compose.md");
@@ -503,6 +504,7 @@ async function runMateAxi(
     "  close <id>         Mark a finished card done",
     "  cancel <id>        Cancel an obsolete card",
     "  status             Inspect live Fleet health, machines, projects, and issues",
+    "  skill [name]       List available skills or read a procedure",
     "  setup <action>     Configure machines, projects, lanes, or charters",
     "  ui                 Attach Generative UI to this turn (or print schema with --guide)",
     "examples:",
@@ -704,6 +706,14 @@ async function runMateAxi(
     return ok({ status: "attached", message: msg });
   }
 
+  if (cmd === "skill") {
+    const help = `usage: ${bin} skill [name]`;
+    if (rest.length > 1) return usageErr("expected at most one skill name", help);
+    if (rest[0] === "--help" || rest[0] === "-h") return ok(help);
+    if (!rest.length) return ok(skillListing(principal.mateId) || "No skills available.");
+    const skill = mateSkills(principal.mateId).find(s => s.name === rest[0]);
+    return skill ? ok(skill.body) : cmdErr("Skill not available.");
+  }
   if (cmd === "setup") {
     const setupHelp = [
       `usage: ${bin} setup <action> [flags]`,
@@ -800,7 +810,7 @@ async function runMateAxi(
     }
   }
 
-  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, needs, emit, merge, close, cancel, status, setup, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, needs, emit, merge, close, cancel, status, skill, setup, ui)`, topHelp);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
