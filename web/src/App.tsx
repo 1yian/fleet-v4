@@ -54,11 +54,21 @@ export function App() {
     }
   }, []);
 
+  const chatRequests = useRef<Record<string, number>>({});
   const loadMateChat = useCallback(async (mateId: string) => {
+    const request = (chatRequests.current[mateId] ?? 0) + 1;
+    chatRequests.current[mateId] = request;
     try {
-      const from = oldest.current[mateId];
-      const res = await api.getChat(mateId, from ? {from} : {});
+      let from, res;
+      // A prepend may commit during a refresh. Retry from the expanded
+      // cursor instead of discarding the page the captain is now reading.
+      do {
+        from = oldest.current[mateId];
+        res = await api.getChat(mateId, from ? {from} : {});
+        if (request !== chatRequests.current[mateId]) return;
+      } while (from !== oldest.current[mateId]);
       if (res.messages[0]) oldest.current[mateId] = res.messages[0].id;
+      else delete oldest.current[mateId];
       setHasEarlier(p => ({ ...p, [mateId]: res.hasEarlier }));
       setChatHistory((p) => ({ ...p, [mateId]: res.messages }));
       if (res.stream) publishStream(res.stream);

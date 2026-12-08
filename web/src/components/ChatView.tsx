@@ -1,4 +1,4 @@
-import { memo, createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
+import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
@@ -445,6 +445,28 @@ function ChatComposer({ chat, stopChat, onSubmit }: {
   );
 }
 
+// Take the snapshot at commit time, not when the page request starts: the
+// reader can keep scrolling (and the reply can keep growing) during the fetch.
+type AnchorProps = { first?: string; viewport: React.RefObject<HTMLDivElement | null>; children: React.ReactNode };
+class PreservePageAnchor extends Component<AnchorProps> {
+  getSnapshotBeforeUpdate(prev: AnchorProps) {
+    const viewport = this.props.viewport.current;
+    if (!viewport || prev.first === this.props.first) return null;
+    const top = viewport.getBoundingClientRect().top;
+    const rows = viewport.firstElementChild?.children ?? [];
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom >= top) return {row, y: rect.top};
+    }
+    return null;
+  }
+  componentDidUpdate(_: AnchorProps, __: unknown, anchor: {row: Element; y: number} | null) {
+    const viewport = this.props.viewport.current;
+    if (anchor?.row.isConnected && viewport) viewport.scrollTop += anchor.row.getBoundingClientRect().top - anchor.y;
+  }
+  render() { return this.props.children; }
+}
+
 type ChatProps = Omit<Props, "busy" | `streaming${string}`> & {hasEarlier?: boolean; onEarlier: (mateId:string) => Promise<void>};
 export function ChatView(p: ChatProps) {
   const busy = useMateStream(p.mateId, s => !!s?.busy);
@@ -456,39 +478,34 @@ export function ChatView(p: ChatProps) {
   const contentRef = useRef<HTMLDivElement>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
-  const snapped = useRef(false);
-  const progScrollUntil = useRef(0);
   const initialTail = useRef<string | undefined>(undefined);
   const isEmpty = p.messages.length === 0 && !busy && p.heldCards.length === 0;
   initialTail.current ??= p.messages.at(-1)?.id;
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    const el = scrollRef.current;
-    pinned.current = true; setShowScrollBottom(false);
-    if (!el) return;
-    if (behavior === "auto") { el.scrollTop = el.scrollHeight; setScrolled(el.scrollTop > 4); return; }
-    progScrollUntil.current = Date.now() + 700;
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  const scrollToBottom = useCallback(() => {
+    pinned.current = true;
+    setShowScrollBottom(false);
+    const viewport = scrollRef.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, []);
 
-  useEffect(() => {
-    const content = contentRef.current;
+  useLayoutEffect(() => {
+    pinned.current = true;
+    setShowScrollBottom(false);
     const viewport = scrollRef.current;
-    if (!busy || !content || !viewport) return;
-    const observer = new ResizeObserver(() => {
-      if (pinned.current) viewport.scrollTop = Number.MAX_SAFE_INTEGER;
-    });
+    const content = contentRef.current;
+    if (!viewport || !content) { setScrolled(false); return; }
+    const follow = () => {
+      if (pinned.current) viewport.scrollTop = viewport.scrollHeight;
+    };
+    follow();
+    // Resize delivery runs before paint and covers streamed Markdown, the
+    // final reply, lazy content, and the composer changing viewport height.
+    const observer = new ResizeObserver(follow);
+    observer.observe(viewport);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [busy]);
-  useEffect(() => {
-    if (isEmpty) { setScrolled(false); setShowScrollBottom(false); pinned.current = true; snapped.current = false; return; }
-    if (!snapped.current) { snapped.current = true; scrollToBottom("auto"); requestAnimationFrame(() => scrollToBottom("auto")); return; }
-    if (pinned.current) {
-      scrollToBottom(busy ? "auto" : "smooth");
-      if (!busy) requestAnimationFrame(() => scrollToBottom("auto"));
-    }
-  }, [isEmpty, busy, p.messages.length, p.heldCards.length, scrollToBottom]);
+  }, [isEmpty]);
 
   const stopChat = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
   const escapeStops = composerAction(busy, "", "escape") === "stop";
@@ -510,7 +527,7 @@ export function ChatView(p: ChatProps) {
     ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"]
     : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
 
-  const composer = <ChatComposer chat={{ ...p, busy }} stopChat={stopChat} onSubmit={() => { pinned.current = true; }} />;
+  const composer = <ChatComposer chat={{ ...p, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
 
   return (
     <div ref={chatRef} className="fleet-chat relative flex flex-col h-full min-w-0">
@@ -562,20 +579,21 @@ export function ChatView(p: ChatProps) {
               const el = scrollRef.current;
               if (!el) return;
               setScrolled(el.scrollTop > 4);
-              if (Date.now() < progScrollUntil.current) return;
               const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-              pinned.current = dist < 96;
+              pinned.current = dist <= 1;
               if (el.scrollTop < 240 && dist > 96 && p.hasEarlier && !loadingEarlier.current) {
                 loadingEarlier.current = true;
                 void p.onEarlier(p.mateId).catch(() => {}).finally(() => { loadingEarlier.current = false; });
               }
-              setShowScrollBottom(dist > 180);
+              setShowScrollBottom(!pinned.current);
             }}
             className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col"
           >
             <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
               <ActivityTranscript key={p.mateId}>
+              <PreservePageAnchor first={p.messages[0]?.id} viewport={scrollRef}>
               <ChatMessages messages={p.messages} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />
+              </PreservePageAnchor>
               {p.heldCards.length > 0 && (
                 <div className="space-y-3 pt-1">
                   {p.heldCards.map((card) => (
@@ -589,7 +607,7 @@ export function ChatView(p: ChatProps) {
             </div>
           </div>
           <div className="relative shrink-0">
-            <button type="button" onClick={() => scrollToBottom("smooth")} data-visible={showScrollBottom ? "true" : "false"} aria-label="Scroll to bottom" title="Scroll to bottom" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-14 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}>
+            <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-14 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}>
               <ArrowDown className="h-4 w-4" />
             </button>
             <div className="fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6">{composer}</div>
