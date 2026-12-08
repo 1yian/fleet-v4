@@ -1,12 +1,14 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
-import type { Api, Credential, CredentialInfo, CredentialStore, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { expandHome } from "../config/store.ts";
 import type { FleetConfig } from "../config/schema.ts";
+
+import { AccountStore, accountBase } from "./accountStore.ts";
 
 export type ModelFamily = "anthropic" | "openai" | "xai" | "other";
 
@@ -21,6 +23,11 @@ export interface ModelSelection {
 export interface AccountStatus {
   readonly id: string;
   readonly family: string;
+  readonly name: string;
+  readonly preferred: boolean;
+  readonly paused: boolean;
+  readonly status: string;
+  readonly lastUsed: number | null;
   readonly authType: string;
   readonly healthy: boolean;
   readonly cooldownUntil: number | null;
@@ -57,52 +64,9 @@ function readJsonFile<T>(path: string, fallback: T): T {
   }
 }
 
-class FileCredentialStore implements CredentialStore {
-  private lock = Promise.resolve();
-  constructor(private readonly path: string) {}
-
-  private readAll(): Record<string, Credential> {
-    return readJsonFile<Record<string, Credential>>(this.path, {});
-  }
-
-  async read(providerId: string): Promise<Credential | undefined> {
-    return this.readAll()[providerId];
-  }
-
-  async list(): Promise<readonly CredentialInfo[]> {
-    return Object.entries(this.readAll()).map(([providerId, cred]) => ({ providerId, type: cred.type }));
-  }
-
-  async modify(
-    providerId: string,
-    fn: (current: Credential | undefined) => Promise<Credential | undefined>,
-  ): Promise<Credential | undefined> {
-    const prev = this.lock;
-    let release!: () => void;
-    this.lock = new Promise<void>((r) => {
-      release = r;
-    });
-    await prev;
-    try {
-      const all = this.readAll();
-      const next = await fn(all[providerId]);
-      if (next !== undefined) {
-        all[providerId] = next;
-        writeFileSync(this.path, JSON.stringify(all, null, 2), { mode: 0o600 });
-        return next;
-      }
-      return all[providerId];
-    } finally {
-      release();
-    }
-  }
-
-  async delete(providerId: string): Promise<void> {
-    await this.modify(providerId, async () => undefined);
-  }
-}
-
 export class ModelRouter {
+  readonly accounts: AccountStore;
+  private lastUsed = new Map<string, number>();
   readonly models: MutableModels;
   private readonly accountAliases = new Map<string, readonly string[]>();
   private readonly tierChains = new Map<string, readonly string[]>(Object.entries(DEFAULT_TIERS));
@@ -113,23 +77,13 @@ export class ModelRouter {
 
   constructor(config: FleetConfig) {
     const authPath = expandHome(config.piAuthPath);
-    this.models = createModels({ credentials: new FileCredentialStore(authPath) });
+    this.accounts = new AccountStore(authPath, expandHome(config.dataDir));
+    this.models = createModels({ credentials: this.accounts });
     const baseAnthropic = anthropicProvider();
     for (const p of [baseAnthropic, openaiCodexProvider(), typesafeProvider(), xaiProvider()]) {
       this.models.setProvider(p);
     }
-    for (const key of Object.keys(readJsonFile<Record<string, unknown>>(authPath, {}))) {
-      if (key.startsWith("anthropic-") && !this.models.getProvider(key)) {
-        const clone: Provider<Api> = {
-          ...baseAnthropic,
-          id: key,
-          name: `${baseAnthropic.name} (${key})`,
-          getModels: () => baseAnthropic.getModels().map((m) => ({ ...m, provider: key })),
-          getAllModels: () => (baseAnthropic.getAllModels?.() ?? baseAnthropic.getModels()).map((m) => ({ ...m, provider: key })),
-        };
-        this.models.setProvider(clone);
-      }
-    }
+    this.syncProviders();
     const tiersFile = readJsonFile<{
       accounts?: Record<string, readonly string[]>;
       tiers?: Record<string, { chain?: readonly string[] }>;
@@ -141,6 +95,17 @@ export class ModelRouter {
     for (const [name, entry] of Object.entries(config.tiers)) this.tierChains.set(name, entry.chain);
   }
 
+  syncProviders() {
+    for (const id of this.accounts.ids()) {
+      const base = this.models.getProvider(accountBase(id) ?? "");
+      if (!base || this.models.getProvider(id)) continue;
+      const clone: Provider<Api> = { ...base, id, name: id,
+        getModels: () => base.getModels().map(m => ({ ...m, provider: id })),
+        getAllModels: () => (base.getAllModels?.() ?? base.getModels()).map(m => ({ ...m, provider: id })) };
+      this.models.setProvider(clone);
+    }
+  }
+
   markCooldown(providerId: string, durationMs = 120_000): void {
     this.cooldowns.set(providerId, Date.now() + durationMs);
   }
@@ -150,6 +115,7 @@ export class ModelRouter {
     stats: { readonly inputTokens?: number; readonly outputTokens?: number; readonly cacheReadTokens?: number; readonly costUsd?: number },
   ): void {
     const cur = this.usage.get(providerId) ?? { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 };
+    this.lastUsed.set(providerId, Date.now());
     cur.requests += 1;
     cur.inputTokens += stats.inputTokens ?? 0;
     cur.outputTokens += stats.outputTokens ?? 0;
@@ -208,6 +174,8 @@ export class ModelRouter {
       const shift = this.roundRobinIndex++ % providers.length;
       providers.push(...providers.splice(0, shift));
     }
+    for (const id of this.accounts.ids()) if (providers.includes(accountBase(id) ?? "") && !providers.includes(id)) providers.push(id);
+    providers.sort((a,b) => Number(this.accounts.meta(b).preferred) - Number(this.accounts.meta(a).preferred));
     return providers.map((provider) => ({ provider, modelId, thinking }));
   }
 
@@ -219,7 +187,8 @@ export class ModelRouter {
       readonly override?: { readonly provider: string; readonly modelId: string; readonly thinkingLevel?: ModelThinkingLevel };
     },
   ): Promise<ModelSelection | null> {
-    if (opts?.override) {
+    const active = new Set((await this.getAccountStatuses()).filter(a => a.healthy || (a.status === 'Expired' && this.accounts.meta(a.id).owned && !a.paused && !a.cooldownUntil)).map(a => a.id));
+    if (opts?.override && active.has(opts.override.provider)) {
       const found = this.models.getModel(opts.override.provider, opts.override.modelId);
       if (found) {
         return {
@@ -234,10 +203,10 @@ export class ModelRouter {
     const now = Date.now();
     if (opts?.stickyKey) {
       const cached = this.stickyByKey.get(opts.stickyKey);
-      if (cached && (this.cooldowns.get(cached.provider) ?? 0) <= now) return cached;
+      if (cached && active.has(cached.provider) && ![...active].some(id => accountBase(id) === accountBase(cached.provider) && id !== cached.provider && this.accounts.meta(id).preferred) && (this.cooldowns.get(cached.provider) ?? 0) <= now) return cached;
     }
     const chain = this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [];
-    const available = await this.models.getAvailable();
+    const available = (await this.models.getAvailable()).filter(m => active.has(m.provider));
     const byKey = new Map<string, Model<Api>>(available.map((m) => [`${m.provider}/${m.id}`, m]));
 
     const pick = (enforceFamily: boolean): ModelSelection | null => {
@@ -273,17 +242,22 @@ export class ModelRouter {
 
   async getAccountStatuses(): Promise<AccountStatus[]> {
     const now = Date.now();
+    this.syncProviders();
     const statuses: AccountStatus[] = [];
     for (const provider of this.models.getProviders()) {
       const check = await this.models.checkAuth(provider.id);
-      if (!check) continue;
+      const meta = this.accounts.meta(provider.id);
+      const credential = await this.accounts.read(provider.id);
+      if (meta.detached || (!check && !credential) || (accountBase(provider.id) !== provider.id && accountBase(provider.id) && !credential)) continue;
       const cd = this.cooldowns.get(provider.id) ?? null;
       const u = this.usage.get(provider.id);
+      const status = meta.paused ? "Paused" : cd && cd > now ? "Cooling down" : credential?.type === "oauth" && credential.expires <= now ? "Expired" : "Connected";
       statuses.push({
+        name: meta.name, paused: meta.paused, preferred: meta.preferred, status, lastUsed: this.lastUsed.get(provider.id) ?? null,
         id: provider.id,
         family: modelFamily(provider.id),
-        authType: check.type ?? "unknown",
-        healthy: cd === null || cd <= now,
+        authType: check?.type ?? credential?.type ?? "unknown",
+        healthy: status === "Connected",
         cooldownUntil: cd !== null && cd > now ? cd : null,
         requests: u?.requests ?? 0,
         inputTokens: u?.inputTokens ?? 0,
