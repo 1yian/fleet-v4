@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun } from "lucide-react";
-import type { Card, DiagnosticsReport, FleetPulse, Initiative, LaneConfig } from "../types.ts";
+import type { Card, DiagnosticsReport, FleetPulse, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { MateTree } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, StatusDot } from "./ui.tsx";
@@ -18,6 +18,7 @@ interface Props {
   pulse: FleetPulse;
   lanes: LaneConfig[];
   cards: Card[];
+  repos: RepoConfig[];
   initiatives: Initiative[];
   diagnostics?: DiagnosticsReport;
   theme: "dark" | "light";
@@ -30,8 +31,87 @@ interface Props {
   onCollapse?: () => void;
 }
 
+const WIDTH_KEY = "fleet-sidebar-width";
+const DEFAULT_WIDTH = 340;
+const MIN_WIDTH = 240;
+const MAX_WIDTH = 560;
+const viewportMax = () => Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.floor(window.innerWidth * 0.4)));
+const clampWidth = (width: number, max = MAX_WIDTH) => Math.max(MIN_WIDTH, Math.min(max, Math.round(width)));
+
+export function DesktopSidebar({ collapsed, ...props }: Props & { collapsed: boolean }) {
+  const [preferredWidth, setPreferredWidth] = useState(() => {
+    try {
+      const stored = Number(localStorage.getItem(WIDTH_KEY));
+      if (Number.isFinite(stored) && stored > 0) return clampWidth(stored);
+    } catch {}
+    return DEFAULT_WIDTH;
+  });
+  const [maxWidth, setMaxWidth] = useState(viewportMax);
+  const [resizing, setResizing] = useState(false);
+  const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
+  const width = clampWidth(preferredWidth, maxWidth);
+
+  useEffect(() => {
+    const update = () => setMaxWidth(viewportMax());
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+
+  useEffect(() => {
+    if (!resizing) {
+      try { localStorage.setItem(WIDTH_KEY, String(preferredWidth)); } catch {}
+    }
+  }, [preferredWidth, resizing]);
+
+  return (
+    <div className="fleet-sidebar-shell relative hidden md:flex h-full shrink-0"
+      data-collapsed={collapsed} data-resizing={resizing} inert={collapsed}
+      style={{ "--sidebar-width": `${width}px` } as CSSProperties}
+    >
+      <Sidebar {...props} />
+      <div
+        role="separator" aria-label="Resize sidebar" aria-orientation="vertical"
+        aria-valuemin={MIN_WIDTH} aria-valuemax={maxWidth} aria-valuenow={width}
+        aria-valuetext={`${width} pixels`} tabIndex={0}
+        title="Drag to resize; double-click to reset"
+        className="fleet-sidebar-handle absolute inset-y-0 right-0 w-2 touch-none cursor-col-resize"
+        onPointerDown={(e) => {
+          if (e.button !== 0 || drag.current) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { pointerId: e.pointerId, x: e.clientX, width };
+          setResizing(true);
+        }}
+        onPointerMove={(e) => {
+          const start = drag.current;
+          if (start?.pointerId !== e.pointerId) return;
+          const next = clampWidth(start.width + e.clientX - start.x, maxWidth);
+          setPreferredWidth((previous) => clampWidth(previous, maxWidth) === next ? previous : next);
+        }}
+        onLostPointerCapture={(e) => {
+          if (drag.current?.pointerId !== e.pointerId) return;
+          drag.current = null;
+          setResizing(false);
+        }}
+        onDoubleClick={() => setPreferredWidth(DEFAULT_WIDTH)}
+        onKeyDown={(e) => {
+          if (drag.current) return;
+          const next = e.key === "ArrowLeft" ? width - 16 : e.key === "ArrowRight" ? width + 16
+            : e.key === "Home" ? MIN_WIDTH : e.key === "End" ? maxWidth : null;
+          if (next === null && e.key !== "Enter") return;
+          e.preventDefault();
+          if (next === null) setPreferredWidth(DEFAULT_WIDTH);
+          else {
+            const clamped = clampWidth(next, maxWidth);
+            if (clamped !== width) setPreferredWidth(clamped);
+          }
+        }}
+      />
+    </div>
+  );
+}
+
 export function Sidebar({
-  view, onSelect, pulse, lanes, cards, initiatives, diagnostics, theme, sseConnected,
+  view, onSelect, pulse, lanes, cards, repos, initiatives, diagnostics, theme, sseConnected,
   onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
@@ -44,7 +124,7 @@ export function Sidebar({
     }`;
 
   return (
-    <aside className="w-[260px] shrink-0 h-full bg-[var(--bg-sidebar)] flex flex-col select-none">
+    <aside className="fleet-sidebar w-[min(260px,90vw)] shrink-0 h-full bg-[var(--bg-sidebar)] flex flex-col select-none">
       <div className="h-14 px-3 flex items-center justify-between gap-1">
         <button type="button" onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className="fleet-press flex items-center gap-2.5 rounded-lg px-1.5 py-1 text-left cursor-pointer hover:bg-[var(--bg-hover)]">
           <span className="h-6 w-6 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[13px] font-semibold tracking-tighter">F</span>
@@ -101,7 +181,7 @@ export function Sidebar({
               />
             </form>
           </Collapsible>
-          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} initiatives={initiatives} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
+          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} initiatives={initiatives} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
         </div>
       </div>
 

@@ -163,8 +163,14 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-popover[data-state="open"] { opacity: 1; transform: translateY(0) scale(1); }
 .fleet-popover[data-state="exiting"] { opacity: 0; transform: translateY(4px) scale(0.96); transition: opacity 140ms var(--ease-exit-snappy), transform 150ms var(--ease-exit-snappy); }
 
-.fleet-sidebar-shell { width: 260px; opacity: 1; overflow: hidden; transition: width 280ms var(--ease-enter), opacity 200ms var(--ease-enter); will-change: width; }
+.fleet-sidebar-shell { width: var(--sidebar-width); opacity: 1; overflow: hidden; transition: width 280ms var(--ease-enter), opacity 200ms var(--ease-enter); }
+.fleet-sidebar-shell[data-resizing="true"] { transition: opacity 200ms var(--ease-enter); }
 .fleet-sidebar-shell[data-collapsed="true"] { width: 0; opacity: 0; pointer-events: none; }
+.fleet-sidebar-shell > .fleet-sidebar { width: var(--sidebar-width); padding-right: 8px; }
+.fleet-sidebar-handle::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 1px; background: var(--border-hairline); }
+.fleet-sidebar-handle:is(:hover, :focus-visible)::after,
+.fleet-sidebar-shell[data-resizing="true"] .fleet-sidebar-handle::after { width: 2px; background: var(--brand); }
+.fleet-sidebar-handle:focus-visible { outline-offset: -2px; }
 
 .fleet-scroll-btn { opacity: 0; transform: translate(-50%, 10px) scale(0.9); pointer-events: none; transition: opacity 200ms var(--ease-enter), transform 240ms var(--ease-enter), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease; }
 .fleet-scroll-btn[data-visible="true"] { opacity: 1; transform: translate(-50%, 0) scale(1); pointer-events: auto; }

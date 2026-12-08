@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS cards (
   needs_json TEXT NOT NULL DEFAULT '[]', conversation_id TEXT, worktree_path TEXT, branch_name TEXT, pr_url TEXT,
   direct_resume INTEGER NOT NULL DEFAULT 1, card_ui_json TEXT, attachments_json TEXT NOT NULL DEFAULT '[]',
   verify_json TEXT, snooze_until INTEGER, epoch INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0,
-  claim_by TEXT, lease_until INTEGER, result TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT 'firstmate',
+  claim_by TEXT, lease_until INTEGER, running_since INTEGER, result TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT 'firstmate',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cards_state_holder ON cards(state, holder);
@@ -69,6 +69,14 @@ export class CardStore {
     const cols = this.db.query("PRAGMA table_info(cards)").all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "initiative_id")) this.db.run("ALTER TABLE cards ADD COLUMN initiative_id TEXT");
     if (!cols.some((c) => c.name === "rigor")) this.db.run("ALTER TABLE cards ADD COLUMN rigor TEXT");
+    if (!cols.some((c) => c.name === "running_since")) {
+      this.db.transaction(() => {
+        this.db.run("ALTER TABLE cards ADD COLUMN running_since INTEGER");
+        this.db.run(`UPDATE cards SET running_since = (
+          SELECT created_at FROM events WHERE type = 'card.claimed' AND card_id = cards.id ORDER BY seq DESC LIMIT 1
+        ) WHERE state = 'running'`);
+      })();
+    }
     const chaseCols = this.db.query("PRAGMA table_info(card_chases)").all() as Array<{ name: string }>;
     if (!chaseCols.some((c) => c.name === "chase_count")) this.db.run("ALTER TABLE card_chases ADD COLUMN chase_count INTEGER NOT NULL DEFAULT 0");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_cards_initiative ON cards(initiative_id)");
@@ -213,7 +221,9 @@ export class CardStore {
       directResume: r.direct_resume === 1, cardUi: parsedUi?.success ? parsedUi.data : null,
       attachments: parseJson<CardAttachment[]>(r.attachments_json, []), verify: parseJson<VerifySummary | null>(r.verify_json, null),
       snoozeUntil: r.snooze_until as number | null, epoch: r.epoch as number, attempts: r.attempts as number,
-      leaseUntil: r.lease_until as number | null, result: r.result as string,
+      leaseUntil: r.lease_until as number | null,
+      runningSince: r.state === "running" ? (r.running_since ?? r.created_at) as number : null,
+      result: r.result as string,
       rigor: (r.rigor ?? undefined) as Card["rigor"], createdBy: r.created_by as string, createdAt: r.created_at as number, updatedAt: r.updated_at as number, entryCount: r.entry_count as number,
     };
   }
@@ -460,7 +470,7 @@ export class CardStore {
 
   claimCard(id: string, leaseMs = WORKER_ACTIVE_LEASE_MS): Card | null {
     const now = Date.now();
-    if (this.db.query("UPDATE cards SET state = 'running', claim_by = NULL, lease_until = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued'").run(now + leaseMs, now, id).changes === 0) return null;
+    if (this.db.query("UPDATE cards SET state = 'running', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued'").run(now + leaseMs, now, now, id).changes === 0) return null;
     const card = this.get(id)!;
     this.emit("card.claimed", card.id, { card, hostId: card.host });
     return card;

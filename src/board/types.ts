@@ -132,6 +132,7 @@ export interface Card {
   readonly epoch: number;
   readonly attempts: number;
   readonly leaseUntil: number | null;
+  readonly runningSince: number | null;
   readonly result: string;
   readonly createdBy: string;
   readonly createdAt: number;

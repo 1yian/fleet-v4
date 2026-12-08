@@ -1,6 +1,6 @@
 import type { Card, Initiative, LaneConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs">;
+type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince">;
 
 export interface NavNode {
   key: string;
@@ -15,7 +15,7 @@ export interface NavNode {
 
 export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
 
-export function cardStatus(card: TreeCard) {
+export function cardStatus(card: Pick<Card, "state" | "holder" | "snoozeUntil">) {
   if (card.state !== "held" || card.holder !== "captain") return card.state;
   return card.snoozeUntil && card.snoozeUntil > Date.now() ? "snoozed" : "needs attention";
 }

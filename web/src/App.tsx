@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
 import type { BootstrapPayload, CaptainAnswer, ChatMessage, ChatToolTrace, ChatTurnBlock, LiveBusEvent, LiveStreamState } from "./types.ts";
-import { Sidebar, type NavView } from "./components/Sidebar.tsx";
+import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { LaneView } from "./components/LaneView.tsx";
 import { ChatView } from "./components/ChatView.tsx";
 import { InboxView } from "./components/InboxView.tsx";
@@ -160,7 +160,7 @@ export function App() {
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const mateStream = streaming[activeMateId] ?? { busy: false, text: "", thinking: "", tools: [] };
   const sharedSidebarProps = {
-    view, onSelect: selectView, pulse: data.pulse, lanes: data.config.lanes, cards: data.cards, initiatives: data.initiatives,
+    view, onSelect: selectView, pulse: data.pulse, lanes: data.config.lanes, cards: data.cards, repos: data.config.repos, initiatives: data.initiatives,
     diagnostics: data.diagnostics, theme, sseConnected,
     onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
     onCreateLane: handleCreateLane,
@@ -187,9 +187,7 @@ export function App() {
         </div>
       </div>
 
-      <div className="fleet-sidebar-shell hidden md:flex h-full shrink-0" data-collapsed={sidebarCollapsed ? "true" : "false"}>
-        <Sidebar {...sharedSidebarProps} onOpenPalette={() => setPaletteOpen(true)} onCollapse={() => setSidebarCollapsed(true)} />
-      </div>
+      <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarCollapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={() => setSidebarCollapsed(true)} />
 
       {mobileDrawer.mounted && (
         <div className="fixed inset-0 z-50 flex md:hidden">
