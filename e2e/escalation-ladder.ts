@@ -1,21 +1,22 @@
 // bun e2e/escalation-ladder.ts — real runtime, worker conversation and git; offline model.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createGitFixture } from "../test-support/gitFixture.ts";
+import { shellQuote } from "../src/runner/hosts.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { RepoConfigSchema } from "../src/config/schema.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
-const root = mkdtempSync(join(tmpdir(), "fleet-escalation-"));
+const fixture = createGitFixture();
+const { root, git } = fixture;
+const workerCommit = ["bun", join(import.meta.dirname, "../test-support/gitFixture.ts"), root, "Choose CSV"].map(shellQuote).join(" ");
 writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json"),
   lanes: [{ id: "delivery", name: "Delivery", parentMateId: "engineering" }, { id: "engineering", name: "Engineering" }] }));
 const runtime = await createFleetInstance({ fleetHome: root, peerDiscovery: false, startScheduler: false, pollIntervalMs: 600_000,
-  beforeStart: inst => installFauxE2eProviders(inst.router.models, "breaking") });
+  beforeStart: inst => installFauxE2eProviders(inst.router.models, { workerCommit, breakingChoice: "breaking" }) });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" }).trim();
 const { cards } = runtime;
 try {
   await runtime.start();
@@ -34,12 +35,12 @@ try {
     console.log(`\nPolicy: ${mergePolicy}`);
     const path = join(root, mergePolicy), wt = path + "-wt", branch = "fleet/builder", base = "fixture-base";
     mkdirSync(path);
-    git(path, "init", "-b", base);
+    fixture.init(path, base);
     git(path, "config", "user.name", "Fixture");
     git(path, "config", "user.email", "fixture@localhost");
     git(path, "commit", "--allow-empty", "-m", "Base");
     const initial = git(path, "rev-parse", base);
-    git(path, "worktree", "add", "-b", branch, wt);
+    fixture.worktree(path, wt, branch);
     runtime.configStore.upsertRepo(RepoConfigSchema.parse({ id: mergePolicy, name: mergePolicy, path, baseBranch: base, mergePolicy, sandbox: false, rigor: "standard" }));
     const { id } = cards.create({ mate: "delivery", title: "Escalation proof: choose export format", body: "Implement the chosen export format", project: mergePolicy });
     cards.updateExecution(id, { branchName: branch, worktreePath: wt });
@@ -81,7 +82,9 @@ try {
     await climb("engineering", "firstmate"); await emit("Which format should the builder implement?");
     await answer("csv");
     const until = Date.now() + 30_000;
-    while (card().state === "running" && Date.now() < until) await Bun.sleep(20);
+    // The held state is visible before the resumed worker finishes its WIP checkpoint.
+    while (runtime["activeWorkers"].has(id) && Date.now() < until) await Bun.sleep(20);
+    assert(!runtime["activeWorkers"].has(id), "resumed worker did not settle");
     held("delivery"); assert.equal(card().conversationId, conv);
     assert.equal(git(wt, "show", "HEAD:format.txt"), "CSV");
     console.log(`resumed conversation ${conv}: committed format.txt=CSV; verify=${JSON.stringify(card().verify)}`);
@@ -93,10 +96,10 @@ try {
     await emit("Approve landing the verified change?"); await answer("merge");
     const head = git(path, "rev-parse", base);
     console.log(`landed ${id}: ${card().state}/${card().verify?.status} ${initial} -> ${head}`);
-    assert.equal(card().state, "done"); assert.equal(card().verify?.status, "merged");
+    assert.equal(card().state, "done", cards.listEntries(id).slice(-5).map(e => e.text).join("\n")); assert.equal(card().verify?.status, "merged");
     assert.notEqual(head, initial); assert.equal(card().verify?.verifiedHead, head); assert.equal(git(path, "show", `${base}:format.txt`), "CSV");
   }
   console.log("PASS: both builders resumed and landed only after captain merge approval.");
 } finally {
-  await runtime.stop(); await server.stop(true); cards.close(); rmSync(root, { recursive: true, force: true });
+  await runtime.stop(); await server.stop(true); cards.close(); fixture.close();
 }

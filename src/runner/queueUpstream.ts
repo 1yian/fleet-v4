@@ -1,5 +1,6 @@
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
-import { runOnHost, shellQuote } from "./hosts.ts";
+import { landingPreflight } from "./landingPreflight.ts";
+import { parseKeyValues, runOnHost, shellQuote } from "./hosts.ts";
 
 // Snapshot an immutable commit. Later fetches must not move a queued target.
 export async function upstreamCandidate(repo: RepoConfig, host?: HostConfig): Promise<string | null> {
@@ -13,11 +14,12 @@ export async function upstreamCandidate(repo: RepoConfig, host?: HostConfig): Pr
   return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(sha) ? sha : null;
 }
 
-export async function applyUpstream(repo: RepoConfig, host: HostConfig | undefined, sha: string): Promise<boolean> {
+export async function applyUpstream(repo: RepoConfig, host: HostConfig | undefined, sha: string): Promise<void> {
   // Already applied is success after a restart. Use Git's non-forcing checkout
   // and fast-forward so unrelated local edits need not block the project.
   const base = shellQuote(repo.baseBranch || 'main');
-  const result = await runOnHost(host, `git merge-base --is-ancestor ${shellQuote(sha)} refs/heads/${base} && exit 0
+  const result = await runOnHost(host, `${landingPreflight(repo.path)}
+    git merge-base --is-ancestor ${shellQuote(sha)} refs/heads/${base} && exit 0
     local_head=$(git rev-parse refs/heads/${base}) || exit 1
     target=${shellQuote(sha)}
     if ! git merge-base --is-ancestor "$local_head" "$target"; then
@@ -27,5 +29,8 @@ export async function applyUpstream(repo: RepoConfig, host: HostConfig | undefin
     fi
     test "$(git symbolic-ref -q HEAD)" = refs/heads/${base} || git checkout -q --no-overwrite-ignore ${base} || exit 1
     git merge -q --ff-only --no-overwrite-ignore "$target"`, { cwd: repo.path, timeoutMs: 60_000 });
-  return result.ok;
+  if (!result.ok) {
+    const kv = parseKeyValues(result.stdout);
+    throw Error([kv["REPAIR"], kv["SETUP"] || "Check for conflicting changes or a busy base checkout."].filter(Boolean).join(" "));
+  }
 }

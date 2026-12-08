@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { createGitFixture } from "../../test-support/gitFixture.ts";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,8 +14,6 @@ import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { readReviewChange } from "../runner/reviewChange.ts";
 import { routeFindings } from "./reviewHandoff.ts";
 import type { VerifySummary } from "../board/types.ts";
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
 
 test("unavailable peer discovery produces a diagnostic instead of failing the instance", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-no-peers-"));
@@ -143,18 +141,19 @@ test("the mate can surface a single review choice and settle the rest without re
   }
 });
 
-function fixture(root: string) {
+function fixture(f: ReturnType<typeof createGitFixture>) {
+  const { root, git } = f;
   const path = join(root, "repo");
   const worktreePath = join(root, "worktree");
   const baseBranch = "fixture-base";
-  const branchName = "fleet/fixture";
+  const branchName = "fleet/builder";
   mkdirSync(path);
-  git(path, "init", "-b", baseBranch);
+  f.init(path, baseBranch);
   git(path, "config", "user.name", "Fleet Test");
   git(path, "config", "user.email", "test@example.invalid");
   git(path, "commit", "--allow-empty", "-m", "Base commit");
   const base = git(path, "rev-parse", "HEAD");
-  git(path, "worktree", "add", "-b", branchName, worktreePath);
+  f.worktree(path, worktreePath, branchName);
   writeFileSync(join(worktreePath, "change.txt"), "Builder change\n");
   git(worktreePath, "add", "change.txt");
   git(worktreePath, "commit", "-m", "Builder change");
@@ -173,8 +172,9 @@ function seedBuilderReport(cards: Awaited<ReturnType<typeof createFleetInstance>
 }
 
 for (const scenario of ["code", "proof", "missing conversation"] as const) test(`restart during independent review: ${scenario}`, async () => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-parked-gate-"));
-  const { path, worktreePath, branchName, baseBranch } = fixture(root);
+  const f = createGitFixture();
+  const { root, git } = f;
+  const { path, worktreePath, branchName, baseBranch } = fixture(f);
   const reopen = () => createFleetInstance({ fleetHome: root, startScheduler: false });
   let rt = await reopen();
   try {
@@ -234,13 +234,14 @@ for (const scenario of ["code", "proof", "missing conversation"] as const) test(
     expect(rt.cards.gateCheckpoints("merge").size + rt.cards.gateCheckpoints("review").size).toBe(0);
   } finally {
     rt.cards.close();
-    rmSync(root, { recursive: true, force: true });
+    f.close();
   }
 });
 
 test.each(["land", "landing failure", "missing proof"] as const)("careful merge with a legacy review card: %s", async outcome => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-clear-to-land-"));
-  const { path, worktreePath, branchName, baseBranch, base } = fixture(root);
+  const f = createGitFixture();
+  const { root, git } = f;
+  const { path, worktreePath, branchName, baseBranch, base } = fixture(f);
   const rt = await createFleetInstance({ fleetHome: root, startScheduler: false });
   try {
     const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, mergePolicy: "auto", rigor: "careful" });
@@ -288,13 +289,14 @@ test.each(["land", "landing failure", "missing proof"] as const)("careful merge 
     else expect(prompts[1]).toContain("Independent live-proof review");
   } finally {
     rt.cards.close();
-    rmSync(root, { recursive: true, force: true });
+    f.close();
   }
 });
 
 test("restart after git fast-forward reconciles the landing instead of failing empty-diff verification", async () => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-landing-"));
-  const { path, worktreePath, branchName, baseBranch } = fixture(root);
+  const f = createGitFixture();
+  const { root, git } = f;
+  const { path, worktreePath, branchName, baseBranch } = fixture(f);
   const runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
   try {
     const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch });
@@ -310,15 +312,16 @@ test("restart after git fast-forward reconciles the landing instead of failing e
     expect(runtime.cards.gateCheckpoints("merge").size).toBe(0);
   } finally {
     runtime.cards.close();
-    rmSync(root, { recursive: true, force: true });
+    f.close();
   }
 });
 
 test("standard fleet merge uses typed report fields, not prose", async () => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-merge-evidence-"));
+  const f = createGitFixture();
+  const { root, git } = f;
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
   try {
-    const { path, worktreePath, baseBranch, branchName, base } = fixture(root);
+    const { path, worktreePath, baseBranch, branchName, base } = fixture(f);
     runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
     const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, mergePolicy: "ask_always", rigor: "standard" });
     runtime.configStore.upsertRepo(repo);
@@ -349,7 +352,7 @@ test("standard fleet merge uses typed report fields, not prose", async () => {
     expect(git(path, "rev-parse", baseBranch)).toBe(base);
   } finally {
     runtime?.cards.close();
-    rmSync(root, { recursive: true, force: true });
+    f.close();
   }
 });
 
@@ -375,12 +378,14 @@ function fixtureReviewer(runtime: Awaited<ReturnType<typeof createFleetInstance>
 
 async function evidenceFixture(run: (f: {
   root: string; worktreePath: string; cardId: string; head: string;
+  git: ReturnType<typeof createGitFixture>["git"];
   runtime: Awaited<ReturnType<typeof createFleetInstance>>; worker: string; mate: string;
 }) => Promise<void>) {
-  const root = mkdtempSync(join(tmpdir(), "fleet-host-evidence-"));
+  const f = createGitFixture();
+  const { root, git } = f;
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
   try {
-    const { path, worktreePath, baseBranch, branchName, base } = fixture(root);
+    const { path, worktreePath, baseBranch, branchName, base } = fixture(f);
     const head = git(worktreePath, "rev-parse", "HEAD");
     runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
     const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, mergePolicy: "ask_always", rigor: "careful" });
@@ -390,11 +395,11 @@ async function evidenceFixture(run: (f: {
     const claimed = runtime.cards.claimCard(card.id)!;
     const worker = runtime.mintAxiToken({ role: "worker", mateId: card.mate, cardId: card.id, convId: "worker-test", epoch: claimed.epoch });
     const mate = runtime.mintAxiToken({ role: "mate", mateId: card.mate });
-    await run({ root, worktreePath, head, cardId: card.id, runtime, worker, mate });
+    await run({ root, git, worktreePath, head, cardId: card.id, runtime, worker, mate });
     expect(git(path, "rev-parse", baseBranch)).toBe(base);
   } finally {
     runtime?.cards.close();
-    rmSync(root, { recursive: true, force: true });
+    f.close();
   }
 }
 
@@ -439,7 +444,7 @@ test("same-head host evidence is attributed, scrubbed, and reviewed before the m
 });
 
 test("stale live proof and same-head checks do not satisfy the live proof gate", async () => {
-  await evidenceFixture(async ({ worktreePath, runtime, worker, mate, cardId, head }) => {
+  await evidenceFixture(async ({ git, worktreePath, runtime, worker, mate, cardId, head }) => {
     expect((await runtime.executeAxi(mate, ["evidence", cardId, "--summary", "Host proof at old head"])).exitCode).toBe(0);
     git(worktreePath, "commit", "--allow-empty", "-m", "Move HEAD without changing the patch");
     const newHead = git(worktreePath, "rev-parse", "HEAD");
@@ -467,8 +472,9 @@ test("stale live proof and same-head checks do not satisfy the live proof gate",
 });
 
 test("declined builder releases its slot; unsafe upstream wakes once and can retry with unrelated edits", async () => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-queue-holds-"));
-  const { path, worktreePath, baseBranch } = fixture(root);
+  const f = createGitFixture();
+  const { root, git } = f;
+  const { path, worktreePath, baseBranch } = fixture(f);
   const rt = await createFleetInstance({ fleetHome: root, startScheduler: false });
   try {
     const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch });
@@ -514,12 +520,13 @@ test("declined builder releases its slot; unsafe upstream wakes once and can ret
     expect(git(path, "show", "HEAD:change.txt")).toBe("Builder change");
     expect(readFileSync(join(path, "my-draft.txt"), "utf8")).toBe("captain draft");
     expect(readFileSync(join(path, "notes"), "utf8")).toBe("unsaved notes");
-  } finally { rt.cards.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally { rt.cards.close(); f.close(); }
 });
 
 test("project queue reserves the builder's place, permits captain edits, and resumes an interrupted landing", async () => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-queue-"));
-  const {path,worktreePath,baseBranch,branchName} = fixture(root);
+  const f = createGitFixture();
+  const { root, git } = f;
+  const {path,worktreePath,baseBranch,branchName} = fixture(f);
   const reopen = () => createFleetInstance({fleetHome:root,startScheduler:false});
   let rt = await reopen();
   try {
@@ -542,7 +549,7 @@ test("project queue reserves the builder's place, permits captain edits, and res
     expect((await rt["runMergeGate"](head)).status).toBe("pending");
     const add = async (name:string) => {
       const wt = join(root,name);
-      git(path,"worktree","add","-b",name,wt);
+      f.worktree(path,wt,name);
       writeFileSync(join(wt,name),name); git(wt,"add",name); git(wt,"commit","-m",name);
       const id = make(wt,name);
       expect((await rt["runMergeGate"](id)).status).toBe("pending");
@@ -563,7 +570,7 @@ test("project queue reserves the builder's place, permits captain edits, and res
     expect(rt.cards.get(removed)?.holder).toBe("firstmate");
 
     const origin = join(root,"origin");
-    git(root,"clone",path,origin); git(origin,"config","user.name","Fixture"); git(origin,"config","user.email","fleet@example.invalid");
+    f.clone(path,origin); git(origin,"config","user.name","Fixture"); git(origin,"config","user.email","fleet@example.invalid");
     git(path,"remote","add","origin",origin);
     writeFileSync(join(origin,"upstream"),"incoming"); git(origin,"add","upstream"); git(origin,"commit","-m","Incoming change");
     await rt["observeUpstream"](repo);
@@ -612,18 +619,19 @@ test("project queue reserves the builder's place, permits captain edits, and res
     expect(git(path,"show","HEAD:second")).toBe("second");
     expect(git(path,"show","HEAD:upstream")).toBe("incoming");
     expect(git(path,"show","HEAD:change.txt")).toBe("Builder change");
-  } finally { rt.cards.close(); rmSync(root,{recursive:true,force:true}); }
+  } finally { rt.cards.close(); f.close(); }
 }, 30_000);
 
 test.each(["upstream", "local base and missing conversation", "captain approval", "conflict", "rebase cap"] as const)("landing rebase: %s", async (scenario) => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-landing-rebase-"));
+  const f = createGitFixture();
+  const { root, git } = f;
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
   try {
     const origin = join(root, "origin");
     const path = join(root, "repo");
     const worktreePath = join(root, "worktree");
     const baseBranch = "fixture-base";
-    const branchName = "fleet/fixture";
+    const branchName = "fleet/builder";
     const missing = scenario === "local base and missing conversation";
     const captainApproval = scenario === "captain approval";
     const conflict = scenario === "conflict";
@@ -639,12 +647,13 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
       git(cwd, "commit", "-m", `Update ${file}`);
       return git(cwd, "rev-parse", "HEAD");
     };
-    git(root, "init", "-b", baseBranch, origin);
+    mkdirSync(origin);
+    f.init(origin, baseBranch);
     initUser(origin);
     commitFile(origin, "task.txt", "Original\n");
-    git(root, "clone", origin, path);
+    f.clone(origin, path);
     initUser(path);
-    git(path, "worktree", "add", "-b", branchName, worktreePath);
+    f.worktree(path, worktreePath, branchName);
     const before = commitFile(worktreePath, "task.txt", "Builder\n");
     const change = await readReviewChange(worktreePath, baseBranch);
     const advanced = commitFile(missing ? path : origin, conflict ? "task.txt" : "upstream.txt", "New base work\n");
@@ -761,17 +770,18 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
     }
   } finally {
     runtime?.cards.close();
-    rmSync(root, { recursive: true, force: true });
+    f.close();
   }
 });
 
 test("missing a report nudges the same conversation, then records a synthetic stopped report", async () => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-report-nudge-"));
+  const f = createGitFixture();
+  const { root, git } = f;
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
   try {
     const path = join(root, "repo");
     mkdirSync(path);
-    git(path, "init", "-b", "main");
+    f.init(path);
     git(path, "-c", "user.name=Fleet Test", "-c", "user.email=test@fleet.local", "commit", "--allow-empty", "-m", "Base");
     writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json") }));
     runtime = await createFleetInstance({
@@ -797,7 +807,7 @@ test("missing a report nudges the same conversation, then records a synthetic st
   } finally {
     await runtime?.stop();
     runtime?.cards.close();
-    rmSync(root, { recursive: true, force: true });
+    f.close();
   }
 }, 15_000);
 

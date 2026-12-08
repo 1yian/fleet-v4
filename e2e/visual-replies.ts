@@ -19,11 +19,11 @@ process.env.FLEET_HOME = home;
 new ConfigStore(home).update({piAuthPath:join(home,'no-auth'),piTiersPath:join(home,'no-tiers')});
 const question='Walk through the visual proof.', narration=['First, inspect the release.', 'Next, compare the samples.', 'Hold release for review.'];
 const specs: GenerativeUiSpec[]=[];
-const runtime=await createFleetInstance({fleetHome:home,peerDiscovery:false,startScheduler:false,beforeStart:inst=>installFauxE2eProviders(inst.router.models,undefined,(text,round)=>{
+const runtime=await createFleetInstance({fleetHome:home,peerDiscovery:false,startScheduler:false,beforeStart:inst=>installFauxE2eProviders(inst.router.models,{scenario:(text,round)=>{
   if(!text.includes(question)) return;
   const spec=specs[round];
   return spec ? fauxAssistantMessage([fauxText(narration[round]!),fauxToolCall('bash',{command:`fleet ui --spec '${JSON.stringify(spec)}'`})],{stopReason:'toolUse'}) : fauxAssistantMessage(narration[2]!);
-})});
+}})});
 const server=startFleetHttpServer(runtime,{host:'127.0.0.1',port:0}), base=`http://127.0.0.1:${server.port}`;
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH || chromium.executablePath()});
 try {

@@ -11,6 +11,8 @@ import { readReviewChange } from "../src/runner/reviewChange.ts";
 import { validateVerdict } from "../src/runner/reviewVerdict.ts";
 import { landBranchOnBase, rebaseWorktreeOntoBase, runInternalVerification } from "../src/runner/verify.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
+import { shellQuote } from "../src/runner/hosts.ts";
+import { createGitFixture } from "../test-support/gitFixture.ts";
 import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
@@ -18,7 +20,9 @@ const LIVE = process.argv.includes("--live") || process.env["FLEET_E2E_LIVE"] ==
 const SHOTS = process.argv.includes("--shots") || process.env["FLEET_E2E_SHOTS"] === "1";
 const SANDBOX = LIVE || !process.argv.includes("--no-sandbox");
 
-const E2E_ROOT = mkdtempSync(join(tmpdir(), "fleet-v4-e2e-"));
+const fixture = createGitFixture();
+const E2E_ROOT = fixture.root;
+const workerCommit = ["bun", resolve(import.meta.dirname, "../test-support/gitFixture.ts"), E2E_ROOT, "feat: add multiply helper"].map(shellQuote).join(" ");
 const E2E_HOME = join(E2E_ROOT, "fleet-home");
 const E2E_REPO = join(E2E_ROOT, "personal-demo-app");
 const REVIEW_REPO = join(E2E_ROOT, "review-loop-repo");
@@ -44,10 +48,9 @@ async function runCmd(cmd: string[], cwd?: string, env?: Record<string, string |
   return { exitCode, stdout, stderr };
 }
 
-async function gitAsync(cwd: string, ...args: string[]): Promise<string> {
-  const res = await runCmd(["git", ...args], cwd);
-  if (res.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
-  return res.stdout.trim();
+function commit(cwd: string, file: string, message: string) {
+  fixture.git(cwd, "add", file);
+  fixture.git(cwd, "commit", "-qm", message);
 }
 
 async function setupDemoRepo(): Promise<void> {
@@ -59,29 +62,19 @@ async function setupDemoRepo(): Promise<void> {
   writeFileSync(join(E2E_REPO, "node_modules", "cow-marker", "ok.txt"), "prewarmed-deps\n");
   writeFileSync(join(E2E_REPO, ".gitignore"), "node_modules/\n.env.local\n");
 
-  const init = await runCmd(
-    ["sh", "-c", 'git init -q -b main && git add -A && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "initial commit"'],
-    E2E_REPO,
-  );
-  if (init.exitCode !== 0) throw new Error(`setupDemoRepo git failed: ${init.stderr}`);
+  fixture.init(E2E_REPO);
+  commit(E2E_REPO, "-A", "initial commit");
   writeFileSync(join(E2E_REPO, "UNCOMMITTED_PERSONAL_FILE.txt"), "do not touch my checkout\n");
 }
 
 async function setupReviewRepo(): Promise<void> {
   mkdirSync(REVIEW_REPO, { recursive: true });
   writeFileSync(join(REVIEW_REPO, "base.txt"), "base\n", "utf8");
-  const init = await runCmd(
-    [
-      "sh",
-      "-c",
-      `git init -q -b main && git add base.txt && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "base" && git worktree add -q -b fleet/review-builder "${REVIEW_WT}" main`,
-    ],
-    REVIEW_REPO,
-  );
-  if (init.exitCode !== 0) throw new Error(`setupReviewRepo git failed: ${init.stderr}`);
+  fixture.init(REVIEW_REPO);
+  commit(REVIEW_REPO, "base.txt", "base");
+  fixture.worktree(REVIEW_REPO, REVIEW_WT, "fleet/review-builder");
   writeFileSync(join(REVIEW_WT, "feature.ts"), `export const payload = "${"x".repeat(70_000)}end-marker";\n`, "utf8");
-  const commit = await runCmd(["sh", "-c", 'git add feature.ts && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "add large feature"'], REVIEW_WT);
-  if (commit.exitCode !== 0) throw new Error(`setupReviewRepo commit failed: ${commit.stderr}`);
+  commit(REVIEW_WT, "feature.ts", "add large feature");
 }
 
 async function screenshotWithFixturePaths(page: CdpPage, name: string): Promise<void> {
@@ -178,7 +171,7 @@ async function run(): Promise<void> {
     wakeCoalesceMs: LIVE ? 3_000 : 5,
     minWakeGapMs: LIVE ? 15_000 : 5,
     beforeStart: (inst) => {
-      if (!LIVE) installFauxE2eProviders(inst.router.models);
+      if (!LIVE) installFauxE2eProviders(inst.router.models, { workerCommit });
     },
   });
   const server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0 });
@@ -274,8 +267,8 @@ async function run(): Promise<void> {
       assert(repoRes.freshlyCloned, "Repo should be freshly cloned into Fleet's managed workspace");
       assert(managedPath !== E2E_REPO && managedPath.includes("/repos/demo-app"), `Expected managed clone path, got: ${managedPath}`);
       assert(!existsSync(join(managedPath, "UNCOMMITTED_PERSONAL_FILE.txt")), "Managed clone must not inherit uncommitted personal files");
-      await gitAsync(managedPath, "config", "user.name", "Fleet E2E");
-      await gitAsync(managedPath, "config", "user.email", "e2e@example.invalid");
+      fixture.git(managedPath, "config", "user.name", "Fleet E2E");
+      fixture.git(managedPath, "config", "user.email", "e2e@example.invalid");
 
       const safetyCard = runtime.cards.create({
         mate: "firstmate",
@@ -329,7 +322,7 @@ async function run(): Promise<void> {
           mate: "firstmate",
           project: "demo-app",
           title: "Add multiply helper with test",
-          body: "In src/math.ts, export a new function multiply(a: number, b: number): number that returns a * b. Add a test for multiply in src/math.test.ts, run `bun test` to confirm it passes, and commit with git add -A && git commit -m 'feat: add multiply helper'. Keep it minimal.",
+          body: `In src/math.ts, export a new function multiply(a: number, b: number): number that returns a * b. Add a test for multiply in src/math.test.ts, run bun test to confirm it passes, and commit with: ${workerCommit}. Keep it minimal.`,
         }),
       });
       const workerCardId = created.card.id;
@@ -635,7 +628,7 @@ async function run(): Promise<void> {
       const round1 = await runMockReview(fullChange);
       assert(round1.verdict.code === "findings", "Round 1 should return findings");
       writeFileSync(join(REVIEW_WT, "feature.ts"), 'export const payload = "clean-fix";\n', "utf8");
-      await runCmd(["sh", "-c", 'git add feature.ts && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "apply fix"'], REVIEW_WT);
+      commit(REVIEW_WT, "feature.ts", "apply fix");
       const fixChange = await readReviewChange(REVIEW_WT, "main");
       const round2 = await runMockReview(fixChange);
       assert(round2.verdict.code === "clear" && !round2.proofAccepted, "Round 2 clear verdict must require live proof before proofAccepted");
@@ -652,13 +645,13 @@ async function run(): Promise<void> {
       assert(badLand.status === "failed" && badLand.message.includes("changed"), `landBranchOnBase must refuse unverified head: ${JSON.stringify(badLand)}`);
 
       writeFileSync(join(REVIEW_REPO, "other.txt"), "main moved forward\n", "utf8");
-      await runCmd(["sh", "-c", 'git add other.txt && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "advance main"'], REVIEW_REPO);
+      commit(REVIEW_REPO, "other.txt", "advance main");
       const behindLand = await landBranchOnBase({ repo: carefulRepo, worktreePath: REVIEW_WT, branchName: "fleet/review-builder", verifiedHead: round3.verdict.head });
       assert(behindLand.status === "behind", `Expected behind when main advances, got ${JSON.stringify(behindLand)}`);
       const rebased = await rebaseWorktreeOntoBase({ repo: carefulRepo, worktreePath: REVIEW_WT });
       assert(rebased.status === "rebased", `Expected clean rebase, got ${JSON.stringify(rebased)}`);
       const carriedRound = await runMockReview();
-      assert(carriedRound.round === round3.round && carriedRound.proofAccepted === true && carriedRound.verdict.head === (await gitAsync(REVIEW_WT, "rev-parse", "HEAD")), "Identical rebased patch should carry clear verdict + proofAccepted");
+      assert(carriedRound.round === round3.round && carriedRound.proofAccepted === true && carriedRound.verdict.head === fixture.git(REVIEW_WT, "rev-parse", "HEAD"), "Identical rebased patch should carry clear verdict + proofAccepted");
       const finalLand = await landBranchOnBase({ repo: carefulRepo, worktreePath: REVIEW_WT, branchName: "fleet/review-builder", verifiedHead: carriedRound.verdict.head });
       assert(finalLand.status === "merged", `Expected merged after rebase + re-verify, got ${JSON.stringify(finalLand)}`);
 
@@ -1021,6 +1014,6 @@ try {
   console.error(err);
   process.exitCode = 1;
 } finally {
-  rmSync(E2E_ROOT, { recursive: true, force: true });
+  fixture.close();
 }
 process.exit(process.exitCode ?? 0);

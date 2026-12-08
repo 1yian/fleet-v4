@@ -1,11 +1,12 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { formatReportEvidence, type WorkerReport } from "../board/reports.ts";
 import type { Card, VerifySummary } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { validateVerdict, type ReviewVerdict } from "./reviewVerdict.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
+import { landingPreflight } from "./landingPreflight.ts";
 import { parseKeyValues, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
 import { readReviewChange } from "./reviewChange.ts";
 
@@ -199,32 +200,6 @@ function readGitRefLocal(repoPath: string, ref: string): string | null {
   }
 }
 
-function readWorktreeHeadLocal(worktreePath: string): string | null {
-  try {
-    const dotGit = join(worktreePath, ".git");
-    const st = statSync(dotGit);
-    let gitDir = dotGit;
-    let commonDir = dotGit;
-    if (st.isFile()) {
-      const m = /^gitdir:\s*(.+)$/mu.exec(readFileSync(dotGit, "utf8").trim());
-      if (!m?.[1]) return null;
-      gitDir = resolve(worktreePath, m[1].trim());
-      const cf = join(gitDir, "commondir");
-      commonDir = existsSync(cf) ? resolve(gitDir, readFileSync(cf, "utf8").trim()) : gitDir;
-    }
-    const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
-    if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head)) return head;
-    if (head.startsWith("ref: ")) {
-      const refPath = join(commonDir, head.slice(5).trim());
-      if (existsSync(refPath)) {
-        const val = readFileSync(refPath, "utf8").trim();
-        if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(val)) return val;
-      }
-    }
-  } catch {}
-  return null;
-}
-
 export async function landBranchOnBase(opts: {
   readonly repo: RepoConfig;
   readonly host?: HostConfig;
@@ -236,40 +211,10 @@ export async function landBranchOnBase(opts: {
   return withRepoLandingLock(opts.repo.id, async () => {
     const base = opts.repo.baseBranch || "main";
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(opts.verifiedHead)) throw new Error("Missing verified commit.");
-    if (!opts.host?.sshTarget) {
-      const wtHead = readWorktreeHeadLocal(opts.worktreePath) ?? (await runLocalGit(opts.worktreePath, ["rev-parse", "HEAD"])).stdout.trim();
-      const branchHead = readGitRefLocal(opts.repo.path, `refs/heads/${opts.branchName}`) ?? (await runLocalGit(opts.repo.path, ["rev-parse", `refs/heads/${opts.branchName}`])).stdout.trim();
-      if (wtHead !== opts.verifiedHead || branchHead !== opts.verifiedHead) {
-        return { status: "failed", message: "Branch changed since verification; re-review the current head." };
-      }
-      if (!opts.queued && (await runLocalGit(opts.repo.path, ["remote", "get-url", "origin"])).exitCode === 0) {
-        const fetched = await runLocalGit(opts.repo.path, ["fetch", "-q", "origin", base]);
-        if (fetched.exitCode !== 0) return { status: "failed", message: "Cannot confirm remote base." };
-        const fetchedHead = await runLocalGit(opts.repo.path, ["rev-parse", "--verify", "FETCH_HEAD"]);
-        if (fetchedHead.exitCode !== 0) return { status: "failed", message: "Cannot confirm fetched remote base." };
-        const rebaseTarget = fetchedHead.stdout.trim();
-        const anc = await runLocalGit(opts.repo.path, ["merge-base", "--is-ancestor", rebaseTarget, opts.verifiedHead]);
-        if (anc.exitCode !== 0) return { status: "behind", message: "Remote base advanced; rebase and re-verify.", rebaseTarget };
-      }
-      const headFile = existsSync(join(opts.repo.path, ".git", "HEAD")) ? readFileSync(join(opts.repo.path, ".git", "HEAD"), "utf8").trim() : "";
-      if (headFile !== `ref: refs/heads/${base}`) {
-        const co = await runLocalGit(opts.repo.path, ["checkout", "-q", base]);
-        if (co.exitCode !== 0) return { status: "failed", message: "Could not checkout base." };
-      }
-      const localHead = await runLocalGit(opts.repo.path, ["rev-parse", "--verify", "HEAD"]);
-      if (localHead.exitCode !== 0) return { status: "failed", message: "Cannot confirm local base." };
-      const rebaseTarget = localHead.stdout.trim();
-      const ancLocal = await runLocalGit(opts.repo.path, ["merge-base", "--is-ancestor", rebaseTarget, opts.verifiedHead]);
-      if (opts.queued && ancLocal.exitCode !== 0 && (await runLocalGit(opts.repo.path, ["merge-base", "--is-ancestor", opts.verifiedHead, rebaseTarget])).exitCode === 0) {
-        return { status: "merged", message: `Confirmed verified ${opts.verifiedHead} already landed onto ${base}.` };
-      }
-      if (ancLocal.exitCode !== 0) return { status: "behind", message: "Local base advanced; rebase and re-verify.", rebaseTarget };
-      const merged = await runLocalGit(opts.repo.path, ["merge", "-q", "--ff-only", opts.verifiedHead]);
-      if (merged.exitCode !== 0) return { status: "failed", message: "Fast-forward landing failed." };
-      return { status: "merged", message: `Landed verified ${opts.verifiedHead} onto ${base}.` };
-    }
     const script = [
-      `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
+      landingPreflight(opts.repo.path),
+      // Queued landings use Git's non-forcing checkout/merge so unrelated edits survive.
+      opts.queued ? ':' : 'git -C "$REPO" diff --quiet HEAD -- || setup "Managed checkout has tracked changes."',
       `WT=${shellQuote(opts.worktreePath)}`,
       `BASE=${shellQuote(base)}`,
       `BRANCH=${shellQuote(opts.branchName)}`,
@@ -278,11 +223,11 @@ export async function landBranchOnBase(opts: {
       'behind() { echo "LAND_STATUS=behind"; echo "LAND_MSG=$1"; echo "LAND_REBASE_TARGET=$2"; exit 0; }',
       '[ "$(git -C "$WT" rev-parse HEAD)" = "$HEAD_SHA" ] && [ "$(cat "$REPO/.git/refs/heads/$BRANCH" 2>/dev/null || git -C "$REPO" rev-parse "refs/heads/$BRANCH")" = "$HEAD_SHA" ] || fail "Branch changed since verification; re-review the current head."',
       opts.queued ? ':' : 'if git -C "$REPO" remote get-url origin >/dev/null 2>&1; then git -C "$REPO" fetch origin "$BASE" || fail "Cannot confirm remote base."; REMOTE_HEAD=$(git -C "$REPO" rev-parse --verify FETCH_HEAD) || fail "Cannot confirm fetched remote base."; git -C "$REPO" merge-base --is-ancestor "$REMOTE_HEAD" "$HEAD_SHA" || behind "Remote base advanced; rebase and re-verify." "$REMOTE_HEAD"; fi',
-      '[ "$(cat "$REPO/.git/HEAD" 2>/dev/null)" = "ref: refs/heads/$BASE" ] || git -C "$REPO" checkout "$BASE" || fail "Could not checkout base."',
+      '[ "$(cat "$REPO/.git/HEAD" 2>/dev/null)" = "ref: refs/heads/$BASE" ] || git -C "$REPO" checkout --no-overwrite-ignore "$BASE" || fail "Could not checkout base."',
       'LOCAL_HEAD=$(git -C "$REPO" rev-parse --verify HEAD) || fail "Cannot confirm local base."',
       opts.queued ? 'if git -C "$REPO" merge-base --is-ancestor "$HEAD_SHA" "$LOCAL_HEAD"; then echo LAND_STATUS=merged; echo "LAND_MSG=Confirmed verified $HEAD_SHA already landed onto $BASE."; exit 0; fi' : ':',
       'git -C "$REPO" merge-base --is-ancestor "$LOCAL_HEAD" "$HEAD_SHA" || behind "Local base advanced; rebase and re-verify." "$LOCAL_HEAD"',
-      'git -C "$REPO" merge --ff-only "$HEAD_SHA" || fail "Fast-forward landing failed."',
+      'git -C "$REPO" merge --ff-only --no-overwrite-ignore "$HEAD_SHA" || fail "Fast-forward landing failed."',
       'echo "LAND_STATUS=merged"; echo "LAND_MSG=Landed verified $HEAD_SHA onto $BASE."',
     ].join("\n");
 
@@ -292,7 +237,7 @@ export async function landBranchOnBase(opts: {
     const status: LandingOutcome["status"] = rawStatus === "merged" || rawStatus === "behind" || rawStatus === "conflict" ? rawStatus : "failed";
     return {
       status,
-      message: kv["LAND_MSG"] || res.stderr.trim() || res.stdout.trim() || "Landing failed.",
+      message: [kv["REPAIR"], kv["SETUP"] || kv["LAND_MSG"] || res.stderr.trim() || res.stdout.trim() || "Landing failed."].filter(Boolean).join(" "),
       rebaseTarget: kv["LAND_REBASE_TARGET"],
     };
   });

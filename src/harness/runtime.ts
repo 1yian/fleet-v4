@@ -1310,8 +1310,10 @@ export class FleetRuntime {
         if (!item) break;
         if (item.kind === "upstream") {
           if (item.phase === "blocked") break;
-          if (!await applyUpstream(repo, this.configStore.getHost(repo.hostId), item.head).catch(() => false)) {
-            const reason = `Cannot integrate ${item.id} in ${repo.id}. Check for conflicting changes or a busy base checkout, then retry the upstream item.`;
+          try {
+            await applyUpstream(repo, this.configStore.getHost(repo.hostId), item.head);
+          } catch (err) {
+            const reason = `Cannot integrate ${item.id} in ${repo.id}. ${this.scrubber.scrubText(String(err))} Then retry the upstream item.`;
             queue.admit({ ...item, phase: "blocked" }, () => {
               this.cards.enqueueSystemWake("firstmate", "merge_queue.blocked", reason, { project: repo.id, reason }, false);
             });

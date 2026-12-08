@@ -29,7 +29,7 @@ function extractUserText(msg: Message | undefined): string {
 
 type Scenario = (userText: string, toolResults: number) => AssistantMessage | undefined;
 
-function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, scenario?: Scenario): AssistantMessage {
+function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, workerCommit: string, scenario?: Scenario): AssistantMessage {
   const sysText = context.messages
     .filter((m) => m.role === "system")
     .map((m) => getSystemMessageText(m))
@@ -84,7 +84,7 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, s
     })], { stopReason: "toolUse" });
   } else if (userText.includes("Captain answered: Use CSV")) {
     msg = toolResultsSinceUser === 0
-      ? fauxAssistantMessage([fauxToolCall("bash", { command: "printf 'CSV\\n' > format.txt && git add format.txt && git commit -qm 'Choose CSV' && git diff --check HEAD^ HEAD" })], { stopReason: "toolUse" })
+      ? fauxAssistantMessage([fauxToolCall("bash", { command: `printf 'CSV\\n' > format.txt && ${workerCommit} && git diff --check HEAD^ HEAD` })], { stopReason: "toolUse" })
       : fauxAssistantMessage([fauxToolCall("bash", {
           command: 'fleet-worker report --status done --summary "Committed CSV selection" --commit "$(git rev-parse HEAD)" --checks "git diff --check HEAD^ HEAD=pass"',
         })], { stopReason: "toolUse" });
@@ -123,7 +123,7 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, s
       );
     } else if (toolResultsSinceUser <= 2) {
       msg = fauxAssistantMessage(
-        [fauxToolCall("bash", { command: "bun test && git add -A && git commit -q -m 'feat: add multiply helper'" })],
+        [fauxToolCall("bash", { command: `bun test && ${workerCommit}` })],
         { stopReason: "toolUse" },
       );
     } else {
@@ -178,10 +178,10 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, s
   };
 }
 
-function streamInstant(model: Model<Api>, context: TranscriptContext, scenario?: Scenario): AssistantMessageEventStream {
+function streamInstant(model: Model<Api>, context: TranscriptContext, workerCommit: string, scenario?: Scenario): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   queueMicrotask(() => {
-    const message = decideAssistantMessage(context, model, scenario);
+    const message = decideAssistantMessage(context, model, workerCommit, scenario);
     const partial: AssistantMessage = { ...message, content: [] };
     stream.push({ type: "start", partial: { ...partial } });
     for (let i = 0; i < message.content.length; i++) {
@@ -228,8 +228,8 @@ function makeChatModels(provider: string, api: Api, ids: readonly string[]): Mod
   }));
 }
 
-export function installFauxE2eProviders(models: MutableModels, breakingChoice: "breaking" | "non_breaking" = "non_breaking", scenario?: Scenario): void {
-  const stream = (model: Model<Api>, context: TranscriptContext) => streamInstant(model, context, scenario);
+export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", breakingChoice = "non_breaking", scenario }: { workerCommit?: string; breakingChoice?: "breaking" | "non_breaking"; scenario?: Scenario } = {}): void {
+  const stream = (model: Model<Api>, context: TranscriptContext) => streamInstant(model, context, workerCommit, scenario);
   models.clearProviders();
   const auth = {
     apiKey: {
