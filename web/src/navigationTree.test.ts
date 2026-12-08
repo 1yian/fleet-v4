@@ -18,6 +18,25 @@ const unused = { id: "unused", name: "Unused", hostId: "" };
 const groups = (mate: ReturnType<typeof navigationTree>) => mate.children.filter((n) => n.project);
 
 describe("project navigation", () => {
+  test("puts lanes and First Mate's project groups directly under the workspace root", () => {
+    const homeCard = card("running", "firstmate", "firstmate", null, fleet.id);
+    const unassigned = card("queued", "firstmate", "firstmate");
+    const laneCard = card("held", "ship", "ship", null, fleet.id);
+    const root = navigationTree([lane("ship", "firstmate"), lane("empty")], [homeCard, unassigned, laneCard], [], [fleet]);
+    const [ship, empty, project, noProject] = root.children;
+    expect(root.key).toBe("workspace");
+    expect(root.children.map((n) => n.title)).toEqual(["ship", "empty", "Fleet", "No project"]);
+    expect([ship?.lane?.id, empty?.lane?.id]).toEqual(["ship", "empty"]);
+    expect(ship?.children[0]?.project).toMatchObject({ mateId: "ship", id: fleet.id });
+    expect(ship?.children[0]?.children[0]?.card).toEqual(laneCard);
+    expect(project?.project).toMatchObject({ mateId: "firstmate", id: fleet.id });
+    expect(project?.children[0]?.card).toEqual(homeCard);
+    expect(noProject?.project).toMatchObject({ mateId: "firstmate", id: null });
+    expect(noProject?.children[0]?.card).toEqual(unassigned);
+    expect(ship?.status).toBe("held");
+    expect(project?.status).toBe("running");
+  });
+
   test("nests lanes then projects, splitting initiatives without duplicating cards or dropping needs", () => {
     const parentCard = card("running", "ship", "ship", null, fleet.id);
     const dependent = { ...card("waiting", "ship", "ship", null, cleo.id), needs: [parentCard.id] };

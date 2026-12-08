@@ -100,7 +100,8 @@ export function navigationTree(
   repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed = false,
 ) {
   const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], cardCount: 0, closedCount: 0, ...extra });
-  const root = mk("mate:firstmate", "First Mate");
+  // The workspace root collects rows but is not itself a navigable row.
+  const root = mk("workspace", "Workspace");
   const mates = new Map<string, NavNode>([["firstmate", root]]);
   for (const lane of lanes) if (!mates.has(lane.id)) mates.set(lane.id, mk(`mate:${lane.id}`, lane.name, { lane }));
 

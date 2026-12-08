@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Card } from "../types.ts";
 import { MateTree } from "./MateTree.tsx";
 
-const card = (id: string, project: string, state: Card["state"], updatedAt: number, needs: string[] = []): Card => ({
+const card = (id: string, project: string | null, state: Card["state"], updatedAt: number, needs: string[] = []): Card => ({
   id, title: id, project, state, updatedAt, needs, mate: "firstmate", holder: "firstmate", createdAt: 0,
   initiativeId: null, initiativeSource: "auto", host: null, runningSince: null, snoozeUntil: null, verify: null,
   branchFrom: null, searchDescription: "", body: "", conversationId: null, worktreePath: null, branchName: null,
@@ -15,6 +15,21 @@ function render(cards: Card[], showClosed: boolean) {
   return renderToStaticMarkup(<MateTree cards={cards} lanes={[]} repos={[]} hosts={[]} localHostId="" initiatives={[]} triggers={[]}
     prefs={{}} save={() => {}} view={{ kind: "inbox" }} onSelect={() => {}} showClosed={showClosed} />);
 }
+
+test("renders the workspace rows without a First Mate wrapper or its saved collapse state", () => {
+  const markup = renderToStaticMarkup(<MateTree
+    lanes={[{ id: "ship", name: "Shipping", parentMateId: "firstmate", description: "", tier: "orchestrator", allowedRepos: [] }]}
+    cards={[card("assigned", "fleet", "queued", 0), card("unassigned", null, "queued", 0)]}
+    repos={[]} hosts={[]} localHostId="" initiatives={[]} triggers={[]}
+    prefs={{ "mate:firstmate": false }} save={() => {}} view={{ kind: "lane", laneId: "ship" }} onSelect={() => {}} showClosed={false} />);
+  const tree = markup.split("</nav>")[0]!;
+  expect(tree).toContain('<ul class="space-y-0.5"><li>');
+  expect(tree).not.toContain("First Mate");
+  expect(tree).not.toContain("inert");
+  expect(tree).toContain('aria-current="page" title="Shipping"');
+  expect(tree).toContain('title="fleet ·');
+  expect(tree).toContain('title="No project ·');
+});
 
 const history = ["one", "two"].flatMap((project) => Array.from({ length: 11 }, (_, i) =>
   card(`${project}-${i}`, project, i % 2 ? "canceled" : "done", i)));

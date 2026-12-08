@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Cpu, FolderGit2, Inbox, Layers, MessageSquare, Moon, Search, Server, Settings, Sun } from "lucide-react";
+import { Cpu, FolderGit2, House, Inbox, Layers, Moon, Search, Server, Settings, Sun } from "lucide-react";
 import type { Card, LaneConfig } from "../types.ts";
 import { CARD_STATUS_LABELS, cardStatus } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
@@ -26,7 +26,7 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
 
   const ic = "h-3.5 w-3.5";
   const items = [
-    { id: "firstmate", label: "First Mate", meta: "Chat", icon: <MessageSquare className={ic} />, run: () => onSelect({ kind: "chat", mateId: "firstmate" }) },
+    { id: "home", label: "Home", meta: "Chat", icon: <House className={ic} />, run: () => onSelect({ kind: "chat", mateId: "firstmate" }) },
     { id: "inbox", label: "Inbox", meta: "Decisions", icon: <Inbox className={ic} />, run: () => onSelect({ kind: "inbox" }) },
     ...lanes.map((l) => ({ id: `lane:${l.id}`, label: l.name, meta: "Lane", icon: <Layers className={ic} />, run: () => onSelect({ kind: "lane", laneId: l.id }) })),
     { id: "s-general", label: "Settings: General & Health", meta: "Settings", icon: <Settings className={ic} />, run: () => onSelect({ kind: "settings", tab: "general" }) },

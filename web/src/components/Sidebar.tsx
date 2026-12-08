@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun } from "lucide-react";
+import { House, Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun } from "lucide-react";
+import { cardStatus } from "../cardStatus.ts";
+import { useMateStream } from "../liveStream.ts";
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
@@ -116,6 +118,14 @@ export function DesktopSidebar({ collapsed, ...props }: Props & { collapsed: boo
   );
 }
 
+function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: boolean; hasRunningCards: boolean }) {
+  // Subscribe to the busy flag only, without updating the sidebar on streamed tokens.
+  const busy = useMateStream("firstmate", (stream) => !!stream?.busy);
+  if (needsAttention) return <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium leading-none text-[var(--warn)]">Needs attention</span>;
+  if (busy || hasRunningCards) return <span className="rounded-full bg-[var(--ok-soft)] px-2 py-0.5 text-[11.5px] font-medium leading-none text-[var(--ok)]">Working</span>;
+  return null;
+}
+
 export function Sidebar({
   view, onSelect, pulse, lanes, cards, triggers, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
   onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse,
@@ -123,6 +133,10 @@ export function Sidebar({
   const [addingLane, setAddingLane] = useState(false);
   const [newLaneName, setNewLaneName] = useState("");
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
+  const homeActive = view.kind === "chat" && view.mateId === "firstmate";
+  const inboxActive = view.kind === "inbox";
+  const needsAttention = cards.some((card) => card.mate === "firstmate" && card.state === "held" && cardStatus(card) !== "snoozed");
+  const hasRunningCards = cards.some((card) => card.mate === "firstmate" && card.state === "running");
   const issues = (diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
 
   const navBtn = (active: boolean) =>
@@ -152,13 +166,21 @@ export function Sidebar({
       </div>
 
       <div className="flex-1 overflow-y-auto px-2.5 py-1.5 space-y-5">
-        <button type="button" onClick={() => onSelect({ kind: "inbox" })} className={`w-full ${navBtn(view.kind === "inbox")}`}>
-          <span className="flex items-center gap-2.5"><Inbox className="h-4 w-4 text-[var(--text-muted)]" /> Inbox</span>
-          <span className="flex items-center gap-1.5 tabular-nums">
-            {pulse.needsYou > 0 && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">{pulse.needsYou}</span>}
-            {pulse.snoozed > 0 && <span className="text-[11.5px] text-[var(--text-muted)]">{pulse.snoozed}z</span>}
-          </span>
-        </button>
+        <nav aria-label="Main navigation" className="grid gap-0.5">
+          <button type="button" aria-current={homeActive ? "page" : undefined}
+            onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className={navBtn(homeActive)}>
+            <span className="flex items-center gap-2.5"><House aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Home</span>
+            <HomeStatusBadge needsAttention={needsAttention} hasRunningCards={hasRunningCards} />
+          </button>
+          <button type="button" aria-current={inboxActive ? "page" : undefined}
+            onClick={() => onSelect({ kind: "inbox" })} className={navBtn(inboxActive)}>
+            <span className="flex items-center gap-2.5"><Inbox aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Inbox</span>
+            <span className="flex items-center gap-1.5 tabular-nums">
+              {pulse.needsYou > 0 && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">{pulse.needsYou}</span>}
+              {pulse.snoozed > 0 && <span className="text-[11.5px] text-[var(--text-muted)]">{pulse.snoozed}z</span>}
+            </span>
+          </button>
+        </nav>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between px-3">

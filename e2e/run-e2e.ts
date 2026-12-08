@@ -780,8 +780,9 @@ async function run(): Promise<void> {
     }));
     const primaryHistory = history("sidebar-primary");
     const secondaryHistory = history("sidebar-secondary");
-    const prerequisite = primaryHistory[0]!;
-    const open = runtime.cards.create({ mate: "firstmate", project: prerequisite.project, title: "Sidebar open task", body: "Sidebar dependency fixture", state: "held", needs: [prerequisite.id] });
+    const satisfied = primaryHistory[0]!;
+    const blockedBy = primaryHistory[1]!;
+    const open = runtime.cards.create({ mate: "firstmate", project: blockedBy.project, title: "Sidebar open task", body: "Sidebar dependency fixture", state: "held", needs: [satisfied.id, blockedBy.id] });
     const rows = (ids: string[]) => `document.querySelectorAll(${JSON.stringify(ids.map((id) => `aside [data-card-id="${id}"]`).join(","))})`;
     const primary = rows(primaryHistory.map((card) => card.id));
     const secondary = rows(secondaryHistory.map((card) => card.id));
@@ -789,8 +790,10 @@ async function run(): Promise<void> {
     const toggle = 'aside [role="menuitemcheckbox"]';
     await page.waitForSelector(`aside [data-card-id="${open.id}"]`);
     assert(await page.eval(`${primary}.length === 0 && ${secondary}.length === 0`), "Closed cards must be hidden by default");
-    await page.clickSelector(`aside [data-card-id="${open.id}"] button[aria-label^="Open prerequisite ${prerequisite.id}:"]`);
-    await page.waitForText(prerequisite.title);
+    const dependency = (id: string) => `aside [data-card-id="${open.id}"] button[aria-label^="Open prerequisite ${id}:"]`;
+    assert(await page.eval(`!document.querySelector(${JSON.stringify(dependency(satisfied.id))})`), "Satisfied prerequisites must be hidden");
+    await page.clickSelector(dependency(blockedBy.id));
+    await page.waitForText(blockedBy.title);
     await page.clickSelector(options);
     await page.clickText(`${toggle}[aria-checked="false"]`, "Show closed cards");
     await page.waitFor(`${primary}.length === 10 && ${secondary}.length === 10`, "ten closed cards per project");
@@ -816,7 +819,15 @@ async function run(): Promise<void> {
     await page.waitForText("Worker trace");
     await page.screenshot(join(SHOTS_DIR, "02b-worker-trace.png"));
 
-    await page.clickText("aside button", "First Mate");
+    const home = 'aside nav[aria-label="Main navigation"] button:first-child';
+    await page.clickText(home, /^\s*Home/);
+    await page.waitForSelector(`${home}[aria-current="page"]`);
+    await page.clickText('aside nav[aria-label="Main navigation"] button', /^\s*Inbox/);
+    await page.clickSelector('aside button[title^="Command Palette"]');
+    const palette = 'input[placeholder="Jump to chat, card, or setting..."]';
+    await page.fill(palette, "Home");
+    await page.pressEnter(palette);
+    await page.waitForSelector(`${home}[aria-current="page"]`);
     await page.clickSelector('button[title*="Switch to light mode"]');
     await page.screenshot(join(SHOTS_DIR, "08-light-mode.png"));
     await page.clickSelector('button[title*="Switch to dark mode"]');

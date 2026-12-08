@@ -117,7 +117,7 @@ export const MateTree = memo(function MateTree({
       if (n.card) visible.set(n.card.id, n);
       else if (isExpanded(n, prefs)) shownChildren(n).forEach(visit);
     };
-    visit(root);
+    root.children.forEach(visit);
     return visible;
   }, [root, prefs, shownChildren]);
   const spotlight = (hoveredCard && visibleCards.has(hoveredCard) ? hoveredCard : focusedCard);
@@ -161,6 +161,19 @@ export const MateTree = memo(function MateTree({
   );
 
   const hostLabel = (id: string) => hostLabels.get(id) ?? (id || "local");
+
+  function triggerControls(owner: string) {
+    const watches = triggers.filter((t) => t.owner === owner);
+    const closed = watches.filter((t) => t.state === "fired" || t.state === "expired");
+    const renderTrigger = (t: (typeof watches)[number]) => <button key={t.id} className="block w-full py-1 text-left hover:text-[var(--text-primary)]" onClick={() => onSelect({ kind: "trigger", id: t.id, owner })}>
+      ◷ {t.spec.note}<small className="block pl-3">{t.state === "active" ? (t.spec.when.startsWith("event:") ? "Listening" : "Next " + new Date(t.next).toLocaleTimeString()) : t.state}{t.last ? " · Last " + new Date(t.last).toLocaleTimeString() : ""}{t.expires ? " · " + Math.max(0, Math.ceil((t.expires - Date.now()) / 60000)) + "m left" : ""}</small>
+    </button>;
+    return <>
+      {watches.filter((t) => t.state !== "fired" && t.state !== "expired").map(renderTrigger)}
+      {closed.length > 0 && <details><summary>Closed triggers · {closed.length}</summary>{closed.map(renderTrigger)}</details>}
+      <button className="py-1" onClick={() => onSelect({ kind: "trigger", id: "new", owner })}>+ New trigger</button>
+    </>;
+  }
 
   function row(n: NavNode): ReactNode {
     const { card, lane, project, initiative } = n;
@@ -273,20 +286,14 @@ export const MateTree = memo(function MateTree({
     }
 
     const target: NavView | null = project ? (project.id === null ? null : { kind: "project", projectId: project.id, mateId: project.mateId })
-      : lane ? { kind: "lane", laneId: lane.id } : { kind: "chat", mateId: "firstmate" };
+      : lane ? { kind: "lane", laneId: lane.id } : null;
     const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId
-      : (view.kind === "chat" && view.mateId === (lane?.id ?? "firstmate")) || (view.kind === "lane" && view.laneId === lane?.id);
+      : lane && ((view.kind === "chat" && view.mateId === lane.id) || (view.kind === "lane" && view.laneId === lane.id));
     const status = n.status;
     const statusTip = status ? `Most urgent card: ${CARD_STATUS_LABELS[status]}` : null;
     const EmptyBranchIcon = lane ? Layers : MessageSquare;
     const machine = project?.id != null ? (project.hostId !== undefined ? hostLabel(project.hostId || localHostId) : "Not configured") : null;
     const countTip = n.closedCount ? `${n.cardCount - n.closedCount} active · ${n.closedCount} closed` : `${n.cardCount} active cards`;
-    const owner = lane?.id ?? 'firstmate';
-    const watches = project ? [] : triggers.filter(t => t.owner === owner);
-    const closed = watches.filter(t => t.state === 'fired' || t.state === 'expired');
-    const renderTrigger = (t: (typeof watches)[number]) => <button key={t.id} className="block w-full py-1 text-left hover:text-[var(--text-primary)]" onClick={()=>onSelect({kind:'trigger',id:t.id,owner})}>
-            ◷ {t.spec.note}<small className="block pl-3">{t.state==='active'?(t.spec.when.startsWith('event:')?'Listening':'Next '+new Date(t.next).toLocaleTimeString()):t.state}{t.last?' · Last '+new Date(t.last).toLocaleTimeString():''}{t.expires?' · '+Math.max(0,Math.ceil((t.expires-Date.now())/60000))+'m left':''}</small>
-          </button>;
 
     return (
       <li key={n.key}>
@@ -308,19 +315,18 @@ export const MateTree = memo(function MateTree({
             <span title={countTip} className="ml-auto shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono tabular-nums text-[var(--text-muted)]">{n.cardCount}</span>
           </button>
         </div>
-        {!project && expanded && <div className="ml-7 text-xs text-[var(--text-muted)]">
-          {watches.filter(t => t.state !== 'fired' && t.state !== 'expired').map(renderTrigger)}
-          {closed.length > 0 && <details><summary>Closed triggers · {closed.length}</summary>{closed.map(renderTrigger)}</details>}
-          <button className="py-1" onClick={()=>onSelect({kind:'trigger',id:'new',owner})}>+ New trigger</button>
-        </div>}
+        {lane && expanded && <div className="ml-7 text-xs text-[var(--text-muted)]">{triggerControls(lane.id)}</div>}
         {renderChildren(n, expanded)}
       </li>
     );
   }
 
   return (
-    <nav aria-label="Mate, project, initiative, and card hierarchy">
-      <RunningClock active={clockActive}><ul className="space-y-0.5">{row(root)}</ul></RunningClock>
-    </nav>
+    <>
+      <nav aria-label="Lane, project, initiative, and card hierarchy">
+        <RunningClock active={clockActive}><ul className="space-y-0.5">{root.children.map(row)}</ul></RunningClock>
+      </nav>
+      <div role="group" aria-label="First Mate triggers" className="px-3 text-xs text-[var(--text-muted)]">{triggerControls("firstmate")}</div>
+    </>
   );
 });
