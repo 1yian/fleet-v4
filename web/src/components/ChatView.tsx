@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { api } from "../api.ts";
+import { useComposerDraft } from "../composerDrafts.ts";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
 import { fleetToolActions, type FleetAction } from "../../../src/axi/chatActions.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
@@ -363,38 +364,19 @@ export function composerAction(busy: boolean, text: string, trigger: "button" | 
   return busy && trigger === "button" ? "stop" : "none";
 }
 
-export function ChatView(p: Props) {
-  const [input, setInput] = useState("");
-  const [scrolled, setScrolled] = useState(false);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
-
-  const scrollRef = useRef<HTMLDivElement>(null);
+function ChatComposer({ chat, stopChat, onSubmit }: {
+  chat: Pick<Props, "mateId" | "mateName" | "busy" | "projectCount" | "machineCount" | "onSend" | "onOpenSettings">;
+  stopChat: () => void;
+  onSubmit: () => void;
+}) {
+  const p = chat;
+  const { draft, setDraft, restoreCursor } = useComposerDraft(`chat:${p.mateId}`);
+  const input = draft.text;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const chatRef = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
-  const snapped = useRef(false);
-  const progScrollUntil = useRef(0);
-  const initialCount = useRef<number | null>(null);
-  const isEmpty = p.messages.length === 0 && !p.busy && p.heldCards.length === 0;
-  if (initialCount.current === null && p.messages.length > 0) initialCount.current = p.messages.length;
-
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    const el = scrollRef.current;
-    pinned.current = true; setShowScrollBottom(false);
-    if (!el) return;
-    if (behavior === "auto") { el.scrollTop = el.scrollHeight; setScrolled(el.scrollTop > 4); return; }
-    progScrollUntil.current = Date.now() + 700;
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, []);
-
-  useEffect(() => {
-    if (isEmpty) { setScrolled(false); setShowScrollBottom(false); pinned.current = true; snapped.current = false; return; }
-    if (!snapped.current) { snapped.current = true; scrollToBottom("auto"); requestAnimationFrame(() => scrollToBottom("auto")); return; }
-    if (pinned.current) {
-      scrollToBottom(p.streamingText || p.streamingThinking ? "auto" : "smooth");
-      if (!p.busy) requestAnimationFrame(() => scrollToBottom("auto"));
-    }
-  }, [isEmpty, p.busy, p.messages.length, p.streamingText, p.streamingThinking, p.streamingTools.length, p.streamingTurnContent?.length, p.heldCards.length, scrollToBottom]);
+  const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => {
+    textareaRef.current = el;
+    restoreCursor(el);
+  }, [restoreCursor]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -403,40 +385,25 @@ export function ChatView(p: Props) {
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [input]);
 
-  const stopChat = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
-  const escapeStops = composerAction(p.busy, input, "escape") === "stop";
-  useEffect(() => {
-    if (!escapeStops) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
-      // Allow Escape after focus leaves the composer, but not in another UI surface.
-      if (e.target !== document.body && !(e.target instanceof Node && chatRef.current?.contains(e.target))) return;
-      e.preventDefault();
-      stopChat();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [escapeStops, stopChat]);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = input.trim();
     if (!trimmed) return;
-    setInput(""); pinned.current = true;
-    await p.onSend(trimmed, "steer");
+    const cleared = setDraft("", draft);
+    if (!cleared) return;
+    onSubmit();
+    // Clear on dispatch so the action can switch back to Stop while the reply streams.
+    // On failure, never overwrite text typed after dispatch.
+    try { await p.onSend(trimmed, "steer"); }
+    catch { setDraft(input, cleared); }
   };
-
-  const issues = (p.diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
-  const prompts = p.projectCount === 0
-    ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"]
-    : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
 
   const action = composerAction(p.busy, input);
   const stopping = action === "stop";
-  const composer = (
+  return (
     <form onSubmit={handleSubmit} className="fleet-composer mx-auto w-full max-w-[var(--chat-max-w)]">
       <textarea
-        ref={textareaRef} value={input} onChange={(e) => setInput(e.target.value)}
+        ref={attachTextarea} value={input} onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
           if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
           e.preventDefault();
@@ -465,6 +432,60 @@ export function ChatView(p: Props) {
       </div>
     </form>
   );
+}
+
+export function ChatView(p: Props) {
+  const [scrolled, setScrolled] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const chatRef = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const snapped = useRef(false);
+  const progScrollUntil = useRef(0);
+  const initialCount = useRef<number | null>(null);
+  const isEmpty = p.messages.length === 0 && !p.busy && p.heldCards.length === 0;
+  if (initialCount.current === null && p.messages.length > 0) initialCount.current = p.messages.length;
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const el = scrollRef.current;
+    pinned.current = true; setShowScrollBottom(false);
+    if (!el) return;
+    if (behavior === "auto") { el.scrollTop = el.scrollHeight; setScrolled(el.scrollTop > 4); return; }
+    progScrollUntil.current = Date.now() + 700;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, []);
+
+  useEffect(() => {
+    if (isEmpty) { setScrolled(false); setShowScrollBottom(false); pinned.current = true; snapped.current = false; return; }
+    if (!snapped.current) { snapped.current = true; scrollToBottom("auto"); requestAnimationFrame(() => scrollToBottom("auto")); return; }
+    if (pinned.current) {
+      scrollToBottom(p.streamingText || p.streamingThinking ? "auto" : "smooth");
+      if (!p.busy) requestAnimationFrame(() => scrollToBottom("auto"));
+    }
+  }, [isEmpty, p.busy, p.messages.length, p.streamingText, p.streamingThinking, p.streamingTools.length, p.streamingTurnContent?.length, p.heldCards.length, scrollToBottom]);
+
+  const stopChat = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
+  const escapeStops = composerAction(p.busy, "", "escape") === "stop";
+  useEffect(() => {
+    if (!escapeStops) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
+      // Allow Escape after focus leaves the composer, but not in another UI surface.
+      if (e.target !== document.body && !(e.target instanceof Node && chatRef.current?.contains(e.target))) return;
+      e.preventDefault();
+      stopChat();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [escapeStops, stopChat]);
+
+  const issues = (p.diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
+  const prompts = p.projectCount === 0
+    ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"]
+    : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
+
+  const composer = <ChatComposer chat={p} stopChat={stopChat} onSubmit={() => { pinned.current = true; }} />;
 
   return (
     <div ref={chatRef} className="fleet-chat relative flex flex-col h-full min-w-0">

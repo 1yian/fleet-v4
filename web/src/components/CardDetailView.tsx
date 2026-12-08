@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, Server, Terminal, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
+import { useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
@@ -47,6 +48,24 @@ const DepList = ({ title, cards, onOpenCard }: { title: string; cards: Card[]; o
   </div>
 );
 
+function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply: (text: string, onSent: () => void) => void }) {
+  const { draft, setDraft, restoreCursor } = useComposerDraft(`card:${card.id}`);
+  const trimmed = draft.text.trim();
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!trimmed || busy) return;
+        onReply(trimmed, () => setDraft("", draft));
+      }}
+      className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]"
+    >
+      <input ref={restoreCursor} value={draft.text} onChange={(e) => setDraft(e.target.value)} placeholder={`Reply on ${card.id} (wakes ${card.holder})...`} className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
+      <Button type="submit" size="xs" disabled={busy || !trimmed}>Reply <CornerDownLeft className="h-3.5 w-3.5" /></Button>
+    </form>
+  );
+}
+
 export function CardDetailView({ waitingOnTriggers = [], cardId, initialCard, initiatives = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const [tab, setTab] = useState<"trace" | "summary">(
     !initialCard?.conversationId || (initialCard.state === "held" && initialCard.holder === "captain") ? "summary" : "trace",
@@ -58,7 +77,6 @@ export function CardDetailView({ waitingOnTriggers = [], cardId, initialCard, in
   const [workerLogs, setWorkerLogs] = useState<ChatMessage[]>([]);
   const [diff, setDiff] = useState<{ stat: string; diff: string; files: string[]; dirty: boolean } | null>(null);
   const [diffState, setDiffState] = useState<"idle" | "loading" | "ready" | "error">("idle");
-  const [replyText, setReplyText] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -238,18 +256,10 @@ export function CardDetailView({ waitingOnTriggers = [], cardId, initialCard, in
             )}
 
             {isOpen && !isCaptainHeld && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const trimmed = replyText.trim();
-                  if (!trimmed || busy) return;
-                  void runAction(async () => { const r = await api.replyCard(card.id, trimmed); setReplyText(""); setCard(r.card); setEntries((prev) => [...prev, r.entry]); });
-                }}
-                className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]"
-              >
-                <input value={replyText} onChange={(e) => setReplyText(e.target.value)} placeholder={`Reply on ${card.id} (wakes ${card.holder})...`} className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
-                <Button type="submit" size="xs" disabled={busy || !replyText.trim()}>Reply <CornerDownLeft className="h-3.5 w-3.5" /></Button>
-              </form>
+              <CardReply card={card} busy={busy} onReply={(text, onSent) => void runAction(async () => {
+                const r = await api.replyCard(card.id, text);
+                onSent(); setCard(r.card); setEntries((prev) => [...prev, r.entry]);
+              })} />
             )}
           </div>
         </div>

@@ -1,0 +1,82 @@
+import { useCallback, useSyncExternalStore } from "react";
+
+type DraftKey = `${"chat" | "card"}:${string}`;
+type Draft = { readonly text: string };
+type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
+const storageKey = (key: DraftKey) => `fleet-composer-draft:${key}`;
+const storageKinds = ["sessionStorage", "localStorage"] as const;
+const emptyDraft: Draft = { text: "" };
+
+type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export function createDraftStore(getStorage: (kind: typeof storageKinds[number]) => DraftStorage, debounceMs = 300) {
+  const entries = new Map<DraftKey, Entry>();
+
+  function entryFor(key: DraftKey): Entry {
+    let entry = entries.get(key);
+    if (!entry) {
+      let text = "";
+      for (const kind of storageKinds) {
+        try {
+          const saved = getStorage(kind).getItem(storageKey(key));
+          if (saved !== null) { text = saved; break; }
+        } catch { /* Storage may be unavailable. */ }
+      }
+      entry = { draft: { text }, listeners: new Set() };
+      entries.set(key, entry);
+    }
+    return entry;
+  }
+
+  function flush(key: DraftKey, entry: Entry) {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+    const { text } = entry.draft;
+    for (const kind of storageKinds) {
+      try {
+        if (text === "") getStorage(kind).removeItem(storageKey(key));
+        else getStorage(kind).setItem(storageKey(key), text);
+      } catch { /* Keep the in-memory draft if storage is blocked or full. */ }
+    }
+  }
+
+  return {
+    getDraft: (key: DraftKey) => entryFor(key).draft,
+    subscribe(key: DraftKey, listener: () => void) {
+      const { listeners } = entryFor(key);
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    setDraft(key: DraftKey, text: string, expected?: Draft) {
+      const entry = entryFor(key);
+      if ((expected && entry.draft !== expected) || entry.draft.text === text) return;
+      const next = { text };
+      entry.draft = next;
+      if (text === "") flush(key, entry);
+      else {
+        clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => flush(key, entry), debounceMs);
+      }
+      for (const listener of entry.listeners) listener();
+      return next;
+    },
+    flushPending() {
+      for (const [key, entry] of entries) if (entry.timer !== undefined) flush(key, entry);
+    },
+  };
+}
+
+const store = createDraftStore((kind) => window[kind]);
+// In-app navigation keeps the timer alive. A document reload might not.
+if (typeof window !== "undefined") window.addEventListener("pagehide", store.flushPending);
+
+export function useComposerDraft(key: DraftKey) {
+  const subscribe = useCallback((listener: () => void) => store.subscribe(key, listener), [key]);
+  const getSnapshot = useCallback(() => store.getDraft(key), [key]);
+  const draft = useSyncExternalStore(subscribe, getSnapshot, () => emptyDraft);
+  const setDraft = useCallback((text: string, expected?: Draft) => store.setDraft(key, text, expected), [key]);
+  const restoreCursor = useCallback((el: HTMLInputElement | HTMLTextAreaElement | null) => {
+    if (el?.value) el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  return { draft, setDraft, restoreCursor };
+}
