@@ -177,9 +177,10 @@ export class DiagnosticsEngine {
       if (repo.delivery === "pr" && !(await runOnHost(host, "gh auth status >/dev/null 2>&1", { timeoutMs: 10000 }).catch(() => ({ ok: false }))).ok) {
         addIssue(`repo-gh-${repo.id}`, "error", "repo", `GitHub CLI unavailable for ${repo.name}`, `PR delivery requires authenticated gh on ${host.label}.`, "Install gh and run gh auth login on the project machine.");
       }
-      const isManaged = host.sshTarget
-        ? repo.path.includes("/repos/")
-        : expandHome(repo.path) === expandHome(this.deps.configStore.managedRepoPath(repo.id, host.id));
+      const isManaged = this.deps.configStore.isManagedRepo(repo);
+      if (repo.lastSync?.state.startsWith("STUCK:")) {
+        addIssue(`repo-sync-${repo.id}`, "error", "repo", `${repo.id}: ${repo.lastSync.state.slice(7)}`, repo.lastSync.state, "Inspect the clone and origin before reconciling the base.");
+      }
       const cloneExists = host.sshTarget ? Boolean(this.hostProbes.get(host.id)?.reachable) : existsSync(join(expandHome(repo.path), ".git"));
       repoHealths.push({
         id: repo.id, name: repo.name, hostId: host.id, managedClone: isManaged, cloneExists,

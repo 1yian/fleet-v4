@@ -57,8 +57,6 @@ export async function ensureManagedClone(opts: {
     '    if [ "$ORIGIN" != "$SRC" ] && [ -d "$SRC/.git" ]; then git clone "$SRC" "$TARGET" && ORIGIN="$SRC"; else echo "Clone failed for $ORIGIN" >&2; exit 1; fi',
     "  fi",
     "  FRESH=1",
-    "else",
-    '  git -C "$TARGET" fetch --prune origin >/dev/null 2>&1 || true',
     "fi",
     'BASE=$(git -C "$TARGET" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed "s@^refs/remotes/origin/@@" || true)',
     `if [ -z "$BASE" ]; then BASE=${shellQuote(baseBranch)}; fi`,
@@ -111,7 +109,7 @@ export async function provisionWorktree(opts: {
   readonly scrubber: SecretScrubber;
 }): Promise<ProvisionedWorktree> {
   const branchName = `fleet/${opts.cardId}`;
-  const startRef = opts.branchFromRef || opts.repo.baseBranch || "main";
+  const startRef = opts.branchFromRef || `refs/heads/${opts.repo.baseBranch}`;
   const cacheSeed = opts.repo.source && !isGitRemoteUrl(opts.repo.source) ? opts.repo.source : null;
   const wsRootExpr = opts.host?.sshTarget
     ? `${resolveRemotePathExpr(opts.host.fleetHome || "~/.fleet-v4")}/workspaces`
@@ -128,20 +126,17 @@ export async function provisionWorktree(opts: {
       return `SRC_CACHE=""; if [ -e "$REPO/${rel}" ]; then SRC_CACHE="$REPO/${rel}"; elif [ -n "$SEED" ] && [ -e "$SEED/${rel}" ]; then SRC_CACHE="$SEED/${rel}"; fi; if [ -n "$SRC_CACHE" ] && [ ! -e "$WT/${rel}" ]; then mkdir -p "$(dirname "$WT/${rel}")"; ${cpCmd}; fi`;
     });
 
-  const addNewBranch = opts.branchFromRef
-    ? `git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)} 2>/dev/null || git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" HEAD 2>/dev/null`
-    : `git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(`origin/${startRef}`)} 2>/dev/null || git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)} 2>/dev/null || git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" HEAD 2>/dev/null`;
-
   const script = [
     `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
     `SEED=${cacheSeed ? resolveRemotePathExpr(cacheSeed) : '""'}`,
     `if [ ! -d "$REPO" ]; then echo "Repo path does not exist: $REPO" >&2; exit 2; fi`,
-    'git -C "$REPO" fetch --prune origin >/dev/null 2>&1 || true',
+    "set -e",
     `WS_ROOT=${wsRootExpr}`,
     'mkdir -p "$WS_ROOT"',
     `WT="$WS_ROOT/${opts.cardId}"`,
     'if [ ! -d "$WT" ]; then',
-    `  ${addNewBranch} || git -C "$REPO" worktree add -q "$WT" ${shellQuote(branchName)} || git -C "$REPO" worktree add -q --force "$WT" ${shellQuote(branchName)}`,
+    '  git -C "$REPO" worktree prune',
+    `  if git -C "$REPO" show-ref --verify --quiet ${shellQuote("refs/heads/" + branchName)}; then git -C "$REPO" worktree add -q "$WT" ${shellQuote(branchName)}; else git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)}; fi`,
     "fi",
     ...cowLines,
     'echo "WORKTREE_PATH=$(cd "$WT" && pwd)"; echo "REPO_PATH=$(cd "$REPO" && pwd)"',

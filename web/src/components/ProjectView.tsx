@@ -26,6 +26,7 @@ export const ProjectView = memo(function ProjectView({
   const fields = repo ? [
     ["Machine", machine],
     ["Base branch", repo.baseBranch],
+    ["Last origin sync", repo.lastSync ? `${new Date(repo.lastSync.at).toLocaleString()} · ${repo.lastSync.state}` : "Not synced yet"],
     ["Merge policy", mergePolicyLabels[repo.mergePolicy]],
     ["Rigor", repo.rigor],
     ["Reviewer cadence", `${repo.review_reviewer_per_round === "fresh" ? "Fresh reviewer each round" : "Same reviewer across rounds"} · max ${repo.maxReviewRounds} rounds`],

@@ -54,7 +54,9 @@ function buildRemoteScript(command: string, opts?: { readonly cwd?: string; read
   const parts = ['export PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"'];
   for (const [k, v] of Object.entries(opts?.env ?? {})) if (/^[A-Za-z_][A-Za-z0-9_]*$/u.test(k)) parts.push(`export ${k}=${shellQuote(v)}`);
   if (opts?.cwd) parts.push(`cd ${resolveRemotePathExpr(opts.cwd)}`);
-  return [...parts, command].join(" && ");
+  // Guard the whole (possibly multiline) script: if cd fails, none of its
+  // commands should run in the remote login directory.
+  return [...parts, `{\n${command}\n}`].join(" && ");
 }
 
 // A check is host-side, not a worker: do not source project setup, login profiles,

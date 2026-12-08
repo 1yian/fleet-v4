@@ -36,7 +36,7 @@ import { InvalidPull, PullDelivery, pullBody } from "../runner/pullDelivery.ts";
 import type { MergeItem } from "../board/mergeQueue.ts";
 import { upstreamCandidate, applyUpstream } from "../runner/queueUpstream.ts";
 import { mechanicalRebase } from "../runner/mechanicalRebase.ts";
-import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
+import { landBranchOnBase, publishLandedBase, runInternalVerification } from "../runner/verify.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
@@ -321,7 +321,7 @@ export class FleetRuntime {
     readonly baseBranch?: string; readonly mergePolicy?: MergePolicy; readonly rigor?: Rigor;
     readonly review_reviewer_per_round?: "same" | "fresh"; readonly sandbox?: boolean;
     readonly cowPaths?: readonly string[];
-    readonly startupScript?: string; readonly maxReviewRounds?: number; readonly useDirectPath?: boolean;
+    readonly startupScript?: string; readonly maxReviewRounds?: number; readonly useDirectPath?: boolean; readonly publishToOrigin?: boolean;
   }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {
     const host = this.configStore.getHost(input.hostId);
     const rawSource = input.source.trim();
@@ -332,6 +332,7 @@ export class FleetRuntime {
     const managedPath = input.useDirectPath ? rawSource : this.configStore.managedRepoPath(id, host.id);
 
     const draft = RepoConfigSchema.parse({
+      publishToOrigin: input.publishToOrigin,
       id, name: input.name?.trim() || derivedName, source: rawSource, path: managedPath, hostId: host.id,
       delivery: input.delivery, mergeMethod: input.mergeMethod,
       baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", mergePolicy: input.mergePolicy ?? "ask_on_breaking",
@@ -583,7 +584,7 @@ export class FleetRuntime {
           server: r.server.url,
           setup: `${r.setupProgress.completed}/${r.setupProgress.total}`,
           hosts: r.hosts.map((h) => ({ id: h.hostId, ssh: h.sshTarget ?? "local", reachable: h.reachable, os: `${h.platform}/${h.arch}`, cpus: h.cpus, ram_gb: h.memoryGb })),
-          repos: r.repos.map((rp) => ({ id: rp.id, host: rp.hostId, branch: rp.baseBranch, merge: rp.mergePolicy, rigor: rp.rigor, sandbox: rp.sandbox, cloned: rp.cloneExists })),
+          repos: r.repos.map((rp) => ({ id: rp.id, host: rp.hostId, branch: rp.baseBranch, merge: rp.mergePolicy, rigor: rp.rigor, sandbox: rp.sandbox, cloned: rp.cloneExists, lastSync: this.configStore.getRepo(rp.id)?.lastSync ?? null })),
           issues: r.issues.map((i) => ({ severity: i.severity, title: i.title, detail: i.detail })),
         };
       },
@@ -701,7 +702,7 @@ export class FleetRuntime {
     this.stopGrouping?.();
     this.stopTriggerEvents?.();
     this.stopDreamCardWatch?.();
-    await Promise.allSettled(this.triggerTicks);
+    await Promise.allSettled([...this.triggerTicks, ...this.upstreamScans.values()]);
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.harness?.close(BACKGROUND_CONTEXT);
@@ -1451,8 +1452,16 @@ export class FleetRuntime {
   }
 
   private async snapshotUpstream(repo: RepoConfig): Promise<void> {
-    const head = await upstreamCandidate(repo, this.configStore.getHost(repo.hostId));
-    if (!head || this.stopped) return;
+    const host = this.configStore.getHost(repo.hostId);
+    if (!host.enabled) return;
+    const blocked = () => this.cards.mergeQueue.list(repo.id).some(i => i.kind === "upstream" && i.phase === "blocked");
+    const { head, state } = await upstreamCandidate(repo, host).catch(error => {
+      if (!blocked()) this.recordSync(repo, "STUCK: cannot confirm origin base");
+      throw error;
+    });
+    if (this.stopped) return;
+    if (!blocked()) this.recordSync(repo, state);
+    if (!head) return;
     const id = "origin/" + repo.baseBranch + "@" + head;
     if (!this.cards.mergeQueue.list(repo.id).some(i => i.id === id)) this.cards.mergeQueue.admit({ project: repo.id, kind: "upstream", id, phase: "ready", head, approval: null });
   }
@@ -1533,13 +1542,15 @@ export class FleetRuntime {
           if (item.phase === "blocked") break;
           try {
             await applyUpstream(repo, this.configStore.getHost(repo.hostId), item.head);
-          } catch (err) {
-            const reason = `Cannot integrate ${item.id} in ${repo.id}. ${this.scrubber.scrubText(String(err))} Then retry the upstream item.`;
+          } catch (error) {
+            const reason = this.scrubber.scrubText(`STUCK: ${repo.id} ${item.id}: ${error instanceof Error ? error.message : "Cannot integrate upstream."}`);
             queue.admit({ ...item, phase: "blocked" }, () => {
               this.cards.enqueueSystemWake("firstmate", "merge_queue.blocked", reason, { project: repo.id, reason }, false);
             });
+            this.recordSync(repo, reason);
             break;
           }
+          this.recordSync(repo, `integrated origin ${item.head}`);
           queue.remove(repo.id,item.id);
           continue;
         }
@@ -1598,6 +1609,14 @@ export class FleetRuntime {
       ? { status: "behind" as const, message: "Resuming mechanical rebase checks.", rebaseTarget: verify.pendingRebase.target }
       : await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
     if (landing.status === "merged") {
+      const current = this.configStore.getRepo(repo.id);
+      const error = current?.publishToOrigin && current.path === repo.path && current.baseBranch === repo.baseBranch && current.hostId === repo.hostId
+        ? await publishLandedBase(current, host) : null;
+      if (error) {
+        this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", landingMessage: error, updatedAt: Date.now() } });
+        this.cards.hold(card.id, card.mate, { reason: error, by: "system:landing" });
+        return { status: "failed", message: error };
+      }
       this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", landingMessage: landing.message, updatedAt: Date.now() } });
       const closed = this.cards.closeCard(card.id, landing.message, "system:landing");
       if (closed) this.cleanupCardWorktreeIfPresent(closed.card);
@@ -1844,6 +1863,14 @@ export class FleetRuntime {
     }
     try { cleanupAttachments(); } catch { console.warn("Attachment cleanup unavailable"); }
   }
+
+  private recordSync(repo: RepoConfig, state: string): void {
+    const current = this.configStore.getRepo(repo.id);
+    if (!current || current.path !== repo.path || current.hostId !== repo.hostId || current.baseBranch !== repo.baseBranch) return;
+    this.configStore.upsertRepo({ ...current, lastSync: { at: Date.now(), state } });
+    this.bus.publish("config.updated", { kind: "repo", id: repo.id });
+  }
+
   private async tick(): Promise<void> {
     this.cleanOldAttachments();
     if (this.stopped) return;
@@ -2037,6 +2064,8 @@ export class FleetRuntime {
 
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         renew(WORKER_TOOL_LEASE_MS, true);
+        // Detection is best-effort here: a worker needs the local base, not origin.
+        await this.observeUpstream(repo).catch(() => this.bus.publish("merge_queue.fetch_failed", { project: repo.id }));
         const prov = await provisionWorktree({ workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, branchFromRef: card.branchFrom ? this.cards.get(card.branchFrom)?.branchName ?? null : null, secretStore: this.secretStore, scrubber: this.scrubber });
         ({ worktreePath, branchName } = prov);
         this.cards.updateExecution(card.id, { worktreePath, branchName });
