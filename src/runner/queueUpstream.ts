@@ -2,20 +2,20 @@ import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import { landingPreflight } from "./landingPreflight.ts";
 import { parseKeyValues, runOnHost, shellQuote } from "./hosts.ts";
 
-// Snapshot an immutable commit. Later fetches must not move a queued target.
-export async function upstreamCandidate(repo: RepoConfig, host?: HostConfig): Promise<{ head: string | null; state: string }> {
+export async function fetchOriginBase(repo: RepoConfig, host?: HostConfig) {
   const base = shellQuote(repo.baseBranch || 'main');
   const result = await runOnHost(host, `set -e
-    git remote get-url origin >/dev/null 2>&1 || { echo 'skipped: no origin remote'; exit 0; }
+    git remote get-url origin >/dev/null 2>&1 || { echo 'STATE=skipped: no origin remote'; exit 0; }
     GIT_TERMINAL_PROMPT=0 git fetch -q --no-write-fetch-head origin ${shellQuote(`+refs/heads/${repo.baseBranch || 'main'}:refs/remotes/origin/${repo.baseBranch || 'main'}`)} || exit 1
-    sha=$(git rev-parse --verify refs/remotes/origin/${base}) || exit 1
+    sha=$(git rev-parse --verify refs/remotes/origin/${base})
+    echo "ORIGIN=$sha"
     local_head=$(git rev-parse --verify refs/heads/${base})
-    if [ "$sha" = "$local_head" ]; then echo 'already current';
-    elif git merge-base --is-ancestor "$sha" "$local_head"; then echo "local ahead ($local_head; origin $sha)";
-    else echo "$sha"; fi`, { cwd: repo.path, timeoutMs: 60_000 });
+    if [ "$sha" = "$local_head" ]; then echo 'STATE=already current';
+    elif git merge-base --is-ancestor "$sha" "$local_head"; then echo "STATE=local ahead ($local_head; origin $sha)";
+    else echo "CANDIDATE=$sha"; echo "STATE=queued origin $sha"; fi`, { cwd: repo.path, timeoutMs: 60_000 });
   if (!result.ok) throw Error('Cannot confirm origin base.');
-  const state = result.stdout.trim();
-  return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(state) ? { head: state, state: `queued origin ${state}` } : { head: null, state };
+  const snapshot = parseKeyValues(result.stdout);
+  return { originHead: snapshot.ORIGIN, candidate: snapshot.CANDIDATE, state: snapshot.STATE! };
 }
 
 export async function applyUpstream(repo: RepoConfig, host: HostConfig | undefined, sha: string): Promise<void> {
