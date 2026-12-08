@@ -59,7 +59,6 @@ export const FleetConfigSchema = z.object({
   host: z.string().default("127.0.0.1"),
   port: z.number().int().min(1).max(65535).default(4100),
   dataDir: z.string().default(""),
-  skillSources: z.array(z.string().min(1)).default(["~/.agents/skills/principles"]),
   piAuthPath: z.string().default("~/.pi/agent/auth.json"),
   piTiersPath: z.string().default("~/.pi/agent/tiers.json"),
   jevModel: z.string().default("jev-latest"),

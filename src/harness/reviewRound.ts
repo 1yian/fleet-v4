@@ -58,7 +58,7 @@ export function restoreReviewTools(cards: CardStore, tools: ReviewWorkerTools, b
   }
 }
 
-export async function runReviewRound(opts: { skillSources: readonly string[]; extraProtected?: string[]; extensions: Extension[]; removedTools: NonNullable<Extension['tools']>; attachmentsDir: string; prepare?: (host: HostConfig, builder: string, head: string) => Promise<ReviewLaunch>; stopped?: () => boolean; cards: CardStore; harness: Harness; router: ModelRouter; tools: ReviewWorkerTools; builder: Card; delta?: { head: string; base: string }; change: ReviewChange; host: HostConfig; fresh: boolean; maxRounds: number; scrub: (s: string) => string; evidenceDir?: string }) {
+export async function runReviewRound(opts: { extraProtected?: string[]; extensions: Extension[]; removedTools: NonNullable<Extension['tools']>; attachmentsDir: string; prepare?: (host: HostConfig, builder: string, head: string) => Promise<ReviewLaunch>; stopped?: () => boolean; cards: CardStore; harness: Harness; router: ModelRouter; tools: ReviewWorkerTools; builder: Card; delta?: { head: string; base: string }; change: ReviewChange; host: HostConfig; fresh: boolean; maxRounds: number; scrub: (s: string) => string; evidenceDir?: string }) {
   const { cards, builder, change } = opts;
   const entries = cards.listEntries(builder.id);
   const history = entries.filter((e) => e.by === "system:review" && e.kind === "verify").map((e) => e.meta?.["round"] as ReviewRound | undefined).filter((r): r is ReviewRound => !!r);
@@ -116,7 +116,7 @@ export async function runReviewRound(opts: { skillSources: readonly string[]; ex
   let key: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const skills = await provisionSkills(opts.host, builder.worktreePath!, skillsFor("reviewer", opts.skillSources));
+    const skills = await provisionSkills(opts.host, builder.worktreePath!, skillsFor("reviewer"));
     launch = parked?.assignment.launch ?? await (opts.prepare ?? (async (host, path, head) => prepareReviewLaunch(host, await prepareReviewCopy(host, path, head), opts.extraProtected, skills.map(s => s.dir))))(opts.host, builder.worktreePath!, change.head);
     let assignment: ReviewAssignment = { launch, worktree: launch.copy, host: opts.host, base: change.base, head: change.head, previous: !proofOnly && !reconsider ? opts.delta?.head ?? previous?.verdict.head : undefined, previousBase: opts.delta?.base ?? previous?.base };
     const config = { cwd: launch.copy, extensions: [...opts.extensions, opts.tools.extension], tools: { remove: opts.removedTools } };

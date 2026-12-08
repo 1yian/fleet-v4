@@ -21,7 +21,7 @@ bun run src/cli.ts lock --slots 2 -- <heavy command>
 
 ## Attach host evidence
 
-Fleet reads external skill directories from `skillSources` in `fleet.yaml`. The default is `["~/.agents/skills/principles"]`; use `[]` for built-in skills only. Each directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `lane`, `worker`, and `reviewer`. Mates and workers can run `fleet skill principles [file]`; reviewers read the path listed in their prompt. SSH hosts need rsync to receive skill files during provisioning.
+Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `lane`, `worker`, and `reviewer`. The bundled `principles` skill is available to all four roles. Mates and workers can run `fleet skill principles [file]`; reviewers read the path listed in their prompt. SSH hosts use rsync to make the bundled files available to worker and reviewer tools.
 
 When a worker cannot run a live check in its sandbox, a mate or the captain can run it at the card's committed HEAD and attach the result:
 

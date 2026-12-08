@@ -54,7 +54,6 @@ export interface AxiEvidenceInput {
 export type ActionReply = Record<string, unknown> & { readonly status: string; readonly message: string };
 
 export interface AxiBackend {
-  readonly skillSources: readonly string[];
   readonly trigger:(owner:string,op:string,id:string,flags:Record<string,unknown>)=>Record<string,unknown>;
   readonly getPulse: () => FleetPulse;
   readonly listQueue: (project?: string) => import("../board/mergeQueue.ts").MergeItem[];
@@ -1022,7 +1021,7 @@ export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args:
     const help = "usage: fleet skill [name [file]]";
     if (args.length > 3) return usageErr("too many arguments", help);
     if (args[1] === "--help" || args[1] === "-h") return ok(help);
-    const skills = skillsFor(principal.role === "worker" ? "worker" : principal.mateId === "firstmate" ? "firstmate" : "lane", backend.skillSources);
+    const skills = skillsFor(principal.role === "worker" ? "worker" : principal.mateId === "firstmate" ? "firstmate" : "lane");
     if (!args[1]) return ok(skills.map(s => `${s.name}: ${s.description}`).join("\n") || "No skills available.");
     const skill = skills.find(s => s.name === args[1]);
     const body = skill && readSkill(skill, args[2]);
