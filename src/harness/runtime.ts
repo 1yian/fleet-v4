@@ -897,7 +897,7 @@ export class FleetRuntime {
         const cleanText = this.scrubber.scrubText(extractBlocks(modelMessage?.content, "text"));
         const deliveredText = cleanText.trim() ? cleanText : `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`;
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
-        const turnContent = activity.blocks(toolsList, { id: answerId, text: deliveredText });
+        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText });
         const hasVisual = turnContent?.some(b => b.type === "visual");
         if (hasVisual && turnContent) {
           const tail = turnContent.at(-1);
