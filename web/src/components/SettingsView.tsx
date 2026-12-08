@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Brain, Cpu, FolderGit2, KeyRound, Layers, Loader2, Play, Plus, RefreshCw, Server, Sliders, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
 import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, MergePolicy, RepoConfig, Rigor } from "../types.ts";
+import { InstructionsSection } from "./InstructionsSection.tsx";
 import { Badge, Button, Input, SegmentedControl, Select, SettingRow, SettingSection, SidebarOpenButton, StatusDot, Textarea } from "./ui.tsx";
 
 export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models";
@@ -9,6 +10,8 @@ export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "model
 interface Props {
   data: BootstrapPayload; initialTab?: SettingsTab; projectId?: string; theme: "dark" | "light";
   sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onToggleTheme: (next: "dark" | "light") => void;
+  charterRevision: number;
+  onOpenLane: (id: string) => void;
   onRefresh: () => Promise<void>; onAskFirstMate: (prompt: string) => void;
 }
 
@@ -23,7 +26,7 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }>
 const Notice = ({ text }: { text: string | null }) =>
   text ? <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] text-[var(--text-secondary)]">{text}</div> : null;
 
-export function SettingsView({ data, initialTab = "general", projectId, theme, sidebarCollapsed, onToggleSidebar, onToggleTheme, onRefresh, onAskFirstMate }: Props) {
+export function SettingsView({ data, initialTab = "general", projectId, theme, sidebarCollapsed, onToggleSidebar, onToggleTheme, charterRevision, onOpenLane, onRefresh, onAskFirstMate }: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   useEffect(() => setTab(initialTab), [initialTab]);
   return (
@@ -42,10 +45,10 @@ export function SettingsView({ data, initialTab = "general", projectId, theme, s
             ))}
           </nav>
           <div key={tab} className="fleet-view-enter flex-1 min-w-0 space-y-6 pb-10">
-            {tab === "general" && <GeneralSection data={data} theme={theme} onToggleTheme={onToggleTheme} onRefresh={onRefresh} onAskFirstMate={onAskFirstMate} />}
+            {tab === "general" && <GeneralSection data={data} charterRevision={charterRevision} theme={theme} onToggleTheme={onToggleTheme} onRefresh={onRefresh} onAskFirstMate={onAskFirstMate} />}
             {tab === "projects" && <ProjectsSection key={projectId ?? "default"} data={data} projectId={projectId} onRefresh={onRefresh} />}
             {tab === "machines" && <MachinesSection data={data} onRefresh={onRefresh} />}
-            {tab === "lanes" && <LanesMemorySection data={data} onRefresh={onRefresh} />}
+            {tab === "lanes" && <LanesMemorySection data={data} onRefresh={onRefresh} onOpenLane={onOpenLane} />}
             {tab === "models" && <ModelsSafetySection data={data} />}
           </div>
         </div>
@@ -54,7 +57,7 @@ export function SettingsView({ data, initialTab = "general", projectId, theme, s
   );
 }
 
-function GeneralSection({ data, theme, onToggleTheme, onRefresh, onAskFirstMate }: Pick<Props, "data" | "theme" | "onToggleTheme" | "onRefresh" | "onAskFirstMate">) {
+function GeneralSection({ data, theme, onToggleTheme, charterRevision, onRefresh, onAskFirstMate }: Pick<Props, "data" | "charterRevision" | "theme" | "onToggleTheme" | "onRefresh" | "onAskFirstMate">) {
   const [checking, setChecking] = useState(false);
   const diag = data.diagnostics;
   const tone = diag.overallStatus === "healthy" ? "ok" : diag.overallStatus === "degraded" ? "danger" : "warn";
@@ -85,6 +88,7 @@ function GeneralSection({ data, theme, onToggleTheme, onRefresh, onAskFirstMate 
           </SettingRow>
         ))}
       </SettingSection>
+      <InstructionsSection mateId="firstmate" mateName="First Mate" charterRevision={charterRevision} />
     </div>
   );
 }
@@ -345,7 +349,7 @@ function MachinesSection({ data, onRefresh }: { data: BootstrapPayload; onRefres
   );
 }
 
-function LanesMemorySection({ data, onRefresh }: { data: BootstrapPayload; onRefresh: () => Promise<void> }) {
+function LanesMemorySection({ data, onRefresh, onOpenLane }: Pick<Props, "data" | "onRefresh" | "onOpenLane">) {
   const [scopes, setScopes] = useState<MemoryScope[]>([]);
   const [checkpoints, setCheckpoints] = useState<DreamerCheckpoint[]>([]);
   const [selectedScope, setSelectedScope] = useState("global");
@@ -369,6 +373,7 @@ function LanesMemorySection({ data, onRefresh }: { data: BootstrapPayload; onRef
         </div>
         {data.config.lanes.length === 0 ? <SettingRow label="No lanes yet" description="First Mate handles all projects directly until you add a lane."><span /></SettingRow> : data.config.lanes.map((lane) => (
           <SettingRow key={lane.id} label={lane.name} description={lane.allowedRepos.length ? `Projects: ${lane.allowedRepos.join(", ")}` : "All configured projects"}>
+            <Button variant="secondary" size="xs" aria-label={`${lane.name} lane configuration`} onClick={() => onOpenLane(lane.id)}>Lane configuration</Button>
             <Button variant="ghost" size="xs" onClick={async () => { await api.deleteLane(lane.id); await Promise.all([onRefresh(), load()]); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button>
           </SettingRow>
         ))}

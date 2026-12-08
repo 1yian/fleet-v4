@@ -1,9 +1,6 @@
-import { useEffect, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { api } from "../api.ts";
 import { isClosed } from "../navigationTree.ts";
 import type { Card, FleetConfig } from "../types.ts";
+import { InstructionsSection } from "./InstructionsSection.tsx";
 import { WorkspaceCards, WorkspaceDetail, type WorkspaceDetailNav } from "./WorkspaceDetail.tsx";
 import { Button, SettingSection } from "./ui.tsx";
 
@@ -16,17 +13,6 @@ export function LaneView({
   charterRevision: number;
 } & WorkspaceDetailNav) {
   const lane = config.lanes.find((l) => l.id === id);
-  const [charter, setCharter] = useState<string | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    let ignore = false;
-    api.getCharter(id).then(
-      (res) => { if (!ignore) { setCharter(res.charter); setError(""); } },
-      (err: Error) => { if (!ignore) setError(err.message); },
-    );
-    return () => { ignore = true; };
-  }, [id, charterRevision]);
 
   if (!lane) return <p className="p-6 text-[var(--text-muted)]">This lane no longer exists.</p>;
   const parent = config.lanes.find((l) => l.id === lane.parentMateId);
@@ -49,13 +35,7 @@ export function LaneView({
           <p className="text-[var(--text-secondary)]">{lane.description || "No description configured."}</p>
         </div>
 
-        <SettingSection title="Charter">
-          <div className="fleet-prose p-4 overflow-x-auto">
-            {error ? <p role="alert">Could not load charter: {error}</p>
-              : charter === null ? "Loading charter..."
-                : <ReactMarkdown remarkPlugins={[remarkGfm]}>{charter || "No charter configured."}</ReactMarkdown>}
-          </div>
-        </SettingSection>
+        <InstructionsSection key={id} mateId={id} mateName={lane.name} charterRevision={charterRevision} />
 
         <SettingSection title="Allowed projects" description={lane.allowedRepos.length ? "Limited to the listed projects." : "All configured projects are allowed."}>
           {repos.length === 0 && <p className="p-4 text-[var(--text-muted)]">No projects configured.</p>}
@@ -81,7 +61,7 @@ export function LaneView({
 
         <WorkspaceCards title="Active cards" empty="No active cards." cards={active} onSelect={onSelect} />
 
-        <p className="text-[12.5px] text-[var(--text-muted)]">Read-only configuration. Ask a mate to manage lanes using fleet_setup or edit the charter in lane chat.</p>
+        <p className="text-[12.5px] text-[var(--text-muted)]">To change other lane settings, ask a mate to manage the lane using fleet_setup.</p>
     </WorkspaceDetail>
   );
 }

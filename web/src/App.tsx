@@ -41,7 +41,6 @@ export function App() {
   const navigationPrefs = useNavigationPrefs();
 
   const [chatHistory, setChatHistory] = useState<Record<string, ChatMessage[]>>({});
-  const [charters, setCharters] = useState<Record<string, string>>({});
   const [streaming, setStreaming] = useState<Record<string, StreamBucket>>({});
   const [refreshTick, setRefreshTick] = useState(0);
   const [charterRevision, setCharterRevision] = useState(0);
@@ -65,7 +64,6 @@ export function App() {
     try {
       const res = await api.getChat(mateId);
       setChatHistory((p) => ({ ...p, [mateId]: res.messages }));
-      setCharters((p) => ({ ...p, [mateId]: res.charter }));
       if (res.stream) setStreaming((p) => ({ ...p, [mateId]: toBucket(res.stream) }));
     } catch {}
   }, []);
@@ -221,11 +219,10 @@ export function App() {
               streamingThinkingActive={mateStream.thinkingActive} streamingTools={mateStream.tools} streamingTurnContent={mateStream.turnContent}
               streamingStartedAt={mateStream.startedAt} busy={mateStream.busy}
               heldCards={data.inbox.filter((c) => activeMateId === "firstmate" || c.mate === activeMateId)}
-              charter={charters[activeMateId] ?? ""} diagnostics={data.diagnostics}
+              diagnostics={data.diagnostics}
               projectCount={data.config.repos.length} machineCount={data.config.hosts.length} workingCount={data.pulse.working}
               sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
               onSend={(text, mode) => handleSendChat(activeMateId, text, mode)}
-              onSaveCharter={async (content) => { await api.saveCharter(activeMateId, content); setCharters((p) => ({ ...p, [activeMateId]: content })); }}
               onChatUiState={async (messageId, patch) => { await api.patchChatUiState(activeMateId, messageId, patch); }}
               onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard}
               onCardUiState={handleCardUiState} onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
@@ -254,7 +251,8 @@ export function App() {
           )}
           {view.kind === "settings" && (
             <SettingsView
-              data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme}
+              data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision}
+              onOpenLane={(laneId) => selectView({ kind: "lane", laneId })}
               sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onToggleTheme={setTheme} onRefresh={refreshBootstrap}
               onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }}
             />

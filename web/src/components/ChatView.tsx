@@ -1,20 +1,20 @@
 import { createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileText, SlidersHorizontal, Terminal, Wrench, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { api } from "../api.ts";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
 import { fleetToolActions, type FleetAction } from "../../../src/axi/chatActions.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
-import { Button, Collapsible, ShimmerText, SidebarOpenButton, StatusDot, Textarea } from "./ui.tsx";
+import { Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
 
 interface Props {
   mateId: string; mateName: string; messages: ChatMessage[]; streamingText: string; streamingThinking: string;
   streamingThinkingActive?: boolean; streamingTools: ChatToolTrace[]; streamingTurnContent?: ChatTurnBlock[];
-  streamingStartedAt?: number; busy: boolean; heldCards: Card[]; charter: string; diagnostics?: DiagnosticsReport;
+  streamingStartedAt?: number; busy: boolean; heldCards: Card[]; diagnostics?: DiagnosticsReport;
   projectCount: number; machineCount: number; workingCount: number; sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void; onSend: (text: string, mode?: "steer") => Promise<void>; onSaveCharter: (content: string) => Promise<void>;
+  onToggleSidebar?: () => void; onSend: (text: string, mode?: "steer") => Promise<void>;
   onChatUiState: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onResolveCard: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -365,10 +365,6 @@ export function composerAction(busy: boolean, text: string, trigger: "button" | 
 
 export function ChatView(p: Props) {
   const [input, setInput] = useState("");
-  const [showCharter, setShowCharter] = useState(false);
-  const [charterDraft, setCharterDraft] = useState(p.charter);
-  const [savingCharter, setSavingCharter] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
@@ -381,7 +377,6 @@ export function ChatView(p: Props) {
   const initialCount = useRef<number | null>(null);
   const isEmpty = p.messages.length === 0 && !p.busy && p.heldCards.length === 0;
   if (initialCount.current === null && p.messages.length > 0) initialCount.current = p.messages.length;
-  useEffect(() => setCharterDraft(p.charter), [p.charter, p.mateId]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
     const el = scrollRef.current;
@@ -473,7 +468,7 @@ export function ChatView(p: Props) {
 
   return (
     <div ref={chatRef} className="fleet-chat relative flex flex-col h-full min-w-0">
-      <header className={`h-14 shrink-0 px-4 sm:px-6 flex items-center justify-between gap-3 border-b transition-colors duration-200 ${scrolled || showCharter ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
+      <header className={`h-14 shrink-0 px-4 sm:px-6 flex items-center justify-between gap-3 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
           <SidebarOpenButton show={p.sidebarCollapsed} onClick={p.onToggleSidebar} />
           <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] truncate px-1">{p.mateName}</h1>
@@ -482,7 +477,6 @@ export function ChatView(p: Props) {
               <StatusDot tone="ok" pulse /><span className="tabular-nums">{p.workingCount} working</span>
             </button>
           )}
-          {savedNotice && <span className="fleet-pop-in rounded-full bg-[var(--ok-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--ok)]">Saved</span>}
         </div>
         <div className="flex items-center gap-1.5">
           {issues.length > 0 && (
@@ -491,32 +485,8 @@ export function ChatView(p: Props) {
               <span className="hidden sm:inline">{issues.length} {issues.length === 1 ? "issue" : "issues"}</span>
             </button>
           )}
-          <button type="button" onClick={() => setShowCharter((v) => !v)} title="Edit instructions" className={`fleet-press inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] cursor-pointer ${showCharter ? "bg-[var(--bg-active)] text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}>
-            <FileText className="h-4 w-4" /><span className="hidden sm:inline">Instructions</span>
-          </button>
         </div>
       </header>
-
-      <Collapsible open={showCharter}>
-        <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 sm:px-6 py-4">
-          <div className="mx-auto max-w-[var(--chat-max-w)] space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-[13.5px] font-medium text-[var(--text-primary)]">{p.mateName} instructions</div>
-                <div className="text-[12.5px] text-[var(--text-muted)]">Baseline charter for this mate. Learned preferences evolve automatically in Memory.</div>
-              </div>
-              <button type="button" onClick={() => setShowCharter(false)} className="fleet-press rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"><X className="h-4 w-4" /></button>
-            </div>
-            <Textarea value={charterDraft} onChange={(e) => setCharterDraft(e.target.value)} rows={6} className="font-mono text-[12.5px]" />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="xs" onClick={() => setShowCharter(false)}>Cancel</Button>
-              <Button variant="primary" size="xs" disabled={savingCharter} onClick={async () => { setSavingCharter(true); try { await p.onSaveCharter(charterDraft); setSavedNotice(true); window.setTimeout(() => setSavedNotice(false), 1800); setShowCharter(false); } finally { setSavingCharter(false); } }}>
-                {savingCharter ? "Saving..." : "Save"}
-              </Button>
-            </div>
-          </div>
-        </div>
-      </Collapsible>
 
       {isEmpty ? (
         <div className="flex-1 overflow-y-auto px-5 sm:px-7 flex flex-col items-center justify-center pb-14">
