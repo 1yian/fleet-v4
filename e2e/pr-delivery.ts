@@ -341,14 +341,18 @@ esac
         await runtime["pollPulls"](pollingRepo);
       }
       assert.equal(runtime.cards.get(first)?.verify?.landingMessage, scenario.reason);
-      const batch = runtime.cards.nextWakeBatch("firstmate");
-      assert.ok(batch?.notes.some(note => note.startsWith(`${first} ${url}/1: ${scenario.reason.split(". ")[0]}`)));
-      assert.equal(wakes().length, 1);
-      assert.equal(wakes()[0]?.payload.reason, scenario.reason);
+      if (scenario.ci === "FAILURE") {
+        assert.equal(wakes().length, 0, "Self-healing CI fix queued to builder must not wake First Mate");
+      } else {
+        const batch = runtime.cards.nextWakeBatch("firstmate");
+        assert.ok(batch?.notes.some(note => note.startsWith(`${first} ${url}/1: ${scenario.reason.split(". ")[0]}`)));
+        assert.equal(wakes().length, 1);
+        assert.equal(wakes()[0]?.payload.reason, scenario.reason);
+      }
       if (!conflictingBase) {
         await runtime["pollPulls"](pollingRepo);
         assert.deepEqual(runtime.cards.mergeQueue.list(repo.id), []);
-        assert.equal(wakes().length, 1, "Same GitHub state must not send another alert");
+        assert.equal(wakes().length, scenario.ci === "FAILURE" ? 0 : 1, "Same GitHub state must not send another alert");
       }
       if (scenario.ci === "FAILURE") {
         const builder = runtime.cards.claimCard(first);

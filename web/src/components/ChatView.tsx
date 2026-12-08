@@ -202,25 +202,6 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], hiddenSummaries,
 
 export { ActivityDrawer };
 
-function WakeNotice({ msg, enter }: { msg: ChatMessage; enter: string }) {
-  const [expanded, setExpanded] = useState(false);
-  const lines = msg.text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("Fleet inbox for ")).map((l) => l.replace(/^[-•]\s*/u, ""));
-  return (
-    <div className={`flex flex-col items-start ${enter}`}>
-      <button type="button" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded} className="fleet-press inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:border-[var(--border-subtle)] cursor-pointer">
-        <Chevron open={expanded} className="shrink-0" />
-        <span className="font-medium text-[var(--text-secondary)] shrink-0">Update</span>
-        <span className="truncate">{lines[0] ?? msg.text}{lines.length > 1 ? ` (+${lines.length - 1} more)` : ""}</span>
-      </button>
-      <Collapsible open={expanded} className="w-full">
-        <div className="mt-1.5 ml-1 pl-3 border-l border-[var(--border-subtle)] space-y-1 text-[12.5px] text-[var(--text-secondary)]">
-          {lines.map((line, i) => <div key={i} className="break-words">{line}</div>)}
-        </div>
-      </Collapsible>
-    </div>
-  );
-}
-
 const ActivityPill = ({ text, cardId, onOpenCard }: { text: string; cardId?: string; onOpenCard?: Props["onOpenCard"] }) => (
   <button type="button" disabled={!cardId || !onOpenCard} onClick={() => cardId && onOpenCard?.(cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer">
     <span className="break-words">{text}</span>
@@ -311,9 +292,8 @@ const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, on
     const enter = animate ? "fleet-msg-enter" : "";
     if (msg.role === "system") {
       if (msg.id.endsWith("-card") && msg.cardId && msg.text.startsWith(`Dispatched ${msg.cardId}: `)) return null;
-      return msg.id.startsWith("fleet-wake-") || msg.text.startsWith("Fleet inbox for ")
-        ? <WakeNotice key={msg.id} msg={msg} enter={enter} />
-        : <div key={msg.id} className={`flex justify-center ${enter}`}><ActivityPill text={msg.text} cardId={msg.cardId} onOpenCard={onOpenCard} /></div>;
+      if (msg.id.startsWith("fleet-wake-") || msg.text.startsWith("Fleet inbox for ") || msg.text.startsWith("Background board update for ")) return null;
+      return <div key={msg.id} className={`flex justify-center ${enter}`}><ActivityPill text={msg.text} cardId={msg.cardId} onOpenCard={onOpenCard} /></div>;
     }
     if (msg.role === "user") {
       return (

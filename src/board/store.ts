@@ -595,7 +595,8 @@ export class CardStore {
   updateUiState(id: string, statePatch: Record<string, unknown>): Card | null { return this.updateCardUi(id, { uiState: statePatch }); }
 
   updateExecution(id: string, patch: { readonly host?: string; readonly rigor?: Card["rigor"]; readonly conversationId?: string | null; readonly worktreePath?: string | null; readonly branchName?: string | null; readonly prUrl?: string | null; readonly verify?: VerifySummary | null }): Card | null {
-    if (!this.get(id)) return null;
+    const existing = this.get(id);
+    if (!existing) return null;
     const cols: Record<string, string | number | null> = {};
     if (patch.host !== undefined) cols.host = patch.host;
     if (patch.conversationId !== undefined) cols.conversation_id = patch.conversationId;
@@ -603,7 +604,10 @@ export class CardStore {
     if (patch.branchName !== undefined) cols.branch_name = patch.branchName;
     if (patch.prUrl !== undefined) cols.pr_url = patch.prUrl;
     if (patch.rigor !== undefined) cols.rigor = patch.rigor;
-    if (patch.verify !== undefined) this.clearWait(id, "verification updated");
+    const prevVerifyStatus = existing.verify?.status;
+    if (patch.verify && patch.verify.status !== prevVerifyStatus && (patch.verify.status === "failed" || patch.verify.status === "merged")) {
+      this.clearWait(id, "verification updated");
+    }
     if (patch.verify !== undefined) cols.verify_json = patch.verify ? JSON.stringify(patch.verify) : null;
     return this.db.transaction(()=>{
       const card = this.patchCard(id, cols)!;
@@ -872,7 +876,7 @@ export class CardStore {
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
       if (result) this.addEntry(id, { by, kind: "status", text: result });
       const card = this.get(id)!;
-      this.emit("card.done", id, { card, result }, by === "system:landing" ? { mate: card.mate, note: `${id} landed: ${result}` } : undefined);
+      this.emit("card.done", id, { card, result }, by === "system:landing" ? { mate: card.mate, note: `${id} landed: ${result}`, quiet: true } : undefined);
       const reviewChildren = this.db.query("SELECT id FROM cards WHERE branch_from = ? AND created_by IN ('system:review', 'system:review-question') AND state NOT IN ('done', 'canceled')").all(id) as Array<{ id: string }>;
       for (const child of reviewChildren) {
         this.patchCard(child.id, { wait_json: null, state: "done", result: `Parent card ${id} completed.`, claim_by: null, lease_until: null, snooze_until: null });
