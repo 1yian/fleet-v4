@@ -18,7 +18,7 @@ import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type
 import { visualError } from "../board/visualCatalog.ts";
 import { turnTranscript } from "./turnState.ts";
 import { readEvidence } from "../board/types.ts";
-import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
+import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChange, Rigor, VerifySummary } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -109,7 +109,16 @@ function extractBlocks(content: unknown, kind: "text" | "thinking"): string {
   return content.flatMap((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === kind && typeof (b as Record<string, unknown>)[kind] === "string" ? [((b as Record<string, unknown>)[kind] as string).trim()] : [])).filter(Boolean).join(kind === "thinking" ? "\n\n" : "\n").trim();
 }
 
-const isMergeChoice = (a: CardAction) => !a.declines && (a.effect === "merge" || (a.effect === "reply" && a.id === "merge" && /^(?:merge|merge it)$/iu.test(a.label.trim())));
+const isMergeChoice = (a: CardAction) => !a.declines && (a.effect === "merge" ||
+  (a.effect === "reply" && /^(?:approve & merge|merge|merge it)$/iu.test(a.label.trim())));
+const isMergeApproval = (a: CardAction) => isMergeChoice(a) || (!a.declines && a.effect === "approve");
+
+function pendingMergeHead(card: Card, repo?: RepoConfig): string | undefined {
+  const verify = card.verify;
+  if (verify?.status !== "passed" || !card.branchName || !card.worktreePath) return;
+  if (card.cardUi?.mergeApprovalHead || repo?.mergePolicy === "ask_always" ||
+      (repo?.mergePolicy === "ask_on_breaking" && verify.breakingVerdict !== "non_breaking")) return verify.verifiedHead;
+}
 
 async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promise<{ title: string; searchDescription: string }> {
   const clean = rawPrompt.replaceAll(/\s+/gu, " ").trim();
@@ -123,7 +132,7 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
   }
 }
 
-type GateOptions = { captainApproved?: boolean; approvedHead?: string; initiatedBy?: string };
+type GateOptions = { initiatedBy?: string };
 type GateCheckpoint = Pick<Card, "epoch" | "state" | "holder"> & { options: GateOptions; settlingWorker?: boolean };
 const parkedGate = { status: "pending", message: "Merge gate parked for daemon restart." } as const;
 
@@ -1247,10 +1256,12 @@ export class FleetRuntime {
       }
       reviewQuestion = { head: reviewHead, findingId };
     }
+    const existingRepo = existing?.project ? this.configStore.getRepo(existing.project) : undefined;
     const cardUi = {
       summary: this.scrubber.scrubText(args.summary), recommendation: args.recommendation ? this.scrubber.scrubText(args.recommendation) : undefined,
       consequences: args.consequences ? this.scrubber.scrubText(args.consequences) : undefined, spec: args.spec, html: args.html,
       actions: [...(choices ?? [])], uiState: {}, pendingChange: args.pendingChange ?? existing?.cardUi?.pendingChange, reviewQuestion,
+      mergeApprovalHead: existing && choices?.some(isMergeApproval) ? pendingMergeHead(existing, existingRepo) : undefined,
     };
     const text = `${args.title}\n${args.summary}`;
     const related = referencedCards(text).filter(id => id !== targetCardId).flatMap(id => this.cards.get(id) ?? []);
@@ -1334,7 +1345,7 @@ export class FleetRuntime {
     if (card?.state === "running" || this.activeWorkers.has(cardId)) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
     if (card?.wait?.workerReportId && card.wait.until > Date.now()) return { status: "pending", message: `Merge deferred: ${cardId} is waiting until ${new Date(card.wait.until).toISOString()}.` };
     if (card?.state === "held" && card.holder === "captain") {
-      return { status: "pending", message: card.cardUi?.actions.some(isMergeChoice) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
+      return { status: "pending", message: pendingMergeHead(card, card.project ? this.configStore.getRepo(card.project) : undefined) && card.cardUi?.actions.some(isMergeApproval) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
     }
     if (card?.state === "held" && card.verify?.awaitingReviewAnswers) return { status: "pending", message: `Waiting for ${card.holder} to handle review questions on ${card.id}.` };
     if (card?.state === "held" && card.holder !== card.mate) return { status: "pending", message: `Merge deferred: resolve the escalated hold with ${card.holder} first.` };
@@ -1342,10 +1353,9 @@ export class FleetRuntime {
     if (question?.state === "held" && question.holder === "captain") return { status: "pending", message: `Waiting on captain review decision ${question.id}.` };
     if (this.mergeGates.has(cardId)) return { status: "pending", message: `Merge gate already in progress for ${cardId}.` };
     if (!card) return { status: "failed", message: `Unknown card ${cardId}.` };
-    const options = opts.captainApproved ? { ...opts, approvedHead: opts.approvedHead ?? card.verify?.verifiedHead } : opts;
-    this.cards.checkpointGate(cardId, "merge", { epoch: card.epoch, state: card.state, holder: card.holder, options });
+    this.cards.checkpointGate(cardId, "merge", { epoch: card.epoch, state: card.state, holder: card.holder, options: opts });
     if (this.stopped) return parkedGate;
-    const run = this.verifyAndLand(cardId, options, recovering).then(result => {
+    const run = this.verifyAndLand(cardId, opts, recovering).then(result => {
       if (!this.stopped && result.status === "failed" && card.project) this.cards.mergeQueue.remove(card.project,cardId);
       return result;
     }).finally(() => {
@@ -1396,7 +1406,6 @@ export class FleetRuntime {
     const entries = this.cards.listEntries(card.id);
     const report = latestWorkerReport(entries, card.epoch)?.report;
     const lastRebase = entries.findLast((e) => e.by === LANDING_REBASE);
-    const approvedFingerprint = lastRebase?.meta?.approvedFingerprint;
     const delta = entries.findLast(e => e.by === "system:landing-delta")?.meta;
     let deltaRange = typeof delta?.head === "string" && typeof delta.previous === "string" && typeof delta.base === "string"
       ? { candidate: delta.head, head: delta.previous, base: delta.base } : undefined;
@@ -1430,7 +1439,7 @@ export class FleetRuntime {
         }
       },
       onCandidate: (change) => {
-        const previous = lastRebase?.meta?.candidateFingerprint ?? approvedFingerprint;
+        const previous = lastRebase?.meta?.candidateFingerprint;
         if (typeof previous === "string" && previous !== change.fingerprint) yieldSlot();
       },
       review: async (change) => {
@@ -1511,31 +1520,6 @@ export class FleetRuntime {
         return this.holdPull(card, String(error));
       }
     }
-    const verifiedHead = ver.verify.verifiedHead;
-    const captainApproved = (opts.captainApproved && (opts.approvedHead ? opts.approvedHead === verifiedHead : !recovering && repo.delivery !== "pr" && !card.verify?.pull)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
-    if (ver.needsCaptainMerge && !captainApproved && verifiedHead) {
-      const reportedChecks = !report?.commit || report.commit === verifiedHead ? report?.checks : undefined;
-      const checks = new Map(reportedChecks?.map(check => [check.command, check.result]));
-      for (const [command, check] of hostCheckResults(this.cards.listEntries(card.id), verifiedHead)) {
-        if (checks.get(command) !== "pass") checks.set(command, check.result);
-      }
-      const verdict = ver.verify.verdict;
-      const review = verdict ? `Clear · ${verdict.risk} risk` : "Independent review not run · risk not assessed by a reviewer";
-      const breaking = ver.verify.breakingVerdict === "breaking" ? " Potential breaking change." : ver.verify.breakingVerdict === "unclear" ? " Breaking-change risk is unclear." : "";
-      const checkSummary = checks.size ? [...checks].map(([command, result]) => `${command}: ${result}`).join("; ") : "No check results reported";
-      const summary = this.scrubber.scrubText(`Verification passed. ${repo.name} requires your approval to merge.${breaking}\nReview: ${review}\nChecks: ${checkSummary}.`);
-      const message = `Card ${card.id} verified green; waiting on captain approval in the inbox.`;
-      yieldSlot();
-      this.cards.hold(card.id, "captain", {
-        cardUi: {
-          summary, recommendation: `Merge ${card.branchName} into ${repo.baseBranch}.`, mergeApprovalHead: verifiedHead,
-          actions: [{ id: "merge", label: "Approve & merge", style: "primary", isDefault: true, declines: false, effect: "merge" }, { id: "not-now", label: "Not now", style: "secondary", isDefault: false, declines: false, effect: "reply" }],
-          uiState: {},
-        },
-        reason: message, by: "system:verify",
-      });
-      return { status: "pending", message };
-    }
     if (!ver.readyToMerge && !ver.needsCaptainMerge) {
       if (routeFindings(this.cards, card, verify)) {
         yieldSlot();
@@ -1545,12 +1529,42 @@ export class FleetRuntime {
       return { status: "failed", message: `Verification failed for ${card.id}: ${ver.reason}` };
     }
 
+    const verifiedHead = verify.verifiedHead;
     if (!verifiedHead || (rigor === "careful" && (ver.verify.verdict?.head !== verifiedHead || ver.verify.verdict.code !== "clear" || (!ver.verify.proofAccepted && verifiedHead !== deltaRange?.candidate)))) {
       this.cards.hold(card.id, card.mate, { by: "system:review", reason: "No clear verdict covers the merge candidate." });
       return { status: "failed", message: "Merge held: missing clear verdict." };
     }
-    queue.admit({ project: repo.id, id: card.id, kind: "card", phase: "ready", head: verifiedHead, approval: captainApproved ? ver.fingerprint ?? null : null }, () => this.cards.parkForLanding(card.id));
+    if (ver.needsCaptainMerge) {
+      yieldSlot();
+      return this.requestMergeApproval(card, repo, verify, verifiedHead);
+    }
+    queue.admit({ project: repo.id, id: card.id, kind: "card", phase: "ready", head: verifiedHead, approval: null }, () => this.cards.parkForLanding(card.id));
     return this.drainQueue(repo, card.id);
+  }
+
+  private requestMergeApproval(card: Card, repo: RepoConfig, verify: VerifySummary, head: string): ActionReply {
+    const entries = this.cards.listEntries(card.id);
+    const report = latestWorkerReport(entries, card.epoch)?.report;
+    const reportedChecks = !report?.commit || report.commit === head ? report?.checks : undefined;
+    const checks = new Map(reportedChecks?.map(check => [check.command, check.result]));
+    for (const [command, check] of hostCheckResults(entries, head)) {
+      if (checks.get(command) !== "pass") checks.set(command, check.result);
+    }
+    const verdict = verify.verdict;
+    const review = verdict ? `Clear · ${verdict.risk} risk` : "Independent review not run · risk not assessed by a reviewer";
+    const breaking = verify.breakingVerdict === "breaking" ? " Potential breaking change." : verify.breakingVerdict === "unclear" ? " Breaking-change risk is unclear." : "";
+    const checkSummary = checks.size ? [...checks].map(([command, result]) => `${command}: ${result}`).join("; ") : "No check results reported";
+    const summary = this.scrubber.scrubText(`Verification passed. ${repo.name} requires your approval to merge.${breaking}\nReview: ${review}\nChecks: ${checkSummary}.`);
+    const message = `Card ${card.id} verified green; waiting on captain approval in the inbox.`;
+    this.cards.hold(card.id, "captain", {
+      cardUi: {
+        summary, recommendation: `Merge ${card.branchName} into ${repo.baseBranch}.`, mergeApprovalHead: head,
+        actions: [{ id: "merge", label: "Approve & merge", style: "primary", isDefault: true, declines: false, effect: "merge" }, { id: "not-now", label: "Not now", style: "secondary", isDefault: false, declines: false, effect: "reply" }],
+        uiState: {},
+      },
+      reason: message, by: "system:verify",
+    });
+    return { status: "pending", message };
   }
 
   private observeUpstream(repo: RepoConfig): Promise<void> {
@@ -1693,13 +1707,13 @@ export class FleetRuntime {
     return delta?.previous === item.head && typeof delta.head === "string" ? delta.head : undefined;
   }
 
-  private async reviewLandingDelta(repo: RepoConfig, item: MergeItem, head: string): Promise<ActionReply> {
+  private async reverifyQueuedHead(repo: RepoConfig, item: MergeItem, expectedHead?: string): Promise<ActionReply> {
     const queue = this.cards.mergeQueue;
-    const result = await this.verifyAndLand(item.id, {}, false, head);
+    const result = await this.verifyAndLand(item.id, {}, false, expectedHead);
     const next = queue.list(repo.id).find(row => row.id === item.id);
     const current = this.cards.get(item.id);
     if (this.stopped) return parkedGate;
-    if (next?.head === head && current?.holder === "merge-queue") {
+    if (next && (next.head !== item.head || next.approval !== item.approval) && current?.holder === "merge-queue") {
       return queue.list(repo.id)[0]?.id === item.id ? this.landApproved(repo, next, current) : result;
     }
     queue.remove(repo.id, item.id);
@@ -1712,12 +1726,19 @@ export class FleetRuntime {
     const replica = this.configStore.executionRepo(repo, owner.id);
     // The slot retains its old approved SHA until the rebased SHA passes the gate.
     const deltaHead = this.pendingDeltaHead(item);
-    if (deltaHead) return this.reviewLandingDelta(repo, item, deltaHead);
+    if (deltaHead) return this.reverifyQueuedHead(repo, item, deltaHead);
     let verify = card.verify;
     const verifiedHead = item.head;
     if (!verify || verify.verifiedHead !== verifiedHead || !card.branchName || !card.worktreePath) {
       this.cards.hold(card.id, card.mate, { by: "system:landing", reason: "Queued approval no longer matches the card." });
       return { status: "failed", message: "Invalid queued approval." };
+    }
+    if (item.approval && !verify.pendingRebase) {
+      const candidate = await runOnHost(owner, 'git rev-parse --verify HEAD && git status --porcelain', { cwd: card.worktreePath });
+      const current = this.cards.get(card.id);
+      if (this.stopped) return parkedGate;
+      if (current?.holder !== card.holder || current.epoch !== card.epoch || current.state !== card.state) return { status: "failed", message: "Card changed before landing." };
+      if (item.approval !== verifiedHead || !candidate.ok || candidate.stdout.trim() !== verifiedHead) return this.reverifyQueuedHead(repo, item);
     }
     const prDelivery = repo.delivery === "pr" || Boolean(verify.pull);
     let rebaseKey = "";
@@ -1818,18 +1839,27 @@ export class FleetRuntime {
                 return { status: "failed", message: reason };
               }
             }
-            const carried = { ...verify, pendingRebase: undefined, verifiedHead: after.head, verdict: verify.verdict && { ...verify.verdict, head: after.head }, landingMessage: landing.message, updatedAt: Date.now() };
-            const next = { ...item, head: after.head };
-            queue.admit(next, () => {
+            const carried = { ...verify, status: "passed" as const, pendingRebase: undefined, verifiedHead: after.head, verdict: verify.verdict && { ...verify.verdict, head: after.head }, landingMessage: landing.message, updatedAt: Date.now() };
+            const carryVerification = () => {
               this.cards.updateExecution(card.id, { verify: carried });
               this.cards.addEntry(card.id, { by: "system:landing", kind: "verify", text: `${reason}Identical change: carried clear verdict from ${before.head} to ${after.head}.` });
               if (prDelivery) this.notifyPull(card, `${landing.message} Rebased in place onto ${target}.`);
-            });
+            };
+            if (item.approval && after.head !== item.head) {
+              let result: ActionReply = parkedGate;
+              queue.remove(repo.id, card.id, () => {
+                carryVerification();
+                result = this.requestMergeApproval(card, repo, carried, after.head);
+              });
+              return result;
+            }
+            const next = { ...item, head: after.head };
+            queue.admit(next, carryVerification);
             return this.stopped ? parkedGate : this.landApproved(repo, next, this.cards.get(card.id)!);
           }
           this.cards.addEntry(card.id, { by: "system:landing-delta", kind: "verify", text: `${reason}Patch changed after mechanical rebase; reviewing delta at ${after.head}.`, meta: { head: after.head, previous: before.head, base: before.base, target: after.base } });
           if (prDelivery) this.notifyPull(card, `${landing.message} Rebased in place onto ${target}; reviewing the changed patch.`);
-          return this.reviewLandingDelta(repo, item, after.head);
+          return this.reverifyQueuedHead(repo, item, after.head);
         }
         const issue = this.scrubber.scrubText(rb.issue);
         landing = { ...landing, message: prDelivery ? `${landing.message} ${issue}` : issue };
@@ -1838,7 +1868,7 @@ export class FleetRuntime {
       const instruction = `${landing.message} Rebase your branch onto ${onto} in this worktree. Resolve any conflicts preserving both the upstream changes and the task's intent; do not overwrite or push the base branch. Re-run the relevant checks, leave the rebased commits on the card branch with a clean worktree, and use fleet-worker report --status done with the new HEAD and check results so the gate can re-review and land. If you cannot safely resolve the rebase, report blocked with concrete evidence and stop.`;
       const record = () => this.cards.addEntry(card.id, {
         by: LANDING_REBASE, kind: "status", text: instruction,
-        meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined, candidateFingerprint: verify.fingerprint, mechanical: false },
+        meta: { rebaseTarget: target, candidateFingerprint: verify.fingerprint, mechanical: false },
       });
       if (prDelivery && !resumePullBuilder) {
         record();
@@ -2013,7 +2043,22 @@ export class FleetRuntime {
       }
       return this.cards.get(cardId);
     }
-    this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState } });
+    const pending = card.cardUi?.pendingChange;
+    const standalone = card.kindSource === "mate:emit" || !!pending || (!card.project && !card.conversationId);
+    const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
+    const verifiedHead = pendingMergeHead(card, repo);
+    const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState };
+    if (!standalone && action && isMergeApproval(action) && (mergeApprovalHead || verifiedHead)) {
+      if (!repo || !verifiedHead || input.promptId !== card.cardUi?.promptId || (mergeApprovalHead && mergeApprovalHead !== verifiedHead)) return card;
+      this.cards.mergeQueue.admit({ project: repo.id, id: cardId, kind: "card", phase: "ready", head: verifiedHead, approval: verifiedHead }, () => {
+        this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { ...decision, mergeApprovalHead: verifiedHead } }, null);
+        this.cards.updateCardUi(cardId, { actions: [], mergeApprovalHead: undefined });
+        this.cards.parkForLanding(cardId);
+      });
+      await this.drainQueue(repo, cardId);
+      return this.cards.get(cardId);
+    }
+    this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision });
 
     if(card.createdBy.startsWith('trigger-review:') && (action?.id==='pause'||action?.id==='keep')) {
       const id=card.createdBy.slice('trigger-review:'.length);
@@ -2023,17 +2068,10 @@ export class FleetRuntime {
     const resolvedReview = resolveLegacyReviewQuestion(this.cards, card, summary);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [], mergeApprovalHead: undefined });
     if (resolvedReview) return this.cards.get(cardId);
-    const pending = card.cardUi?.pendingChange;
-    const standalone = card.kindSource === "mate:emit" || !!pending || (!card.project && !card.conversationId);
     if (!standalone && card.project && action?.id === "review-carefully") {
       this.cards.updateExecution(cardId, { rigor: "careful" });
       this.cards.hold(cardId, card.mate, { by: "captain", initiatedBy: card.mate });
       await this.runMergeGate(cardId);
-      return this.cards.get(cardId);
-    }
-    if (!standalone && card.project && action && isMergeChoice(action)) {
-      this.cards.hold(cardId, card.mate, { by: "captain", initiatedBy: card.mate });
-      await this.runMergeGate(cardId, { captainApproved: true, approvedHead: mergeApprovalHead });
       return this.cards.get(cardId);
     }
 
@@ -2124,8 +2162,10 @@ export class FleetRuntime {
       for (const card of this.cards.list()) {
         const pull = card.verify?.pull;
         if (card.id === front || card.project !== repo.id || !pull || pull.state === "closed" || card.state === "done" || card.state === "canceled" || this.mergeGates.has(card.id)) continue;
+        const approvalHead = card.cardUi?.mergeApprovalHead;
+        if (approvalHead && approvalHead !== pull.head) continue;
         const parked = pull.hold && card.state === "held" && card.holder === (pull.hold.kind === "approval" ? "captain" : card.mate);
-        const checking = parked || card.holder === "merge-queue" || (card.state === "held" && card.cardUi?.actions.some(isMergeChoice));
+        const checking = parked || card.holder === "merge-queue" || (!approvalHead && card.state === "held" && card.cardUi?.actions.some(isMergeChoice));
         await this.advancePull(repo, card, card.verify?.verifiedHead ?? pull.head, checking ? "checks" : "watch");
       }
     } finally { this.landingProjects.delete(repo.id); }

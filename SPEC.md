@@ -224,7 +224,7 @@ Fleet runs exclusively on our own harness, `ypi`, ported onto `@earendil-works/p
   - If the repo supports GitHub Merge Queue or `gh pr merge --auto`, enqueue directly and let GitHub serialize rebases and checks.
   - Otherwise, treat `auto` / `non_breaking` / captain `Merge` approval as a durable **landing intent** under a **per-repo landing lock** (1 PR landing at a time per repo so parallel Fleet workers do not race each other's CI).
   - When the base advances, the Runner fetches upstream and resumes the builder in the same worktree and conversation to rebase, preserve both sides of any conflicts, and re-run checks. If the conversation is gone, a fresh builder resumes the same card and worktree.
-  - Successful rebases return to the normal review and landing gate. Existing captain approval survives only an identical patch; the Runner wakes the Mate for a blocked handoff or when the three-cycle rebase budget is exhausted.
+  - Successful rebases return to the review and landing gate. An identical patch can retain its review verdict, but captain approval applies only to the verified commit selected in the inbox. A new commit needs fresh approval if the merge policy requires it. The Runner wakes the Mate for a blocked handoff or when the three-cycle rebase budget is exhausted.
 
 ---
 

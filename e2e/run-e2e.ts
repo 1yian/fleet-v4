@@ -459,16 +459,65 @@ async function run(): Promise<void> {
     await page.clickText("main button", "Bring back now");
     await page.clickText("main button", "Needs you (1)");
     let enteredQueue = false;
+    let resumedBuilder = false;
     const unsubscribe = runtime.bus.subscribe(({ type, data }) => {
-      if (type === "card.held" && data.holder === "merge-queue" && (data.card as Card).id === approvalTask.id) enteredQueue = true;
+      if ((data.card as Card | undefined)?.id !== approvalTask.id) return;
+      if (type === "card.held" && data.holder === "merge-queue") enteredQueue = true;
+      if (type === "card.queued" || type === "card.claimed") resumedBuilder = true;
     });
     try {
       await page.clickText("main button", "Approve & merge");
       await page.waitFor(`fetch('/api/cards/${approvalTask.id}/summary').then(r => r.json()).then(({ card }) => card.state === 'done' && card.verify?.status === 'merged')`, "approved card to land");
     } finally { unsubscribe(); }
-    assert(enteredQueue && fixture.git(approvalRepo.path, "rev-parse", "main") === approval.verify.verifiedHead, "Approval must land the verified commit through the merge queue");
+    assert(enteredQueue && !resumedBuilder && fixture.git(approvalRepo.path, "rev-parse", "main") === approval.verify.verifiedHead, "Approval must land the verified commit through the merge queue without resuming the builder");
     await page.waitForText("Nothing waiting on you");
     console.log("   PASS: ask_always surfaces verified work directly in Inbox; deferral preserves it and approval lands it through the queue.");
+
+    const landedHead = fixture.git(approvalRepo.path, "rev-parse", "main");
+    const revisedTask = runtime.cards.create({ mate: "firstmate", project: approvalRepo.id, rigor: "quick", title: "Add release notes", body: "Record the multiply helper in the release notes.", state: "held", holder: "firstmate" });
+    const revisedWorktree = join(E2E_ROOT, "revised-approval");
+    const revisedBranch = `fleet/${revisedTask.id}`;
+    fixture.worktree(approvalRepo.path, revisedWorktree, revisedBranch);
+    runtime.cards.updateExecution(revisedTask.id, { branchName: revisedBranch, worktreePath: revisedWorktree });
+    writeFileSync(join(revisedWorktree, "notes.txt"), "Added a multiply helper.\n");
+    commit(revisedWorktree, "notes.txt", "Add release notes");
+    const firstHead = fixture.git(revisedWorktree, "rev-parse", "HEAD");
+    const mate = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+    const merge = await runtime.executeAxi(mate, ["merge", revisedTask.id]);
+    assert(merge.stdout.includes("waiting on captain approval in the inbox"), merge.stdout);
+    const emitted = await runtime.executeAxi(mate, ["emit", "--card", revisedTask.id, "--title", "Land release notes", "--summary", "Release notes verified and ready to land.", "--force-ask", "--actions", JSON.stringify([
+      { id: "merge", label: "Approve release notes", style: "primary", isDefault: true, effect: "approve" },
+      { id: "decline", label: "Decline", style: "secondary", declines: true, effect: "decline" },
+    ])]);
+    assert(emitted.stdout.includes("status: surfaced"), emitted.stdout);
+    const firstPromptId = runtime.cards.get(revisedTask.id)?.cardUi?.promptId;
+    assert(firstPromptId, "The mate-authored approval must have its own prompt ID");
+    const blockId = `origin/main@${landedHead}`;
+    runtime.cards.mergeQueue.admit({ project: approvalRepo.id, id: blockId, kind: "upstream", phase: "blocked", head: landedHead, approval: null });
+    await page.waitForText("Needs you (1)");
+    await page.clickText("main button", "Approve release notes");
+    await page.waitFor(`fetch('/api/cards/${revisedTask.id}/summary').then(r => r.json()).then(({ card }) => card.holder === 'merge-queue')`, "mate-authored inbox approval to enter the queue");
+    await page.waitForText("Nothing waiting on you");
+    assert(runtime.cards.listEntries(revisedTask.id).some(e => e.by === "captain" && e.kind === "decision" && e.meta?.mergeApprovalHead === firstHead), "Approval history must identify the exact approved commit");
+
+    fixture.git(revisedWorktree, "commit", "--amend", "-qm", "Document the multiply helper");
+    const revisedHead = fixture.git(revisedWorktree, "rev-parse", "HEAD");
+    assert(revisedHead !== firstHead && fixture.git(revisedWorktree, "rev-parse", "HEAD^{tree}") === fixture.git(revisedWorktree, "rev-parse", `${firstHead}^{tree}`), "The amended commit must change the SHA without changing the patch");
+    runtime.cards.mergeQueue.remove(approvalRepo.id, blockId);
+    await page.waitForText("Needs you (1)");
+    const { inbox: revisedInbox } = await apiJson<{ inbox: Card[] }>("/api/bootstrap");
+    const newApproval = revisedInbox.find(card => card.id === revisedTask.id);
+    assert(newApproval?.verify?.verifiedHead === revisedHead && newApproval.cardUi?.mergeApprovalHead === revisedHead && fixture.git(approvalRepo.path, "rev-parse", "main") === landedHead, "A new HEAD must show a new approval prompt without landing either revision");
+    const stale = await apiJson<{ card: Card }>(`/api/cards/${revisedTask.id}/resolve`, {
+      method: "POST", body: JSON.stringify({ promptId: firstPromptId, actionId: "merge" }),
+    });
+    assert(stale.card.holder === "captain" && stale.card.cardUi?.promptId === newApproval.cardUi?.promptId && stale.card.cardUi?.promptId !== firstPromptId, "Replaying the superseded approval must not resolve the new prompt");
+    await page.screenshot(join(SHOTS_DIR, "03c-renewed-merge-approval.png"));
+    await page.clickText("main button", "Approve & merge");
+    await page.waitFor(`fetch('/api/cards/${revisedTask.id}/summary').then(r => r.json()).then(({ card }) => card.state === 'done' && card.verify?.status === 'merged')`, "newly approved head to land");
+    assert(fixture.git(approvalRepo.path, "rev-parse", "main") === revisedHead, "Only the newly approved SHA should land");
+    await page.waitForText("Nothing waiting on you");
+    console.log("   PASS: Mate-authored inbox approval queues the exact commit; an amended SHA needs fresh approval even with the same patch.");
 
     const secretPlain = "sk-live-fleetdemo-9876543210xyz";
     const secretB64 = Buffer.from(secretPlain).toString("base64");
