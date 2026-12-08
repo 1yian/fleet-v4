@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Brain, Cpu, FolderGit2, KeyRound, Layers, Loader2, Play, Plus, RefreshCw, Server, Sliders, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
-import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, MergePolicy, RepoConfig, Rigor } from "../types.ts";
+import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, MergePolicy, RepoConfig, Rigor, SecretMeta } from "../types.ts";
 import { InstructionsSection } from "./InstructionsSection.tsx";
 import { Badge, Button, Input, SegmentedControl, Select, SettingRow, SettingSection, SidebarOpenButton, StatusDot, Textarea } from "./ui.tsx";
 
@@ -274,21 +274,55 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
         <div className="px-4 py-3">
           <form onSubmit={async (e) => { e.preventDefault(); if (!secret.name.trim() || !secret.value.trim()) return; await api.setSecret(secret.scope, secret.name.trim(), secret.value); setSecret((s) => ({ ...s, name: "", value: "" })); await onRefresh(); }} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
             <Select value={secret.scope} onChange={(e) => setSecret((s) => ({ ...s, scope: e.target.value }))} className="sm:col-span-3">
-              <option value="global">global</option>{repos.map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}
+              <option value="global">Global</option>{repos.map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}
             </Select>
             <Input value={secret.name} onChange={(e) => setSecret((s) => ({ ...s, name: e.target.value }))} placeholder="SECRET_NAME" className="sm:col-span-3 font-mono text-[12px]" />
             <Input type="password" value={secret.value} onChange={(e) => setSecret((s) => ({ ...s, value: e.target.value }))} placeholder="Value" className="sm:col-span-4 font-mono text-[12px]" />
             <Button type="submit" variant="primary" size="sm" className="sm:col-span-2"><KeyRound className="h-3 w-3" /> Save</Button>
           </form>
         </div>
-        {data.secrets.length === 0 ? <SettingRow label="No secrets stored" description="Add scoped secrets above when a project needs tokens or .env files."><span /></SettingRow> : data.secrets.map((s) => (
-          <SettingRow key={`${s.scope}:${s.name}`} label={s.name} description={`Scope: ${s.scope} · ${s.masked}`}>
-            <Button variant="ghost" size="xs" onClick={async () => { await api.deleteSecret(s.scope, s.name); await onRefresh(); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button>
-          </SettingRow>
-        ))}
+        <ProjectSecretsList secrets={data.secrets} projectId={selectedRepo?.id} onRefresh={onRefresh} />
       </SettingSection>
     </div>
   );
+}
+
+type SecretName = Pick<SecretMeta, "scope" | "name">;
+
+function ProjectSecretsList({ secrets, projectId, onRefresh }: { secrets: SecretName[]; projectId?: string; onRefresh: () => Promise<void> }) {
+  const visible = secrets.filter(({ scope }) => scope === "global" || scope === projectId);
+  if (!visible.length) {
+    return <SettingRow label={projectId ? "No secrets for this project" : "No global secrets"} description="Use the form above to add a secret."><span /></SettingRow>;
+  }
+
+  const ungrouped: SecretName[] = [];
+  const groups = new Map<string, { prefix: string; scope: string; names: SecretName[] }>();
+  for (const secret of visible) {
+    const prefix = /^E\d+__/u.exec(secret.name)?.[0];
+    if (!prefix) { ungrouped.push(secret); continue; }
+    const key = `${secret.scope}:${prefix}`;
+    const group = groups.get(key) ?? { prefix, scope: secret.scope, names: [] };
+    group.names.push(secret);
+    groups.set(key, group);
+  }
+
+  const renderRow = ({ scope, name }: SecretName) => (
+    <SettingRow key={`${scope}:${name}`} label={name} description={scope === "global" ? "Global" : undefined}>
+      <Button variant="ghost" size="xs" aria-label={`Delete ${scope === "global" ? "global " : ""}secret ${name}`} onClick={async () => { await api.deleteSecret(scope, name); await onRefresh(); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button>
+    </SettingRow>
+  );
+
+  return <>
+    {ungrouped.map(renderRow)}
+    {[...groups].map(([key, { prefix, scope, names }]) => (
+      <details key={key}>
+        <summary className="cursor-pointer px-5 py-4 font-medium text-[var(--text-primary)]">
+          {prefix} · {names.length} {names.length === 1 ? "secret" : "secrets"}{scope === "global" ? " · Global" : ""}
+        </summary>
+        <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] pl-3">{names.map(renderRow)}</div>
+      </details>
+    ))}
+  </>;
 }
 
 function MachinesSection({ data, onRefresh }: { data: BootstrapPayload; onRefresh: () => Promise<void> }) {
