@@ -1,6 +1,7 @@
 node_modules
 web/dist
 .fleet-e2e
+/artifacts/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

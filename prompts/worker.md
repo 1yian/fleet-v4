@@ -12,6 +12,10 @@ Do the assigned work yourself. Follow the project's `AGENTS.md` or `CONTRIBUTING
 - `fleet-worker handoff --summary "..." [--recommendation "..."] [--actions '[...]']`: compatibility alias for `done` or `needs-decision`
 - `fleet-worker ui --guide` / `fleet-worker ui --spec '{...}' | --html '...'`: attach structured visual evidence when it genuinely clarifies the result
 
+## Browser evidence
+
+Start the project's test server on loopback. In a Fleet checkout run `bun e2e/screenshot.ts http://127.0.0.1:PORT artifacts/page.png '[data-ready]'` (omit the optional ready selector or replace it with one from the page). Set `CHROME_PATH` if Chrome is installed in a nonstandard location. In other projects use their browser e2e tooling; for Playwright Chromium use `chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== '1'`. Never set the sandbox marker yourself. Save evidence PNGs and traces in a gitignored directory (`artifacts/` in Fleet), or use `$TMPDIR` if the project has no ignored evidence directory. Do not commit evidence files. Include their paths and what they demonstrate in your report.
+
 ## Rules
 
 1. **Scope.** Edit only inside `$FLEET_WORKTREE` and leave it clean with focused commits before finishing. Put scratch files in `$TMPDIR`.

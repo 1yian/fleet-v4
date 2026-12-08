@@ -115,7 +115,12 @@ export function checkSandboxReadiness(): { readonly platform: string; readonly t
 
 export function createWorkerExecutionEnv(spec: SandboxSpec, extraEnv?: Record<string, string>): ExecutionEnv {
   ensureRoleShims(spec.shimsDir);
-  const base = new NodeExecutionEnv({ cwd: spec.worktreePath, shellEnv: buildCleanShellEnv(spec, extraEnv) });
+  const confined = process.env["FLEET_WORKER_SANDBOX"] === "1";
+  const base = new NodeExecutionEnv({ cwd: spec.worktreePath, shellEnv: buildCleanShellEnv(spec, confined ? { ...extraEnv, FLEET_WORKER_SANDBOX: "1" } : extraEnv) });
+  if (confined) {
+    if (spec.enabled) console.info("inner sandbox skipped: already confined");
+    return base;
+  }
   if (!spec.enabled || !checkSandboxReadiness().available) return base;
   const os = platform();
   const profile = os === "darwin" ? buildMacSeatbeltProfile(spec) : null;
@@ -125,12 +130,13 @@ export function createWorkerExecutionEnv(spec: SandboxSpec, extraEnv?: Record<st
       if (prop === "exec") {
         return async (command: string | readonly string[], options: ShellExecOptions | undefined, context: Context): Promise<Result<ShellExecResult, ExecutionError>> => {
           const shellCmd = typeof command === "string" ? command : command.map((a) => `'${a.replaceAll("'", "'\\''")}'`).join(" ");
+          const run = ["/usr/bin/env", "FLEET_WORKER_SANDBOX=1", "/bin/sh", "-c", shellCmd];
           if (os === "darwin" && profile) {
-            return target.exec(["/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", shellCmd], options, context);
+            return target.exec(["/usr/bin/sandbox-exec", "-p", profile, ...run], options, context);
           }
           if (os === "linux") {
             const home = homedir();
-            const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", spec.worktreePath, spec.worktreePath];
+            const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/dev/shm", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", spec.worktreePath, spec.worktreePath];
             if (existsSync(attachmentRoot)) args.push("--ro-bind", attachmentRoot, attachmentRoot);
             // A file bind mount cannot allow lock creation or atomic replacement.
             // Do not mount the entire common dir writable to enable packed-refs.
@@ -139,7 +145,7 @@ export function createWorkerExecutionEnv(spec: SandboxSpec, extraEnv?: Record<st
             for (const s of [join(spec.fleetHome, "secrets"), join(home, ".fleet-secrets"), join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg")]) {
               if (existsSync(s)) args.push("--tmpfs", s);
             }
-            args.push("--chdir", options?.cwd ?? spec.worktreePath, "/bin/sh", "-c", shellCmd);
+            args.push("--chdir", options?.cwd ?? spec.worktreePath, ...run);
             return target.exec(args, options, context);
           }
           return target.exec(command, options, context);
