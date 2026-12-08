@@ -1,5 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Check, ChevronRight, Hourglass, Layers, MessageSquare, Pencil, X } from "lucide-react";
+import { Check, ChevronRight, Hourglass, Pencil, X } from "lucide-react";
 import type { Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
@@ -60,6 +60,10 @@ function RunningElapsed({ since }: { since: number }) {
 
 function isExpanded(n: NavNode, prefs: Record<string, boolean>) {
   return (prefs[n.key] ?? (n.initiative ? prefs[`initiative:${n.initiative.id}`] : undefined)) !== false;
+}
+
+function GroupChevron({ expanded }: { expanded: boolean }) {
+  return <ChevronRight size={14} aria-hidden className={`transition-transform duration-200 ease-[var(--ease-enter)] ${expanded ? "rotate-90" : ""}`} />;
 }
 
 function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequisites"]>; onSelect: (v: NavView) => void }) {
@@ -136,9 +140,9 @@ export const MateTree = memo(function MateTree({
       aria-expanded={expanded}
       aria-label={`${expanded ? "Collapse" : "Expand"} ${prefix}${n.title}`}
       onClick={() => save(n.key, !expanded)}
-      className="p-1 shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+      className="self-stretch pl-1 pr-2 shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
     >
-      <ChevronRight size={14} className={`transition-transform duration-200 ease-[var(--ease-enter)] ${expanded ? "rotate-90" : ""}`} />
+      <GroupChevron expanded={expanded} />
     </button>
   );
 
@@ -207,7 +211,6 @@ export const MateTree = memo(function MateTree({
       return (
         <li key={n.key}>
           <div className="group flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 text-[var(--text-secondary)]">
-            {toggleBtn(n, expanded, "initiative ")}
             {isEditing ? (
               <form
                 onSubmit={(e) => {
@@ -216,7 +219,7 @@ export const MateTree = memo(function MateTree({
                   setEditingInitKey(null);
                   if (trimmed && onRenameInitiative) void onRenameInitiative(initiative.id, trimmed);
                 }}
-                className="flex flex-1 min-w-0 items-center gap-1 py-1 pr-1.5"
+                className="flex flex-1 min-w-0 items-center gap-1 py-1 pl-2 pr-1.5"
               >
                 <input
                   value={editTitle}
@@ -232,15 +235,13 @@ export const MateTree = memo(function MateTree({
                 <button
                   type="button"
                   onClick={() => save(n.key, !expanded)}
+                  aria-expanded={expanded}
                   title={initiative.summary ? `${initiative.title} - ${initiative.summary}` : initiative.title}
-                  className="fleet-press flex flex-1 min-w-0 items-center gap-2 py-1.5 pr-1.5 text-left text-[13px] cursor-pointer"
+                  className="fleet-press flex flex-1 min-w-0 items-center gap-2 py-1.5 pl-2 pr-1.5 text-left text-[13px] cursor-pointer"
                 >
                   <span className="truncate font-medium text-[var(--text-primary)]/90">{n.title}</span>
-                  <span title={`${n.cardCount} cards in initiative`} className="ml-auto px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono tabular-nums text-[var(--text-muted)] group-hover:hidden">
-                    {n.cardCount}
-                  </span>
                 </button>
-                <div className="hidden group-hover:flex items-center pr-1.5 gap-0.5">
+                <div className="hidden group-hover:flex group-focus-within:flex items-center pr-1.5 gap-0.5">
                   {onRenameInitiative && (
                     <button type="button" title="Rename initiative" aria-label={`Rename ${n.title}`} onClick={() => { setEditTitle(initiative.title); setEditingInitKey(n.key); }} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] cursor-pointer">
                       <Pencil size={12} />
@@ -254,6 +255,7 @@ export const MateTree = memo(function MateTree({
                 </div>
               </>
             )}
+            {toggleBtn(n, expanded, "initiative ")}
           </div>
           {renderChildren(n, expanded)}
         </li>
@@ -264,31 +266,24 @@ export const MateTree = memo(function MateTree({
       : lane ? { kind: "lane", laneId: lane.id } : null;
     const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId
       : lane && ((view.kind === "chat" && view.mateId === lane.id) || (view.kind === "lane" && view.laneId === lane.id));
-    const status = n.status;
-    const statusTip = status ? `Most urgent card: ${CARD_STATUS_LABELS[status]}` : null;
-    const EmptyBranchIcon = lane ? Layers : MessageSquare;
     const machine = project?.id != null ? (project.hostId !== undefined ? hostLabel(project.hostId || localHostId) : "Not configured") : null;
-    const countTip = n.closedCount ? `${n.cardCount - n.closedCount} active · ${n.closedCount} closed` : `${n.cardCount} active cards`;
 
     return (
       <li key={n.key}>
         <div className={`flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)]"}`}>
-          {target && (n.children.length || !project ? toggleBtn(n, expanded, project ? "project " : "") : <span className="w-[22px] shrink-0" />)}
           <button
             type="button"
             onClick={() => target ? onSelect(target) : save(n.key, !expanded)}
             aria-current={active ? "page" : undefined}
             aria-expanded={target ? undefined : expanded}
-            title={[n.title, statusTip, machine].filter(Boolean).join(" · ")}
-            className={`fleet-press flex flex-1 min-w-0 items-center gap-1.5 pr-2 text-left text-[13.5px] cursor-pointer ${project ? "py-1" : "py-2"}`}
+            title={[n.title, machine].filter(Boolean).join(" · ")}
+            className={`fleet-press flex flex-1 min-w-0 items-center gap-1.5 px-2 text-left text-[13.5px] cursor-pointer ${project ? "py-1" : "py-2"}`}
           >
-            {!target && <ChevronRight size={14} aria-hidden className={`ml-1 mr-0.5 shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${expanded ? "rotate-90" : ""}`} />}
-            {status ? <CardStatusGlyph status={status} rollup />
-              : <EmptyBranchIcon size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />}
             <span className={`truncate ${machine ? "shrink-0 max-w-[65%]" : ""}`}>{n.title}</span>
             {machine && <span className="truncate font-normal text-[11px] text-[var(--text-muted)]">{machine}</span>}
-            <span title={countTip} className="ml-auto shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[11px] font-mono tabular-nums text-[var(--text-muted)]">{n.cardCount}</span>
+            {!target && <span className="ml-auto shrink-0 text-[var(--text-muted)]"><GroupChevron expanded={expanded} /></span>}
           </button>
+          {target && (n.children.length > 0 || lane) && toggleBtn(n, expanded, project ? "project " : "")}
         </div>
         {lane && expanded && <div className="ml-7 text-xs text-[var(--text-muted)]">{triggerControls(lane.id)}</div>}
         {renderChildren(n, expanded)}

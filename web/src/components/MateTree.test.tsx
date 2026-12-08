@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../../../src/config/schema.ts";
 import type { Card, Initiative } from "../types.ts";
 import { MateTree } from "./MateTree.tsx";
 
@@ -28,7 +29,9 @@ test("renders the workspace rows without a First Mate wrapper or its saved colla
   expect(tree).not.toContain("inert");
   expect(tree).toContain('aria-current="page" title="Shipping"');
   expect(tree).toContain('title="fleet ·');
-  expect(tree).toContain('title="No project ·');
+  expect(tree).toContain('title="No project"');
+  expect(tree).toContain('aria-label="Collapse Shipping"');
+  expect(tree).toContain('+ New trigger');
 });
 
 const history = ["one", "two"].flatMap((project) => Array.from({ length: 11 }, (_, i) =>
@@ -103,4 +106,49 @@ test("a declared wait replaces the mate-attention glyph and shows its reason", (
   expect(markup).toContain('aria-label="Waiting"><title>Waiting</title><circle cx="7" cy="7" r="5"></circle></svg>');
   expect(markup).toContain('class="truncate">waiting: merge queue');
   expect(markup).not.toContain("Needs mate attention");
+});
+
+const lane = LaneConfigSchema.parse({ id: "ship", name: "Shipping" });
+const repo = RepoConfigSchema.parse({ id: "fleet", name: "Fleet v4", path: "/fixture" });
+const host = HostConfigSchema.parse({ id: "maverick", label: "Maverick (local)" });
+const initiative = { id: "release", mate: lane.id, title: "Release", summary: "", createdAt: 0, updatedAt: 0 };
+
+function renderGroups(prefs: Record<string, boolean> = {}) {
+  const releaseCard = { ...card("c-1", repo.id, "running", 0), mate: lane.id, initiativeId: initiative.id };
+  const cards = [releaseCard, { ...releaseCard, id: "c-2", title: "c-2" }, card("c-3", null, "queued", 0)];
+  return renderToStaticMarkup(<MateTree lanes={[lane]} cards={cards} triggers={[]} showClosed={false}
+    repos={[repo]} hosts={[host]} localHostId={host.id} initiatives={[initiative]} prefs={prefs} save={() => {}}
+    view={{ kind: "project", projectId: repo.id, mateId: lane.id }} onSelect={() => {}} />);
+}
+
+test("sidebar groups show their names (and project machine), followed by a trailing chevron", () => {
+  const html = renderGroups();
+  const buttons = html.match(/<button\b.*?<\/button>/g) ?? [];
+  for (const [label, text] of [
+    ["Shipping", "Shipping"],
+    ["project Fleet v4", "Fleet v4Maverick (local)"],
+    ["initiative Release", "Release"],
+  ]) {
+    const nameIndex = buttons.findIndex((button) => button.replace(/<[^>]+>/g, "") === text);
+    expect(nameIndex).toBeGreaterThanOrEqual(0);
+    const [name, toggle] = buttons.slice(nameIndex, nameIndex + 2);
+    expect(name).not.toContain("<svg");
+    expect(toggle).toContain(`aria-label="Collapse ${label}"`);
+    expect(toggle).toMatch(/type="button".*aria-expanded="true".*<svg.*lucide-chevron-right.*rotate-90/);
+  }
+  expect(buttons.find((button) => button.includes(">Fleet v4<"))).toContain('aria-current="page"');
+  expect(html).not.toMatch(/Most urgent card|active cards|cards in initiative/);
+  expect(html).toContain('role="img" aria-label="Running"');
+});
+
+test("collapsed groups expose their state and unrotated chevrons", () => {
+  const projectKey = `project:${JSON.stringify([lane.id, repo.id])}`;
+  const html = renderGroups({ [`mate:${lane.id}`]: false, [projectKey]: false, [`${projectKey}:initiative:${initiative.id}`]: false });
+  const buttons = html.match(/<button\b.*?<\/button>/g) ?? [];
+  for (const label of ["Shipping", "project Fleet v4", "initiative Release"]) {
+    const toggle = buttons.find((button) => button.includes(`aria-label="Expand ${label}"`));
+    expect(toggle).toMatch(/aria-expanded="false".*<svg.*lucide-chevron-right/);
+    expect(toggle).not.toContain("rotate-90");
+  }
+  expect(buttons.find((button) => button.includes(">No project<"))).toMatch(/aria-expanded="true".*>No project<.*lucide-chevron-right.*rotate-90/);
 });
