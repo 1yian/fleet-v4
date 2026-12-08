@@ -50,12 +50,15 @@ function formatElapsed(ms: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function TimeLeft({ until }: { until: number }) {
-  return <>{formatElapsed(until - useContext(Now))} left</>;
-}
-
-function RunningElapsed({ since }: { since: number }) {
-  return <span className="ml-auto shrink-0 tabular-nums"><span className="sr-only">Running for </span>{formatElapsed(useContext(Now) - since)}</span>;
+function CardTime({ time, tooltip }: { time: { since: number } | { until: number }; tooltip: string }) {
+  const now = useContext(Now);
+  const running = "since" in time;
+  const label = running ? formatElapsed(now - time.since) : `${formatElapsed(time.until - now)} left`;
+  return (
+    <span title={`${tooltip} · ${running ? "Running for " : ""}${label}`} className="shrink-0 text-[11px] font-normal tabular-nums text-[var(--text-muted)]">
+      {running && <span className="sr-only">Running for </span>}{label}
+    </span>
+  );
 }
 
 function isExpanded(n: NavNode, prefs: Record<string, boolean>) {
@@ -173,7 +176,11 @@ export const MateTree = memo(function MateTree({
       const waiting = card.wait ? `waiting: ${card.wait.reason}` : n.railFrom
         ? `Starts after ${needs[0]?.title ?? n.railFrom}` : null;
       const location = card.host && card.host !== (card.project ? projectHosts.get(card.project) : undefined) ? hostLabel(card.host) : null;
-      const runningSince = status === "running" ? card.runningSince : null;
+      const failure = status === "held" || status === "captain" ? card.verify?.status === "failed" : false;
+      const detail = waiting ?? (failure ? "Verification failed" : null);
+      const time = card.wait ? { until: card.wait.until }
+        : status === "running" && card.runningSince != null ? { since: card.runningSince } : null;
+      const tooltip = [card.id, n.title, CARD_STATUS_LABELS[status], location, detail].filter(Boolean).join(" · ");
       return (
         <li
           key={n.key}
@@ -186,19 +193,16 @@ export const MateTree = memo(function MateTree({
             type="button"
             aria-current={active ? "page" : undefined}
             onClick={() => onSelect({ kind: "card", cardId: card.id })}
-            title={[card.id, n.title, CARD_STATUS_LABELS[status], location, waiting].filter(Boolean).join(" · ")}
+            title={tooltip}
             className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
           >
             <CardStatusGlyph status={status} className="mt-0.5" />
             <span className="min-w-0 flex-1">
-              <span className="line-clamp-2 leading-snug [overflow-wrap:anywhere]">{n.title}</span>
-              {(waiting || location || runningSince != null) && (
-                <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight font-normal text-[var(--text-muted)]">
-                  {waiting && <span className="truncate">{waiting}{card.wait && <> · <TimeLeft until={card.wait.until} /></>}</span>}
-                  {location && <span className="truncate">{location}</span>}
-                  {runningSince != null && <RunningElapsed since={runningSince} />}
-                </span>
-              )}
+              <span className="flex items-baseline gap-1.5 leading-snug">
+                <span className="min-w-0 flex-1 truncate">{n.title}</span>
+                {time && <CardTime time={time} tooltip={tooltip} />}
+              </span>
+              {detail && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{detail}</span>}
             </span>
           </button>
         {triggers.filter(t => t.state === 'active' && !t.fires && t.spec.link.includes(card.id)).map(t=><button key={t.id} className="ml-8 block text-xs text-[var(--text-muted)]" onClick={()=>onSelect({kind:'trigger',id:t.id,owner:t.owner})}>Waiting on trigger {t.id}</button>)}
