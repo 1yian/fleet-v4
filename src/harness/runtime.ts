@@ -37,6 +37,7 @@ import type { MergeItem } from "../board/mergeQueue.ts";
 import { upstreamCandidate, applyUpstream } from "../runner/queueUpstream.ts";
 import { mechanicalRebase } from "../runner/mechanicalRebase.ts";
 import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
+import { publishPrivateBranch } from "../runner/privateRefs.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
@@ -1369,6 +1370,13 @@ export class FleetRuntime {
     if (this.stopped) return parkedGate;
     const cur = this.cards.get(cardId);
     if (!cur || cur.state !== card.state || cur.holder !== card.holder || cur.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${cardId} changed during verification.` };
+    if (process.platform === "linux" && !host.sshTarget && ver.verify.verifiedHead && (ver.readyToMerge || ver.needsCaptainMerge)) {
+      try { await publishPrivateBranch(repo.path, card.worktreePath, card.branchName, ver.verify.verifiedHead); }
+      catch (error) {
+        this.cards.hold(card.id, card.mate, { by: "system:verify", reason: String(error) });
+        return { status: "failed", message: String(error) };
+      }
+    }
     const verify = { ...ver.verify, fingerprint: ver.fingerprint, pull: cur.verify?.pull };
     this.cards.updateExecution(card.id, { verify });
 
@@ -2037,7 +2045,8 @@ export class FleetRuntime {
 
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         renew(WORKER_TOOL_LEASE_MS, true);
-        const prov = await provisionWorktree({ workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, branchFromRef: card.branchFrom ? this.cards.get(card.branchFrom)?.branchName ?? null : null, secretStore: this.secretStore, scrubber: this.scrubber });
+        const parent = card.branchFrom ? this.cards.get(card.branchFrom) : null;
+        const prov = await provisionWorktree({ workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, branchFromRef: parent?.branchName, branchFromWorktree: parent?.worktreePath, secretStore: this.secretStore, scrubber: this.scrubber });
         ({ worktreePath, branchName } = prov);
         this.cards.updateExecution(card.id, { worktreePath, branchName });
         this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Provisioned worktree ${branchName} on ${host.id} (CoW: ${prov.cowCloned.join(", ") || "none"}, startup: ${prov.startupOk ? "ok" : "failed"} in ${prov.startupDurationMs}ms).` });

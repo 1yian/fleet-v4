@@ -43,6 +43,7 @@ export interface SandboxSpec {
   readonly baseBranch?: string;
 }
 
+import { privateStore } from "./privateRefs.ts";
 import { attachmentRoot } from "../server/attachments.ts";
 const escapeSeatbelt = (p: string) => resolve(p).replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 
@@ -52,14 +53,16 @@ function workerGitWritePaths(spec: SandboxSpec): { common: string | null; dirs: 
   const none = { common: null, dirs: [], files: [] };
   if (!spec.gitCommonDir || !spec.mainRepoPath) return none;
   try {
-    const common = realpathSync(join(spec.mainRepoPath, ".git"));
-    if (common !== realpathSync(spec.gitCommonDir)) return none;
+    const common = realpathSync(spec.gitCommonDir);
+    const privateRefs = platform() === "linux" && dirname(realpathSync(spec.worktreePath)) === realpathSync(spec.workspacesRoot) && common === privateStore(realpathSync(spec.worktreePath));
+    if (!privateRefs && common !== realpathSync(join(spec.mainRepoPath, ".git"))) return none;
     const pointer = join(spec.worktreePath, ".git");
     const target = /^gitdir: (.+)$/u.exec(readFileSync(pointer, "utf8").trim())?.[1];
     if (!target) return none;
     const admin = realpathSync(resolve(spec.worktreePath, target));
     if (dirname(admin) !== join(common, "worktrees") || realpathSync(readFileSync(join(admin, "gitdir"), "utf8").trim()) !== realpathSync(pointer)) return none;
-    const dirs = [admin, ...["objects", "refs/heads", "logs/refs/heads"].map((p) => join(common, p)).filter((p) => existsSync(p) && realpathSync(p) === p)];
+    const writable = privateRefs ? ["objects", "reftable"] : ["objects", "refs/heads", "logs/refs/heads"];
+    const dirs = [admin, ...writable.map((p) => join(common, p)).filter((p) => existsSync(p) && realpathSync(p) === p)];
     // Git takes the lock even without packed refs. To replace packed-refs it
     // stages the updated contents in packed-refs.new, then renames that file.
     const files = ["packed-refs", "packed-refs.lock", "packed-refs.new"].map((p) => join(common, p)).filter((p) => {

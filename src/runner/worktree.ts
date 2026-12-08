@@ -1,4 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { expandHome } from "../config/store.ts";
+import { createPrivateWorktree, privateStore } from "./privateRefs.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
@@ -107,6 +110,7 @@ export async function provisionWorktree(opts: {
   readonly repo: RepoConfig;
   readonly host?: HostConfig;
   readonly branchFromRef?: string | null;
+  readonly branchFromWorktree?: string | null;
   readonly secretStore: SecretStore;
   readonly scrubber: SecretScrubber;
 }): Promise<ProvisionedWorktree> {
@@ -132,17 +136,27 @@ export async function provisionWorktree(opts: {
     ? `git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)} 2>/dev/null || git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" HEAD 2>/dev/null`
     : `git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(`origin/${startRef}`)} 2>/dev/null || git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)} 2>/dev/null || git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" HEAD 2>/dev/null`;
 
+  const privateRefs = !opts.host?.sshTarget && process.platform === "linux" && opts.repo.sandbox && !!Bun.which("bwrap");
+  if (privateRefs) {
+    const wt = join(opts.workspacesDir, opts.cardId);
+    if (!existsSync(wt)) {
+      const fetched = await runOnHost(undefined, `git fetch --prune origin >/dev/null 2>&1 || true; git rev-parse --verify ${shellQuote(`refs/remotes/origin/${startRef}`)}`, { cwd: opts.repo.path });
+      await createPrivateWorktree(expandHome(opts.repo.path), wt, branchName, !opts.branchFromRef && fetched.ok ? fetched.stdout.trim() : startRef, opts.branchFromWorktree ?? undefined);
+    }
+  }
   const script = [
     `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
     `SEED=${cacheSeed ? resolveRemotePathExpr(cacheSeed) : '""'}`,
     `if [ ! -d "$REPO" ]; then echo "Repo path does not exist: $REPO" >&2; exit 2; fi`,
-    'git -C "$REPO" fetch --prune origin >/dev/null 2>&1 || true',
+    ...(privateRefs ? [] : ['git -C "$REPO" fetch --prune origin >/dev/null 2>&1 || true']),
     `WS_ROOT=${wsRootExpr}`,
     'mkdir -p "$WS_ROOT"',
     `WT="$WS_ROOT/${opts.cardId}"`,
-    'if [ ! -d "$WT" ]; then',
-    `  ${addNewBranch} || git -C "$REPO" worktree add -q "$WT" ${shellQuote(branchName)} || git -C "$REPO" worktree add -q --force "$WT" ${shellQuote(branchName)}`,
-    "fi",
+    ...(privateRefs ? ['test -d "$WT" || exit 1'] : [
+      'if [ ! -d "$WT" ]; then',
+      `  ${addNewBranch} || git -C "$REPO" worktree add -q "$WT" ${shellQuote(branchName)} || git -C "$REPO" worktree add -q --force "$WT" ${shellQuote(branchName)}`,
+      "fi",
+    ]),
     ...cowLines,
     'echo "WORKTREE_PATH=$(cd "$WT" && pwd)"; echo "REPO_PATH=$(cd "$REPO" && pwd)"',
   ].join("\n");
@@ -161,6 +175,14 @@ export async function provisionWorktree(opts: {
 }
 
 export function cleanupWorktree(repoPath: string, worktreePath: string, host?: HostConfig): void {
+  const store = !host?.sshTarget && process.platform === "linux" ? privateStore(worktreePath) : null;
+  if (store && existsSync(store)) {
+    const removed = runOnHostSync(host, `git -C ${shellQuote(store)} worktree remove --force ${shellQuote(worktreePath)}`);
+    if (!removed.ok && existsSync(worktreePath)) throw Error(`Cannot remove private worktree: ${removed.stderr.trim()}`);
+    const registry = join(store, "worktrees");
+    if (!existsSync(registry) || !readdirSync(registry).length) rmSync(store, { recursive: true, force: true });
+    return;
+  }
   const script = [
     `REPO=${resolveRemotePathExpr(repoPath)}`,
     `WT=${shellQuote(worktreePath)}`,
