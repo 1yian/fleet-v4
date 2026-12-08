@@ -46,6 +46,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
+import { runProjectCheck } from "../runner/projectCheck.ts";
 import { hostCheckResults, liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { reviewSummary } from "../runner/reviewVerdict.ts";
@@ -333,6 +334,7 @@ export class FleetRuntime {
     readonly baseBranch?: string; readonly mergePolicy?: MergePolicy; readonly rigor?: Rigor;
     readonly review_reviewer_per_round?: "same" | "fresh"; readonly sandbox?: boolean;
     readonly cowPaths?: readonly string[];
+    readonly hostChecks?: RepoConfig["hostChecks"];
     readonly startupScript?: string; readonly maxReviewRounds?: number; readonly useDirectPath?: boolean; readonly publishToOrigin?: boolean;
   }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {
     const host = this.configStore.getHost(input.cloneHostId ?? (input.id && this.configStore.getRepo(input.id)?.cloneHostId) ?? input.hostId);
@@ -350,7 +352,7 @@ export class FleetRuntime {
       baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", mergePolicy: input.mergePolicy ?? "ask_on_breaking",
       rigor: input.rigor ?? "standard", review_reviewer_per_round: input.review_reviewer_per_round ?? "same", sandbox: input.sandbox ?? true,
       cowPaths: input.cowPaths?.length ? [...input.cowPaths] : insp?.suggestedCowPaths.length ? [...insp.suggestedCowPaths] : ["node_modules", ".venv", "target"],
-      startupScript: input.startupScript ?? "", maxReviewRounds: input.maxReviewRounds ?? 2,
+      hostChecks: input.hostChecks, startupScript: input.startupScript ?? "", maxReviewRounds: input.maxReviewRounds ?? 2,
     });
     if (input.useDirectPath) {
       const repo = this.configStore.upsertRepo(draft);
@@ -1457,8 +1459,34 @@ export class FleetRuntime {
     const verify = { ...ver.verify, fingerprint: ver.fingerprint, pull: cur.verify?.pull };
     this.cards.updateExecution(card.id, { verify });
 
+    if (ver.failedHostCheck) {
+      const { head, command } = ver.failedHostCheck;
+      const failed = entries.findLast(e => e.kind === "evidence" && e.by === "system:host-check" && e.meta?.head === head && e.meta.command === command && e.meta.result === "fail");
+      if (failed) {
+        yieldSlot();
+        this.cards.enqueueSystemWake("firstmate", "host-check.failed", `${card.id}: ${failed.text}`, { cardId });
+        this.cards.queue(cardId, { holder: "worker", resetAttempts: true });
+        return { status: "pending", message: `Host check failed; returned ${cardId} to the builder.` };
+      }
+    }
     if (ver.needsHostChecks) {
       yieldSlot();
+      const { head, commands } = ver.needsHostChecks;
+      for (const command of commands) {
+        const rule = repo.hostChecks?.find(check => check.command === command);
+        if (!rule) continue;
+        const enabled = this.configStore.get().hosts.filter(h => h.enabled);
+        const machine = rule.machine ? enabled.find(h => h.id === rule.machine) : enabled.find(h => h.id === card.host) ?? enabled.find(h => h.id === host.id) ?? enabled[0];
+        if (!machine) continue;
+        const current = () => {
+          const live = this.cards.get(cardId);
+          return !this.stopped && live?.epoch === card.epoch && live.state === card.state && live.holder === card.holder;
+        };
+        const eligible = () => current() && this.configStore.get().hosts.some(h => h.id === machine.id && h.enabled) && !!this.configStore.getRepo(repo.id)?.hostChecks?.some(c => c.command === command && c.machine === rule.machine && c.timeoutMinutes === rule.timeoutMinutes);
+        await runProjectCheck({ cards: this.cards, cardId, repo, host: machine, sourceHost: host, worktree: card.worktreePath, head, rule, env: this.secretStore.getEnvForRepo(repo.id), evidenceDir: this.configStore.evidenceDir, scrub: s => this.scrubber.scrubText(s), current: eligible });
+        if (!current()) return parkedGate;
+        return this.verifyAndLand(cardId, opts, recovering, expectedHead);
+      }
       this.cards.hold(card.id, card.mate, { by: "system:verify", reason: ver.reason, initiatedBy: opts.initiatedBy });
       return { status: "pending", message: ver.reason };
     }

@@ -21,6 +21,9 @@ export const EvidenceSchema = z.object({
   kind: z.enum(EVIDENCE_KINDS),
   head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
   host: z.string(),
+  startedAt: z.number().optional(),
+  durationMs: z.number().optional(),
+  exitCode: z.number().int().optional(),
   command: z.string().trim().optional(),
   result: z.enum(["pass", "fail"]).optional(),
   files: z.array(z.object({
@@ -32,7 +35,7 @@ export const EvidenceSchema = z.object({
 export type Evidence = z.infer<typeof EvidenceSchema>;
 
 export function readEvidence(entry: Entry): Evidence | undefined {
-  if (entry.kind !== "evidence" || !(entry.by === "captain" || entry.by.startsWith("mate:"))) return undefined;
+  if (entry.kind !== "evidence" || !(entry.by === "captain" || entry.by === "system:host-check" || entry.by.startsWith("mate:"))) return undefined;
   const parsed = EvidenceSchema.safeParse(entry.meta);
   return parsed.success ? parsed.data : undefined;
 }

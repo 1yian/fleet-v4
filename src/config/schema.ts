@@ -19,6 +19,7 @@ export const RepoConfigSchema = z.object({
   mergePolicy: z.enum(MERGE_POLICIES).default("ask_on_breaking"),
   sandbox: z.boolean().default(true),
   cowPaths: z.array(z.string().min(1)).default(["node_modules", ".venv", "target"]),
+  hostChecks: z.array(z.object({ command: z.string().trim().min(1), machine: z.string().min(1).optional(), timeoutMinutes: z.number().int().min(1).max(1440).optional() })).optional(),
   fastChecks: z.array(z.string().min(1)).optional(),
   startupScript: z.string().default(""),
   rigor: z.enum(["quick", "standard", "careful"]).default("standard"),

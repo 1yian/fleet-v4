@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { decode } from "@toon-format/toon";
 import { readReport } from "../src/board/reports.ts";
 import { reviewBuilderId } from "../src/board/reviewPresentation.ts";
-import type { Entry } from "../src/board/types.ts";
+import { readEvidence, type Entry } from "../src/board/types.ts";
 import { visualError } from "../src/board/visualCatalog.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
@@ -151,7 +151,7 @@ async function verifyHostCheckGate(): Promise<void> {
   const hostChecks = ['test -r "$FLEET_E2E_HOST_INPUT"', 'grep -qx base "$FLEET_E2E_HOST_INPUT"'] as const;
   const task = "Add change despite unavailable host verification";
   const unavailable = "Host verification input is unavailable to this worker";
-  const runtime = await createFleetInstance({
+  const openRuntime = () => createFleetInstance({
     fleetHome: join(E2E_ROOT, "host-check-fleet"), startScheduler: false, peerDiscovery: false, pollIntervalMs: 600_000,
     beforeStart: inst => installFauxE2eProviders(inst.router.models, {
       scenario: (text, round, { systemText, lastToolResult }) => {
@@ -176,7 +176,8 @@ async function verifyHostCheckGate(): Promise<void> {
       },
     }),
   });
-  const server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0 });
+  let runtime = await openRuntime();
+  let server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0 });
   try {
     runtime.configStore.update({ host: LOOPBACK, port: server.port });
     await runtime.start();
@@ -244,7 +245,50 @@ async function verifyHostCheckGate(): Promise<void> {
       assert(entries.some(e => e.report?.checks?.some(c => c.command === command && c.result === result)) &&
         entries.some(e => e.evidence?.command === command && e.evidence.result === "pass"), `Card history must retain the builder and host results: ${history}`);
     }
-    console.log("PASS: Faux worker committed and reported done with separate host checks; landing requires exact same-HEAD host evidence.");
+    const marker = join(E2E_ROOT, "host-starts");
+    const input = join(E2E_ROOT, "host-input");
+    const auto = runtime.configStore.upsertRepo({ ...repo, id: "automatic", hostChecks: hostChecks.map(command => ({ command })), startupScript: `test -z "$(git branch --show-current)" && ln -s ${shellQuote(input)} "$FLEET_E2E_HOST_INPUT" && echo "Checking $FLEET_E2E_HOST_INPUT" && echo started >> ${shellQuote(marker)} && sleep 3` });
+    runtime.secretStore.set(auto.id, "FLEET_E2E_HOST_INPUT", ".host-only-input");
+    const until = async (predicate: () => boolean, what: string) => {
+      const deadline = Date.now() + 45_000;
+      while (!predicate() && Date.now() < deadline) await Bun.sleep(50);
+      assert(predicate(), what);
+    };
+    for (const restart of [false, true]) {
+      writeFileSync(input, restart ? "base\n" : "wrong\n");
+      const card = runtime.cards.create({ mate: "firstmate", title: task, body: "Add change.txt containing change.", project: auto.id });
+      const worktreePath = join(E2E_ROOT, card.id);
+      const branchName = `fleet/${card.id}`;
+      fixture.worktree(path, worktreePath, branchName);
+      runtime.cards.updateExecution(card.id, { branchName, worktreePath });
+      const run = runtime.runWorkerCard(runtime.cards.claimCard(card.id)!);
+      if (restart) {
+        await until(() => existsSync(marker) && readFileSync(marker, "utf8").trim().split("\n").length === 3, "Host command did not start before restart");
+        server.stop(true);
+        await runtime.stop();
+        await run;
+        runtime.cards.close();
+        runtime = await openRuntime();
+        server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0 });
+        runtime.configStore.update({ host: LOOPBACK, port: server.port });
+        await runtime.start();
+        await until(() => runtime.cards.get(card.id)?.state === "done", "Recovered merge gate did not land the card");
+        assert(readFileSync(marker, "utf8").trim().split("\n").length === 4, "Restart replayed an already running host command");
+        assert(fixture.git(path, "show", "main:change.txt") === "change", "Host-verified change did not land");
+      } else {
+        await run;
+        assert(runtime.cards.get(card.id)?.state === "queued" && runtime.cards.get(card.id)?.holder === "worker", `Failed check did not return to builder: ${runtime.cards.listEntries(card.id).map(e => e.text).join("\n")}`);
+      }
+      const entries = runtime.cards.listEntries(card.id);
+      const head = entries.map(readReport).findLast(Boolean)?.commit;
+      const results = entries.filter(e => e.by === "system:host-check").map(readEvidence).filter(e => e !== undefined);
+      assert(results.length === 2 && results.every(e => e.head === head && typeof e.durationMs === "number"), "Expected timed host evidence for both commands at the reported head");
+      const last = results[1]!;
+      assert(last.result === (restart ? "pass" : "fail") && last.exitCode === (restart ? 0 : 1), "Unexpected host verdict");
+      const log = readFileSync(join(runtime.configStore.evidenceDir, card.id, last.files[0]!.id), "utf8");
+      assert(log.includes("Checking [REDACTED:FLEET_E2E_HOST_INPUT]") && !log.includes(".host-only-input"), "Expected full scrubbed host log attachment");
+    }
+    console.log("PASS: Host checks retain manual fallback, route failure to builder, and survive restart to land the verified head.");
   } finally {
     server.stop(true);
     await runtime.stop();

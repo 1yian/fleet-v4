@@ -282,6 +282,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           delivery: RepoConfigSchema.shape.delivery.parse(b.delivery), mergeMethod: RepoConfigSchema.shape.mergeMethod.parse(b.mergeMethod), prCiTimeoutMs: RepoConfigSchema.shape.prCiTimeoutMs.parse(b.prCiTimeoutMs),
           publishToOrigin: b["publishToOrigin"] === true, mergePolicy: mp, rigor, review_reviewer_per_round: reviewCadence, sandbox: typeof b["sandbox"] === "boolean" ? b["sandbox"] : true,
           cowPaths: Array.isArray(b["cowPaths"]) ? (b["cowPaths"] as string[]) : undefined,
+          hostChecks: RepoConfigSchema.shape.hostChecks.parse(b.hostChecks),
           startupScript: typeof b["startupScript"] === "string" ? b["startupScript"] : "", maxReviewRounds: typeof b["maxReviewRounds"] === "number" ? b["maxReviewRounds"] : 2,
         }), 201);
       }
