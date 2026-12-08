@@ -429,7 +429,8 @@ export class FleetRuntime {
     registry.install(historyExt);
 
     this.mateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt];
-    this.reviewExtensions = [codingExt, codemodeExt, webExt];
+    // web_fetch executes on the server rather than inside the assigned sandbox.
+    this.reviewExtensions = [codingExt, codemodeExt];
     this.workerExtensions = [baseExt, codingExt, codemodeExt, webExt];
     this.dreamerRemovedTools = (codingExt.tools ?? []).filter((t) => t.name === "write" || t.name === "edit");
     const toolNamesOf = (exts: readonly Extension[]) => exts.flatMap((e) => (e.tools ?? []).filter((t) => !t.name.startsWith("pi.codemode.")).map((t) => t.name));
@@ -447,8 +448,8 @@ export class FleetRuntime {
         const m = this.conversationMeta.get(convKey);
         // Durable cwd also identifies orphaned and historical reviewer sessions.
         // Never give one the default mate environment, even before rebinding.
-        if (cwd?.endsWith(".review")) {
-          const a = this.reviewTools.assignments.get(convKey);
+        const a = this.reviewTools.assignments.get(convKey);
+        if (a || cwd?.endsWith(".review")) {
           if (!a?.launch || a.worktree !== cwd || a.verdict) throw new Error("No open reviewer sandbox.");
           return createRemoteWorkerExecutionEnv({ host: a.host, worktreePath: cwd, baseBranch: "", review: a.launch });
         }

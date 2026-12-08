@@ -11,7 +11,7 @@ import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import type { ReviewChange, ReviewRound } from "../runner/verify.ts";
 import { liveHostEvidence } from "./hostEvidence.ts";
 import { prepareReviewCopy } from "../runner/reviewCopy.ts";
-import { prepareReviewLaunch, type ReviewLaunch } from "../runner/reviewSandbox.ts";
+import { prepareReviewLaunch, reviewExec, type ReviewLaunch } from "../runner/reviewSandbox.ts";
 import type { ReviewAssignment, ReviewWorkerTools } from "./reviewWorker.ts";
 
 function extractLiveProof(entries: ReturnType<CardStore["listEntries"]>, head: string) {
@@ -135,7 +135,7 @@ export async function runReviewRound(opts: { extraProtected?: string[]; extensio
     if (!cp) {
       let files = change.files;
       if (!proofOnly && assignment.previous && assignment.previousBase === change.base) {
-        const delta = await runOnHost(opts.host, `git -C ${shellQuote(assignment.worktree)} diff --name-only -z ${shellQuote(assignment.previous)} ${shellQuote(change.head)} --`);
+        const delta = await reviewExec(opts.host, launch, `git diff --name-only -z ${shellQuote(assignment.previous)} ${shellQuote(change.head)} --`);
         if (!delta.ok) throw new Error("Cannot read changed-file checklist since last review.");
         files = delta.stdout.split("\0").filter(Boolean);
       }
@@ -156,10 +156,13 @@ export async function runReviewRound(opts: { extraProtected?: string[]; extensio
             assignment.previous ? `Read changes since ${assignment.previous} with diff and range-diff. Include fixes and regressions, not resolved issues.` : "Read the full patch by file with fleet-review read diff.",
             `Latest builder report:\n${brief}`,
             ...(hostProof ? [`Host proof attributed to ${hostProof.author}:\n${hostProof.text}`] : []),
-            `Captain instructions and review history:\n${entries.filter((e) => e.kind !== "report" && e.by !== `worker:${builder.id}` && (!e.internal || e.by === "captain")).map((e) => `${e.by}: ${e.text}`).join("\n")}`,
             "Respect all previous captain decisions. Submit a verdict with stable finding IDs, file and line; do not ask answered questions again.",
           ];
-      promptParts.push(`Review copy: ${launch.copy}`, `Full change checklist: ${JSON.stringify(change.files)}`, `Review session history:\n${cards.listEntries(child.id).map(e => `${e.by}: ${e.text}`).join("\n")}`, `Card UI: ${JSON.stringify(builder.cardUi ?? {})}`);
+      const historyEntries = [...entries, ...cards.listEntries(child.id)].filter(e =>
+        e.kind !== "report" && e.by !== `worker:${builder.id}` && (!e.internal || e.by === "captain"));
+      promptParts.push(`Review copy: ${launch.copy}`, `Full change checklist: ${JSON.stringify(change.files)}`,
+        `Captain instructions and review history:\n${historyEntries.map(e => `${e.by}: ${e.text}`).join("\n")}`,
+        `Card UI: ${JSON.stringify(builder.cardUi ?? {})}`);
       const images: Exclude<InputSubmissionDraft["content"], string> = [];
       for (const a of builder.attachments) {
         promptParts.push(`Attachment: ${a.name} (${a.mimeType})`);
