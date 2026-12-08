@@ -24,12 +24,13 @@ export function liveHostEvidence(entries: readonly Entry[], head: string) {
 }
 
 export function hostCheckResults(entries: readonly Entry[], head: string) {
-  const checks = new Map<string, { result: NonNullable<Evidence["result"]>; text: string }>();
+  const checks = new Map<string, { result: NonNullable<Evidence["result"]>; text: string; by: string }>();
   for (const entry of entries) {
     const evidence = readEvidence(entry);
     if (evidence?.head !== head || !evidence.command || !evidence.result) continue;
     checks.set(evidence.command, {
       result: evidence.result,
+      by: entry.by,
       text: `${evidence.command}: ${evidence.result} (${entry.by} on ${evidence.host}): ${entry.text}`,
     });
   }

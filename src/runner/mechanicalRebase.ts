@@ -23,7 +23,7 @@ export async function mechanicalRebase(repo: RepoConfig, host: HostConfig | unde
       'files=$(git diff --name-only --diff-filter=U) && test -n "$files" || exit 1',
       'printf "%s\\n" "$files"; exit 42',
     ].join('\n'));
-    if (rb.exitCode === 42) return { issue: `Rebase conflicts: ${rb.stdout.trim()}` } as const;
+    if (rb.exitCode === 42) return { conflict: true, issue: `Rebase conflicts: ${rb.stdout.trim()}` } as const;
     if (!rb.ok) throw Error(`Git rebase failed: ${rb.stderr}`);
     const candidate = rb.stdout.trim();
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate)) throw Error("Cannot identify rebased candidate.");
