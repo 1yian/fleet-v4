@@ -16,6 +16,6 @@ Only browser-facing prompts (a verification URL and, for device flows, the provi
 
 ## Proof and live checklist
 
-`bun test src/router/accounts.test.ts` uses temporary Fleet/Pi homes, synthetic credentials and scripted upstreams. To regenerate the two Settings screenshots, run `bun run build:web && bun e2e/accounts-shot.ts` (Chrome required; fixture requests intercepted). See [account list](../e2e/screenshots/accounts.png) and [remote device step](../e2e/screenshots/accounts-device.png).
+`bun test src/router/accounts.test.ts` uses temporary Fleet/Pi homes, synthetic credentials and scripted upstreams. Run `bun run build:web && bun e2e/accounts-shot.ts` with Chrome to exercise the built UI against a temporary loopback Fleet server. Only the OAuth upstream is scripted. The proof records the HTTP statuses for account edits and login start/poll/cancel, then checks the responses visible to a second origin: the list is readable without the device code, while login POST and poll return 403 without a CORS grant. It captures the real [account list](../e2e/screenshots/accounts.png) and [device step](../e2e/screenshots/accounts-device.png).
 
 Captain: from the Tailscale browser, authorize real Codex and Grok device codes, add a named Claude subscription and complete a Claude copy-code login. Verify a model turn on each account, reported allowances where available, and preference/failover with real subscriptions. No live grants or inference were exercised by the implementation tests. `agy` was absent on maverick; runtime integration remains disabled.
