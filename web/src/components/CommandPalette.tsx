@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Cpu, FolderGit2, Inbox, Layers, MessageSquare, Moon, Search, Server, Settings, Sun } from "lucide-react";
 import type { Card, LaneConfig } from "../types.ts";
 import type { NavView } from "./Sidebar.tsx";
+import { usePresence } from "./ui.tsx";
 
 interface Props {
   open: boolean;
@@ -24,6 +25,7 @@ interface PaletteItem {
 export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, onToggleTheme }: Props) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
+  const { mounted, state } = usePresence(open, 170);
 
   useEffect(() => {
     if (open) {
@@ -32,7 +34,7 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
     }
   }, [open]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const items: PaletteItem[] = [
     {
@@ -116,11 +118,13 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 backdrop-blur-[2px] pt-[14vh] px-4"
+      data-state={state}
+      className="fleet-backdrop fixed inset-0 z-50 flex items-start justify-center bg-black/50 backdrop-blur-[4px] pt-[14vh] px-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[560px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden"
+        data-state={state}
+        className="fleet-dialog w-full max-w-[560px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden"
         style={{ boxShadow: "var(--shadow-popover)" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -165,7 +169,7 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
                   item.run();
                   onClose();
                 }}
-                className={`w-full flex items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-[14px] transition-colors cursor-pointer ${
+                className={`fleet-press w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-[14px] cursor-pointer ${
                   idx === clampedIdx
                     ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"

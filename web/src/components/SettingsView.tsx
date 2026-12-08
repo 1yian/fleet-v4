@@ -6,6 +6,7 @@ import {
   KeyRound,
   Layers,
   Loader2,
+  PanelLeftOpen,
   Play,
   Plus,
   RefreshCw,
@@ -23,7 +24,7 @@ import type {
   MergePolicy,
   RepoConfig,
 } from "../types.ts";
-import { Badge, Button, Input, Select, SettingRow, SettingSection, StatusDot, Textarea } from "./ui.tsx";
+import { Badge, Button, Input, SegmentedControl, Select, SettingRow, SettingSection, StatusDot, Textarea } from "./ui.tsx";
 
 export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models";
 
@@ -32,6 +33,8 @@ interface Props {
   initialTab?: SettingsTab;
   projectId?: string;
   theme: "dark" | "light";
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onToggleTheme: (next: "dark" | "light") => void;
   onRefresh: () => Promise<void>;
   onAskFirstMate: (prompt: string) => void;
@@ -50,6 +53,8 @@ export function SettingsView({
   initialTab = "general",
   projectId,
   theme,
+  sidebarCollapsed,
+  onToggleSidebar,
   onToggleTheme,
   onRefresh,
   onAskFirstMate,
@@ -63,7 +68,20 @@ export function SettingsView({
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
       <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between">
-        <h1 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1>
+        <div className="flex items-center gap-2">
+          {sidebarCollapsed && onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              title="Open sidebar (Cmd+B)"
+              aria-label="Open sidebar"
+              className="fleet-press fleet-pop-in hidden md:inline-flex items-center justify-center rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <PanelLeftOpen className="h-4.5 w-4.5" />
+            </button>
+          )}
+          <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1>
+        </div>
       </header>
 
       <div className="flex-1 overflow-y-auto">
@@ -77,9 +95,9 @@ export function SettingsView({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-[14px] whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`fleet-press flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-[14px] whitespace-nowrap cursor-pointer ${
                     active
-                      ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-[var(--shadow-card)]"
+                      ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -90,7 +108,7 @@ export function SettingsView({
             })}
           </nav>
 
-          <div className="flex-1 min-w-0 space-y-6 pb-10">
+          <div key={tab} className="fleet-view-enter flex-1 min-w-0 space-y-6 pb-10">
             {tab === "general" && (
               <GeneralSection
                 data={data}
@@ -140,23 +158,17 @@ function GeneralSection({
   return (
     <div className="space-y-6">
       <SettingSection title="Appearance">
-        <SettingRow label="Theme" description="Choose dark obsidian or crisp light surfaces.">
-          <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
-            {(["dark", "light"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => onToggleTheme(mode)}
-                className={`rounded-md px-3 py-1 text-[12px] font-medium capitalize transition-colors cursor-pointer ${
-                  theme === mode
-                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {mode}
-              </button>
-            ))}
-          </div>
+        <SettingRow label="Theme" description="Choose warm obsidian dark or crisp light surfaces.">
+          <SegmentedControl
+            ariaLabel="Theme"
+            size="xs"
+            value={theme}
+            onChange={onToggleTheme}
+            options={[
+              { value: "dark", label: "Dark" },
+              { value: "light", label: "Light" },
+            ]}
+          />
         </SettingRow>
       </SettingSection>
 

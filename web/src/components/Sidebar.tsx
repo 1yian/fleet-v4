@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Inbox, Moon, Plus, Search, Settings, Sun } from "lucide-react";
+import { Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun } from "lucide-react";
 import type { Card, DiagnosticsReport, FleetPulse, LaneConfig } from "../types.ts";
 import { MateTree } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
-import { StatusDot } from "./ui.tsx";
+import { Collapsible, StatusDot } from "./ui.tsx";
 
 export type NavView =
   | { kind: "inbox" }
@@ -24,6 +24,7 @@ interface Props {
   onToggleTheme: () => void;
   onOpenPalette: () => void;
   onCreateLane: (name: string) => Promise<void>;
+  onCollapse?: () => void;
 }
 
 export function Sidebar({
@@ -38,6 +39,7 @@ export function Sidebar({
   onToggleTheme,
   onOpenPalette,
   onCreateLane,
+  onCollapse,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
   const [newLaneName, setNewLaneName] = useState("");
@@ -56,11 +58,11 @@ export function Sidebar({
 
   return (
     <aside className="w-[260px] shrink-0 h-full border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col select-none">
-      <div className="h-14 px-3.5 flex items-center justify-between">
+      <div className="h-14 px-3 flex items-center justify-between gap-1">
         <button
           type="button"
           onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })}
-          className="flex items-center gap-2.5 text-left cursor-pointer group"
+          className="fleet-press flex items-center gap-2.5 rounded-lg px-1.5 py-1 text-left cursor-pointer hover:bg-[var(--bg-hover)]"
         >
           <span className="h-6 w-6 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[13px] font-semibold tracking-tighter">
             F
@@ -69,15 +71,29 @@ export function Sidebar({
           <StatusDot tone={sseConnected ? "ok" : "warn"} pulse={!sseConnected} />
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenPalette}
-          title="Command Palette (Cmd+K)"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
-        >
-          <Search className="h-3.5 w-3.5" />
-          <span className="font-mono text-[11px]">⌘K</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onOpenPalette}
+            title="Command Palette (Cmd+K)"
+            className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span className="font-mono text-[11px]">⌘K</span>
+          </button>
+
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              title="Close sidebar (Cmd+B)"
+              aria-label="Close sidebar"
+              className="fleet-press hidden md:inline-flex items-center justify-center rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto px-2.5 py-1.5 space-y-5">
@@ -85,9 +101,9 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => onSelect({ kind: "inbox" })}
-            className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-[14px] transition-colors cursor-pointer ${
+            className={`fleet-press w-full flex items-center justify-between rounded-lg px-3 py-2 text-[14px] cursor-pointer ${
               view.kind === "inbox"
-                ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-[var(--shadow-card)]"
+                ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -97,7 +113,7 @@ export function Sidebar({
             </span>
             <span className="flex items-center gap-1.5 tabular-nums">
               {pulse.needsYou > 0 && (
-                <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">
+                <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">
                   {pulse.needsYou}
                 </span>
               )}
@@ -114,17 +130,18 @@ export function Sidebar({
             <button
               type="button"
               onClick={() => setAddingLane((v) => !v)}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              className={`fleet-press rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-transform ${
+                addingLane ? "rotate-45 text-[var(--text-primary)]" : ""
+              }`}
               title="New Lane"
             >
               <Plus className="h-4 w-4" />
             </button>
           </div>
 
-          {addingLane && (
+          <Collapsible open={addingLane}>
             <form onSubmit={handleAddLane} className="px-1 py-1">
               <input
-                autoFocus
                 value={newLaneName}
                 onChange={(e) => setNewLaneName(e.target.value)}
                 onKeyDown={(e) => {
@@ -134,7 +151,7 @@ export function Sidebar({
                 className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
             </form>
-          )}
+          </Collapsible>
 
           <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} />
         </div>
@@ -144,9 +161,9 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => onSelect({ kind: "settings", tab: "general" })}
-          className={`flex-1 flex items-center justify-between rounded-lg px-3 py-2 text-[14px] transition-colors cursor-pointer ${
+          className={`fleet-press flex-1 flex items-center justify-between rounded-lg px-3 py-2 text-[14px] cursor-pointer ${
             view.kind === "settings"
-              ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-[var(--shadow-card)]"
+              ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
@@ -161,7 +178,7 @@ export function Sidebar({
           type="button"
           onClick={onToggleTheme}
           title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-          className="rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          className="fleet-press rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
         >
           {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>

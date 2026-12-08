@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { PanelLeftOpen } from "lucide-react";
 import { api } from "../api.ts";
 import { cardStatus, isClosed } from "../navigationTree.ts";
 import type { Card, FleetConfig } from "../types.ts";
@@ -12,12 +13,16 @@ export function LaneView({
   config,
   cards,
   charterRevision,
+  sidebarCollapsed,
+  onToggleSidebar,
   onSelect,
 }: {
   id: string;
   config: FleetConfig;
   cards: Card[];
   charterRevision: number;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onSelect: (view: NavView) => void;
 }) {
   const lane = config.lanes.find((l) => l.id === id);
@@ -52,12 +57,25 @@ export function LaneView({
   return (
     <div className="h-full overflow-y-auto bg-[var(--bg-canvas)]">
       <header className="h-14 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex justify-between gap-3 items-center">
-        <span className="text-[14px] text-[var(--text-secondary)]">Lane configuration</span>
+        <div className="flex items-center gap-2">
+          {sidebarCollapsed && onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              title="Open sidebar (Cmd+B)"
+              aria-label="Open sidebar"
+              className="fleet-press fleet-pop-in hidden md:inline-flex items-center justify-center rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <PanelLeftOpen className="h-4.5 w-4.5" />
+            </button>
+          )}
+          <span className="text-[14.5px] font-medium text-[var(--text-secondary)]">Lane configuration</span>
+        </div>
         <Button size="sm" onClick={() => onSelect({ kind: "chat", mateId: id })}>
           Open lane chat
         </Button>
       </header>
-      <article className="mx-auto max-w-3xl p-5 sm:p-8 space-y-7 text-[14px]">
+      <article className="fleet-view-enter mx-auto max-w-3xl p-5 sm:p-8 space-y-7 text-[14px]">
         <div className="space-y-2">
           <button
             type="button"

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown } from "lucide-react";
 import type { ChatMessage, ChatToolTrace, LiveStreamState } from "../types.ts";
 import { ChatMessages, LiveReply } from "./ChatView.tsx";
 import { Button } from "./ui.tsx";
@@ -41,6 +42,7 @@ export function WorkerTrace({ cardId, conversationId }: { cardId: string; conver
   const [earlier, setEarlier] = useState<number | null>(null);
   const [notice, setNotice] = useState("Loading worker transcript...");
   const [loading, setLoading] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const revision = useRef(0);
   const viewport = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -94,34 +96,56 @@ export function WorkerTrace({ cardId, conversationId }: { cardId: string; conver
     }
   }
 
+  const scrollToBottom = () => {
+    following.current = true;
+    setShowScrollBottom(false);
+    viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: "smooth" });
+  };
+
   return (
-    <div
-      ref={viewport}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-      }}
-      className="fleet-chat flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7"
-    >
-      <div className="mx-auto max-w-[var(--chat-max-w)] py-7 space-y-8">
-        {earlier !== null && (
-          <Button size="xs" disabled={loading} onClick={() => void loadEarlier()}>
-            {loading ? "Loading..." : "Load earlier activity"}
-          </Button>
-        )}
-        <ChatMessages messages={messages} />
-        {stream && (
-          <LiveReply
-            busy={stream.busy}
-            streamingText={stream.partialText}
-            streamingThinking={stream.partialThinking}
-            streamingTools={[]}
-          />
-        )}
-        {(notice || (!messages.length && !stream?.busy)) && (
-          <p className="text-[14px] text-[var(--text-muted)]">{notice || "Waiting for worker activity..."}</p>
-        )}
+    <div className="relative flex-1 min-h-0 flex flex-col">
+      <div
+        ref={viewport}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+          following.current = distance < 48;
+          setShowScrollBottom(distance > 160);
+        }}
+        className="fleet-chat flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7"
+      >
+        <div className="fleet-view-enter mx-auto max-w-[var(--chat-max-w)] py-7 space-y-8">
+          {earlier !== null && (
+            <Button size="xs" disabled={loading} onClick={() => void loadEarlier()}>
+              {loading ? "Loading..." : "Load earlier activity"}
+            </Button>
+          )}
+          <ChatMessages messages={messages} />
+          {stream && (
+            <LiveReply
+              busy={stream.busy}
+              streamingText={stream.partialText}
+              streamingThinking={stream.partialThinking}
+              streamingTools={[]}
+            />
+          )}
+          {(notice || (!messages.length && !stream?.busy)) && (
+            <p className="text-[14px] text-[var(--text-muted)]">{notice || "Waiting for worker activity..."}</p>
+          )}
+        </div>
       </div>
+
+      <button
+        type="button"
+        onClick={scrollToBottom}
+        data-visible={showScrollBottom ? "true" : "false"}
+        aria-label="Scroll to bottom"
+        title="Scroll to bottom"
+        className="fleet-scroll-btn fleet-press absolute left-1/2 bottom-5 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer"
+        style={{ boxShadow: "var(--shadow-floating)" }}
+      >
+        <ArrowDown className="h-4 w-4" />
+      </button>
     </div>
   );
 }

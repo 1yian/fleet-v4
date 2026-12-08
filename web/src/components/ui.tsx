@@ -1,4 +1,147 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type InputHTMLAttributes,
+  type ReactNode,
+  type SelectHTMLAttributes,
+  type TextareaHTMLAttributes,
+} from "react";
+
+export function usePresence(open: boolean, exitMs = 180): { mounted: boolean; state: "entering" | "open" | "exiting" } {
+  const [mounted, setMounted] = useState(open);
+  const [state, setState] = useState<"entering" | "open" | "exiting">(open ? "open" : "exiting");
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      setState("entering");
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setState("open"));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    if (!mounted) return;
+    setState("exiting");
+    const timer = window.setTimeout(() => setMounted(false), exitMs);
+    return () => window.clearTimeout(timer);
+  }, [open, exitMs, mounted]);
+
+  return { mounted, state };
+}
+
+export function Collapsible({
+  open,
+  children,
+  className = "",
+}: {
+  open: boolean;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`fleet-collapse ${className}`} data-open={open ? "true" : "false"} aria-hidden={!open}>
+      <div className="fleet-collapse-inner">{children}</div>
+    </div>
+  );
+}
+
+export function ShimmerText({
+  active = true,
+  className = "",
+  children,
+}: {
+  active?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  return <span className={`${active ? "fleet-shimmer" : ""} ${className}`}>{children}</span>;
+}
+
+export function SegmentedControl<T extends string>({
+  options,
+  value,
+  onChange,
+  size = "sm",
+  ariaLabel,
+}: {
+  options: Array<{ value: T; label: ReactNode }>;
+  value: T;
+  onChange: (value: T) => void;
+  size?: "xs" | "sm";
+  ariaLabel?: string;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [thumb, setThumb] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const btn = itemRefs.current[value];
+      if (!btn) return;
+      setThumb({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
+    };
+    measure();
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [value, options]);
+
+  const pad = size === "xs" ? "px-3 py-1 text-[12.5px]" : "px-3.5 py-1.5 text-[13px]";
+
+  return (
+    <div
+      ref={containerRef}
+      role="tablist"
+      aria-label={ariaLabel}
+      className="relative inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 select-none"
+    >
+      {thumb.ready && (
+        <span
+          aria-hidden="true"
+          className="absolute top-0.5 bottom-0.5 rounded-[9px] bg-[var(--bg-segment-thumb)] shadow-[var(--shadow-card)] pointer-events-none"
+          style={{
+            width: thumb.width,
+            transform: `translateX(${thumb.left - 2}px)`,
+            transition: "transform 240ms var(--ease-enter), width 240ms var(--ease-enter)",
+          }}
+        />
+      )}
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            ref={(el) => {
+              itemRefs.current[opt.value] = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(opt.value)}
+            className={`relative z-10 inline-flex items-center gap-1.5 rounded-[9px] font-medium transition-colors duration-150 cursor-pointer ${pad} ${
+              active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 type ButtonSize = "xs" | "sm" | "md";
@@ -30,7 +173,7 @@ export function Button({
   return (
     <button
       type={type}
-      className={`inline-flex items-center justify-center font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${className}`}
+      className={`fleet-press inline-flex items-center justify-center font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${className}`}
       {...props}
     />
   );
@@ -125,7 +268,7 @@ export function SettingSection({
         </div>
         {action}
       </div>
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden">
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden transition-colors">
         {children}
       </div>
     </section>

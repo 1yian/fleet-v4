@@ -17,6 +17,7 @@ import { InboxView } from "./components/InboxView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
 import { SettingsView, type SettingsTab } from "./components/SettingsView.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
+import { usePresence } from "./components/ui.tsx";
 
 interface StreamBucket {
   busy: boolean;
@@ -37,6 +38,8 @@ export function App() {
   });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("fleet-sidebar-collapsed") === "1");
+  const mobileDrawer = usePresence(mobileNavOpen, 210);
 
   const [chatHistory, setChatHistory] = useState<Record<string, ChatMessage[]>>({});
   const [charters, setCharters] = useState<Record<string, string>>({});
@@ -85,10 +88,17 @@ export function App() {
   }, [view, loadMateChat]);
 
   useEffect(() => {
+    localStorage.setItem("fleet-sidebar-collapsed", sidebarCollapsed ? "1" : "0");
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "b" || e.key === "\\")) {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -295,7 +305,7 @@ export function App() {
         </div>
       </div>
 
-      <div className={`${mobileNavOpen ? "fixed inset-0 z-50 flex" : "hidden"} md:static md:flex h-full`}>
+      <div className="fleet-sidebar-shell hidden md:flex h-full shrink-0" data-collapsed={sidebarCollapsed ? "true" : "false"}>
         <Sidebar
           view={view}
           onSelect={selectView}
@@ -306,25 +316,44 @@ export function App() {
           theme={theme}
           sseConnected={sseConnected}
           onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-          onOpenPalette={() => {
-            setMobileNavOpen(false);
-            setPaletteOpen(true);
-          }}
+          onOpenPalette={() => setPaletteOpen(true)}
           onCreateLane={handleCreateLane}
+          onCollapse={() => setSidebarCollapsed(true)}
         />
-        {mobileNavOpen && (
-          <button
-            type="button"
-            aria-label="Close navigation"
-            className="flex-1 bg-black/50 backdrop-blur-[1px] md:hidden"
+      </div>
+
+      {mobileDrawer.mounted && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <div
+            data-state={mobileDrawer.state}
+            className="fleet-backdrop absolute inset-0 bg-black/50 backdrop-blur-[2px]"
             onClick={() => setMobileNavOpen(false)}
           />
-        )}
-      </div>
+          <div data-state={mobileDrawer.state} className="fleet-drawer relative z-10 h-full">
+            <Sidebar
+              view={view}
+              onSelect={selectView}
+              pulse={data.pulse}
+              lanes={data.config.lanes}
+              cards={data.cards}
+              diagnostics={data.diagnostics}
+              theme={theme}
+              sseConnected={sseConnected}
+              onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+              onOpenPalette={() => {
+                setMobileNavOpen(false);
+                setPaletteOpen(true);
+              }}
+              onCreateLane={handleCreateLane}
+            />
+          </div>
+        </div>
+      )}
 
       <main className="flex-1 min-w-0 min-h-0 h-full overflow-hidden">
         {view.kind === "chat" && (
           <ChatView
+            key={`chat-${activeMateId}`}
             mateId={activeMateId}
             mateName={activeMateName}
             messages={chatHistory[activeMateId] ?? []}
@@ -340,6 +369,8 @@ export function App() {
             projectCount={data.config.repos.length}
             machineCount={data.config.hosts.length}
             workingCount={data.pulse.working}
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
             onSend={(text) => handleSendChat(activeMateId, text)}
             onSaveCharter={async (content) => {
               await api.saveCharter(activeMateId, content);
@@ -365,6 +396,8 @@ export function App() {
             config={data.config}
             cards={data.cards}
             charterRevision={charterRevision}
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
             onSelect={selectView}
           />
         )}
@@ -373,6 +406,8 @@ export function App() {
           <InboxView
             inbox={data.inbox}
             snoozed={data.snoozed}
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
             onResolve={handleResolveCard}
             onSnooze={handleSnoozeCard}
             onUnsnooze={handleUnsnoozeCard}
@@ -387,6 +422,8 @@ export function App() {
             initialCard={data.cards.find((c) => c.id === view.cardId)}
             cardId={view.cardId}
             refreshTick={refreshTick}
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
             onBack={() => selectView({ kind: "chat", mateId: "firstmate" })}
             onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
             onResolve={handleResolveCard}
@@ -403,6 +440,8 @@ export function App() {
             projectId={view.projectId}
             initialTab={view.tab ?? "general"}
             theme={theme}
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
             onToggleTheme={(next) => setTheme(next)}
             onRefresh={refreshBootstrap}
             onAskFirstMate={handleAskFirstMate}

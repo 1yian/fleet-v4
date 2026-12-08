@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { CheckCircle2, Clock } from "lucide-react";
+import { CheckCircle2, Clock, PanelLeftOpen } from "lucide-react";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
+import { SegmentedControl } from "./ui.tsx";
 
 interface Props {
   inbox: Card[];
   snoozed: Card[];
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
@@ -16,6 +19,8 @@ interface Props {
 export function InboxView({
   inbox,
   snoozed,
+  sidebarCollapsed,
+  onToggleSidebar,
   onResolve,
   onSnooze,
   onUnsnooze,
@@ -27,44 +32,49 @@ export function InboxView({
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between">
-        <h1 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]">Inbox</h1>
-        <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
-          <button
-            type="button"
-            onClick={() => setTab("active")}
-            className={`rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
-              tab === "active"
-                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            Needs you ({inbox.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("snoozed")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
-              tab === "snoozed"
-                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Clock className="h-3.5 w-3.5" />
-            Snoozed ({snoozed.length})
-          </button>
+      <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          {sidebarCollapsed && onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              title="Open sidebar (Cmd+B)"
+              aria-label="Open sidebar"
+              className="fleet-press fleet-pop-in hidden md:inline-flex items-center justify-center rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <PanelLeftOpen className="h-4.5 w-4.5" />
+            </button>
+          )}
+          <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">Inbox</h1>
         </div>
+        <SegmentedControl
+          ariaLabel="Inbox filter"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "active", label: `Needs you (${inbox.length})` },
+            {
+              value: "snoozed",
+              label: (
+                <>
+                  <Clock className="h-3.5 w-3.5" />
+                  Snoozed ({snoozed.length})
+                </>
+              ),
+            },
+          ]}
+        />
       </header>
 
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
-        <div className="mx-auto max-w-[var(--chat-max-w)] space-y-4">
+        <div key={tab} className="fleet-view-enter mx-auto max-w-[var(--chat-max-w)] space-y-4">
           {list.length === 0 ? (
-            <div className="py-20 text-center space-y-2">
-              <CheckCircle2 className="mx-auto h-6 w-6 text-[var(--ok)]/80" />
-              <div className="text-[14px] font-medium text-[var(--text-primary)]">
+            <div className="py-20 text-center space-y-2.5">
+              <CheckCircle2 className="mx-auto h-7 w-7 text-[var(--ok)]/85" />
+              <div className="text-[15px] font-medium text-[var(--text-primary)]">
                 {tab === "active" ? "Nothing waiting on you" : "No snoozed decisions"}
               </div>
-              <p className="text-[12.5px] text-[var(--text-muted)]">
+              <p className="text-[13.5px] text-[var(--text-muted)]">
                 {tab === "active"
                   ? "Decisions and merge approvals appear here and inline in chat."
                   : "Deferred decisions resurface here automatically when due."}

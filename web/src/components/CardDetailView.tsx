@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, CheckCircle2, CornerDownLeft, FileCode2, GitBranch, GitMerge, Server, Terminal, XCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, CornerDownLeft, FileCode2, GitBranch, GitMerge, PanelLeftOpen, Server, Terminal, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage } from "../types.ts";
 import { api } from "../api.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { WorkerTrace } from "./WorkerTrace.tsx";
-import { Badge, Button, StatusDot } from "./ui.tsx";
+import { Badge, Button, SegmentedControl, StatusDot } from "./ui.tsx";
 
 interface Props {
   cardId: string;
   initialCard?: Card;
   refreshTick: number;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onBack: () => void;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -24,6 +26,8 @@ export function CardDetailView({
   cardId,
   initialCard,
   refreshTick,
+  sidebarCollapsed,
+  onToggleSidebar,
   onBack,
   onResolve,
   onSnooze,
@@ -130,10 +134,21 @@ export function CardDetailView({
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
       <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
+          {sidebarCollapsed && onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              title="Open sidebar (Cmd+B)"
+              aria-label="Open sidebar"
+              className="fleet-press fleet-pop-in hidden md:inline-flex items-center justify-center rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <PanelLeftOpen className="h-4.5 w-4.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onBack}
-            className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            className="fleet-press rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
@@ -169,13 +184,17 @@ export function CardDetailView({
       )}
 
       {hasWorker && (
-        <nav aria-label="Card views" className="flex items-center gap-2 px-5 py-2 border-b border-[var(--border-hairline)]">
-          <Button size="xs" variant={tab === "trace" ? "primary" : "ghost"} onClick={() => setTab("trace")}>
-            Worker trace
-          </Button>
-          <Button size="xs" variant={tab === "summary" ? "primary" : "ghost"} onClick={() => setTab("summary")}>
-            Summary{isCaptainHeld ? " · Decision" : ""}
-          </Button>
+        <nav aria-label="Card views" className="flex items-center gap-3 px-5 sm:px-7 py-2 border-b border-[var(--border-hairline)]">
+          <SegmentedControl
+            ariaLabel="Card views"
+            size="xs"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: "trace", label: "Worker trace" },
+              { value: "summary", label: `Summary${isCaptainHeld ? " · Decision" : ""}` },
+            ]}
+          />
           <span className="ml-auto text-[12px] text-[var(--text-muted)]">Read-only trace</span>
         </nav>
       )}
@@ -190,7 +209,7 @@ export function CardDetailView({
         )
       ) : (
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
-          <div className="mx-auto max-w-[820px] space-y-5">
+          <div className="fleet-view-enter mx-auto max-w-[820px] space-y-5">
             <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
               {card.project && <Badge tone="neutral">{card.project}</Badge>}
               {card.host && (

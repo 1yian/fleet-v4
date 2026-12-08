@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip, Sparkles } from "lucide-react";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
+import { usePresence } from "./ui.tsx";
 
 interface Props {
   card: Card;
@@ -42,6 +43,7 @@ export function DecisionCardSurface({
   const [busy, setBusy] = useState(false);
   const [showSnooze, setShowSnooze] = useState(false);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
+  const snoozePresence = usePresence(showSnooze, 150);
 
   const isCaptainHeld = card.state === "held" && card.holder === "captain";
   const isSnoozed = isCaptainHeld && card.snoozeUntil !== null && card.snoozeUntil > Date.now();
@@ -74,8 +76,8 @@ export function DecisionCardSurface({
   };
 
   return (
-    <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden">
-      <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5 bg-[var(--bg-elevated)]/60">
+    <div className="fleet-msg-enter rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-visible transition-colors">
+      <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5 bg-[var(--bg-elevated)]/60 rounded-t-2xl">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
@@ -84,11 +86,11 @@ export function DecisionCardSurface({
                 isSnoozed
                   ? "bg-zinc-500/15 text-zinc-400"
                   : isCaptainHeld
-                    ? "bg-amber-500/15 text-amber-400"
+                    ? "bg-[var(--warn-soft)] text-[var(--warn)]"
                     : card.state === "done"
-                      ? "bg-emerald-500/15 text-emerald-400"
+                      ? "bg-[var(--ok-soft)] text-[var(--ok)]"
                       : card.state === "running"
-                        ? "bg-emerald-500/15 text-emerald-400"
+                        ? "bg-[var(--ok-soft)] text-[var(--ok)]"
                         : "bg-zinc-500/15 text-zinc-400"
               }`}
             >
@@ -107,7 +109,7 @@ export function DecisionCardSurface({
           <button
             type="button"
             onClick={() => onOpenCard(card.id)}
-            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer"
+            className="fleet-press inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer"
           >
             Inspect
             <ArrowUpRight className="h-3.5 w-3.5" />
@@ -124,7 +126,7 @@ export function DecisionCardSurface({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {card.cardUi.recommendation && (
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
-                <div className="flex items-center gap-1.5 text-[12px] font-medium text-emerald-400">
+                <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ok)]">
                   <Sparkles className="h-3.5 w-3.5" />
                   Recommendation
                 </div>
@@ -166,7 +168,7 @@ export function DecisionCardSurface({
                   href={att.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  className="fleet-press inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                 >
                   {att.mimeType.startsWith("image/") && (
                     <img src={att.url} alt={att.name} className="h-7 w-10 rounded object-cover" />
@@ -188,7 +190,7 @@ export function DecisionCardSurface({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleAction(action.id)}
-                    className={`rounded-lg px-3.5 py-2 text-[13.5px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                    className={`fleet-press rounded-lg px-3.5 py-2 text-[13.5px] font-medium disabled:opacity-50 cursor-pointer ${
                       action.isDefault || action.style === "primary"
                         ? "bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
                         : action.style === "danger" || action.declines
@@ -206,7 +208,7 @@ export function DecisionCardSurface({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleAction("approve")}
-                      className="rounded-lg bg-[var(--accent-bg)] px-3.5 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+                      className="fleet-press rounded-lg bg-[var(--accent-bg)] px-3.5 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
                     >
                       Approve
                     </button>
@@ -214,7 +216,7 @@ export function DecisionCardSurface({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleAction("decline")}
-                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-[13.5px] font-medium text-rose-400 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
+                      className="fleet-press rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-[13.5px] font-medium text-rose-400 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
                     >
                       Decline
                     </button>
@@ -228,7 +230,7 @@ export function DecisionCardSurface({
                     type="button"
                     disabled={busy}
                     onClick={() => void onUnsnooze(card.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <Clock className="h-4 w-4" />
                     Bring back now
@@ -238,15 +240,19 @@ export function DecisionCardSurface({
                     type="button"
                     disabled={busy}
                     onClick={() => setShowSnooze((v) => !v)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <Clock className="h-4 w-4" />
                     Not now
                   </button>
                 )}
 
-                {showSnooze && (
-                  <div className="absolute right-0 bottom-11 z-30 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-xl">
+                {snoozePresence.mounted && (
+                  <div
+                    data-state={snoozePresence.state}
+                    className="fleet-popover absolute right-0 bottom-11 z-30 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5"
+                    style={{ boxShadow: "var(--shadow-popover)" }}
+                  >
                     <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">
                       Deferral only - keeps card held, wakes no agent
                     </div>
@@ -255,7 +261,7 @@ export function DecisionCardSurface({
                         key={preset.label}
                         type="button"
                         onClick={() => void handleSnoozePick(preset.durationMs(), preset.reason)}
-                        className="w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                       >
                         {preset.label}
                       </button>
@@ -271,7 +277,7 @@ export function DecisionCardSurface({
                   e.preventDefault();
                   if (reply.trim()) void handleAction();
                 }}
-                className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)]"
+                className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors"
               >
                 <input
                   value={reply}
@@ -282,7 +288,7 @@ export function DecisionCardSurface({
                 <button
                   type="submit"
                   disabled={busy || !reply.trim()}
-                  className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+                  className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
                 >
                   Send
                   <CornerDownLeft className="h-3.5 w-3.5" />
