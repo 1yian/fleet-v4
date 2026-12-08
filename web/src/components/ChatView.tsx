@@ -50,6 +50,7 @@ function CopyButton({ text, label = "Copy", compact = false }: { text: string; l
 }
 
 export const MarkdownProse = memo(function MarkdownProse({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  if (streaming) return <div className="fleet-prose whitespace-pre-wrap break-words">{text}<span className="fleet-streaming-dot" aria-hidden="true" /></div>;
   return (
     <div className="fleet-prose">
       <ReactMarkdown
@@ -78,7 +79,6 @@ export const MarkdownProse = memo(function MarkdownProse({ text, streaming = fal
       >
         {text}
       </ReactMarkdown>
-      {streaming && <span className="fleet-streaming-dot" aria-hidden="true" />}
     </div>
   );
 });
@@ -159,11 +159,11 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, star
     if (!live || !startedAt) return;
     const tick = () => setElapsed(Math.max(0, Date.now() - startedAt));
     tick();
-    const t = window.setInterval(tick, 200);
+    const t = window.setInterval(tick, 1000);
     return () => window.clearInterval(t);
   }, [live, startedAt]);
 
-  useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight; }, [live, open, thinking]);
+  useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = Number.MAX_SAFE_INTEGER; }, [live, open, thinking]);
   if (!hasThinking && !hasTools && !live) return null;
 
   const active = tools.find((t) => t.status === "running");
@@ -182,13 +182,13 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, star
       </button>
       <Collapsible open={open}>
         <div className="pt-2 pb-1 ml-1 pl-3.5 border-l border-[var(--border-subtle)] space-y-2.5">
-          {hasThinking && (
+          {hasThinking && (!live || open) && (
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-3">
               <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1.5">Thinking</div>
               <div ref={boxRef} className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap max-h-64 overflow-y-auto">{thinking}</div>
             </div>
           )}
-          {hasTools && <div className="space-y-2">{tools.map((tool) => <ToolStepItem key={tool.id} tool={tool} />)}</div>}
+          {hasTools && (!live || open) && <div className="space-y-2">{tools.map((tool) => <ToolStepItem key={tool.id} tool={tool} />)}</div>}
         </div>
       </Collapsible>
     </div>
@@ -369,9 +369,8 @@ export function composerAction(busy: boolean, text: string, trigger: "button" | 
   return busy && trigger === "button" ? "stop" : "none";
 }
 
-function MateReply({mateId, follow, ...nav}: {mateId: string; follow: () => void} & FleetNav) {
+function MateReply({mateId, ...nav}: {mateId: string} & FleetNav) {
   const s = useMateStream(mateId, state => state);
-  useEffect(() => { if (s?.busy) follow(); }, [s, follow]);
   return <LiveReply busy={!!s?.busy} streamingText={s?.partialText ?? ""} streamingThinking={s?.partialThinking ?? ""} streamingThinkingActive={s?.thinkingActive} streamingTools={s?.activeTools ?? []} streamingTurnContent={s?.turnContent} streamingStartedAt={s?.startedAt} {...nav} />;
 }
 
@@ -383,18 +382,9 @@ function ChatComposer({ chat, stopChat, onSubmit }: {
   const p = chat;
   const { draft, setDraft, restoreCursor } = useComposerDraft(`chat:${p.mateId}`);
   const input = draft.text;
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => {
-    textareaRef.current = el;
     restoreCursor(el);
   }, [restoreCursor]);
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-  }, [input]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -421,7 +411,7 @@ function ChatComposer({ chat, stopChat, onSubmit }: {
           if (composerAction(p.busy, input, "enter") === "send") e.currentTarget.form?.requestSubmit();
         }}
         rows={1} placeholder={`Message ${p.mateName}...`}
-        className="w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]"
+        className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]"
       />
       <div className="flex items-center justify-between gap-2 pt-0.5">
         <button type="button" onClick={() => p.onOpenSettings("projects")} title={`${p.projectCount} projects · ${p.machineCount} machines - project settings`} aria-label="Open project settings" className="fleet-press inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 -ml-1 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
@@ -453,6 +443,7 @@ export function ChatView(p: ChatProps) {
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const snapped = useRef(false);
@@ -470,7 +461,16 @@ export function ChatView(p: ChatProps) {
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, []);
 
-  const follow = useCallback(() => { if (pinned.current) scrollToBottom("auto"); }, [scrollToBottom]);
+  useEffect(() => {
+    const content = contentRef.current;
+    const viewport = scrollRef.current;
+    if (!busy || !content || !viewport) return;
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) viewport.scrollTop = Number.MAX_SAFE_INTEGER;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [busy]);
   useEffect(() => {
     if (isEmpty) { setScrolled(false); setShowScrollBottom(false); pinned.current = true; snapped.current = false; return; }
     if (!snapped.current) { snapped.current = true; scrollToBottom("auto"); requestAnimationFrame(() => scrollToBottom("auto")); return; }
@@ -493,7 +493,7 @@ export function ChatView(p: ChatProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [escapeStops, stopChat]);
+  }, [escapeStops, stopChat, chatRef]);
 
   const issues = (p.diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
   const prompts = p.projectCount === 0
@@ -563,7 +563,7 @@ export function ChatView(p: ChatProps) {
             }}
             className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col"
           >
-            <div className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
+            <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
               <ActivityTranscript key={p.mateId}>
               <ChatMessages messages={p.messages} animateFromIndex={initialCount.current ?? 0} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />
               {p.heldCards.length > 0 && (
@@ -573,7 +573,7 @@ export function ChatView(p: ChatProps) {
                   ))}
                 </div>
               )}
-              <MateReply mateId={p.mateId} follow={follow} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
+              <MateReply mateId={p.mateId} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
               </ActivityTranscript>
               <div className="h-1" />
             </div>

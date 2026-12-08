@@ -50,6 +50,14 @@ test("history renders an inline card button with separate diagnostics, retaining
   expect(html.indexOf("Closed c-15")).toBeLessThan(html.indexOf("After action"));
 });
 
+test("only the unfinished reply tail skips Markdown parsing", () => {
+  const text = "**answer**";
+  const live = renderToStaticMarkup(<LiveReply busy streamingText={text} streamingThinking="" streamingTools={[]} onOpenCard={openCard} />);
+  expect(live).toContain(text);
+  const settled = renderToStaticMarkup(<ChatMessages messages={[{ ...message, text }]} onOpenCard={openCard} />);
+  expect(settled).toContain("<strong>answer</strong>");
+});
+
 test("live merge chip stays visible while thinking is folded before any answer text", () => {
   const merge: ChatToolTrace = { ...close, id: "script/1", parentCallId: "script", status: "running", input: "fleet merge c-4", output: "" };
   const html = renderToStaticMarkup(<LiveReply busy streamingText="" streamingThinking="Planning" streamingThinkingActive streamingTools={[merge]} streamingTurnContent={[{ type: "tools", callId: "script" }]} onOpenCard={openCard} />);

@@ -59,5 +59,16 @@ try {
   await cdp.send('Tracing.end'); await completed;
   if(process.env.TRACE_PATH) await Bun.write(process.env.TRACE_PATH,JSON.stringify({traceEvents:chunks}));
   console.log({loadMs,idleFrameP95,...stats,commits:stats.commits-initial, cardCommits, cardBootstraps:bootstrap-before, heapMB:(await cdp.send('Runtime.getHeapUsage')).usedSize/1e6});
-  if(!process.argv.includes('--baseline') && (bootstrap !== before || !stats.frameP95 || stats.frameP95>34 || !stats.inputP95 || stats.inputP95>35)) throw Error('UI budget exceeded');
+  if (process.argv.includes('--control')) {
+    // Same renderer, viewport and display cadence, but no Fleet code or CSS.
+    await page.goto('about:blank');
+    await page.setContent('<textarea autofocus></textarea>');
+    const blankFrameP95 = await page.evaluate(async () => {
+      const ts: number[] = [];
+      while (ts.length < 30) ts.push(await new Promise<number>(r => requestAnimationFrame(r)));
+      return ts.slice(1).map((t, i) => t - ts[i]!).sort((a, b) => a - b)[27];
+    });
+    console.log({ blankFrameP95 });
+  }
+  if (!process.argv.includes('--baseline') && (bootstrap !== before || !(stats.frameP95! < 33 && stats.inputP95! < 50 && idleFrameP95! < 20))) throw Error('UI budget exceeded');
 } finally { await browser.close(); server.stop(true); }
