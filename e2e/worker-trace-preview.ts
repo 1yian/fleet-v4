@@ -38,6 +38,7 @@ try {
         EventSource: class extends EventTarget {
           constructor() {
             super();
+            window.addEventListener("fixture-frame", (event) => this.dispatchEvent(new MessageEvent("worker.stream", { data: (event as CustomEvent).detail })));
             setTimeout(
               () =>
                 this.dispatchEvent(
@@ -76,11 +77,36 @@ try {
   const path = process.argv[2] || "e2e/screenshots/worker-trace-after.png";
   await page.screenshot({ path });
   if (!before) {
+    const header = page.locator("header");
+    await header.getByText("4 read", { exact: true }).waitFor();
+    await header.getByText("1 edited", { exact: true }).waitFor();
+    await header.getByText("bun test — 212 passed · exit 0", { exact: true }).waitFor();
+    const thought = page.getByRole("button", { name: /Thinking · The prompt already has the context it needs/ });
+    if (await thought.getAttribute("aria-expanded") !== "false") throw new Error("Thinking should start collapsed");
+    await thought.click();
+    await page.getByText("The prompt already has the context it needs. Check the skill instead.", { exact: true }).waitFor();
+    await thought.click();
     await page.getByText("Explored 4 files, 1 search", { exact: true }).click();
     await page.getByText("2 hits · exit 0", { exact: false }).first().waitFor();
     await page.locator("summary").filter({ hasText: "Edited prompts/skills" }).click();
     await page.getByText("+Inspect the assigned worktree.", { exact: true }).waitFor();
     await page.screenshot({ path: path.replace(/\.png$/, "-expanded.png") });
+    const ts = Date.now();
+    const tool = { id: "chip", name: "bash", startedAt: ts, input: "fleet close c-15 --result Passed", output: "", summary: "bash", status: "running" };
+    async function frame(done: boolean) {
+      const update = { cardId: "fixture", conversationId: "fixture", reset: false, earlier: null,
+        messages: [{ id: done ? "result" : "call", role: "assistant", text: "", ts, tools: [done ? { ...tool, status: "done", input: "", output: "status: done\ncard: c-15\nresult: Passed" } : tool] }],
+        stream: { busy: !done, partialThinking: "", partialText: "", activeTools: done ? [] : [tool] } };
+      await page.evaluate((detail) => window.dispatchEvent(new CustomEvent("fixture-frame", { detail })), JSON.stringify(update));
+    }
+    await frame(false);
+    await page.getByText("Closing c-15…", { exact: true }).waitFor();
+    await page.getByText(/Working… Running fleet close/).waitFor();
+    await frame(true);
+    await page.getByText("Closed c-15: Passed", { exact: true }).waitFor();
+    await header.getByText("Idle", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Fleet command details" }).click();
+    await page.getByText(tool.input, { exact: true }).waitFor();
   }
 } finally {
   await browser.close();
