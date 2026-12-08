@@ -1,23 +1,29 @@
 import type { Card, VerifySummary } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
-import type { ModelFamily, ModelRouter } from "../router/modelRouter.ts";
+import { validateVerdict, type ReviewVerdict } from "./reviewVerdict.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseKeyValues, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
 import type { HostSemaphore } from "./semaphore.ts";
-import { getWorktreeDiff } from "./worktree.ts";
+import { readReviewChange } from "./reviewChange.ts";
 
 export interface VerificationOutcome {
   readonly verify: VerifySummary;
+  readonly needsProof?: string;
   readonly readyToMerge: boolean;
   readonly needsCaptainMerge: boolean;
   readonly reason: string;
 }
 
 export interface LandingOutcome {
-  readonly status: "merged" | "conflict" | "failed";
+  readonly status: "merged" | "behind" | "conflict" | "failed";
   readonly message: string;
   readonly rebaseCycles: number;
+}
+
+export interface RebaseOutcome {
+  readonly status: "rebased" | "conflict" | "failed";
+  readonly message: string;
 }
 
 const repoLandingLocks = new Map<string, Promise<void>>();
@@ -38,22 +44,17 @@ async function withRepoLandingLock<T>(repoId: string, fn: () => Promise<T>): Pro
   }
 }
 
-function providerFamily(provider?: string): ModelFamily | undefined {
-  if (!provider) return undefined;
-  if (provider.startsWith("anthropic") || provider.includes("claude")) return "anthropic";
-  if (provider.startsWith("openai")) return "openai";
-  if (provider.startsWith("xai")) return "xai";
-  return "other";
-}
+export type ReviewChange = Awaited<ReturnType<typeof readReviewChange>>;
+export type ReviewRound = { proofAccepted?: boolean; verdict: ReviewVerdict; model: string; round: number; base: string; fingerprint: string };
 
 export async function runInternalVerification(opts: {
   readonly card: Card;
   readonly repo: RepoConfig;
   readonly host?: HostConfig;
   readonly worktreePath: string;
-  readonly builderProvider?: string;
+  readonly evidence?: string;
+  readonly review: (change: ReviewChange) => Promise<ReviewRound>;
   readonly semaphore: HostSemaphore;
-  readonly router: ModelRouter;
   readonly decisions: DecisionLayer;
   readonly scrubber: SecretScrubber;
 }): Promise<VerificationOutcome> {
@@ -76,8 +77,17 @@ export async function runInternalVerification(opts: {
     }
   }
 
-  const diffData = await getWorktreeDiff(opts.worktreePath, opts.repo.baseBranch, opts.host);
-  if (diffData.diff.trim().length === 0 && diffData.files.length === 0 && !diffData.dirty) {
+  const failure = (reason: string): VerificationOutcome => ({
+    verify: { status: "failed", checks, reviewRounds: 0, reviewNotes: reason, updatedAt: Date.now() },
+    readyToMerge: false, needsCaptainMerge: false, reason,
+  });
+  let diffData: Awaited<ReturnType<typeof readReviewChange>>;
+  try {
+    diffData = await readReviewChange(opts.worktreePath, opts.repo.baseBranch, opts.host);
+  } catch (err) {
+    return failure(opts.scrubber.scrubText(String(err)));
+  }
+  if (!diffData.files.length) {
     return {
       verify: { status: "failed", checks, reviewRounds: 0, reviewVerdict: "skipped", updatedAt: Date.now() },
       readyToMerge: false,
@@ -85,63 +95,48 @@ export async function runInternalVerification(opts: {
       reason: "Worker produced no code changes to merge.",
     };
   }
-  let reviewVerdict: VerifySummary["reviewVerdict"] = "skipped";
-  let reviewNotes = "";
-  let reviewerModel: string | undefined;
-  let reviewRounds = 0;
-
-  if (opts.repo.maxReviewRounds > 0 && diffData.diff.trim().length > 0) {
-    const reviewPrompt = [
-      "You are an independent cross-model code reviewer for Fleet.",
-      `Card: ${opts.card.title}`,
-      `Intent: ${opts.card.body.slice(0, 1200)}`,
-      `Diff stat:\n${diffData.stat}`,
-      `Diff:\n${opts.scrubber.scrubText(diffData.diff.slice(0, 14_000))}`,
-      'Return JSON only: {"verdict": "approved" | "changes_requested", "notes": "concise findings"}',
-    ].join("\n\n");
+  const rigor = opts.card.rigor ?? opts.repo.rigor;
+  if (rigor !== "quick" && !opts.evidence?.trim()) return failure("Builder must report verification evidence before landing.");
+  let review: Partial<VerifySummary> = { reviewRounds: 0, reviewVerdict: "skipped" };
+  if (rigor === "careful") {
+    let round: ReviewRound;
     try {
-      const res = await opts.router.completeText("reviewer", {
-        prompt: reviewPrompt,
-        timeoutMs: 45_000,
-        excludeFamily: providerFamily(opts.builderProvider),
-      });
-      if (res) {
-        reviewRounds = 1;
-        reviewerModel = `${res.selection.provider}/${res.selection.modelId}`;
-        const match = /\{[\s\S]*\}/u.exec(res.text);
-        if (match) {
-          const parsed = JSON.parse(match[0]) as { verdict?: string; notes?: string };
-          reviewVerdict = parsed.verdict === "changes_requested" ? "changes_requested" : "approved";
-          reviewNotes = (parsed.notes ?? "").slice(0, 1000);
-        } else {
-          reviewVerdict = "approved";
-          reviewNotes = res.text.slice(0, 600);
-        }
-      }
+      if (opts.repo.maxReviewRounds === 0) return failure("Independent review disabled; no verdict.");
+      round = await opts.review(diffData);
+      validateVerdict(round.verdict, diffData.head);
     } catch (err) {
-      reviewNotes = err instanceof Error ? `Review skipped: ${err.message}` : "Review skipped";
+      return failure(`Independent review incomplete: ${opts.scrubber.scrubText(String(err))}`);
+    }
+    const { verdict } = round;
+    review = {
+      reviewRounds: round.round,
+      reviewerModel: round.model,
+      verdict,
+      reviewNotes: verdict.note,
+      proofAccepted: round.proofAccepted,
+      reviewVerdict: verdict.code === "clear" ? "approved" : "changes_requested",
+    };
+    if (verdict.code !== "clear") {
+      return { ...failure(`Review ${verdict.code}: ${verdict.note}`), verify: { status: "failed", checks, reviewRounds: round.round, ...review, updatedAt: Date.now() } };
+    }
+    if (!round.proofAccepted) {
+      return {
+        ...failure("Awaiting live proof and independent proof read."),
+        needsProof: diffData.head,
+        verify: { status: "running", checks, verifiedHead: diffData.head, reviewRounds: round.round, ...review, updatedAt: Date.now() },
+      };
     }
   }
-
-  if (reviewVerdict === "changes_requested") {
-    return {
-      verify: { status: "failed", checks, reviewRounds, reviewerModel, reviewVerdict, reviewNotes, updatedAt: Date.now() },
-      readyToMerge: false,
-      needsCaptainMerge: false,
-      reason: `Independent review requested changes: ${reviewNotes}`,
-    };
-  }
-
   let breakingVerdict: VerifySummary["breakingVerdict"];
   let needsCaptainMerge = opts.repo.mergePolicy === "ask_always";
   if (opts.repo.mergePolicy === "ask_on_breaking") {
-    const gate = await opts.decisions.screenBreakingChange(`${diffData.stat}\n\n${diffData.diff.slice(0, 4000)}`, reviewNotes);
+    const gate = await opts.decisions.screenBreakingChange(`${JSON.stringify(diffData.files)}\n\n${diffData.diff.slice(0, 4000)}`, review.reviewNotes ?? opts.evidence ?? "");
     breakingVerdict = gate.value;
     needsCaptainMerge = gate.value !== "non_breaking";
   }
 
   return {
-    verify: { status: "passed", checks, reviewRounds, reviewerModel, reviewVerdict, reviewNotes, breakingVerdict, updatedAt: Date.now() },
+    verify: { status: "passed", checks, verifiedHead: diffData.head, reviewRounds: 0, ...review, breakingVerdict, updatedAt: Date.now() },
     readyToMerge: !needsCaptainMerge,
     needsCaptainMerge,
     reason: needsCaptainMerge
@@ -152,40 +147,62 @@ export async function runInternalVerification(opts: {
   };
 }
 
+export async function rebaseWorktreeOntoBase(opts: {
+  readonly repo: RepoConfig;
+  readonly host?: HostConfig;
+  readonly worktreePath: string;
+}): Promise<RebaseOutcome> {
+  return withRepoLandingLock(opts.repo.id, async () => {
+    const base = opts.repo.baseBranch || "main";
+    const script = [
+      `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
+      `WT=${shellQuote(opts.worktreePath)}`,
+      `BASE=${shellQuote(base)}`,
+      'if git -C "$REPO" remote get-url origin >/dev/null 2>&1; then git -C "$REPO" fetch origin "$BASE" >/dev/null 2>&1 || true; fi',
+      'TARGET="$BASE"',
+      'if git -C "$REPO" rev-parse --verify "origin/$BASE" >/dev/null 2>&1; then if git -C "$REPO" merge-base --is-ancestor "$BASE" "origin/$BASE" >/dev/null 2>&1; then TARGET="origin/$BASE"; fi; fi',
+      'if git -C "$WT" rebase "$TARGET" >/dev/null 2>&1; then echo "REBASE_STATUS=rebased"; echo "REBASE_MSG=Rebased cleanly onto $TARGET."; exit 0; fi',
+      'git -C "$WT" rebase --abort >/dev/null 2>&1 || true',
+      'echo "REBASE_STATUS=conflict"; echo "REBASE_MSG=Rebase conflict against $TARGET."',
+    ].join("\n");
+    const res = await runOnHost(opts.host, script, { timeoutMs: 60_000 });
+    const kv = parseKeyValues(res.stdout);
+    const raw = kv["REBASE_STATUS"];
+    const status: RebaseOutcome["status"] = raw === "rebased" || raw === "conflict" ? raw : "failed";
+    return { status, message: kv["REBASE_MSG"] || res.stderr.trim() || res.stdout.trim() || "Rebase failed." };
+  });
+}
+
 export async function landBranchOnBase(opts: {
   readonly repo: RepoConfig;
   readonly host?: HostConfig;
   readonly worktreePath: string;
   readonly branchName: string;
-  readonly maxRebaseCycles?: number;
+  readonly verifiedHead: string;
 }): Promise<LandingOutcome> {
   return withRepoLandingLock(opts.repo.id, async () => {
     const base = opts.repo.baseBranch || "main";
-    const maxCycles = opts.maxRebaseCycles ?? 5;
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(opts.verifiedHead)) throw new Error("Missing verified commit.");
     const script = [
       `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
       `WT=${shellQuote(opts.worktreePath)}`,
       `BASE=${shellQuote(base)}`,
       `BRANCH=${shellQuote(opts.branchName)}`,
-      `for cycle in $(seq 0 ${maxCycles - 1}); do`,
-      '  if git -C "$REPO" remote get-url origin >/dev/null 2>&1; then git -C "$REPO" fetch origin "$BASE" >/dev/null 2>&1 || true; fi',
-      '  TARGET="$BASE"; if git -C "$WT" rev-parse --verify "origin/$BASE" >/dev/null 2>&1; then TARGET="origin/$BASE"; fi',
-      '  BEHIND=$(git -C "$WT" rev-list --count "HEAD..$TARGET" 2>/dev/null || echo 0)',
-      '  if [ "$BEHIND" -gt 0 ]; then',
-      '    if ! git -C "$WT" rebase "$TARGET" >/dev/null 2>&1; then git -C "$WT" rebase --abort >/dev/null 2>&1 || true; echo "LAND_STATUS=conflict"; echo "LAND_CYCLES=$((cycle + 1))"; echo "LAND_MSG=Rebase conflict against $TARGET on cycle $((cycle + 1))."; exit 0; fi',
-      "  fi",
-      '  if ! git -C "$REPO" checkout "$BASE" >/dev/null 2>&1; then echo "LAND_STATUS=failed"; echo "LAND_CYCLES=$cycle"; echo "LAND_MSG=Could not checkout $BASE."; exit 0; fi',
-      '  if git -C "$REPO" merge --ff-only "$BRANCH" >/dev/null 2>&1; then echo "LAND_STATUS=merged"; echo "LAND_CYCLES=$cycle"; echo "LAND_MSG=Fast-forward landed $BRANCH onto $BASE (cycles: $cycle)."; exit 0; fi',
-      '  if git -C "$REPO" merge --no-ff -m "Merge $BRANCH into $BASE" "$BRANCH" >/dev/null 2>&1; then echo "LAND_STATUS=merged"; echo "LAND_CYCLES=$cycle"; echo "LAND_MSG=Landed $BRANCH onto $BASE."; exit 0; fi',
-      '  git -C "$REPO" merge --abort >/dev/null 2>&1 || true',
-      "done",
-      `echo "LAND_STATUS=failed"; echo "LAND_CYCLES=${maxCycles}"; echo "LAND_MSG=Exceeded max rebase landing cycles (${maxCycles}) on $BASE."`,
+      `HEAD_SHA=${shellQuote(opts.verifiedHead)}`,
+      'fail() { echo "LAND_STATUS=failed"; echo "LAND_MSG=$1"; exit 0; }',
+      'behind() { echo "LAND_STATUS=behind"; echo "LAND_MSG=$1"; exit 0; }',
+      '[ "$(git -C "$WT" rev-parse HEAD)" = "$HEAD_SHA" ] && [ "$(git -C "$REPO" rev-parse "refs/heads/$BRANCH")" = "$HEAD_SHA" ] || fail "Branch changed since verification; re-review the current head."',
+      'if git -C "$REPO" remote get-url origin >/dev/null 2>&1; then git -C "$REPO" fetch origin "$BASE" || fail "Cannot confirm remote base."; git -C "$REPO" merge-base --is-ancestor FETCH_HEAD "$HEAD_SHA" || behind "Remote base advanced; rebase and re-verify."; fi',
+      'git -C "$REPO" checkout "$BASE" || fail "Could not checkout base."',
+      'git -C "$REPO" merge-base --is-ancestor HEAD "$HEAD_SHA" || behind "Local base advanced; rebase and re-verify."',
+      'git -C "$REPO" merge --ff-only "$HEAD_SHA" || fail "Fast-forward landing failed."',
+      'echo "LAND_STATUS=merged"; echo "LAND_MSG=Landed verified $HEAD_SHA onto $BASE."',
     ].join("\n");
 
     const res = await runOnHost(opts.host, script, { timeoutMs: 60_000 });
     const kv = parseKeyValues(res.stdout);
     const rawStatus = kv["LAND_STATUS"];
-    const status: LandingOutcome["status"] = rawStatus === "merged" || rawStatus === "conflict" ? rawStatus : "failed";
+    const status: LandingOutcome["status"] = rawStatus === "merged" || rawStatus === "behind" || rawStatus === "conflict" ? rawStatus : "failed";
     return {
       status,
       message: kv["LAND_MSG"] || res.stderr.trim() || res.stdout.trim() || "Landing failed.",

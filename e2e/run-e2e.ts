@@ -3,9 +3,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
+import { resolveReviewQuestion, routeFindings } from "../src/harness/reviewHandoff.ts";
+import { runReviewRound } from "../src/harness/reviewRound.ts";
+import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
 import { MateTurns } from "../src/harness/turnState.ts";
+import { readReviewChange } from "../src/runner/reviewChange.ts";
+import { validateVerdict } from "../src/runner/reviewVerdict.ts";
 import { detectBlockedMergeCommand } from "../src/runner/sandbox.ts";
-import { runInternalVerification } from "../src/runner/verify.ts";
+import { landBranchOnBase, rebaseWorktreeOntoBase, runInternalVerification } from "../src/runner/verify.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 
 const E2E_ROOT = "/tmp/fleet-v4-e2e-run";
@@ -471,8 +476,20 @@ async function run(): Promise<void> {
 
     await page.click('nav button:has-text("Projects")');
     await page.waitForSelector('text=DEMO_API_TOKEN');
-    await page.waitForTimeout(300);
+    await page.waitForSelector('select[aria-label="Review rigor"]');
+    await page.waitForSelector('select[aria-label="Reviewer session"]');
+    await page.selectOption('select[aria-label="Review rigor"]', "careful");
+    await page.selectOption('select[aria-label="Reviewer session"]', "fresh");
+    await page.click('button:has-text("Save changes")');
+    await page.waitForSelector('text=Project updated.');
+    assert(runtime.configStore.getRepo("demo-app")?.rigor === "careful", "Expected demo-app rigor saved as careful");
+    assert(runtime.configStore.getRepo("demo-app")?.review_reviewer_per_round === "fresh", "Expected demo-app reviewer cadence saved as fresh");
     await page.screenshot({ path: join(SHOTS_DIR, "05-settings-projects.png"), fullPage: false });
+    await page.selectOption('select[aria-label="Review rigor"]', "standard");
+    await page.selectOption('select[aria-label="Reviewer session"]', "same");
+    await page.click('button:has-text("Save changes")');
+    await page.waitForSelector('text=Project updated.');
+    assert(runtime.configStore.getRepo("demo-app")?.rigor === "standard", "Expected demo-app rigor restored to standard");
 
     await page.click('nav button:has-text("Machines")');
     await page.waitForSelector('text=Connected machines');
@@ -656,7 +673,7 @@ async function run(): Promise<void> {
       repo: { ...demoRepo, mergePolicy: "auto" },
       worktreePath: demoRepo.path,
       semaphore: runtime.semaphore,
-      router: runtime.router,
+      review: async () => { throw new Error("Empty diff should not start a review."); },
       decisions: runtime.decisions,
       scrubber: runtime.scrubber,
     });
@@ -664,12 +681,222 @@ async function run(): Promise<void> {
     runtime.cards.cancelCard(noopCard.id, "Cleanup", "captain");
     console.log("   PASS: Exponential chase backoff, 3s coalesce, remote claim, lease reaping, startup recovery & empty-diff guard verified!");
 
-    console.log("[8/8] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS!");
-  } finally {
+    console.log("[7c/8] Testing Infinitary Careful review loop, live proof, rebase-and-reverify, UI verdict & restart survivability...");
+    const reviewRepoPath = join(E2E_ROOT, "review-loop-repo");
+    mkdirSync(reviewRepoPath, { recursive: true });
+    const rgit = (...args: string[]) => execFileSync("git", ["-C", reviewRepoPath, ...args], { encoding: "utf8" }).trim();
+    rgit("init", "-b", "main");
+    rgit("config", "user.email", "e2e@fleet.local");
+    rgit("config", "user.name", "Fleet E2E");
+    writeFileSync(join(reviewRepoPath, "base.txt"), "base\n", "utf8");
+    rgit("add", "base.txt");
+    rgit("commit", "-m", "base");
+    const reviewWt = join(E2E_ROOT, "review-loop-wt");
+    rgit("worktree", "add", "-b", "fleet/review-builder", reviewWt, "main");
+    const wtGit = (...args: string[]) => execFileSync("git", ["-C", reviewWt, ...args], { encoding: "utf8" }).trim();
+    writeFileSync(join(reviewWt, "feature.ts"), `export const payload = "${"x".repeat(70_000)}end-marker";\n`, "utf8");
+    wtGit("add", "feature.ts");
+    wtGit("commit", "-m", "add large feature");
+
+    const fullChange = await readReviewChange(reviewWt, "main");
+    assert(fullChange.diff.includes("end-marker"), "readReviewChange must inspect full >70KB patch without truncation");
+    writeFileSync(join(reviewWt, "dirty.tmp"), "dirty", "utf8");
+    let dirtyFailed = false;
+    try { await readReviewChange(reviewWt, "main"); } catch { dirtyFailed = true; }
+    assert(dirtyFailed, "readReviewChange must reject uncommitted worktree changes");
+    rmSync(join(reviewWt, "dirty.tmp"));
+
+    const sampleFinding = { id: "F1", severity: "warning" as const, action: "auto-fix" as const, file: "feature.ts", line: 1, text: "Trim payload size." };
+    const clearSample = { head: fullChange.head, code: "clear" as const, risk: "low" as const, note: "Verified full diff.", findings: [] };
+    for (const bad of [
+      undefined,
+      { ...clearSample, head: "0".repeat(40) },
+      { ...clearSample, code: "findings" },
+      { ...clearSample, findings: [sampleFinding] },
+      { ...clearSample, findings: [{ ...sampleFinding, severity: "info", action: "ask-user" }] },
+    ]) {
+      let threw = false;
+      try { validateVerdict(bad, fullChange.head); } catch { threw = true; }
+      assert(threw, `validateVerdict must reject invalid verdict: ${JSON.stringify(bad)}`);
+    }
+    assert(validateVerdict({ ...clearSample, findings: [{ ...sampleFinding, severity: "info", action: "no-op" }] }, fullChange.head).code === "clear", "clear verdict should allow info/no-op");
+
+    const carefulRepo = runtime.configStore.upsertRepo({
+      id: "review-loop-repo",
+      name: "Review Loop Repo",
+      source: reviewRepoPath,
+      path: reviewRepoPath,
+      hostId: runtime.configStore.getLocalHost().id,
+      baseBranch: "main",
+      mergePolicy: "auto",
+      rigor: "careful",
+      review_reviewer_per_round: "same",
+      sandbox: true,
+      cowPaths: ["node_modules"],
+      startupScript: "",
+      verifyCommands: [],
+      maxReviewRounds: 3,
+    });
+    const reviewBuilder = runtime.cards.create({
+      mate: "firstmate",
+      title: "Careful review builder task",
+      body: "Implement feature.ts and prove it works live.",
+      project: carefulRepo.id,
+      rigor: "careful",
+      state: "held",
+    });
+    const boundBuilder = runtime.cards.updateExecution(reviewBuilder.id, { worktreePath: reviewWt, branchName: "fleet/review-builder" })!;
+
+    for (const badReview of [async () => { throw new Error("timeout"); }, async () => null, async () => ({ verdict: { ...clearSample, head: "0".repeat(40) } })]) {
+      const failRes = await runInternalVerification({
+        card: boundBuilder,
+        repo: carefulRepo,
+        worktreePath: reviewWt,
+        evidence: "Verified locally.",
+        review: badReview as never,
+        semaphore: runtime.semaphore,
+        decisions: runtime.decisions,
+        scrubber: runtime.scrubber,
+      });
+      assert(failRes.verify.status === "failed" && !failRes.readyToMerge && !failRes.needsCaptainMerge, "Failed/missing reviewer must fail closed");
+    }
+
+    const askVerdict = validateVerdict({
+      head: fullChange.head,
+      code: "findings",
+      risk: "medium",
+      note: "Needs captain choice before auto-fix.",
+      findings: [
+        sampleFinding,
+        { id: "F2", severity: "warning", action: "ask-user", file: "feature.ts", line: 1, text: "Keep 70KB payload limit?" },
+      ],
+    }, fullChange.head);
+    const askVerify = { status: "failed" as const, checks: [], verifiedHead: fullChange.head, reviewRounds: 1, reviewerModel: "test/reviewer", verdict: askVerdict, reviewNotes: askVerdict.note, updatedAt: Date.now() };
+    runtime.cards.updateExecution(boundBuilder.id, { verify: askVerify });
+    assert(routeFindings(runtime.cards, runtime.cards.get(boundBuilder.id)!, askVerify), "routeFindings should create captain question child");
+    const qChild = runtime.cards.list({ mate: "firstmate" }).find((c) => c.branchFrom === boundBuilder.id && c.createdBy === "system:review-question");
+    assert(qChild && qChild.state === "held" && qChild.holder === "captain", "Question child must be held by captain");
+    assert(runtime.cards.enqueueStaleChases(() => null, { baseMs: 0, now: Date.now() + 60_000 }) >= 0, "Stale chase check ran");
+    assert(!runtime.cards.listEntries(boundBuilder.id).some((e) => e.text.includes("still waiting")), "Builder chase must be suppressed while captain question child is held");
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForSelector('aside button:has-text("Careful review builder task")');
+    await page.click('aside button:has-text("Careful review builder task")');
+    await page.waitForSelector('text=verdict: findings');
+    await page.waitForSelector('text=feature.ts:1');
+    await page.waitForSelector('text=rigor: careful');
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: join(SHOTS_DIR, "10-review-verdict.png"), fullPage: false });
+    console.log("   PASS: Structured review verdict, risk badge, rigor badge & findings UI verified!");
+
+    assert(resolveReviewQuestion(runtime.cards, qChild, "Decline F2; apply F1"), "resolveReviewQuestion should answer captain question");
+    assert(runtime.cards.get(qChild.id)?.state === "done", "Question child should close when captain answers");
+    assert(runtime.cards.get(boundBuilder.id)?.state === "queued" && runtime.cards.get(boundBuilder.id)?.attempts === 0, "Builder should re-queue with reset attempts after captain answer");
+
+    const rTools = new ReviewWorkerTools((s) => s);
+    let revTurn = 0;
+    const mockConv = {
+      id: 9001,
+      submit: async () => ({
+        wait: async () => {
+          const a = rTools.assignments.get("9001")!;
+          revTurn++;
+          const diffOut = await rTools.execute("9001", ["read", "diff", "feature.ts"]);
+          assert(diffOut.exitCode === 0, `fleet-review read diff failed: ${diffOut.stdout}`);
+          const v = revTurn === 1
+            ? { head: a.head, code: "findings", risk: "medium", note: "Fix payload.", findings: [sampleFinding] }
+            : { head: a.head, code: "clear", risk: "low", note: revTurn === 2 ? "Patch clean; needs live proof." : "Live proof accepted.", findings: [] };
+          const vOut = await rTools.execute("9001", ["verdict", JSON.stringify(v)]);
+          assert(vOut.exitCode === 0, `fleet-review verdict failed: ${vOut.stdout}`);
+          return { status: "done" };
+        },
+      }),
+    };
+    const mockHarness = {
+      createConversation: async (p: { agent: { extensions: { name: string }[] } }) => {
+        assert(p.agent.extensions.map((e) => e.name).join(",") === "fleet-review", "Reviewer must only have read-only fleet-review extension");
+        return mockConv;
+      },
+      conversation: async () => mockConv,
+    };
+    const runMockReview = async () => runReviewRound({
+      cards: runtime.cards,
+      builder: runtime.cards.get(boundBuilder.id)!,
+      tools: rTools,
+      fresh: false,
+      maxRounds: 3,
+      host: runtime.configStore.getLocalHost(),
+      router: { resolveReviewer: async () => ({ provider: "test", modelId: "reviewer-1", thinkingLevel: "low" }) } as never,
+      harness: mockHarness as never,
+      scrub: (s) => s,
+      change: await readReviewChange(reviewWt, "main"),
+    });
+
+    const round1 = await runMockReview();
+    assert(round1.verdict.code === "findings", "Round 1 should return findings");
+    writeFileSync(join(reviewWt, "feature.ts"), 'export const payload = "clean-fix";\n', "utf8");
+    wtGit("add", "feature.ts");
+    wtGit("commit", "-m", "apply fix");
+    const round2 = await runMockReview();
+    assert(round2.verdict.code === "clear" && !round2.proofAccepted, "Round 2 clear verdict must require live proof before proofAccepted");
+    runtime.cards.addEntry(boundBuilder.id, { by: `worker:${boundBuilder.id}`, kind: "reply", text: `**LIVE PROOF ${round2.verdict.head}:** Executed feature.ts and observed clean-fix output.` });
+    const round3 = await runMockReview();
+    assert(round3.verdict.code === "clear" && round3.proofAccepted === true, "Round 3 must accept head-bound live proof");
+
+    const badLand = await landBranchOnBase({ repo: carefulRepo, worktreePath: reviewWt, branchName: "fleet/review-builder", verifiedHead: "0".repeat(40) });
+    assert(badLand.status === "failed" && badLand.message.includes("changed"), `landBranchOnBase must refuse unverified head: ${JSON.stringify(badLand)}`);
+
+    writeFileSync(join(reviewRepoPath, "other.txt"), "main moved forward\n", "utf8");
+    rgit("add", "other.txt");
+    rgit("commit", "-m", "advance main");
+    const behindLand = await landBranchOnBase({ repo: carefulRepo, worktreePath: reviewWt, branchName: "fleet/review-builder", verifiedHead: round3.verdict.head });
+    assert(behindLand.status === "behind", `Expected behind when main advances, got ${JSON.stringify(behindLand)}`);
+    const rebased = await rebaseWorktreeOntoBase({ repo: carefulRepo, worktreePath: reviewWt });
+    assert(rebased.status === "rebased", `Expected clean rebase, got ${JSON.stringify(rebased)}`);
+    const carriedRound = await runMockReview();
+    assert(carriedRound.round === round3.round && carriedRound.proofAccepted === true && carriedRound.verdict.head === wtGit("rev-parse", "HEAD"), "Identical rebased patch should carry clear verdict + proofAccepted without re-running reviewer");
+    const finalLand = await landBranchOnBase({ repo: carefulRepo, worktreePath: reviewWt, branchName: "fleet/review-builder", verifiedHead: carriedRound.verdict.head });
+    assert(finalLand.status === "merged", `Expected merged after rebase + re-verify, got ${JSON.stringify(finalLand)}`);
+
+    const orphanParent = runtime.cards.create({ mate: "firstmate", title: "Cancel child cleanup", body: "Verify review child closes on cancel", project: carefulRepo.id, state: "held" });
+    const orphanReview = runtime.cards.create({ mate: "firstmate", branchFrom: orphanParent.id, title: "Review: Cancel child cleanup", body: "review", createdBy: "system:review", state: "held" });
+    runtime.cards.cancelCard(orphanParent.id, "Done testing", "captain");
+    assert(runtime.cards.get(orphanReview.id)?.state === "canceled", "Canceling builder card must cancel open system:review child");
+    runtime.cards.closeCard(boundBuilder.id, "Landed in E2E", "system:landing");
+    console.log("   PASS: Careful review loop, live proof, fingerprint carryover, rebase-and-reverify & child cleanup verified!");
+
+    const parkCard = runtime.cards.create({ mate: "firstmate", title: "Survive restart test", body: "Verify graceful shutdown parks running claim without burning attempts", project: "demo-app", state: "queued" });
+    assert(runtime.cards.claimNextQueued([runtime.configStore.getLocalHost().id], 60_000, [parkCard.id]) === null, "claimNextQueued must exclude active/merge-gated card IDs");
+    const claimedPark = runtime.cards.claimCard(parkCard.id, 60_000)!;
+    assert(claimedPark.attempts === 1 && claimedPark.state === "running", "Park card claimed cleanly");
+    runtime.cards.suspendWorker(parkCard.id, claimedPark.epoch, "Checkpointed before daemon restart");
+    assert(runtime.cards.get(parkCard.id)?.leaseUntil === null && runtime.cards.get(parkCard.id)?.state === "running", "Suspended worker must have null lease and remain running");
+
+    assert(consoleErrors.length === 0, `Unexpected browser errors: ${consoleErrors.join(" | ")}`);
     await browser.close();
     server.stop();
     await runtime.stop();
     runtime.cards.close();
+
+    const restarted = await createFleetInstance({ fleetHome: E2E_HOME, startScheduler: false });
+    try {
+      const parkedBeforeStart = restarted.cards.get(parkCard.id)!;
+      assert(parkedBeforeStart.state === "running" && parkedBeforeStart.attempts === 1 && parkedBeforeStart.leaseUntil === null, "Parked card must persist across daemon stop without consuming retries");
+      assert(!restarted.cards.listEntries(parkCard.id).some((e) => e.text.includes("Harness is closed")), "Graceful shutdown must not log Harness is closed error");
+      restarted.cards.cancelCard(parkCard.id, "Cleanup after restart check", "captain");
+      console.log("   PASS: Graceful daemon restart survivability verified!");
+    } finally {
+      await restarted.stop();
+      restarted.cards.close();
+    }
+
+    console.log("[8/8] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS!");
+    return;
+  } finally {
+    await browser.close().catch(() => {});
+    server.stop();
+    await runtime.stop().catch(() => {});
+    try { runtime.cards.close(); } catch {}
   }
 }
 

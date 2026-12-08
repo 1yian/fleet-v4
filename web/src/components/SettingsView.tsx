@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Brain, Cpu, FolderGit2, KeyRound, Layers, Loader2, Play, Plus, RefreshCw, Server, Sliders, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
-import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, MergePolicy, RepoConfig } from "../types.ts";
+import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, MergePolicy, RepoConfig, Rigor } from "../types.ts";
 import { Badge, Button, Input, SegmentedControl, Select, SettingRow, SettingSection, SidebarOpenButton, StatusDot, Textarea } from "./ui.tsx";
 
 export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models";
@@ -89,10 +89,11 @@ function GeneralSection({ data, theme, onToggleTheme, onRefresh, onAskFirstMate 
   );
 }
 
-interface RepoForm { selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; sandbox: boolean; verifyText: string; cowText: string; startupScript: string; }
+interface RepoForm { selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; reviewCadence: "same" | "fresh"; sandbox: boolean; verifyText: string; cowText: string; startupScript: string; }
 const repoToForm = (r: RepoConfig | null | undefined, localHostId: string): RepoForm => ({
   selectedId: r?.id ?? "__new__", id: r?.id ?? "", name: r?.name ?? "", source: r?.source || r?.path || "",
   hostId: r?.hostId || localHostId, baseBranch: r?.baseBranch ?? "main", mergePolicy: r?.mergePolicy ?? "ask_on_breaking",
+  rigor: r?.rigor ?? "standard", reviewCadence: r?.review_reviewer_per_round ?? "same",
   sandbox: r?.sandbox ?? true, verifyText: (r?.verifyCommands ?? []).join("\n"),
   cowText: (r?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "), startupScript: r?.startupScript ?? "",
 });
@@ -167,7 +168,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           void runSave({
             id: form.id.trim() || undefined, name: form.name.trim() || undefined, source: form.source.trim(),
             path: selectedRepo ? selectedRepo.path : form.source.trim(), hostId: form.hostId, baseBranch: form.baseBranch.trim() || "main",
-            mergePolicy: form.mergePolicy, sandbox: form.sandbox, verifyCommands: form.verifyText.split("\n").map((l) => l.trim()).filter(Boolean),
+            mergePolicy: form.mergePolicy, rigor: form.rigor, review_reviewer_per_round: form.reviewCadence, sandbox: form.sandbox, verifyCommands: form.verifyText.split("\n").map((l) => l.trim()).filter(Boolean),
             cowPaths: form.cowText.split(",").map((l) => l.trim()).filter(Boolean), startupScript: form.startupScript, cloneManaged: isNew,
           }, (r) => (isNew ? `Cloned ${r.name} into Fleet.` : "Project updated."));
         }}
@@ -207,6 +208,19 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
               <option value="ask_on_breaking">Ask on breaking changes</option>
               <option value="ask_always">Always ask before merge</option>
               <option value="auto">Auto-merge when checks pass</option>
+            </Select>
+          </SettingRow>
+          <SettingRow label="Review rigor" description="How thoroughly Fleet verifies changes before landing.">
+            <Select aria-label="Review rigor" value={form.rigor} onChange={(e) => patch({ rigor: e.target.value as Rigor })} className="w-full sm:w-56">
+              <option value="quick">Quick (checks only)</option>
+              <option value="standard">Standard (checks + builder evidence)</option>
+              <option value="careful">Careful (independent review + live proof)</option>
+            </Select>
+          </SettingRow>
+          <SettingRow label="Reviewer session" description="Reuse the same independent reviewer across fix rounds or start fresh each round.">
+            <Select aria-label="Reviewer session" value={form.reviewCadence} onChange={(e) => patch({ reviewCadence: e.target.value as "same" | "fresh" })} className="w-full sm:w-56">
+              <option value="same">Same reviewer per round</option>
+              <option value="fresh">Fresh reviewer each round</option>
             </Select>
           </SettingRow>
           <SettingRow label="OS sandbox" description="Isolate Worker writes to its own worktree.">

@@ -34,6 +34,7 @@ export interface RepoHealth {
   readonly hasStartupScript: boolean;
   readonly secretCount: number;
   readonly mergePolicy: string;
+  readonly rigor: string;
   readonly sandbox: boolean;
   readonly baseBranch: string;
 }
@@ -154,7 +155,7 @@ export class DiagnosticsEngine {
         id: repo.id, name: repo.name, hostId: host.id, managedClone: isManaged, cloneExists,
         hasVerifyCommands: repo.verifyCommands.length > 0, hasStartupScript: repo.startupScript.trim().length > 0,
         secretCount: secrets.filter((s) => s.scope === repo.id || s.scope === "global").length,
-        mergePolicy: repo.mergePolicy, sandbox: repo.sandbox, baseBranch: repo.baseBranch,
+        mergePolicy: repo.mergePolicy, rigor: repo.rigor, sandbox: repo.sandbox, baseBranch: repo.baseBranch,
       });
       if (!cloneExists && !host.sshTarget) addIssue(`repo-missing-${repo.id}`, "error", "repo", `Project "${repo.name}" clone is missing`, `Expected git repository at ${repo.path}.`, "Re-clone the project into Fleet's managed workspace.");
       else if (!isManaged) addIssue(`repo-unmanaged-${repo.id}`, "warn", "repo", `Project "${repo.name}" points to a personal checkout`, "Fleet should work from its own clean clone so Workers never conflict with your uncommitted edits.", "Migrate this project to a Fleet-managed clone.");
@@ -213,7 +214,7 @@ export class DiagnosticsEngine {
       cfg.repos.length
         ? `Projects (${cfg.repos.length}):\n${cfg.repos.map((r) => {
             const h = report?.repos.find((rh) => rh.id === r.id);
-            return `  - ${r.id} (machine=${r.hostId || this.deps.configStore.getLocalHost().id}, branch=${r.baseBranch}, merge=${r.mergePolicy}, ${h ? (h.managedClone ? "managed clone" : "personal checkout") : "registered"}, checks=${r.verifyCommands.join(" && ") || "none"})`;
+            return `  - ${r.id} (machine=${r.hostId || this.deps.configStore.getLocalHost().id}, branch=${r.baseBranch}, merge=${r.mergePolicy}, rigor=${r.rigor}, ${h ? (h.managedClone ? "managed clone" : "personal checkout") : "registered"}, checks=${r.verifyCommands.join(" && ") || "none"})`;
           }).join("\n")}`
         : "Projects: none configured yet.",
     );

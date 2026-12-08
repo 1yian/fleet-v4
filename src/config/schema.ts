@@ -15,6 +15,8 @@ export const RepoConfigSchema = z.object({
   cowPaths: z.array(z.string().min(1)).default(["node_modules", ".venv", "target"]),
   startupScript: z.string().default(""),
   verifyCommands: z.array(z.string().min(1)).default([]),
+  rigor: z.enum(["quick", "standard", "careful"]).default("standard"),
+  review_reviewer_per_round: z.enum(["same", "fresh"]).default("same"),
   maxReviewRounds: z.number().int().min(0).max(5).default(2),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;

@@ -187,6 +187,7 @@ export class ModelRouter {
         costUsd: res.usage.cost?.total,
       });
     }
+    if (res.stopReason !== "stop") throw new Error(`Model completion ended with ${res.stopReason}.`);
     const text = res.content
       .filter((b): b is { type: "text"; text: string } => b.type === "text")
       .map((b) => b.text)
@@ -266,8 +267,8 @@ export class ModelRouter {
     return chosen;
   }
 
-  async resolveReviewer(builderProvider: string | undefined): Promise<ModelSelection | null> {
-    return this.resolve("reviewer", { excludeFamily: builderProvider ? modelFamily(builderProvider) : undefined });
+  async resolveReviewer(builderProvider: string | undefined, tier = "reviewer"): Promise<ModelSelection | null> {
+    return this.resolve(tier, { excludeFamily: builderProvider ? modelFamily(builderProvider) : undefined });
   }
 
   async getAccountStatuses(): Promise<AccountStatus[]> {

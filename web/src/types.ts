@@ -16,6 +16,7 @@ export type {
   FleetPulse,
   GenerativeUiSpec,
   Initiative,
+  Rigor,
   VerifySummary,
 } from "../../src/board/types.ts";
 export type { LiveBusEvent } from "../../src/board/bus.ts";

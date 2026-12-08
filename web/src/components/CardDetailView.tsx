@@ -46,7 +46,9 @@ const DepList = ({ title, cards, onOpenCard }: { title: string; cards: Card[]; o
 );
 
 export function CardDetailView({ cardId, initialCard, initiatives = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onRefresh }: Props) {
-  const [tab, setTab] = useState<"trace" | "summary">(initialCard?.state === "held" && initialCard?.holder === "captain" ? "summary" : "trace");
+  const [tab, setTab] = useState<"trace" | "summary">(
+    !initialCard?.conversationId || (initialCard.state === "held" && initialCard.holder === "captain") ? "summary" : "trace",
+  );
   const [card, setCard] = useState<Card | null>(initialCard ?? null);
   const [entries, setEntries] = useState<CardEntry[]>([]);
   const [needsCards, setNeedsCards] = useState<Card[]>([]);
@@ -116,6 +118,7 @@ export function CardDetailView({ cardId, initialCard, initiatives = [], refreshT
           <div className="fleet-view-enter mx-auto max-w-[820px] space-y-5">
             <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
               {card.project && <Badge tone="neutral">{card.project}</Badge>}
+              {card.rigor && <Badge tone={card.rigor === "careful" ? "warn" : "neutral"}>rigor: {card.rigor}</Badge>}
               {card.host && <Badge tone="neutral"><Server className="h-3 w-3" /> {card.host}</Badge>}
               {card.branchName && <Badge tone="neutral" className="font-mono"><GitBranch className="h-3 w-3" /> {card.branchName}</Badge>}
               <span>Owner: {card.mate}</span>
@@ -132,8 +135,20 @@ export function CardDetailView({ cardId, initialCard, initiatives = [], refreshT
             {!isCaptainHeld && (card.cardUi?.spec || card.cardUi?.html) && <GenerativeUI spec={card.cardUi.spec} html={card.cardUi.html} uiState={card.cardUi.uiState} onStateChange={(p) => void onUiStateChange(card.id, p)} />}
 
             {card.verify && (
-              <Box title="Verification" right={<Badge tone={card.verify.status === "failed" ? "danger" : "ok"}>{card.verify.status}{card.verify.breakingVerdict ? ` · ${card.verify.breakingVerdict}` : ""}</Badge>}>
+              <Box title="Verification" right={<Badge tone={card.verify.status === "failed" ? "danger" : card.verify.status === "running" ? "warn" : "ok"}>{card.verify.status}{card.verify.breakingVerdict ? ` · ${card.verify.breakingVerdict}` : ""}</Badge>}>
                 <div className="p-4 space-y-2.5">
+                  {(card.verify.verifiedHead || card.verify.verdict || card.verify.proofAccepted) && (
+                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                      {card.verify.verifiedHead && <Badge tone="neutral" className="font-mono">head {card.verify.verifiedHead.slice(0, 8)}</Badge>}
+                      {card.verify.verdict && (
+                        <Badge tone={card.verify.verdict.code === "clear" ? "ok" : "warn"}>
+                          verdict: {card.verify.verdict.code} · {card.verify.verdict.risk} risk
+                        </Badge>
+                      )}
+                      {card.verify.proofAccepted && <Badge tone="ok">live proof accepted</Badge>}
+                      {card.verify.reviewRounds > 0 && <span className="text-[var(--text-muted)]">round {card.verify.reviewRounds}</span>}
+                    </div>
+                  )}
                   {card.verify.checks.map((chk, idx) => (
                     <div key={idx} className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2.5 text-[12px]">
                       <div className="flex items-center justify-between gap-2">
@@ -144,6 +159,21 @@ export function CardDetailView({ cardId, initialCard, initiatives = [], refreshT
                     </div>
                   ))}
                   {card.verify.reviewNotes && <div className="text-[12.5px] text-[var(--text-secondary)]"><span className="font-medium text-[var(--text-primary)]">Review ({card.verify.reviewerModel || "reviewer"}):</span> {card.verify.reviewNotes}</div>}
+                  {card.verify.verdict && card.verify.verdict.findings.length > 0 && (
+                    <div className="space-y-1.5">
+                      {card.verify.verdict.findings.map((f) => (
+                        <div key={f.id} className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-inset)] px-3 py-2 text-[12px] space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge tone={f.severity === "error" ? "danger" : f.severity === "warning" ? "warn" : "neutral"}>{f.severity}</Badge>
+                            <span className="font-mono text-[var(--text-primary)]">{f.id}</span>
+                            <span className="font-mono text-[var(--text-muted)]">{f.file}:{f.line}</span>
+                            <Badge tone="neutral">{f.action}</Badge>
+                          </div>
+                          <div className="text-[var(--text-secondary)]">{f.text}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {card.verify.landingMessage && <div className="text-[12.5px] text-[var(--ok)]">{card.verify.landingMessage}</div>}
                 </div>
               </Box>

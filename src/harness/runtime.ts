@@ -14,7 +14,7 @@ import { encode as encodeToon } from "@toon-format/toon";
 import { runAxi, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput } from "../axi/engine.ts";
 import type { EventBus } from "../board/bus.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
-import type { Card, CardAction, GenerativeUiSpec, PendingRepoChange } from "../board/types.ts";
+import type { Card, CardAction, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -27,12 +27,15 @@ import {
 } from "../runner/hosts.ts";
 import { createWorkerExecutionEnv, ensureMergeGuardShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
 import type { HostSemaphore } from "../runner/semaphore.ts";
-import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
+import { landBranchOnBase, rebaseWorktreeOntoBase, runInternalVerification } from "../runner/verify.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
+import { resolveReviewQuestion, reviewDecision, routeFindings } from "./reviewHandoff.ts";
+import { runReviewRound } from "./reviewRound.ts";
+import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { ChatTurnActivity, ChatTurnStream, generationSnapshot, MateTurns, type ChatTurnBlock } from "./turnState.ts";
 import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
@@ -102,6 +105,7 @@ export class FleetRuntime {
   readonly dreaming: DreamingService;
   readonly diagnostics: DiagnosticsEngine;
   readonly optchat: OptChatArchive;
+  private readonly reviewTools = new ReviewWorkerTools((s) => this.scrubber.scrubText(s));
   private readonly mateTurns = new MateTurns();
   private harness!: Harness;
   private codemodeSandbox: CodemodeSandbox | null = null;
@@ -243,7 +247,8 @@ export class FleetRuntime {
 
   async addOrCloneRepo(input: {
     readonly id?: string; readonly name?: string; readonly source: string; readonly hostId?: string;
-    readonly baseBranch?: string; readonly mergePolicy?: MergePolicy; readonly sandbox?: boolean;
+    readonly baseBranch?: string; readonly mergePolicy?: MergePolicy; readonly rigor?: Rigor;
+    readonly review_reviewer_per_round?: "same" | "fresh"; readonly sandbox?: boolean;
     readonly verifyCommands?: readonly string[]; readonly cowPaths?: readonly string[];
     readonly startupScript?: string; readonly maxReviewRounds?: number; readonly useDirectPath?: boolean;
   }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {
@@ -256,7 +261,8 @@ export class FleetRuntime {
 
     const draft = RepoConfigSchema.parse({
       id, name: input.name?.trim() || derivedName, source: rawSource, path: managedPath, hostId: host.id,
-      baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", mergePolicy: input.mergePolicy ?? "ask_on_breaking", sandbox: input.sandbox ?? true,
+      baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", mergePolicy: input.mergePolicy ?? "ask_on_breaking",
+      rigor: input.rigor ?? "standard", review_reviewer_per_round: input.review_reviewer_per_round ?? "same", sandbox: input.sandbox ?? true,
       cowPaths: input.cowPaths?.length ? [...input.cowPaths] : insp?.suggestedCowPaths.length ? [...insp.suggestedCowPaths] : ["node_modules", ".venv", "target"],
       startupScript: input.startupScript ?? "", verifyCommands: input.verifyCommands !== undefined ? [...input.verifyCommands] : [...(insp?.suggestedVerifyCommands ?? [])], maxReviewRounds: input.maxReviewRounds ?? 2,
     });
@@ -337,6 +343,7 @@ export class FleetRuntime {
     const codemodeExt = createCodemodeExtension({ sandbox: this.codemodeSandbox });
 
     registry.install(baseExt);
+    registry.install(this.reviewTools.extension);
     registry.install(codingExt);
     registry.install(codemodeExt);
     registry.install(webExt);
@@ -450,7 +457,7 @@ export class FleetRuntime {
           server: r.server.url,
           setup: `${r.setupProgress.completed}/${r.setupProgress.total}`,
           hosts: r.hosts.map((h) => ({ id: h.hostId, ssh: h.sshTarget ?? "local", reachable: h.reachable, os: `${h.platform}/${h.arch}`, cpus: h.cpus, ram_gb: h.memoryGb })),
-          repos: r.repos.map((rp) => ({ id: rp.id, host: rp.hostId, branch: rp.baseBranch, merge: rp.mergePolicy, sandbox: rp.sandbox, cloned: rp.cloneExists })),
+          repos: r.repos.map((rp) => ({ id: rp.id, host: rp.hostId, branch: rp.baseBranch, merge: rp.mergePolicy, rigor: rp.rigor, sandbox: rp.sandbox, cloned: rp.cloneExists })),
           issues: r.issues.map((i) => ({ severity: i.severity, title: i.title, detail: i.detail })),
         };
       },
@@ -549,7 +556,11 @@ export class FleetRuntime {
     if (action === "update_repo") {
       const existing = args.id ? this.configStore.getRepo(args.id) : undefined;
       if (!existing) return args.id ? `Project '${args.id}' not found.` : "Provide id of the project to update.";
-      const patch = { name: args.name, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, verifyCommands: args.verifyCommands ? [...args.verifyCommands] : undefined, cowPaths: args.cowPaths ? [...args.cowPaths] : undefined, startupScript: args.startupScript };
+      const rigor = args.rigor;
+      if (rigor !== undefined && rigor !== "quick" && rigor !== "standard" && rigor !== "careful") return "Invalid project rigor.";
+      const cadence = args.reviewReviewerPerRound;
+      if (cadence !== undefined && cadence !== "same" && cadence !== "fresh") return "review_reviewer_per_round must be same or fresh.";
+      const patch: PendingRepoChange["patch"] = { rigor, review_reviewer_per_round: cadence, name: args.name, hostId: args.hostId, baseBranch: args.baseBranch, mergePolicy: mp, sandbox: args.sandbox, verifyCommands: args.verifyCommands ? [...args.verifyCommands] : undefined, cowPaths: args.cowPaths ? [...args.cowPaths] : undefined, startupScript: args.startupScript };
       const weakenings = [existing.sandbox && args.sandbox === false ? "disable OS sandbox" : "", existing.mergePolicy !== "auto" && args.mergePolicy === "auto" ? "change merge policy to auto" : ""].filter(Boolean);
       if (weakenings.length) {
         await this.handleToolEmitCard(convId, {
@@ -778,17 +789,17 @@ export class FleetRuntime {
     this.dreaming.markNightlyComplete();
   }
 
-  async dispatchCard(input: { readonly mate: string; readonly title?: string; readonly body: string; readonly project?: string | null; readonly initiativeId?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly createdBy?: string }): Promise<Card> {
+  async dispatchCard(input: { readonly rigor?: Card["rigor"]; readonly mate: string; readonly title?: string; readonly body: string; readonly project?: string | null; readonly initiativeId?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly createdBy?: string }): Promise<Card> {
     const titled = input.title?.trim() ? { title: input.title.trim(), searchDescription: input.body.replaceAll(/\s+/gu, " ").trim().slice(0, 100) } : await generateCardTitle(this.router, input.body);
     const repo = input.project ? this.configStore.getRepo(input.project) : undefined;
     return this.cards.create({
-      mate: input.mate, title: titled.title, searchDescription: titled.searchDescription, body: this.scrubber.scrubText(input.body),
+      rigor: input.rigor, mate: input.mate, title: titled.title, searchDescription: titled.searchDescription, body: this.scrubber.scrubText(input.body),
       project: input.project ?? null, host: repo ? repo.hostId || this.hostId : null, initiativeId: input.initiativeId ?? null,
       branchFrom: input.branchFrom ?? null, needs: input.needs ?? [], createdBy: input.createdBy ?? input.mate,
     });
   }
 
-  private async handleToolDispatch(convId: string, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }): Promise<string> {
+  private async handleToolDispatch(convId: string, args: { readonly rigor?: Card["rigor"];  readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }): Promise<string> {
     const meta = this.conversationMeta.get(convId);
     const targetMate = args.mate ?? meta?.mateId ?? "firstmate";
     if (args.project) {
@@ -796,7 +807,7 @@ export class FleetRuntime {
       const lane = this.configStore.get().lanes.find((l) => l.id === targetMate);
       if (lane?.allowedRepos.length && !lane.allowedRepos.includes(args.project)) return `Blocked: lane '${targetMate}' is not allowed to dispatch to project '${args.project}'.`;
     }
-    const card = await this.dispatchCard({ mate: targetMate, title: args.title, body: args.body, project: args.project ?? null, branchFrom: args.branchFrom ?? null, needs: args.needs ?? [], createdBy: meta?.mateId ?? "firstmate" });
+    const card = await this.dispatchCard({ rigor: args.rigor, mate: targetMate, title: args.title, body: args.body, project: args.project ?? null, branchFrom: args.branchFrom ?? null, needs: args.needs ?? [], createdBy: meta?.mateId ?? "firstmate" });
     const mateId = meta?.mateId ?? "firstmate";
     const block = { type: "card" as const, text: this.scrubber.scrubText(`Dispatched ${card.id}: ${card.title}${card.host ? ` on ${card.host}` : ""}`), cardId: card.id };
     const appendActivity = this.appendTurnActivity.get(convId);
@@ -866,6 +877,8 @@ export class FleetRuntime {
     if (card?.state === "held" && card.holder === "captain") {
       return card.cardUi?.actions.some(isMergeChoice) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.`;
     }
+    const question = card && reviewDecision(this.cards, card);
+    if (question?.state === "held" && question.holder === "captain") return `Waiting on captain review decision ${question.id}.`;
     if (this.mergeGates.has(cardId)) return `Merge gate already in progress for ${cardId}.`;
     this.mergeGates.add(cardId);
     try { return await this.verifyAndLand(cardId, opts); } finally { this.mergeGates.delete(cardId); }
@@ -878,46 +891,96 @@ export class FleetRuntime {
     if (!repo) return `Repo '${card.project}' not found.`;
     const host = this.configStore.getHost(repo.hostId);
 
-    const ver = await runInternalVerification({ card, repo, host, worktreePath: card.worktreePath, builderProvider: opts?.builderProvider, semaphore: this.semaphore, router: this.router, decisions: this.decisions, scrubber: this.scrubber });
-    const cur = this.cards.get(cardId);
-    if (!cur || cur.state !== card.state || cur.holder !== card.holder || cur.epoch !== card.epoch) return `Merge interrupted: ${cardId} changed during verification.`;
-    this.cards.updateExecution(card.id, { verify: ver.verify });
+    const rigor = card.rigor ?? repo.rigor;
+    const evidence = this.cards.listEntries(card.id).filter((e) => e.by === `worker:${card.id}` && e.kind === "reply").at(-1)?.text;
+    const maxRebaseRetries = 3;
 
-    if (ver.needsCaptainMerge && !opts?.captainApproved) {
-      this.cards.hold(card.id, "captain", {
-        cardUi: {
-          summary: `Verification passed for ${card.title}. ${ver.reason}`, recommendation: `Merge ${card.branchName} into ${repo.baseBranch}.`,
-          consequences: ver.verify.breakingVerdict === "breaking" ? "Flagged as a potentially breaking change." : `Will land branch ${card.branchName} onto ${repo.baseBranch}.`,
-          actions: [{ id: "merge", label: `Merge into ${repo.baseBranch}`, style: "primary", isDefault: true, declines: false, effect: "merge" }, { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" }],
-          uiState: {},
-        },
-        reason: ver.reason, by: card.mate,
+    for (let rebaseCycle = 0; rebaseCycle <= maxRebaseRetries; rebaseCycle++) {
+      const ver = await runInternalVerification({
+        card, repo, host, evidence, worktreePath: card.worktreePath,
+        review: (change) => runReviewRound({ cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s) }),
+        semaphore: this.semaphore, decisions: this.decisions, scrubber: this.scrubber,
       });
-      return `Card ${card.id} verified green; waiting on captain merge approval.`;
-    }
-    if (!ver.readyToMerge && !ver.needsCaptainMerge) {
-      this.cards.hold(card.id, card.mate, { reason: ver.reason, by: "system:verify", initiatedBy: opts?.initiatedBy });
-      return `Verification failed for ${card.id}: ${ver.reason}`;
-    }
+      const cur = this.cards.get(cardId);
+      if (!cur || cur.state !== card.state || cur.holder !== card.holder || cur.epoch !== card.epoch) return `Merge interrupted: ${cardId} changed during verification.`;
+      this.cards.updateExecution(card.id, { verify: ver.verify });
 
-    const landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName });
-    if (landing.status === "merged") {
-      this.cards.updateExecution(card.id, { verify: { ...(card.verify ?? { status: "merged", checks: [], reviewRounds: 0, updatedAt: Date.now() }), status: "merged", landingMessage: landing.message, updatedAt: Date.now() } });
-      const closed = this.cards.closeCard(card.id, landing.message, "system:landing");
-      if (closed) this.cleanupCardWorktreeIfPresent(closed.card);
+      if (ver.needsProof) {
+        const head = ver.needsProof;
+        if (!this.cards.listEntries(card.id).some((e) => e.by === "system:review-fix" && e.meta?.["proofHead"] === head)) {
+          this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: `Code review passed. Exercise the change live once at ${head}. Report what you ran, expected, and observed; begin the final report exactly with LIVE PROOF ${head}: . Do not change the commit. If blocked, hand off.`, meta: { proofHead: head } });
+          this.cards.queue(card.id, { resetAttempts: true });
+        } else {
+          this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "failed", updatedAt: Date.now() } });
+          this.cards.hold(card.id, card.mate, { by: "system:review", reason: `Live proof missing for ${head}.` });
+        }
+        return ver.reason;
+      }
+      if (ver.needsCaptainMerge && !opts?.captainApproved) {
+        this.cards.hold(card.id, "captain", {
+          cardUi: {
+            summary: `Verification passed for ${card.title}. ${ver.reason}`, recommendation: `Merge ${card.branchName} into ${repo.baseBranch}.`,
+            consequences: ver.verify.breakingVerdict === "breaking" ? "Flagged as a potentially breaking change." : `Will land branch ${card.branchName} onto ${repo.baseBranch}.`,
+            actions: [{ id: "merge", label: `Merge into ${repo.baseBranch}`, style: "primary", isDefault: true, declines: false, effect: "merge" }, ...(rigor === "careful" ? [] : [{ id: "review-carefully", label: "Review carefully", style: "secondary" as const, isDefault: false, declines: false, effect: "reply" as const }]), { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" }],
+            uiState: {},
+          },
+          reason: ver.reason, by: card.mate,
+        });
+        return `Card ${card.id} verified green; waiting on captain merge approval.`;
+      }
+      if (!ver.readyToMerge && !ver.needsCaptainMerge) {
+        if (routeFindings(this.cards, card, ver.verify)) {
+          this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "running", updatedAt: Date.now() } });
+          return `Review findings routed for ${card.id}.`;
+        }
+        this.cards.hold(card.id, card.mate, { reason: ver.reason, by: "system:verify", initiatedBy: opts?.initiatedBy });
+        return `Verification failed for ${card.id}: ${ver.reason}`;
+      }
+
+      const verifiedHead = ver.verify.verifiedHead;
+      if (!verifiedHead || (rigor === "careful" && (ver.verify.verdict?.head !== verifiedHead || ver.verify.verdict.code !== "clear" || !ver.verify.proofAccepted))) {
+        this.cards.hold(card.id, card.mate, { by: "system:review", reason: "No clear verdict covers the merge candidate." });
+        return "Merge held: missing clear verdict.";
+      }
+      const landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead });
+      if (landing.status === "merged") {
+        this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "merged", landingMessage: landing.message, updatedAt: Date.now() } });
+        const closed = this.cards.closeCard(card.id, landing.message, "system:landing");
+        if (closed) this.cleanupCardWorktreeIfPresent(closed.card);
+        return landing.message;
+      }
+      if (landing.status === "behind" && rebaseCycle < maxRebaseRetries) {
+        const rebased = await rebaseWorktreeOntoBase({ repo, host, worktreePath: card.worktreePath });
+        if (rebased.status === "rebased") {
+          this.cards.addEntry(card.id, { by: "system:landing", kind: "status", internal: true, text: `${rebased.message} Re-verifying rebased commit (cycle ${rebaseCycle + 1}/${maxRebaseRetries}).` });
+          continue;
+        }
+        if (rebased.status === "conflict") {
+          if (cur.attempts >= MAX_WORKER_ATTEMPTS) {
+            this.cards.hold(card.id, card.mate, { reason: `${rebased.message} Reached ${cur.attempts} worker attempts; needs review.`, by: "system:landing", initiatedBy: opts?.initiatedBy });
+            return `${rebased.message} Reached retry cap (${cur.attempts}); held for ${card.mate}.`;
+          }
+          this.cards.addEntry(card.id, { by: "system:landing", kind: "status", text: `${rebased.message} Waking worker to resolve conflicts.` });
+          this.cards.queue(card.id);
+          return `${rebased.message} Re-queued worker for conflict resolution.`;
+        }
+        this.cards.hold(card.id, card.mate, { reason: rebased.message, by: "system:landing", initiatedBy: opts?.initiatedBy });
+        return rebased.message;
+      }
+      if (landing.status === "conflict") {
+        if (cur.attempts >= MAX_WORKER_ATTEMPTS) {
+          this.cards.hold(card.id, card.mate, { reason: `${landing.message} Reached ${cur.attempts} worker attempts; needs review.`, by: "system:landing", initiatedBy: opts?.initiatedBy });
+          return `${landing.message} Reached retry cap (${cur.attempts}); held for ${card.mate}.`;
+        }
+        this.cards.addEntry(card.id, { by: "system:landing", kind: "status", text: `${landing.message} Waking worker to resolve conflicts.` });
+        this.cards.queue(card.id);
+        return `${landing.message} Re-queued worker for conflict resolution.`;
+      }
+      this.cards.hold(card.id, card.mate, { reason: landing.message, by: "system:landing", initiatedBy: opts?.initiatedBy });
       return landing.message;
     }
-    if (landing.status === "conflict") {
-      if (cur.attempts >= MAX_WORKER_ATTEMPTS) {
-        this.cards.hold(card.id, card.mate, { reason: `${landing.message} Reached ${cur.attempts} worker attempts; needs review.`, by: "system:landing", initiatedBy: opts?.initiatedBy });
-        return `${landing.message} Reached retry cap (${cur.attempts}); held for ${card.mate}.`;
-      }
-      this.cards.addEntry(card.id, { by: "system:landing", kind: "status", text: `${landing.message} Waking worker to resolve conflicts.` });
-      this.cards.queue(card.id);
-      return `${landing.message} Re-queued worker for conflict resolution.`;
-    }
-    this.cards.hold(card.id, card.mate, { reason: landing.message, by: "system:landing", initiatedBy: opts?.initiatedBy });
-    return landing.message;
+    this.cards.hold(card.id, card.mate, { reason: `Exceeded ${maxRebaseRetries} rebase-and-reverify landing cycles.`, by: "system:landing", initiatedBy: opts?.initiatedBy });
+    return `Exceeded ${maxRebaseRetries} rebase-and-reverify landing cycles.`;
   }
 
   async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly uiState?: Record<string, unknown> }): Promise<Card | null> {
@@ -931,8 +994,16 @@ export class FleetRuntime {
 
     const summary = input.reply ? `${action?.label ?? input.actionId ?? "Reply"}: ${input.reply}` : (action?.label ?? input.actionId ?? "Reply");
     this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { promptId: input.promptId, actionId: input.actionId, uiState: input.uiState } });
-    if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
 
+    const resolvedReview = resolveReviewQuestion(this.cards, card, summary);
+    if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
+    if (resolvedReview) return this.cards.get(cardId);
+    if (card.project && action?.id === "review-carefully") {
+      this.cards.updateExecution(cardId, { rigor: "careful" });
+      this.cards.hold(cardId, card.mate, { by: "captain", initiatedBy: card.mate });
+      await this.runMergeGate(cardId);
+      return this.cards.get(cardId);
+    }
     if (card.project && action && isMergeChoice(action)) {
       this.cards.hold(cardId, card.mate, { by: "captain", initiatedBy: card.mate });
       await this.runMergeGate(cardId, { captainApproved: true });
@@ -1027,6 +1098,7 @@ export class FleetRuntime {
       [...this.activeWorkers.keys(), ...this.mergeGates],
     );
     if (!claimed) return;
+    if (this.activeWorkers.has(claimed.id)) { this.cards.queue(claimed.id); return; }
     if (!claimed.project) this.cards.hold(claimed.id, claimed.mate, { initiatedBy: claimed.createdBy });
     else void this.runWorkerCard(claimed);
   }
@@ -1108,6 +1180,7 @@ export class FleetRuntime {
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
 
+      if (!card.conversationId) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${sel.provider}/${sel.modelId}`, meta: { tier: sel.tier, provider: sel.provider, model: `${sel.provider}/${sel.modelId}` } });
       const hadConversation = Boolean(card.conversationId);
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
       const missingConversation = hadConversation && !conv;
@@ -1141,8 +1214,8 @@ export class FleetRuntime {
 
       const workerTools = new Map<string, ChatToolTrace>();
       this.activeTurnTools.set(convKey, workerTools);
-      const latestNote = hadConversation && !resumeMessage
-        ? [...this.cards.listEntries(card.id, false)].reverse().find((e) => e.by.startsWith("system:") || e.by === "captain")
+      const latestNote = !resumeMessage
+        ? [...this.cards.listEntries(card.id, false)].reverse().find((e) => e.by === "system:review-fix" || (hadConversation && (e.by.startsWith("system:") || e.by === "captain")))
         : undefined;
       const prompt = resumeMessage ?? (latestNote
         ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\nLatest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`
@@ -1164,7 +1237,7 @@ export class FleetRuntime {
         thinkingText = extractBlocks(firstMsg?.content, "thinking");
         this.recordUsageFromMessage(sel.provider, firstMsg as never);
       }
-      const cleanReply = this.scrubber.scrubText(replyText || "Worker turn finished.");
+      const cleanReply = this.scrubber.scrubText(replyText);
       this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrubber.scrubText(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
       if (this.stopped) return;
       const liveCard = this.cards.get(card.id);

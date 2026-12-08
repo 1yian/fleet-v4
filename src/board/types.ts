@@ -52,6 +52,8 @@ export const PendingRepoChangeSchema = z.object({
     hostId: z.string().optional(),
     baseBranch: z.string().optional(),
     mergePolicy: z.enum(["auto", "ask_on_breaking", "ask_always"]).optional(),
+    rigor: z.enum(["quick", "standard", "careful"]).optional(),
+    review_reviewer_per_round: z.enum(["same", "fresh"]).optional(),
     sandbox: z.boolean().optional(),
     verifyCommands: z.array(z.string()).optional(),
     cowPaths: z.array(z.string()).optional(),
@@ -82,6 +84,8 @@ export interface WakeLogRecord {
 }
 
 export interface VerifySummary {
+  readonly verifiedHead?: string;
+  readonly proofAccepted?: boolean;
   readonly status: "idle" | "running" | "passed" | "failed" | "landing" | "merged";
   readonly checks: ReadonlyArray<{
     readonly command: string;
@@ -91,6 +95,7 @@ export interface VerifySummary {
   }>;
   readonly reviewRounds: number;
   readonly reviewerModel?: string;
+  readonly verdict?: import("../runner/reviewVerdict.ts").ReviewVerdict;
   readonly reviewVerdict?: "approved" | "changes_requested" | "skipped";
   readonly reviewNotes?: string;
   readonly breakingVerdict?: "breaking" | "non_breaking" | "unclear";
@@ -107,7 +112,9 @@ export interface Initiative {
   readonly updatedAt: number;
 }
 
+export type Rigor = "quick" | "standard" | "careful";
 export interface Card {
+  readonly rigor?: Rigor;
   readonly id: string;
   readonly initiativeId: string | null;
   readonly branchFrom: string | null;

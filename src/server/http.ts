@@ -185,10 +185,12 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         const source = String(b["source"] || b["path"] || "").trim();
         if (!source) return json({ error: "Source git URL or local path is required." }, 400);
         const mp = MERGE_POLICIES.includes(b["mergePolicy"] as MergePolicy) ? (b["mergePolicy"] as MergePolicy) : "ask_on_breaking";
+        const rigor = b["rigor"] === "quick" || b["rigor"] === "standard" || b["rigor"] === "careful" ? b["rigor"] : "standard";
+        const reviewCadence = b["review_reviewer_per_round"] === "fresh" ? "fresh" : "same";
         return json(await runtime.addOrCloneRepo({
           id: typeof b["id"] === "string" ? b["id"] : undefined, name: typeof b["name"] === "string" ? b["name"] : undefined, source,
           hostId: typeof b["hostId"] === "string" ? b["hostId"] : undefined, baseBranch: typeof b["baseBranch"] === "string" ? b["baseBranch"] : undefined,
-          mergePolicy: mp, sandbox: typeof b["sandbox"] === "boolean" ? b["sandbox"] : true,
+          mergePolicy: mp, rigor, review_reviewer_per_round: reviewCadence, sandbox: typeof b["sandbox"] === "boolean" ? b["sandbox"] : true,
           verifyCommands: Array.isArray(b["verifyCommands"]) ? (b["verifyCommands"] as string[]) : undefined,
           cowPaths: Array.isArray(b["cowPaths"]) ? (b["cowPaths"] as string[]) : undefined,
           startupScript: typeof b["startupScript"] === "string" ? b["startupScript"] : "", maxReviewRounds: typeof b["maxReviewRounds"] === "number" ? b["maxReviewRounds"] : 2,

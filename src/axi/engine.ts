@@ -23,6 +23,8 @@ export interface AxiSetupInput {
   readonly hostId?: string;
   readonly baseBranch?: string;
   readonly mergePolicy?: string;
+  readonly rigor?: string;
+  readonly reviewReviewerPerRound?: string;
   readonly sandbox?: boolean;
   readonly verifyCommands?: readonly string[];
   readonly cowPaths?: readonly string[];
@@ -39,7 +41,7 @@ export interface AxiBackend {
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
   readonly getCardDetail: (cardId: string) => { readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
   readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
-  readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<string>;
+  readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly rigor?: Card["rigor"]; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<string>;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => string;
   readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean }) => Promise<string>;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string };
@@ -553,6 +555,7 @@ async function runMateAxi(
     const flags: FlagMap = {
       body: { type: "string", required: true, desc: "Task specification for the worker or lane" },
       title: { type: "string", desc: "Short card title" },
+      rigor: { type: "string", desc: "Captain-requested quick, standard, or careful" },
       project: { type: "string", desc: "Configured project id for an isolated worker" },
       mate: { type: "string", desc: "Target lane id (defaults to current mate)" },
       "branch-from": { type: "string", desc: "Card id whose branch this worker should branch from" },
@@ -565,9 +568,12 @@ async function runMateAxi(
     const p = parseArgs(rest, flags, help, { repo: "project", lane: "mate", need: "needs" });
     if (!p.ok) return p.res;
     if (p.parsed.help) return ok(help);
+    const rigor = p.parsed.flags["rigor"];
+    if (rigor !== undefined && rigor !== "standard" && rigor !== "quick" && rigor !== "careful") return usageErr("Invalid rigor", help);
     const msg = await backend.dispatchCard(principal, {
       body: p.parsed.flags["body"] as string,
       title: p.parsed.flags["title"] as string | undefined,
+      rigor,
       project: p.parsed.flags["project"] as string | undefined,
       mate: p.parsed.flags["mate"] as string | undefined,
       branchFrom: p.parsed.flags["branch-from"] as string | undefined,
@@ -741,6 +747,8 @@ async function runMateAxi(
       update_repo: {
         desc: "Update project settings",
         flags: {
+          rigor: { type: "string", desc: "quick, standard (default), or careful" },
+          "review-reviewer-per-round": { type: "string", desc: "same or fresh reviewer session" },
           id: { type: "string", required: true, desc: "Project id" }, name: { type: "string", desc: "Project name" }, "host-id": { type: "string", desc: "Machine id" },
           "base-branch": { type: "string", desc: "Base branch" }, "merge-policy": { type: "string", desc: "auto, ask_on_breaking, or ask_always" },
           sandbox: { type: "boolean", desc: "Enable worker sandbox" }, "verify-commands": { type: "list", desc: "Verification commands" },
@@ -776,6 +784,8 @@ async function runMateAxi(
       hostId: f["host-id"] as string | undefined,
       baseBranch: f["base-branch"] as string | undefined,
       mergePolicy: f["merge-policy"] as string | undefined,
+      rigor: f["rigor"] as string | undefined,
+      reviewReviewerPerRound: f["review-reviewer-per-round"] as string | undefined,
       sandbox: f["sandbox"] as boolean | undefined,
       verifyCommands: f["verify-commands"] as string[] | undefined,
       cowPaths: f["cow-paths"] as string[] | undefined,
