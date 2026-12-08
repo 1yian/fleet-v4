@@ -55,7 +55,7 @@ export function restoreReviewTools(cards: CardStore, tools: ReviewWorkerTools, b
   }
 }
 
-export async function runReviewRound(opts: { stopped?: () => boolean; cards: CardStore; harness: Harness; router: ModelRouter; tools: ReviewWorkerTools; builder: Card; change: ReviewChange; host: HostConfig; fresh: boolean; maxRounds: number; scrub: (s: string) => string; evidenceDir?: string }) {
+export async function runReviewRound(opts: { stopped?: () => boolean; cards: CardStore; harness: Harness; router: ModelRouter; tools: ReviewWorkerTools; builder: Card; delta?: { head: string; base: string }; change: ReviewChange; host: HostConfig; fresh: boolean; maxRounds: number; scrub: (s: string) => string; evidenceDir?: string }) {
   const { cards, builder, change } = opts;
   const entries = cards.listEntries(builder.id);
   const history = entries.filter((e) => e.by === "system:review" && e.kind === "verify").map((e) => e.meta?.["round"] as ReviewRound | undefined).filter((r): r is ReviewRound => !!r);
@@ -109,7 +109,7 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
   const proofHash = proof ? createHash("sha256").update(proof.host ? JSON.stringify(proof) : proof.text).digest("hex") : undefined;
   const parked = checkpoint?.assignment.head === change.head && checkpoint.assignment.base === change.base && checkpoint.proofHash === proofHash ? checkpoint : undefined;
   if (checkpoint && !parked) opts.tools.assignments.delete(checkpoint.conversation);
-  let assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proofOnly && !reconsider ? previous?.verdict.head : undefined, previousBase: previous?.base };
+  let assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proofOnly && !reconsider ? opts.delta?.head ?? previous?.verdict.head : undefined, previousBase: opts.delta?.base ?? previous?.base };
   let key: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -187,7 +187,7 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
     const round: ReviewRound = { proofAccepted: Boolean(proof && assignment.verdict.code === "clear"), proofAuthor: proof?.host ? proof.author : undefined, proofEntryId: proof?.id, verdict: assignment.verdict, model, base: change.base, fingerprint: change.fingerprint, round: proofOnly ? (previous?.round ?? 1) : (previous?.round ?? 0) + 1 };
     const message = `Review ${round.verdict.code} at ${change.head}${proof ? ` (live proof by ${proof.author})` : ""}: ${JSON.stringify(round.verdict)}`;
     cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: message, meta: { round } });
-    if (round.proofAccepted) cards.closeCard(child.id, message, "system:review");
+    if (round.proofAccepted || (opts.delta && round.verdict.code === "clear")) cards.closeCard(child.id, message, "system:review");
     else cards.hold(child.id, "reviewer", { by: "system:review", reason: message });
     return round;
   } catch (err) {

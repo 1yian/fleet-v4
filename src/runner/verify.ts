@@ -64,6 +64,7 @@ export async function runInternalVerification(opts: {
     readonly checks: ReadonlyMap<string, { readonly result: "pass" | "fail"; readonly text: string }>;
   };
   readonly onCandidate?: (change: ReviewChange) => void;
+  readonly deltaHead?: string;
   readonly review: (change: ReviewChange) => Promise<ReviewRound>;
   readonly decisions: DecisionLayer;
   readonly scrubber: SecretScrubber;
@@ -89,7 +90,8 @@ export async function runInternalVerification(opts: {
   }
   const rigor = opts.card.rigor ?? opts.repo.rigor;
   const { evidence, checks, commit } = opts.report ?? {};
-  if (commit && commit !== diffData.head) return failure(`Reported commit ${commit} does not match current HEAD ${diffData.head}. Re-run checks and report for current HEAD.`);
+  const delta = diffData.head === opts.deltaHead;
+  if (!delta && commit && commit !== diffData.head) return failure(`Reported commit ${commit} does not match current HEAD ${diffData.head}. Re-run checks and report for current HEAD.`);
   const host = opts.hostEvidence?.(diffData.head);
   const hostChecks = Array.from(host?.checks.values() ?? []);
   const blocked = new Set<string>();
@@ -108,11 +110,11 @@ export async function runInternalVerification(opts: {
       reason: `Awaiting mate host checks at ${diffData.head}: ${Array.from(blocked).join("; ")}. Attach each result with fleet evidence ${opts.card.id} --command "<exact command>" --result <pass-or-fail> --summary "<observed result>", then retry fleet merge.`,
     };
   }
-  if (rigor !== "quick" && !evidence?.trim() && !host?.liveProof && !checks?.some((check) => check.result === "pass") && !hostChecks.some((check) => check.result === "pass")) {
+  if (!delta && rigor !== "quick" && !evidence?.trim() && !host?.liveProof && !checks?.some((check) => check.result === "pass") && !hostChecks.some((check) => check.result === "pass")) {
     return failure("Verification evidence is required: report builder checks or attach same-head host live proof.");
   }
   let review: Partial<VerifySummary> = { reviewRounds: 0, reviewVerdict: "skipped" };
-  if (rigor === "careful" || opts.repo.delivery === "pr" || opts.card.verify?.pull) {
+  if (delta || rigor === "careful" || opts.repo.delivery === "pr" || opts.card.verify?.pull) {
     let round: ReviewRound;
     try {
       if (opts.repo.maxReviewRounds === 0) return failure("Independent review disabled; no verdict.");
@@ -133,7 +135,7 @@ export async function runInternalVerification(opts: {
     if (verdict.code !== "clear") {
       return { ...failure(`Review ${verdict.code}: ${verdict.note}`), verify: { status: "failed", reviewRounds: round.round, ...review, updatedAt: Date.now() } };
     }
-    if (rigor === "careful" && !round.proofAccepted) {
+    if (!delta && rigor === "careful" && !round.proofAccepted) {
       return {
         ...failure("Awaiting live proof and independent proof read."),
         needsProof: diffData.head,
@@ -151,7 +153,7 @@ export async function runInternalVerification(opts: {
   }
 
   return {
-    verify: { status: "passed", verifiedHead: diffData.head, reviewRounds: 0, ...review, breakingVerdict, updatedAt: Date.now() },
+    verify: { status: "passed", verifiedHead: diffData.head, fingerprint: diffData.fingerprint, reviewRounds: 0, ...review, breakingVerdict, updatedAt: Date.now() },
     readyToMerge: !needsCaptainMerge,
     needsCaptainMerge,
     fingerprint: diffData.fingerprint,

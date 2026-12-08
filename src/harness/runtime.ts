@@ -35,6 +35,7 @@ import { readReviewChange } from "../runner/reviewChange.ts";
 import { InvalidPull, PullDelivery, pullBody } from "../runner/pullDelivery.ts";
 import type { MergeItem } from "../board/mergeQueue.ts";
 import { upstreamCandidate, applyUpstream } from "../runner/queueUpstream.ts";
+import { mechanicalRebase } from "../runner/mechanicalRebase.ts";
 import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -1284,6 +1285,10 @@ export class FleetRuntime {
     const lastRebase = entries.findLast((e) => e.by === LANDING_REBASE);
     const rebaseTarget = lastRebase?.meta?.rebaseTarget;
     const approvedFingerprint = lastRebase?.meta?.approvedFingerprint;
+    const delta = entries.findLast(e => e.by === "system:landing-delta")?.meta;
+    const deltaRange = typeof delta?.head === "string" && typeof delta.previous === "string" && typeof delta.base === "string"
+      ? { candidate: delta.head, head: delta.previous, base: delta.base } : undefined;
+    const deltaHead = deltaRange?.candidate;
 
     if (this.stopped) return parkedGate;
     if (!this.cards.mergeQueue.list(repo.id).some(item => item.id === cardId)) {
@@ -1298,7 +1303,7 @@ export class FleetRuntime {
       }
     }
     const ver = await runInternalVerification({
-      card, repo, host, report, worktreePath: card.worktreePath,
+      card, repo, host, report, deltaHead, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
       hostEvidence: (head) => {
         const entries = this.cards.listEntries(card.id);
@@ -1309,10 +1314,10 @@ export class FleetRuntime {
         if (typeof previous === "string" && previous !== change.fingerprint) yieldSlot();
       },
       review: async (change) => {
-        const review = () => runReviewRound({ stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
+        const review = () => runReviewRound({ stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
         const round = await review();
         // Read already-attached host proof before asking the worker for another run.
-        return !this.stopped && round.verdict.code === "clear" && !round.proofAccepted && liveHostEvidence(this.cards.listEntries(card.id), change.head) ? review() : round;
+        return change.head !== deltaHead && !this.stopped && round.verdict.code === "clear" && !round.proofAccepted && liveHostEvidence(this.cards.listEntries(card.id), change.head) ? review() : round;
       },
       decisions: this.decisions, scrubber: this.scrubber,
     });
@@ -1384,7 +1389,7 @@ export class FleetRuntime {
     }
 
     const verifiedHead = ver.verify.verifiedHead;
-    if (!verifiedHead || (rigor === "careful" && (ver.verify.verdict?.head !== verifiedHead || ver.verify.verdict.code !== "clear" || !ver.verify.proofAccepted))) {
+    if (!verifiedHead || (rigor === "careful" && (ver.verify.verdict?.head !== verifiedHead || ver.verify.verdict.code !== "clear" || (!ver.verify.proofAccepted && verifiedHead !== deltaHead)))) {
       this.cards.hold(card.id, card.mate, { by: "system:review", reason: "No clear verdict covers the merge candidate." });
       return { status: "failed", message: "Merge held: missing clear verdict." };
     }
@@ -1523,7 +1528,7 @@ export class FleetRuntime {
     if (repo.delivery === "pr" || verify.pull) return this.advancePull(repo, card, verifiedHead, "merge");
     const rebases = this.cards.listEntries(card.id).filter(e => e.by === LANDING_REBASE);
     this.cards.updateExecution(card.id, { verify: { ...verify, status: "landing", updatedAt: Date.now() } });
-    const landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
+    let landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead, queued: true });
     if (landing.status === "merged") {
       this.cards.updateExecution(card.id, { verify: { ...verify, status: "merged", landingMessage: landing.message, updatedAt: Date.now() } });
       const closed = this.cards.closeCard(card.id, landing.message, "system:landing");
@@ -1543,13 +1548,48 @@ export class FleetRuntime {
       }
 
       const target = landing.rebaseTarget;
+      if (landing.status === "behind" && target) {
+        let rb: Awaited<ReturnType<typeof mechanicalRebase>>;
+        try {
+          rb = await mechanicalRebase(repo, host, card.worktreePath, card.branchName, verifiedHead, target);
+        } catch (err) {
+          const reason = this.scrubber.scrubText(String(err));
+          this.cards.hold(card.id, card.mate, { reason, by: "system:landing" });
+          return { status: "failed", message: reason };
+        }
+        const currentCard = this.cards.get(card.id);
+        if (!currentCard || currentCard.epoch !== card.epoch || currentCard.holder !== card.holder || currentCard.state !== card.state) return { status: "failed", message: "Card changed during mechanical rebase." };
+        if (rb.after) {
+          const { before, after } = rb;
+          if (after.fingerprint === (verify.fingerprint ?? before.fingerprint)) {
+            const carried = { ...verify, verifiedHead: after.head, verdict: verify.verdict && { ...verify.verdict, head: after.head }, updatedAt: Date.now() };
+            const next = { ...item, head: after.head };
+            queue.admit(next, () => {
+              this.cards.updateExecution(card.id, { verify: carried });
+              this.cards.addEntry(card.id, { by: "system:landing", kind: "verify", text: `Identical change: carried clear verdict from ${before.head} to ${after.head}.` });
+            });
+            return this.stopped ? parkedGate : this.landApproved(repo, next, this.cards.get(card.id)!);
+          }
+          this.cards.addEntry(card.id, { by: "system:landing-delta", kind: "verify", text: `Patch changed after mechanical rebase; reviewing delta at ${after.head}.`, meta: { head: after.head, previous: before.head, base: before.base } });
+          const result = await this.verifyAndLand(card.id, {}, false);
+          const next = queue.list(repo.id).find(row => row.id === card.id);
+          const current = this.cards.get(card.id);
+          if (this.stopped) return parkedGate;
+          if (next?.head === after.head && current?.holder === "merge-queue") {
+            return queue.list(repo.id)[0]?.id === card.id ? this.landApproved(repo, next, current) : result;
+          }
+          queue.remove(repo.id, card.id);
+          return result;
+        }
+        landing = { ...landing, message: this.scrubber.scrubText(rb.issue) };
+      }
       const onto = target ? `the new base commit ${target} (${repo.baseBranch})` : `the latest ${repo.baseBranch} base (fetch it from origin if configured)`;
       const instruction = `${landing.message} Rebase your branch onto ${onto} in this worktree. Resolve any conflicts preserving both the upstream changes and the task's intent; do not overwrite or push the base branch. Re-run the relevant checks, leave the rebased commits on the card branch with a clean worktree, and use fleet-worker report --status done with the new HEAD and check results so the gate can re-review and land. If you cannot safely resolve the rebase, report blocked with concrete evidence and stop.`;
-      queue.admit({ ...item, phase: "builder" }, () => {
+      queue.remove(repo.id, item.id, () => {
         this.cards.addEntry(card.id, {
           by: LANDING_REBASE, kind: "status", text: instruction,
           // Only an unchanged patch can retain its captain approval.
-          meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined, candidateFingerprint: verify.fingerprint, mechanical: landing.status === "behind" },
+          meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined, candidateFingerprint: verify.fingerprint, mechanical: false },
         });
         this.cards.updateExecution(card.id, { verify: { status: "running", reviewRounds: verify.reviewRounds, landingMessage: landing.message, updatedAt: Date.now() } });
         this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
