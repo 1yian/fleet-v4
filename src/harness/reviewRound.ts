@@ -48,7 +48,11 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
   const tier = String(builderModel?.["tier"] ?? "default");
   const sel = await opts.router.resolveReviewer(builderModel ? String(builderModel["provider"]) : undefined, tier);
   let child = cards.list({ mate: builder.mate }).find((c) => c.branchFrom === builder.id && c.createdBy === "system:review");
-  if (!child) child = cards.create({ mate: builder.mate, initiativeId: builder.initiativeId, initiativeSource: "auto", branchFrom: builder.id, title: `Review: ${builder.title}`, body: `Independent review of ${builder.id}`, createdBy: "system:review", state: "held" });
+  if (!child) child = cards.create({
+    mate: builder.mate, initiativeId: builder.initiativeId, initiativeSource: "auto", branchFrom: builder.id, project: builder.project,
+    title: `Review: ${builder.title}`, body: `Independent review of ${builder.id}`, createdBy: "system:review",
+    kindSource: "host:review", state: "held", holder: "reviewer",
+  });
   const assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proof && previous?.base === change.base ? previous.verdict.head : undefined };
   let key: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,11 +97,13 @@ export async function runReviewRound(opts: { cards: CardStore; harness: Harness;
     const message = `Review ${round.verdict.code} at ${change.head}: ${JSON.stringify(round.verdict)}`;
     cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: message, meta: { round } });
     if (round.proofAccepted) cards.closeCard(child.id, message, "system:review");
-    else cards.hold(child.id, builder.mate, { by: "system:review", reason: message });
+    else cards.hold(child.id, "reviewer", { by: "system:review", reason: message });
     cards.enqueueSystemWake(builder.mate, "review.verdict", `${builder.id}: ${message}`, { cardId: builder.id });
     return round;
   } catch (err) {
-    cards.hold(child.id, builder.mate, { by: "system:review", reason: opts.scrub(`Review open: ${String(err)}`) });
+    const message = opts.scrub(`Review open: ${String(err)}`);
+    cards.hold(child.id, "reviewer", { by: "system:review", reason: message });
+    cards.enqueueSystemWake(builder.mate, "review.incomplete", `${builder.id}: ${message}`, { cardId: builder.id });
     throw err;
   } finally { clearTimeout(timer); if (key) opts.tools.assignments.delete(key); }
 }

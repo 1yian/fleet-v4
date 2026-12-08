@@ -24,7 +24,7 @@ export interface CreateCardInput {
   readonly mate: string; readonly title: string; readonly searchDescription?: string; readonly body: string;
   readonly state?: CardState; readonly holder?: string; readonly project?: string | null; readonly host?: string | null;
   readonly needs?: readonly string[]; readonly directResume?: boolean; readonly cardUi?: CardUiPayload | null;
-  readonly attachments?: readonly CardAttachment[]; readonly createdBy?: string;
+  readonly attachments?: readonly CardAttachment[]; readonly createdBy?: string; readonly kindSource?: Card["kindSource"];
 }
 
 const SCHEMA_SQL = `
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS cards (
   direct_resume INTEGER NOT NULL DEFAULT 1, card_ui_json TEXT, attachments_json TEXT NOT NULL DEFAULT '[]',
   verify_json TEXT, snooze_until INTEGER, epoch INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0,
   claim_by TEXT, lease_until INTEGER, running_since INTEGER, result TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT 'firstmate',
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  kind_source TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cards_state_holder ON cards(state, holder);
 CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, card_id TEXT NOT NULL, by TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, internal INTEGER NOT NULL DEFAULT 0, meta_json TEXT, created_at INTEGER NOT NULL, FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE);
@@ -83,6 +83,12 @@ export class CardStore {
         ) WHERE state = 'running'`);
       })();
     }
+    if (!cols.some((c) => c.name === "kind_source")) this.db.transaction(() => {
+      this.db.run("ALTER TABLE cards ADD COLUMN kind_source TEXT");
+      this.db.run(`UPDATE cards AS review SET kind_source = 'host:review', holder = 'reviewer',
+        project = (SELECT builder.project FROM cards builder WHERE builder.id = review.branch_from)
+        WHERE review.created_by = 'system:review'`);
+    })();
     const chaseCols = this.db.query("PRAGMA table_info(card_chases)").all() as Array<{ name: string }>;
     if (!chaseCols.some((c) => c.name === "chase_count")) this.db.run("ALTER TABLE card_chases ADD COLUMN chase_count INTEGER NOT NULL DEFAULT 0");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_cards_initiative ON cards(initiative_id)");
@@ -104,7 +110,8 @@ export class CardStore {
 
   private emit(type: string, cardId: string | null, payload: Record<string, unknown>, wake?: { readonly mate: string; readonly note: string; readonly coalesceKind?: string }): void {
     const { lastInsertRowid } = this.db.query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)").run(type, cardId, JSON.stringify(payload), Date.now());
-    if (wake && wake.mate !== "captain") {
+    // Tracking cards are bookkeeping; review outcomes notify the builder's mate explicitly.
+    if (wake && wake.mate !== "captain" && (!cardId || !this.db.query("SELECT 1 FROM cards WHERE id = ? AND kind_source = 'host:review'").get(cardId))) {
       const coalesceType = wake.coalesceKind ?? (type === "card.held" ? "card.held" : null);
       if (coalesceType) {
         if (cardId) this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND card_id = ?)").run(wake.mate, coalesceType, cardId);
@@ -161,7 +168,7 @@ export class CardStore {
     const baseMs = opts?.baseMs ?? CHASE_BASE_MS;
     const maxIntervalMs = opts?.maxIntervalMs ?? CHASE_MAX_INTERVAL_MS;
     const maxCount = opts?.maxCount ?? CHASE_MAX_COUNT;
-    const rows = this.db.query("SELECT id, title, holder, updated_at FROM cards WHERE state = 'held' AND holder != 'captain' AND NOT EXISTS (SELECT 1 FROM cards q WHERE q.branch_from = cards.id AND q.created_by = 'system:review-question' AND q.state = 'held' AND q.holder = 'captain') AND (snooze_until IS NULL OR snooze_until <= ?) AND updated_at <= ?").all(now, now - baseMs) as Array<{ id: string; title: string; holder: string; updated_at: number }>;
+    const rows = this.db.query("SELECT id, title, holder, updated_at FROM cards WHERE state = 'held' AND holder != 'captain' AND kind_source IS NOT 'host:review' AND NOT EXISTS (SELECT 1 FROM cards q WHERE q.branch_from = cards.id AND q.created_by = 'system:review-question' AND q.state = 'held' AND q.holder = 'captain') AND (snooze_until IS NULL OR snooze_until <= ?) AND updated_at <= ?").all(now, now - baseMs) as Array<{ id: string; title: string; holder: string; updated_at: number }>;
     const hasPendingWake = (cardId: string, mate: string) =>
       Boolean(this.db.query("SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.card_id = ? LIMIT 1").get(mate, cardId));
     let count = 0;
@@ -230,7 +237,8 @@ export class CardStore {
       leaseUntil: r.lease_until as number | null,
       runningSince: r.state === "running" ? (r.running_since ?? r.created_at) as number : null,
       result: r.result as string,
-      rigor: (r.rigor ?? undefined) as Card["rigor"], createdBy: r.created_by as string, createdAt: r.created_at as number, updatedAt: r.updated_at as number, entryCount: r.entry_count as number,
+      rigor: (r.rigor ?? undefined) as Card["rigor"], createdBy: r.created_by as string, kindSource: r.kind_source as Card["kindSource"],
+      createdAt: r.created_at as number, updatedAt: r.updated_at as number, entryCount: r.entry_count as number,
     };
   }
 
@@ -335,10 +343,10 @@ export class CardStore {
       const state: CardState = input.state ?? (hasUnmet ? "waiting" : input.project ? "queued" : "held");
       const holder = input.holder ?? input.mate;
       const cardUiJson = input.cardUi ? JSON.stringify(CardUiPayloadSchema.parse({ ...input.cardUi, promptId: randomUUID() })) : null;
-      this.db.query(`INSERT INTO cards (id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, created_by, created_at, updated_at, rigor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      this.db.query(`INSERT INTO cards (id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, created_by, created_at, updated_at, rigor, kind_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, input.title.slice(0, 80), (input.searchDescription ?? "").slice(0, 140),
         input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.directResume === false ? 0 : 1,
-        cardUiJson, JSON.stringify(input.attachments ?? []), input.createdBy ?? input.mate, now, now, input.rigor ?? null,
+        cardUiJson, JSON.stringify(input.attachments ?? []), input.createdBy ?? input.mate, now, now, input.rigor ?? null, input.kindSource ?? null,
       );
       const card = this.get(id)!;
       this.emit("card.created", id, { card }, state === "held" && holder !== card.createdBy ? { mate: holder, note: `${id} ${card.title} - delegated by ${card.createdBy}: ${card.body}` } : undefined);
