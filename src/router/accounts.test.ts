@@ -117,7 +117,7 @@ for (const id of ['anthropic', 'anthropic-2']) test(`refresh rejection excludes 
   expect(before.find(a => a.id === id)).toMatchObject({ healthy: true, status: 'Refreshes on use' });
   expect(accountSetupIssues(before)).toEqual([]);
   expect((await router.resolve('default', { stickyKey: 'test' }))?.provider).toBe(id);
-  const upstream = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('invalid_grant', { status: 401 }));
+  const upstream = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('invalid_grant', { status: id === 'anthropic' ? 400 : 401 }));
   try {
     await expect(router.models.getAuth(id)).rejects.toThrow();
   } finally { upstream.mockRestore(); }
@@ -127,6 +127,34 @@ for (const id of ['anthropic', 'anthropic-2']) test(`refresh rejection excludes 
   const issues = accountSetupIssues(after);
   expect(issues.map(i => i.id)).toEqual([`auth-signin-${id}`]);
   expect(issues[0]?.fixHint).toContain('Settings → Accounts');
+  // Pi reauthenticates independently of Fleet's didSignIn hook.
+  writeFileSync(shared, JSON.stringify({ [sibling]: credentials.anthropic, [id]: {
+    ...credentials['anthropic-2'], refresh: 'rotated', access: 'fresh', expires: Date.now() + 3600000,
+  } }));
+  expect((await router.resolve('default', { stickyKey: 'test' }))?.provider).toBe(id);
+});
+
+for (const fault of ['503', 'network', 'abort']) test(`refresh ${fault} does not reject linked credentials`, async () => {
+  const id = 'anthropic-2';
+  const upstream = spyOn(globalThis, 'fetch');
+  try {
+    if (fault === 'network') upstream.mockRejectedValue(new TypeError('fetch failed'));
+    else upstream.mockResolvedValue(new Response('invalid_grant', { status: fault === 'abort' ? 401 : 503 }));
+    if (fault === 'abort') {
+      // Models uses its own timeout signal once a refresh has started.
+      const oauth = router.models.getProvider(id)!.auth.oauth!;
+      await expect(oauth.refresh(JSON.parse(fixture)[id], AbortSignal.abort())).rejects.toThrow();
+    } else {
+      await expect(router.models.getAuth(id)).rejects.toThrow();
+      const row = (await router.getAccountStatuses()).find(a => a.id === id)!;
+      expect(row).toMatchObject({ status: 'Cooling down', healthy: false });
+      expect(row.cooldownUntil!).toBeGreaterThan(Date.now());
+      const clock = spyOn(Date, 'now').mockReturnValue(row.cooldownUntil! + 1);
+      try { expect((await router.getAccountStatuses()).find(a => a.id === id)?.healthy).toBe(true); }
+      finally { clock.mockRestore(); }
+    }
+    if (fault === 'abort') expect((await router.getAccountStatuses()).find(a => a.id === id)?.healthy).toBe(true);
+  } finally { upstream.mockRestore(); }
 });
 
 test("mate accounts status is read-only and never encodes credentials", async () => {

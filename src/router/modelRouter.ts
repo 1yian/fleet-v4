@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import {
   createModels,
@@ -96,11 +97,22 @@ function readJsonFile<T>(path: string, fallback: T): T {
   }
 }
 
+const tokenDigest = (token: string) => createHash("sha256").update(token).digest("hex");
+
+// The bundled Pi providers throw Errors, not HTTP response objects. Anthropic
+// includes "status=N", Codex "(N)", and xAI "(HTTP N)". Fail open to retry
+// for unknown formats; never log or propagate the upstream response body.
+function refreshDenied(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : "";
+  const status = /(?:status=|\((?:HTTP )?)(\d{3})\b/u.exec(message)?.[1];
+  return status === "401" || status === "403" || (status === "400" && /\binvalid_grant\b/u.test(message));
+}
+
 export class ModelRouter {
   readonly accounts: AccountStore;
   private readonly allowances = new Map<string, Allowance>();
   private readonly remaining = new Map<string, number>();
-  private readonly rejected = new Map<string, number>();
+  private readonly rejected = new Map<string, { source: "refresh" | "request"; digest: string }>();
   private readonly multiPassPath: string;
   private lastUsed = new Map<string, number>();
   readonly models: MutableModels;
@@ -199,6 +211,7 @@ export class ModelRouter {
       id: string,
       status: number,
       headers: Record<string, string>,
+      requestKey?: string,
     ) => {
       const used = headers["x-codex-primary-used-percent"];
       if (used && Number.isFinite(+used) && +used >= 0 && +used <= 100)
@@ -212,7 +225,10 @@ export class ModelRouter {
             : undefined,
         );
       }
-      if (status === 401) this.rejected.set(id, Date.now());
+      if (status === 401) {
+        if (requestKey) this.rejected.set(id, { source: "request", digest: tokenDigest(requestKey) });
+        else this.markCooldown(id);
+      }
     };
     const oauth = base.auth.oauth;
     return {
@@ -226,8 +242,11 @@ export class ModelRouter {
                 refresh: async (c, signal) => {
                   try {
                     return await oauth.refresh(c, signal);
-                  } catch {
-                    this.rejected.set(base.id, Date.now());
+                  } catch (error) {
+                    if (!signal?.aborted) {
+                      if (refreshDenied(error)) this.rejected.set(base.id, { source: "refresh", digest: tokenDigest(c.refresh) });
+                      else this.markCooldown(base.id);
+                    }
                     throw new Error("Provider could not refresh account");
                   }
                 },
@@ -239,7 +258,7 @@ export class ModelRouter {
         base.streamSimple(m, c, {
           ...opts,
           onResponse: async (r, model) => {
-            observeResponse(m.provider, r.status, r.headers);
+            observeResponse(m.provider, r.status, r.headers, opts?.apiKey);
             await opts?.onResponse?.(r, model);
           },
         }),
@@ -247,7 +266,7 @@ export class ModelRouter {
         base.stream<Api>(m, c, {
           ...opts,
           onResponse: async (r, model) => {
-            observeResponse(m.provider, r.status, r.headers);
+            observeResponse(m.provider, r.status, r.headers, opts?.apiKey);
             await opts?.onResponse?.(r, model);
           },
         }),
@@ -514,6 +533,13 @@ export class ModelRouter {
       const check = await this.models.checkAuth(provider.id);
       const meta = this.accounts.meta(provider.id);
       const credential = await this.accounts.read(provider.id);
+      const denial = this.rejected.get(provider.id);
+      if (denial && credential) {
+        const token = credential.type === "oauth"
+          ? (denial.source === "refresh" ? credential.refresh : credential.access)
+          : credential.key;
+        if (token && tokenDigest(token) !== denial.digest) this.rejected.delete(provider.id);
+      }
       const named =
         accountBase(provider.id) && accountBase(provider.id) !== provider.id;
       if (
@@ -530,7 +556,7 @@ export class ModelRouter {
           : cd && cd > now
             ? this.remaining.get(provider.id) === 0
               ? "Out of allowance"
-              : "Rate limited"
+              : "Cooling down"
             : credential?.type === "oauth" && credential.expires <= now
               ? (provider.auth.oauth && credential.refresh ? "Refreshes on use" : "Needs sign-in")
               : "Connected";
