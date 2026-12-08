@@ -20,7 +20,7 @@ API_URL="\${API_URL:-http://127.0.0.1:4100}"
 if [ -z "$TOKEN" ] && [ -r "$FLEET_HOME/secrets/axi.token" ]; then
   TOKEN=$(cat "$FLEET_HOME/secrets/axi.token" 2>/dev/null || true)
 fi
-TMP="\${TMPDIR:-/tmp}/fleet-axi-$$-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \\n' || echo 0).out"
+TMP="\${TMPDIR:-/tmp}/fleet-axi-$$.out"
 trap 'rm -f "$TMP"' EXIT HUP INT TERM
 N="$#"
 I=0

@@ -110,7 +110,8 @@ export class FleetRuntime {
   readonly optchat: OptChatArchive;
   private readonly reviewTools = new ReviewWorkerTools((s) => this.scrubber.scrubText(s));
   private readonly captainInboxes = new Map<string, CaptainInbox>();
-  private readonly mateTurns = new MateTurns();
+  private readonly mateTurns: MateTurns;
+  private readonly pollIntervalMs: number;
   private harness!: Harness;
   private codemodeSandbox: CodemodeSandbox | null = null;
   private mateExtensions: Extension[] = [];
@@ -147,11 +148,14 @@ export class FleetRuntime {
     readonly configStore: ConfigStore; readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
     readonly bus: EventBus; readonly cards: CardStore; readonly router: ModelRouter;
     readonly decisions: DecisionLayer; readonly dreaming: DreamingService;
+    readonly pollIntervalMs?: number; readonly wakeCoalesceMs?: number; readonly minWakeGapMs?: number;
   }) {
     Object.assign(this, deps);
     this.configStore = deps.configStore; this.secretStore = deps.secretStore; this.scrubber = deps.scrubber;
     this.bus = deps.bus; this.cards = deps.cards; this.router = deps.router;
     this.decisions = deps.decisions; this.dreaming = deps.dreaming;
+    this.pollIntervalMs = deps.pollIntervalMs ?? 1_000;
+    this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatArchive(deps.configStore.fleetHome);
     this.chatLogDir = join(deps.configStore.fleetHome, "harness", "chats");
@@ -261,7 +265,8 @@ export class FleetRuntime {
     const rawSource = input.source.trim();
     const derivedName = input.name?.trim() || rawSource.replace(/\.git$/iu, "").split(/[/:]/u).filter(Boolean).pop() || "repo";
     const id = slugify(input.id?.trim() || derivedName);
-    const insp = !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(rawSource) ? await inspectRepoOnHost(host, rawSource) : null;
+    const needsInspect = !(input.baseBranch?.trim() && input.cowPaths?.length);
+    const insp = needsInspect && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(rawSource) ? await inspectRepoOnHost(host, rawSource) : null;
     const managedPath = input.useDirectPath ? rawSource : this.configStore.managedRepoPath(id, host.id);
 
     const draft = RepoConfigSchema.parse({
@@ -279,10 +284,10 @@ export class FleetRuntime {
     }
     const cloned = await ensureManagedClone({ repo: draft, host, managedPath });
     if (!cloned.ok) throw new Error(`Could not clone ${rawSource} into Fleet on ${host.id}: ${cloned.error}`);
-    const post = await inspectRepoOnHost(host, cloned.managedPath);
+    const post = needsInspect ? await inspectRepoOnHost(host, cloned.managedPath) : null;
     const repo = this.configStore.upsertRepo({
-      ...draft, path: cloned.managedPath, baseBranch: input.baseBranch?.trim() || cloned.baseBranch || post.baseBranch || "main",
-      cowPaths: input.cowPaths?.length ? [...input.cowPaths] : draft.cowPaths.length ? draft.cowPaths : [...post.suggestedCowPaths],
+      ...draft, path: cloned.managedPath, baseBranch: input.baseBranch?.trim() || cloned.baseBranch || post?.baseBranch || "main",
+      cowPaths: input.cowPaths?.length ? [...input.cowPaths] : draft.cowPaths.length ? draft.cowPaths : [...(post?.suggestedCowPaths ?? ["node_modules", ".venv", "target"])],
     });
     await this.diagnostics.run();
     this.bus.publish("config.updated", { kind: "repo", id: repo.id });
@@ -299,7 +304,11 @@ export class FleetRuntime {
     chmodSync(tokenPath, 0o600);
     this.axiTokens.set(this.operatorToken, { role: "mate", mateId: "firstmate" });
 
-    const storage = await openNodeSqliteStorage(join(this.configStore.fleetHome, "harness", "durable.db"));
+    const diagPromise = this.diagnostics.run();
+    const [storage, images] = await Promise.all([
+      openNodeSqliteStorage(join(this.configStore.fleetHome, "harness", "durable.db")),
+      createNodePhotonImages().catch(() => undefined),
+    ]);
     const registry = createRegistry();
     const updateTools = (convId: string, mutate: (map: Map<string, ChatToolTrace>) => void) => {
       const map = this.activeTurnTools.get(convId);
@@ -309,7 +318,6 @@ export class FleetRuntime {
       if (m?.role === "mate") this.setLiveStream({ ...this.getLiveStream(m.mateId), busy: true, activeTools: [...map.values()] });
     };
 
-    const images = await createNodePhotonImages().catch(() => undefined);
     const baseExt = createPiBaseExtension({
       fleetHome: this.configStore.fleetHome,
       scrubber: this.scrubber,
@@ -404,8 +412,8 @@ export class FleetRuntime {
     await this.resumeWorkers();
     this.harness.resume();
     this.dreaming.seedScheduleIfNew();
-    await this.diagnostics.run();
-    this.pollTimer = setInterval(() => { void this.tick(); }, 1_000);
+    await diagPromise;
+    this.pollTimer = setInterval(() => { void this.tick(); }, this.pollIntervalMs);
   }
 
   getRegisteredTools(role: "mate" | "worker" | "dreamer" = "mate"): readonly string[] { return this.roleToolNames[role]; }

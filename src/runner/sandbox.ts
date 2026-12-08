@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -168,6 +168,20 @@ export function createWorkerExecutionEnv(spec: SandboxSpec, extraEnv?: Record<st
 }
 
 export function resolveGitCommonDir(worktreePath: string): string | null {
+  try {
+    const dotGit = join(worktreePath, ".git");
+    const st = statSync(dotGit);
+    if (st.isDirectory()) return resolve(dotGit);
+    if (st.isFile()) {
+      const m = /^gitdir:\s*(.+)$/mu.exec(readFileSync(dotGit, "utf8").trim());
+      if (m?.[1]) {
+        const gitDir = resolve(worktreePath, m[1].trim());
+        const commonFile = join(gitDir, "commondir");
+        if (existsSync(commonFile)) return resolve(gitDir, readFileSync(commonFile, "utf8").trim());
+        return gitDir;
+      }
+    }
+  } catch {}
   const res = Bun.spawnSync(["git", "-C", worktreePath, "rev-parse", "--git-common-dir"]);
   const raw = res.exitCode === 0 ? res.stdout.toString().trim() : "";
   return raw ? resolve(worktreePath, raw) : null;

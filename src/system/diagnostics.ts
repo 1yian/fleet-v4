@@ -4,7 +4,7 @@ import type { CardStore } from "../board/store.ts";
 import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
-import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, type DiscoveredPeer, type HostProbeResult } from "../runner/hosts.ts";
+import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscaleStatus, type DiscoveredPeer, type HostProbeResult } from "../runner/hosts.ts";
 import { checkSandboxReadiness } from "../runner/sandbox.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 
@@ -100,15 +100,20 @@ export class DiagnosticsEngine {
   async run(opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> {
     const cfg = this.deps.configStore.get();
     const localHost = this.deps.configStore.getLocalHost();
-    const healthyAccounts = (await this.deps.router.getAccountStatuses()).filter((a) => a.healthy);
+    const [healthyAccounts] = await Promise.all([
+      this.deps.router.getAccountStatuses().then((list) => list.filter((a) => a.healthy)),
+      refreshTailscaleStatus(),
+    ]);
     const jevStats = this.deps.decisions.getStats();
     const sandbox = checkSandboxReadiness();
     const secrets = this.deps.secretStore.listMeta();
 
     const hostProbes: HostProbeResult[] = [];
+    const now = Date.now();
     for (const host of cfg.hosts) {
       const cached = this.hostProbes.get(host.id);
-      if (!host.sshTarget || opts?.probeRemoteHosts || (!cached && host.enabled)) {
+      const staleLocal = !host.sshTarget && (!cached || now - cached.probedAt >= 30_000);
+      if (opts?.probeRemoteHosts || staleLocal || (!cached && host.enabled)) {
         const probe = await probeHost(host);
         this.hostProbes.set(host.id, probe);
         hostProbes.push(probe);

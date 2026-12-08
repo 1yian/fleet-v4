@@ -15,7 +15,14 @@ import { SecretScrubber } from "./security/secretScrubber.ts";
 import { SecretStore } from "./security/secretStore.ts";
 import { startFleetHttpServer } from "./server/http.ts";
 
-export async function createFleetInstance(opts?: { readonly fleetHome?: string; readonly startScheduler?: boolean }): Promise<FleetRuntime> {
+export async function createFleetInstance(opts?: {
+  readonly fleetHome?: string;
+  readonly startScheduler?: boolean;
+  readonly pollIntervalMs?: number;
+  readonly wakeCoalesceMs?: number;
+  readonly minWakeGapMs?: number;
+  readonly beforeStart?: (runtime: FleetRuntime) => void;
+}): Promise<FleetRuntime> {
   const fleetHome = resolveFleetHome(opts?.fleetHome);
   const configStore = new ConfigStore(fleetHome);
   const cfg = configStore.get();
@@ -26,7 +33,11 @@ export async function createFleetInstance(opts?: { readonly fleetHome?: string; 
   const router = new ModelRouter(cfg);
   const decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
-  const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming });
+  const runtime = new FleetRuntime({
+    configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming,
+    pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs,
+  });
+  opts?.beforeStart?.(runtime);
   if (opts?.startScheduler !== false) await runtime.start();
   return runtime;
 }

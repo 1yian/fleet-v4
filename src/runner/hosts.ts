@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { arch, cpus, homedir, hostname, platform, totalmem } from "node:os";
 import { join, posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import {
@@ -84,6 +84,20 @@ export function parseKeyValues(text: string): Record<string, string> {
 }
 
 export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
+  if (!host.sshTarget) {
+    const started = Date.now();
+    const fhPath = expandHome(host.fleetHome || "~/.fleet-v4");
+    const sandboxTool = existsSync("/usr/bin/sandbox-exec") ? "sandbox-exec" : (Bun.which("bwrap") ? "bwrap" : null);
+    return {
+      hostId: host.id, label: host.label, sshTarget: null, reachable: true, latencyMs: Math.max(0, Date.now() - started),
+      hostname: hostname().split(".")[0] || host.id, platform: platform(), arch: arch(),
+      cpus: Math.max(1, cpus().length), memoryGb: Math.round(totalmem() / 1024 ** 3), diskFree: "local",
+      tools: { git: Bun.which("git"), bun: Bun.which("bun"), node: Bun.which("node"), gh: Bun.which("gh"), sandboxTool },
+      fleetHomeExists: existsSync(fhPath),
+      shimsInstalled: existsSync(join(fhPath, "shims", "git")) && existsSync(join(fhPath, "shims", "gh")),
+      probedAt: Date.now(),
+    };
+  }
   const fh = resolveRemotePathExpr(host.fleetHome || "~/.fleet-v4");
   const cmd = [
     'echo "HOST=$(hostname -s 2>/dev/null || hostname)"', 'echo "OS=$(uname -s | tr A-Z a-z)"', 'echo "ARCH=$(uname -m)"',
@@ -133,10 +147,40 @@ export async function bootstrapRemoteHost(host: HostConfig): Promise<HostProbeRe
   return res.ok ? probed : { ...probed, error: (res.stderr || res.stdout || "Remote bootstrap failed").trim().slice(0, 400) };
 }
 
-function readTailscaleStatus(): { Self?: { HostName?: string; TailscaleIPs?: string[] }; Peer?: Record<string, { HostName?: string; OS?: string; Online?: boolean; TailscaleIPs?: string[] }> } | null {
+type TailscaleStatus = { Self?: { HostName?: string; TailscaleIPs?: string[] }; Peer?: Record<string, { HostName?: string; OS?: string; Online?: boolean; TailscaleIPs?: string[] }> } | null;
+let tailscaleCache: { at: number; value: TailscaleStatus } | null = null;
+let tailscaleInflight: Promise<TailscaleStatus> | null = null;
+
+export async function refreshTailscaleStatus(): Promise<TailscaleStatus> {
+  if (tailscaleCache && Date.now() - tailscaleCache.at < 15_000) return tailscaleCache.value;
+  if (!tailscaleInflight) {
+    tailscaleInflight = (async () => {
+      try {
+        const proc = Bun.spawn(["tailscale", "status", "--json"], { stdout: "pipe", stderr: "ignore" });
+        const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+        const value = exitCode === 0 ? (JSON.parse(stdout) as TailscaleStatus) : null;
+        tailscaleCache = { at: Date.now(), value };
+        return value;
+      } catch {
+        tailscaleCache = { at: Date.now(), value: null };
+        return null;
+      } finally {
+        tailscaleInflight = null;
+      }
+    })();
+  }
+  return tailscaleInflight;
+}
+
+function readTailscaleStatus(): TailscaleStatus {
+  if (tailscaleCache && Date.now() - tailscaleCache.at < 15_000) return tailscaleCache.value;
   const res = Bun.spawnSync(["tailscale", "status", "--json"]);
-  if (res.exitCode !== 0) return null;
-  try { return JSON.parse(res.stdout.toString()); } catch { return null; }
+  let value: TailscaleStatus = null;
+  if (res.exitCode === 0) {
+    try { value = JSON.parse(res.stdout.toString()) as TailscaleStatus; } catch {}
+  }
+  tailscaleCache = { at: Date.now(), value };
+  return value;
 }
 
 export function getLocalTailscaleInfo(): { readonly hostname: string | null; readonly ip: string | null } {

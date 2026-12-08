@@ -116,13 +116,21 @@ export async function provisionWorktree(opts: {
   const wsRootExpr = opts.host?.sshTarget
     ? `${resolveRemotePathExpr(opts.host.fleetHome || "~/.fleet-v4")}/workspaces`
     : resolveRemotePathExpr(opts.workspacesDir);
+  const isLocalMac = !opts.host?.sshTarget && process.platform === "darwin";
   const cowLines = opts.repo.cowPaths
     .map((p) => p.replace(/^\/+/u, ""))
     .filter((p) => p && !p.includes(".."))
     .map((rel) => {
       const q = shellQuote(rel);
-      return `SRC_CACHE=""; if [ -e "$REPO/${rel}" ]; then SRC_CACHE="$REPO/${rel}"; elif [ -n "$SEED" ] && [ -e "$SEED/${rel}" ]; then SRC_CACHE="$SEED/${rel}"; fi; if [ -n "$SRC_CACHE" ] && [ ! -e "$WT/${rel}" ]; then mkdir -p "$(dirname "$WT/${rel}")"; if [ "$(uname -s)" = "Darwin" ]; then cp -cR "$SRC_CACHE" "$WT/${rel}" && echo "COW=${q}"; else cp --reflink=auto -a "$SRC_CACHE" "$WT/${rel}" && echo "COW=${q}"; fi; fi`;
+      const cpCmd = isLocalMac
+        ? `cp -cR "$SRC_CACHE" "$WT/${rel}" && echo "COW=${q}"`
+        : `if [ "$(uname -s)" = "Darwin" ]; then cp -cR "$SRC_CACHE" "$WT/${rel}" && echo "COW=${q}"; else cp --reflink=auto -a "$SRC_CACHE" "$WT/${rel}" && echo "COW=${q}"; fi`;
+      return `SRC_CACHE=""; if [ -e "$REPO/${rel}" ]; then SRC_CACHE="$REPO/${rel}"; elif [ -n "$SEED" ] && [ -e "$SEED/${rel}" ]; then SRC_CACHE="$SEED/${rel}"; fi; if [ -n "$SRC_CACHE" ] && [ ! -e "$WT/${rel}" ]; then mkdir -p "$(dirname "$WT/${rel}")"; ${cpCmd}; fi`;
     });
+
+  const addNewBranch = opts.branchFromRef
+    ? `git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)} 2>/dev/null || git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" HEAD 2>/dev/null`
+    : `git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(`origin/${startRef}`)} 2>/dev/null || git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)} 2>/dev/null || git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" HEAD 2>/dev/null`;
 
   const script = [
     `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
@@ -133,13 +141,7 @@ export async function provisionWorktree(opts: {
     'mkdir -p "$WS_ROOT"',
     `WT="$WS_ROOT/${opts.cardId}"`,
     'if [ ! -d "$WT" ]; then',
-    `  if git -C "$REPO" show-ref --verify --quiet refs/heads/${shellQuote(branchName)}; then`,
-    `    git -C "$REPO" worktree add "$WT" ${shellQuote(branchName)} || git -C "$REPO" worktree add --force "$WT" ${shellQuote(branchName)}`,
-    "  else",
-    opts.branchFromRef
-      ? `    git -C "$REPO" worktree add -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)} || git -C "$REPO" worktree add -b ${shellQuote(branchName)} "$WT" HEAD`
-      : `    git -C "$REPO" worktree add -b ${shellQuote(branchName)} "$WT" ${shellQuote(`origin/${startRef}`)} 2>/dev/null || git -C "$REPO" worktree add -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)} || git -C "$REPO" worktree add -b ${shellQuote(branchName)} "$WT" HEAD`,
-    "  fi",
+    `  ${addNewBranch} || git -C "$REPO" worktree add -q "$WT" ${shellQuote(branchName)} || git -C "$REPO" worktree add -q --force "$WT" ${shellQuote(branchName)}`,
     "fi",
     ...cowLines,
     'echo "WORKTREE_PATH=$(cd "$WT" && pwd)"; echo "REPO_PATH=$(cd "$REPO" && pwd)"',

@@ -33,7 +33,9 @@ bun run src/cli.ts lock --slots 2 -- <heavy command>
 ## End-to-End Verification
 
 ```bash
-bun run e2e/run-e2e.ts
+bun run e2e        # fast deterministic E2E (~1s, faux pi-ai providers + real Chrome CDP)
+bun run e2e:shots  # fast E2E + PNG visual evidence screenshots in e2e/screenshots/
+bun run e2e:live   # full live-LLM E2E (real Anthropic/Codex/Jev APIs + SSH + screenshots)
 ```
 
-Runs real LLMs, real Git worktrees, real OS sandbox, real secret scrubbing, and real Chrome via Playwright, capturing visual evidence screenshots in `e2e/screenshots/`.
+Exercises real HTTP/SSE server, real SQLite durable harness, real Git worktrees, real OS sandbox (`sandbox-exec` / `bwrap`), real secret scrubbing, real QuickJS codemode, real AXI shims, and real headless Chrome over CDP.

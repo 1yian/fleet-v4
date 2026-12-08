@@ -11,8 +11,10 @@
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "bunx oxlint src web/src",
-    "e2e": "bun run e2e/run-e2e.ts"
+    "lint": "bunx oxlint src web/src e2e",
+    "e2e": "bun e2e/run-e2e.ts",
+    "e2e:shots": "bun e2e/run-e2e.ts --shots",
+    "e2e:live": "bun e2e/run-e2e.ts --live"
   },
   "dependencies": {
     "@earendil-works/chord": "1.8.0",

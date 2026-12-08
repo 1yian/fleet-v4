@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { Card, VerifySummary } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -133,6 +135,23 @@ export async function rebaseWorktreeOntoBase(opts: {
 }): Promise<RebaseOutcome> {
   return withRepoLandingLock(opts.repo.id, async () => {
     const base = opts.repo.baseBranch || "main";
+    if (!opts.host?.sshTarget) {
+      const gitConfig = existsSync(join(opts.repo.path, ".git", "config")) ? readFileSync(join(opts.repo.path, ".git", "config"), "utf8") : "";
+      let target = base;
+      if (gitConfig.includes('[remote "origin"]')) {
+        await runLocalGit(opts.repo.path, ["fetch", "-q", "origin", base]);
+        const remoteRef = readGitRefLocal(opts.repo.path, `refs/remotes/origin/${base}`)
+          ?? (await runLocalGit(opts.repo.path, ["rev-parse", "--verify", `origin/${base}`])).stdout.trim();
+        if (remoteRef) {
+          const anc = await runLocalGit(opts.repo.path, ["merge-base", "--is-ancestor", base, `origin/${base}`]);
+          if (anc.exitCode === 0) target = `origin/${base}`;
+        }
+      }
+      const rb = await runLocalGit(opts.worktreePath, ["rebase", "-q", target]);
+      if (rb.exitCode === 0) return { status: "rebased", message: `Rebased cleanly onto ${target}.` };
+      await runLocalGit(opts.worktreePath, ["rebase", "--abort"]);
+      return { status: "conflict", message: `Rebase conflict against ${target}.` };
+    }
     const script = [
       `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
       `WT=${shellQuote(opts.worktreePath)}`,
@@ -152,6 +171,49 @@ export async function rebaseWorktreeOntoBase(opts: {
   });
 }
 
+async function runLocalGit(cwd: string, args: readonly string[]): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
+  const proc = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  return { exitCode, stdout, stderr };
+}
+
+function readGitRefLocal(repoPath: string, ref: string): string | null {
+  try {
+    const p = join(repoPath, ".git", ref);
+    if (!existsSync(p)) return null;
+    const val = readFileSync(p, "utf8").trim();
+    return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(val) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function readWorktreeHeadLocal(worktreePath: string): string | null {
+  try {
+    const dotGit = join(worktreePath, ".git");
+    const st = statSync(dotGit);
+    let gitDir = dotGit;
+    let commonDir = dotGit;
+    if (st.isFile()) {
+      const m = /^gitdir:\s*(.+)$/mu.exec(readFileSync(dotGit, "utf8").trim());
+      if (!m?.[1]) return null;
+      gitDir = resolve(worktreePath, m[1].trim());
+      const cf = join(gitDir, "commondir");
+      commonDir = existsSync(cf) ? resolve(gitDir, readFileSync(cf, "utf8").trim()) : gitDir;
+    }
+    const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+    if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head)) return head;
+    if (head.startsWith("ref: ")) {
+      const refPath = join(commonDir, head.slice(5).trim());
+      if (existsSync(refPath)) {
+        const val = readFileSync(refPath, "utf8").trim();
+        if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(val)) return val;
+      }
+    }
+  } catch {}
+  return null;
+}
+
 export async function landBranchOnBase(opts: {
   readonly repo: RepoConfig;
   readonly host?: HostConfig;
@@ -162,6 +224,36 @@ export async function landBranchOnBase(opts: {
   return withRepoLandingLock(opts.repo.id, async () => {
     const base = opts.repo.baseBranch || "main";
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(opts.verifiedHead)) throw new Error("Missing verified commit.");
+    if (!opts.host?.sshTarget) {
+      const wtHead = readWorktreeHeadLocal(opts.worktreePath) ?? (await runLocalGit(opts.worktreePath, ["rev-parse", "HEAD"])).stdout.trim();
+      const branchHead = readGitRefLocal(opts.repo.path, `refs/heads/${opts.branchName}`) ?? (await runLocalGit(opts.repo.path, ["rev-parse", `refs/heads/${opts.branchName}`])).stdout.trim();
+      if (wtHead !== opts.verifiedHead || branchHead !== opts.verifiedHead) {
+        return { status: "failed", message: "Branch changed since verification; re-review the current head.", rebaseCycles: 0 };
+      }
+      const gitConfig = existsSync(join(opts.repo.path, ".git", "config")) ? readFileSync(join(opts.repo.path, ".git", "config"), "utf8") : "";
+      let checkedRemoteHead: string | null = null;
+      if (gitConfig.includes('[remote "origin"]')) {
+        const fetched = await runLocalGit(opts.repo.path, ["fetch", "-q", "origin", base]);
+        if (fetched.exitCode !== 0) return { status: "failed", message: "Cannot confirm remote base.", rebaseCycles: 0 };
+        const anc = await runLocalGit(opts.repo.path, ["merge-base", "--is-ancestor", "FETCH_HEAD", opts.verifiedHead]);
+        if (anc.exitCode !== 0) return { status: "behind", message: "Remote base advanced; rebase and re-verify.", rebaseCycles: 0 };
+        const fh = existsSync(join(opts.repo.path, ".git", "FETCH_HEAD")) ? readFileSync(join(opts.repo.path, ".git", "FETCH_HEAD"), "utf8").split(/\s+/u)[0] ?? null : null;
+        checkedRemoteHead = fh;
+      }
+      const headFile = existsSync(join(opts.repo.path, ".git", "HEAD")) ? readFileSync(join(opts.repo.path, ".git", "HEAD"), "utf8").trim() : "";
+      if (headFile !== `ref: refs/heads/${base}`) {
+        const co = await runLocalGit(opts.repo.path, ["checkout", "-q", base]);
+        if (co.exitCode !== 0) return { status: "failed", message: "Could not checkout base.", rebaseCycles: 0 };
+      }
+      const localBaseSha = readGitRefLocal(opts.repo.path, `refs/heads/${base}`);
+      if (!checkedRemoteHead || localBaseSha !== checkedRemoteHead) {
+        const ancLocal = await runLocalGit(opts.repo.path, ["merge-base", "--is-ancestor", "HEAD", opts.verifiedHead]);
+        if (ancLocal.exitCode !== 0) return { status: "behind", message: "Local base advanced; rebase and re-verify.", rebaseCycles: 0 };
+      }
+      const merged = await runLocalGit(opts.repo.path, ["merge", "-q", "--ff-only", opts.verifiedHead]);
+      if (merged.exitCode !== 0) return { status: "failed", message: "Fast-forward landing failed.", rebaseCycles: 0 };
+      return { status: "merged", message: `Landed verified ${opts.verifiedHead} onto ${base}.`, rebaseCycles: 0 };
+    }
     const script = [
       `REPO=${resolveRemotePathExpr(opts.repo.path)}`,
       `WT=${shellQuote(opts.worktreePath)}`,
@@ -170,9 +262,9 @@ export async function landBranchOnBase(opts: {
       `HEAD_SHA=${shellQuote(opts.verifiedHead)}`,
       'fail() { echo "LAND_STATUS=failed"; echo "LAND_MSG=$1"; exit 0; }',
       'behind() { echo "LAND_STATUS=behind"; echo "LAND_MSG=$1"; exit 0; }',
-      '[ "$(git -C "$WT" rev-parse HEAD)" = "$HEAD_SHA" ] && [ "$(git -C "$REPO" rev-parse "refs/heads/$BRANCH")" = "$HEAD_SHA" ] || fail "Branch changed since verification; re-review the current head."',
+      '[ "$(git -C "$WT" rev-parse HEAD)" = "$HEAD_SHA" ] && [ "$(cat "$REPO/.git/refs/heads/$BRANCH" 2>/dev/null || git -C "$REPO" rev-parse "refs/heads/$BRANCH")" = "$HEAD_SHA" ] || fail "Branch changed since verification; re-review the current head."',
       'if git -C "$REPO" remote get-url origin >/dev/null 2>&1; then git -C "$REPO" fetch origin "$BASE" || fail "Cannot confirm remote base."; git -C "$REPO" merge-base --is-ancestor FETCH_HEAD "$HEAD_SHA" || behind "Remote base advanced; rebase and re-verify."; fi',
-      'git -C "$REPO" checkout "$BASE" || fail "Could not checkout base."',
+      '[ "$(cat "$REPO/.git/HEAD" 2>/dev/null)" = "ref: refs/heads/$BASE" ] || git -C "$REPO" checkout "$BASE" || fail "Could not checkout base."',
       'git -C "$REPO" merge-base --is-ancestor HEAD "$HEAD_SHA" || behind "Local base advanced; rebase and re-verify."',
       'git -C "$REPO" merge --ff-only "$HEAD_SHA" || fail "Fast-forward landing failed."',
       'echo "LAND_STATUS=merged"; echo "LAND_MSG=Landed verified $HEAD_SHA onto $BASE."',
