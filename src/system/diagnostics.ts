@@ -18,9 +18,9 @@ export interface DiagnosticIssue {
 }
 
 export function accountSetupIssues(accounts: readonly AccountStatus[]): DiagnosticIssue[] {
-  return accounts.filter(a => a.status === 'Expired' || a.status === 'Needs sign-in').map(a => ({
+  return accounts.filter(a => a.status === 'Needs sign-in').map(a => ({
     id: `auth-signin-${a.id}`, severity: 'warn', category: 'auth', title: `${a.name}: ${a.status}`,
-    detail: a.status === 'Expired' ? 'The saved access token has expired.' : 'This account needs authorization.',
+    detail: 'This account needs authorization.',
     fixHint: 'Open Settings → Accounts and sign in again.',
   }));
 }

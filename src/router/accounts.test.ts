@@ -72,7 +72,7 @@ test("linked credentials stay in Pi; owned credentials, preferences and disconne
   r.accounts.patch("anthropic-2", { paused: false });
   expect(
     (await r.getAccountStatuses()).find((a) => a.id === "anthropic-2")?.status,
-  ).toBe("Expired");
+  ).toBe("Refreshes on use");
   await r.accounts.delete("anthropic");
   await r.accounts.delete("anthropic-team");
   expect(await r.accounts.read("anthropic")).toBeUndefined();
@@ -108,9 +108,24 @@ for (const piRotates of [false, true]) test(`linked OAuth refresh under shared P
   expect(router.accounts.meta(id).owned).toBe(false);
 });
 
-test('expired account produces actionable diagnostics even with a healthy sibling', async () => {
-  const issues = accountSetupIssues(await router.getAccountStatuses());
-  expect(issues.map(i => i.id)).toEqual(['auth-signin-anthropic-2']);
+for (const id of ['anthropic', 'anthropic-2']) test(`refresh rejection excludes only ${id} and prompts sign-in`, async () => {
+  const sibling = id === 'anthropic' ? 'anthropic-2' : 'anthropic';
+  const credentials = JSON.parse(fixture);
+  writeFileSync(shared, JSON.stringify({ [id]: credentials['anthropic-2'], [sibling]: credentials.anthropic }));
+  router.accounts.patch(id, { preferred: true });
+  const before = await router.getAccountStatuses();
+  expect(before.find(a => a.id === id)).toMatchObject({ healthy: true, status: 'Refreshes on use' });
+  expect(accountSetupIssues(before)).toEqual([]);
+  expect((await router.resolve('default', { stickyKey: 'test' }))?.provider).toBe(id);
+  const upstream = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('invalid_grant', { status: 401 }));
+  try {
+    await expect(router.models.getAuth(id)).rejects.toThrow();
+  } finally { upstream.mockRestore(); }
+  const after = await router.getAccountStatuses();
+  expect(after.find(a => a.id === id)).toMatchObject({ healthy: false, status: 'Needs sign-in' });
+  expect((await router.resolve('default', { stickyKey: 'test' }))?.provider).toBe(sibling);
+  const issues = accountSetupIssues(after);
+  expect(issues.map(i => i.id)).toEqual([`auth-signin-${id}`]);
   expect(issues[0]?.fixHint).toContain('Settings → Accounts');
 });
 

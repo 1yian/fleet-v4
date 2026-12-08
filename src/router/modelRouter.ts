@@ -104,6 +104,7 @@ export class ModelRouter {
   private readonly multiPassPath: string;
   private lastUsed = new Map<string, number>();
   readonly models: MutableModels;
+  private readonly providerTemplates = new Map<string, Provider>();
   private readonly accountAliases = new Map<string, readonly string[]>();
   private readonly tierChains = new Map<string, readonly string[]>(
     Object.entries(DEFAULT_TIERS),
@@ -137,6 +138,7 @@ export class ModelRouter {
       typesafeProvider(),
       xaiProvider(),
     ]) {
+      this.providerTemplates.set(p.id, p);
       this.models.setProvider(this.observe(p));
     }
     this.syncProviders();
@@ -175,7 +177,7 @@ export class ModelRouter {
 
   syncProviders(subscriptions = this.subscriptions()) {
     for (const id of [...this.accounts.ids(), ...subscriptions.keys()]) {
-      const base = this.models.getProvider(accountBase(id) ?? "");
+      const base = this.providerTemplates.get(accountBase(id) ?? "");
       if (!base || this.models.getProvider(id)) continue;
       const clone: Provider<Api> = {
         ...base,
@@ -188,7 +190,7 @@ export class ModelRouter {
             provider: id,
           })),
       };
-      this.models.setProvider(clone);
+      this.models.setProvider(this.observe(clone));
     }
   }
 
@@ -225,6 +227,7 @@ export class ModelRouter {
                   try {
                     return await oauth.refresh(c, signal);
                   } catch {
+                    this.rejected.set(base.id, Date.now());
                     throw new Error("Provider could not refresh account");
                   }
                 },
@@ -402,13 +405,7 @@ export class ModelRouter {
     const preferred = new Set(statuses.filter(a => a.preferred).map(a => a.id));
     const active = new Set(
       statuses
-        .filter(
-          (a) =>
-            a.healthy ||
-            (a.status === "Expired" &&
-              !a.paused &&
-              !a.cooldownUntil),
-        )
+        .filter((a) => a.healthy)
         .map((a) => a.id),
     );
     if (opts?.override && active.has(opts.override.provider)) {
@@ -535,7 +532,7 @@ export class ModelRouter {
               ? "Out of allowance"
               : "Rate limited"
             : credential?.type === "oauth" && credential.expires <= now
-              ? "Expired"
+              ? (provider.auth.oauth && credential.refresh ? "Refreshes on use" : "Needs sign-in")
               : "Connected";
       statuses.push({
         allowance: this.allowances.get(provider.id) ?? null,
@@ -551,7 +548,7 @@ export class ModelRouter {
         id: provider.id,
         family: modelFamily(provider.id),
         authType: check?.type ?? credential?.type ?? "unknown",
-        healthy: status === "Connected",
+        healthy: status === "Connected" || status === "Refreshes on use",
         cooldownUntil: cd !== null && cd > now ? cd : null,
         requests: u?.requests ?? 0,
         inputTokens: u?.inputTokens ?? 0,
