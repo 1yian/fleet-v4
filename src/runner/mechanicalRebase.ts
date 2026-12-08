@@ -14,7 +14,7 @@ export async function mechanicalRebase(repo: RepoConfig, host: HostConfig | unde
   const rb = await run([
     'cleanup() { if test -d "$(git rev-parse --git-path rebase-merge)" || test -d "$(git rev-parse --git-path rebase-apply)"; then git rebase --abort || exit 1; fi; }',
     'trap cleanup EXIT; trap "exit 1" HUP INT TERM',
-    `git rebase --no-update-refs --no-autostash ${shellQuote(target)} >&2 && exit 0`,
+    `git -c rebase.updateRefs=false rebase --no-autostash ${shellQuote(target)} >&2 && exit 0`,
     'files=$(git diff --name-only --diff-filter=U) && test -n "$files" || exit 1',
     'printf "%s\\n" "$files"; exit 42',
   ].join('\n'));

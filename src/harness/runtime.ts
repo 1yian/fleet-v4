@@ -1204,6 +1204,10 @@ export class FleetRuntime {
       }
     }
     const owners = new Set(pending.keys());
+    // Queue-owned delta reviews resume in drainQueue, not runMergeGate.
+    for (const item of this.cards.mergeQueue.list()) {
+      if (item.kind === "card" && this.cards.get(item.id)?.holder === "merge-queue" && this.pendingDeltaHead(item)) owners.add(item.id);
+    }
     restoreReviewTools(this.cards, this.reviewTools, owners);
     for (const [id, cp] of pending) {
       void this.runMergeGate(id, cp.options, true).catch(err => {
@@ -1253,7 +1257,7 @@ export class FleetRuntime {
     return run;
   }
 
-  private async verifyAndLand(cardId: string, opts: GateOptions, recovering: boolean): Promise<ActionReply> {
+  private async verifyAndLand(cardId: string, opts: GateOptions, recovering: boolean, expectedHead?: string): Promise<ActionReply> {
     const card = this.cards.get(cardId);
     if (!card || card.state === "done" || card.state === "canceled" || !card.project || !card.worktreePath || !card.branchName) return { status: "failed", message: `Card ${cardId} does not have an active repo worktree to merge.` };
     const repo = this.configStore.getRepo(card.project);
@@ -1303,7 +1307,7 @@ export class FleetRuntime {
       }
     }
     const ver = await runInternalVerification({
-      card, repo, host, report, deltaHead, worktreePath: card.worktreePath,
+      card, repo, host, report, deltaHead, expectedHead, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
       hostEvidence: (head) => {
         const entries = this.cards.listEntries(card.id);
@@ -1518,8 +1522,29 @@ export class FleetRuntime {
     } finally { this.landingProjects.delete(repo.id); }
   }
 
+  private pendingDeltaHead(item: MergeItem): string | undefined {
+    const delta = this.cards.listEntries(item.id).findLast(e => e.by === "system:landing-delta")?.meta;
+    return delta?.previous === item.head && typeof delta.head === "string" ? delta.head : undefined;
+  }
+
+  private async reviewLandingDelta(repo: RepoConfig, item: MergeItem, head: string): Promise<ActionReply> {
+    const queue = this.cards.mergeQueue;
+    const result = await this.verifyAndLand(item.id, {}, false, head);
+    const next = queue.list(repo.id).find(row => row.id === item.id);
+    const current = this.cards.get(item.id);
+    if (this.stopped) return parkedGate;
+    if (next?.head === head && current?.holder === "merge-queue") {
+      return queue.list(repo.id)[0]?.id === item.id ? this.landApproved(repo, next, current) : result;
+    }
+    queue.remove(repo.id, item.id);
+    return result;
+  }
+
   private async landApproved(repo: RepoConfig, item: MergeItem, card: Card): Promise<ActionReply> {
     const queue = this.cards.mergeQueue, host = this.configStore.getHost(repo.hostId);
+    // The slot retains its old approved SHA until the rebased SHA passes the gate.
+    const deltaHead = this.pendingDeltaHead(item);
+    if (deltaHead) return this.reviewLandingDelta(repo, item, deltaHead);
     const verify = card.verify, verifiedHead = item.head;
     if (!verify || verify.verifiedHead !== verifiedHead || !card.branchName || !card.worktreePath) {
       this.cards.hold(card.id, card.mate, { by: "system:landing", reason: "Queued approval no longer matches the card." });
@@ -1571,15 +1596,7 @@ export class FleetRuntime {
             return this.stopped ? parkedGate : this.landApproved(repo, next, this.cards.get(card.id)!);
           }
           this.cards.addEntry(card.id, { by: "system:landing-delta", kind: "verify", text: `Patch changed after mechanical rebase; reviewing delta at ${after.head}.`, meta: { head: after.head, previous: before.head, base: before.base } });
-          const result = await this.verifyAndLand(card.id, {}, false);
-          const next = queue.list(repo.id).find(row => row.id === card.id);
-          const current = this.cards.get(card.id);
-          if (this.stopped) return parkedGate;
-          if (next?.head === after.head && current?.holder === "merge-queue") {
-            return queue.list(repo.id)[0]?.id === card.id ? this.landApproved(repo, next, current) : result;
-          }
-          queue.remove(repo.id, card.id);
-          return result;
+          return this.reviewLandingDelta(repo, item, after.head);
         }
         landing = { ...landing, message: this.scrubber.scrubText(rb.issue) };
       }

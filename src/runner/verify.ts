@@ -65,6 +65,7 @@ export async function runInternalVerification(opts: {
   };
   readonly onCandidate?: (change: ReviewChange) => void;
   readonly deltaHead?: string;
+  readonly expectedHead?: string;
   readonly review: (change: ReviewChange) => Promise<ReviewRound>;
   readonly decisions: DecisionLayer;
   readonly scrubber: SecretScrubber;
@@ -79,6 +80,7 @@ export async function runInternalVerification(opts: {
   } catch (err) {
     return failure(opts.scrubber.scrubText(String(err)));
   }
+  if (opts.expectedHead && diffData.head !== opts.expectedHead) return failure("Branch changed since the mechanical rebase; refusing to review a different HEAD.");
   opts.onCandidate?.(diffData);
   if (!diffData.files.length) {
     return {
