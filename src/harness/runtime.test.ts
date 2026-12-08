@@ -55,6 +55,26 @@ test("a legacy captain parent chases to First Mate, who can return the decision 
   }
 });
 
+test.each(["firstmate", "delivery"])('%s requests captain confirmation before relaxing project safety', async (mateId) => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-safety-change-"));
+  const runtime = await createFleetInstance({ fleetHome: root, startScheduler: false, peerDiscovery: false });
+  try {
+    runtime.configStore.upsertRepo(RepoConfigSchema.parse({ id: "app", name: "App", path: root, mergePolicy: "ask_always" }));
+    const mate = runtime.mintAxiToken({ role: "mate", mateId });
+    const reply = await runtime.executeAxi(mate, ["setup", "update-repo", "--id", "app", "--merge-policy", "auto"]);
+    expect(reply.exitCode).toBe(0);
+    expect(reply.stdout).toContain("status: pending");
+    const card = runtime.cards.list()[0]!;
+    expect(card.holder).toBe(mateId === "firstmate" ? "captain" : mateId);
+    expect(reply.stdout).toContain(mateId === "firstmate" ? "Requested captain confirmation" : `fleet escalate ${card.id}`);
+    expect(card.cardUi?.pendingChange?.patch.mergePolicy).toBe("auto");
+    expect(runtime.configStore.getRepo("app")?.mergePolicy).toBe("ask_always");
+  } finally {
+    runtime.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the mate can surface a single review choice and settle the rest without re-asking", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-mate-review-"));
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;

@@ -631,7 +631,7 @@ export class FleetRuntime {
           actions: [{ id: "approve", label: "Approve change", style: "primary", isDefault: true, declines: false, effect: "approve" }, { id: "decline", label: "Keep current policy", style: "secondary", isDefault: false, declines: true, effect: "decline" }],
           pendingChange: { kind: "update_repo", repoId: existing.id, patch },
         }, fallbackMateId);
-        return { status: decision.status === "surfaced" ? "pending" : "failed", id: existing.id, ...(decision.card ? { card: decision.card } : {}), message: decision.status === "surfaced" ? `Prepared confirmation card for mate review before relaxing safety settings on '${existing.id}'.` : decision.message };
+        return { status: decision.status === "surfaced" ? "pending" : "failed", id: existing.id, ...(decision.card ? { card: decision.card } : {}), message: decision.status === "surfaced" ? fallbackMateId === "firstmate" ? `Requested captain confirmation before relaxing safety settings on '${existing.id}'.` : `Run fleet escalate ${decision.card} to pass this safety change to your parent mate for captain confirmation.` : decision.message };
       }
       const updated = this.applyRepoPatch(existing, patch);
       await this.diagnostics.run();
@@ -939,7 +939,7 @@ export class FleetRuntime {
   private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange; readonly reviewFindingId?: string }, mateId: string): Promise<ActionReply> {
     const meta = this.conversationMeta.get(convId);
     const targetCardId = args.cardId ?? meta?.cardId;
-    const holder = args.pendingChange ? mateId : "captain";
+    const holder = args.pendingChange && mateId !== "firstmate" ? mateId : "captain";
     if (holder === "captain" && mateId !== "firstmate") return { status: "failed", message: "Only First Mate emits to the captain. Use fleet escalate <card>." };
     const draft = targetCardId ? this.cards.get(targetCardId) : null;
     const reviewHead = draft?.verify?.verdict?.head;
