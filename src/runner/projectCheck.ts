@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { CardStore } from "../board/store.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import { resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
+import { seedCowPathsScript } from "./worktree.ts";
 
 const supervisor = readFileSync(new URL("./projectCheck.pl", import.meta.url), "utf8");
 
@@ -17,7 +18,16 @@ export async function runProjectCheck(opts: {
   const key = createHash("sha256").update(JSON.stringify([cardId, head, command, host.id])).digest("hex");
   const dir = resolveRemotePathExpr(join(host.fleetHome, "host-checks", key));
   const source = host.id === opts.sourceHost.id ? resolveRemotePathExpr(opts.worktree) : shellQuote(`${opts.sourceHost.sshTarget ?? opts.sourceHost.id}:${opts.worktree}`);
-  const script = `rm -rf checkout\ngit clone -q --no-checkout -- ${source} checkout\ncd checkout\ngit checkout -q --detach ${shellQuote(head)}\nexport FLEET_WORKTREE="$PWD"\n/bin/sh -ec ${shellQuote(repo.startupScript)}\nexec /bin/sh -ec ${shellQuote(command)}`;
+  const script = [
+    "rm -rf checkout",
+    `git clone -q --no-checkout -- ${source} checkout`,
+    `git -C checkout checkout -q --detach ${shellQuote(head)}`,
+    seedCowPathsScript(repo, '"$PWD/checkout"'),
+    "cd checkout",
+    'export FLEET_WORKTREE="$PWD"',
+    `/bin/sh -ec ${shellQuote(repo.startupScript)}`,
+    `exec /bin/sh -ec ${shellQuote(command)}`,
+  ].join("\n");
   let phase = cards.listEntries(cardId).findLast(e => e.by === by && e.meta?.key === key)?.meta?.phase;
   const status = (next: string) => {
     if (phase === next) return;

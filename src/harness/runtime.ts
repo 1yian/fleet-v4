@@ -1483,7 +1483,7 @@ export class FleetRuntime {
           return !this.stopped && live?.epoch === card.epoch && live.state === card.state && live.holder === card.holder;
         };
         const eligible = () => current() && this.configStore.get().hosts.some(h => h.id === machine.id && h.enabled) && !!this.configStore.getRepo(repo.id)?.hostChecks?.some(c => c.command === command && c.machine === rule.machine && c.timeoutMinutes === rule.timeoutMinutes);
-        await runProjectCheck({ cards: this.cards, cardId, repo, host: machine, sourceHost: host, worktree: card.worktreePath, head, rule, env: this.secretStore.getEnvForRepo(repo.id), evidenceDir: this.configStore.evidenceDir, scrub: s => this.scrubber.scrubText(s), current: eligible });
+        await runProjectCheck({ cards: this.cards, cardId, repo: this.configStore.executionRepo(repo, machine.id), host: machine, sourceHost: host, worktree: card.worktreePath, head, rule, env: this.secretStore.getEnvForRepo(repo.id), evidenceDir: this.configStore.evidenceDir, scrub: s => this.scrubber.scrubText(s), current: eligible });
         if (!current()) return parkedGate;
         return this.verifyAndLand(cardId, opts, recovering, expectedHead);
       }
