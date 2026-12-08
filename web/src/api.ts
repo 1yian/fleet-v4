@@ -109,11 +109,6 @@ export const api = {
     }),
   deleteInitiative: (id: string) =>
     req<{ ok: boolean }>(`/api/initiatives/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  clusterInitiatives: (mate?: string) =>
-    req<{ created: number; assigned: number; initiatives: Initiative[] }>("/api/dreamer/cluster", {
-      method: "POST",
-      body: JSON.stringify({ mate }),
-    }),
   resolveCard: (cardId: string, payload: CaptainAnswer) =>
     req<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/resolve`, {
       method: "POST",

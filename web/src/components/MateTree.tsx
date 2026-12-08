@@ -11,11 +11,10 @@ import {
   PauseCircle,
   Pencil,
   PlayCircle,
-  Sparkles,
   X,
 } from "lucide-react";
 import type { Card, Initiative, LaneConfig } from "../types.ts";
-import { cardStatus, isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
+import { cardStatus, navigationTree, type NavNode } from "../navigationTree.ts";
 import type { NavView } from "./Sidebar.tsx";
 import { Collapsible } from "./ui.tsx";
 
@@ -48,7 +47,6 @@ export const MateTree = memo(function MateTree({
   onSelect,
   onRenameInitiative,
   onDeleteInitiative,
-  onClusterInitiatives,
 }: {
   lanes: LaneConfig[];
   cards: Card[];
@@ -57,22 +55,15 @@ export const MateTree = memo(function MateTree({
   onSelect: (v: NavView) => void;
   onRenameInitiative?: (id: string, title: string) => Promise<void>;
   onDeleteInitiative?: (id: string) => Promise<void>;
-  onClusterInitiatives?: () => Promise<void>;
 }) {
   const [prefs, setPrefs] = useState(readPrefs);
   const [editingInitId, setEditingInitId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
-  const [clustering, setClustering] = useState(false);
 
   const showClosed = prefs.closed === true;
   const root = useMemo(
     () => navigationTree(lanes, cards, initiatives, showClosed),
     [lanes, cards, initiatives, showClosed],
-  );
-
-  const ungroupedCount = useMemo(
-    () => cards.filter((c) => !c.initiativeId && (showClosed || !isClosed(c))).length,
-    [cards, showClosed],
   );
 
   function save(key: string, value: boolean) {
@@ -145,7 +136,6 @@ export const MateTree = memo(function MateTree({
                   title={initiative.summary ? `${initiative.title} - ${initiative.summary}` : initiative.title}
                   className="fleet-press flex flex-1 min-w-0 items-center gap-2 py-1.5 pr-1.5 text-left text-[13px] cursor-pointer"
                 >
-                  <Sparkles size={13.5} className="shrink-0 text-[var(--text-muted)]" />
                   <span className="truncate font-medium text-[var(--text-primary)]/90">{n.title}</span>
                   <span
                     title={`${n.cardCount} cards in initiative`}
@@ -265,7 +255,7 @@ export const MateTree = memo(function MateTree({
   return (
     <nav aria-label="Mate, initiative, and card hierarchy">
       <ul className="space-y-0.5">{row(root)}</ul>
-      <div className="mt-3 px-2.5 flex items-center justify-between gap-2">
+      <div className="mt-3 px-2.5 flex items-center">
         <label className="flex gap-2 items-center text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition-colors cursor-pointer select-none">
           <input
             type="checkbox"
@@ -275,25 +265,6 @@ export const MateTree = memo(function MateTree({
           />
           Show done &amp; canceled
         </label>
-        {onClusterInitiatives && ungroupedCount >= 2 && (
-          <button
-            type="button"
-            disabled={clustering}
-            onClick={async () => {
-              setClustering(true);
-              try {
-                await onClusterInitiatives();
-              } finally {
-                setClustering(false);
-              }
-            }}
-            title="Ask Dreaming to group related cards into Initiatives"
-            className="fleet-press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
-          >
-            <Sparkles size={12} className={clustering ? "animate-pulse-soft" : ""} />
-            {clustering ? "Grouping..." : "Group"}
-          </button>
-        )}
       </div>
     </nav>
   );

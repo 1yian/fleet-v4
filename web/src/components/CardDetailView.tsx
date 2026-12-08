@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, CheckCircle2, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, PanelLeftOpen, Server, Sparkles, Terminal, XCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, PanelLeftOpen, Server, Terminal, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
@@ -360,8 +360,7 @@ export function CardDetailView({
 
           {initiatives.filter((i) => i.mate === card.mate).length > 0 && (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
-              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-                <Sparkles className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
                 Initiative
               </span>
               <select

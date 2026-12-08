@@ -4,6 +4,16 @@ import { join } from "node:path";
 import { EventBus } from "./board/bus.ts";
 import { CardStore } from "./board/store.ts";
 import { ConfigStore, resolveFleetHome } from "./config/store.ts";
+import {
+  acquireInstanceLock,
+  getDaemonStatus,
+  installDaemon,
+  restartDaemon,
+  showDaemonLogs,
+  startDaemon,
+  stopDaemon,
+  uninstallDaemon,
+} from "./daemon.ts";
 import { DecisionLayer } from "./decisions/decide.ts";
 import { FleetRuntime } from "./harness/runtime.ts";
 import { DreamingService } from "./memory/dreaming.ts";
@@ -64,6 +74,8 @@ async function main(): Promise<void> {
         "",
         "Commands:",
         "  fleet up [--port 4100] [--host 127.0.0.1]  Start Fleet Server, Harness, and Web App",
+        "  fleet daemon install [--host H] [--port P] Install and start background user daemon",
+        "  fleet daemon status | start | stop | restart | logs [-f] | uninstall",
         "  fleet doctor                               Verify accounts, machines, repos, sandbox, and health",
         "  fleet status                               Print live card pulse summary",
         "  fleet host list | discover | add <ssh> | probe <id> | bootstrap <id>",
@@ -71,6 +83,63 @@ async function main(): Promise<void> {
       ].join("\n"),
     );
     return;
+  }
+
+  if (cmd === "daemon") {
+    const sub = args[1] ?? "status";
+    const fleetHome = resolveFleetHome();
+    if (sub === "status") {
+      console.log(JSON.stringify(await getDaemonStatus(fleetHome), null, 2));
+      return;
+    }
+    if (sub === "install") {
+      const cfg = new ConfigStore(fleetHome).get();
+      const portIdx = args.indexOf("--port");
+      const hostIdx = args.indexOf("--host");
+      const port = portIdx >= 0 ? Number(args[portIdx + 1]) : cfg.port;
+      const host = hostIdx >= 0 ? (args[hostIdx + 1] ?? cfg.host) : cfg.host;
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        console.error(`Invalid port: ${args[portIdx + 1]}`);
+        process.exit(1);
+      }
+      const status = await installDaemon({ fleetHome, host, port });
+      console.log(JSON.stringify(status, null, 2));
+      if (!status.healthy) process.exitCode = 1;
+      return;
+    }
+    if (sub === "start") {
+      const status = await startDaemon(fleetHome);
+      console.log(JSON.stringify(status, null, 2));
+      if (!status.healthy) process.exitCode = 1;
+      return;
+    }
+    if (sub === "stop") {
+      console.log(JSON.stringify(await stopDaemon(fleetHome), null, 2));
+      return;
+    }
+    if (sub === "restart") {
+      const status = await restartDaemon(fleetHome);
+      console.log(JSON.stringify(status, null, 2));
+      if (!status.healthy) process.exitCode = 1;
+      return;
+    }
+    if (sub === "uninstall") {
+      console.log(JSON.stringify(await uninstallDaemon(fleetHome), null, 2));
+      return;
+    }
+    if (sub === "logs") {
+      const linesIdx = args.indexOf("--lines");
+      const nIdx = args.indexOf("-n");
+      const rawLines = linesIdx >= 0 ? args[linesIdx + 1] : nIdx >= 0 ? args[nIdx + 1] : undefined;
+      const follow = args.includes("--follow") || args.includes("-f");
+      await showDaemonLogs(fleetHome, {
+        lines: rawLines ? Number(rawLines) || 100 : 100,
+        follow,
+      });
+      return;
+    }
+    console.error("Usage: fleet daemon install [--host H] [--port P] | status | start | stop | restart | logs [-f] | uninstall");
+    process.exit(1);
   }
 
   if (cmd === "lock") {
@@ -106,6 +175,43 @@ async function main(): Promise<void> {
       try {
         rmdirSync(acquiredDir);
       } catch {}
+    }
+  }
+
+  if (cmd === "up") {
+    const fleetHome = resolveFleetHome();
+    const cfg = new ConfigStore(fleetHome).get();
+    const portIdx = args.indexOf("--port");
+    const hostIdx = args.indexOf("--host");
+    const port = portIdx >= 0 ? Number(args[portIdx + 1]) : cfg.port;
+    const host = hostIdx >= 0 ? (args[hostIdx + 1] ?? cfg.host) : cfg.host;
+    const releaseLock = acquireInstanceLock(fleetHome, { host, port });
+    let runtime: FleetRuntime | null = null;
+    try {
+      runtime = await createFleetInstance({ fleetHome });
+      const server = startFleetHttpServer(runtime, { host, port });
+      await runtime.runDiagnostics();
+      console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${runtime.configStore.fleetHome})`);
+
+      let shuttingDown = false;
+      const shutdown = async () => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        server.stop();
+        await runtime?.stop();
+        runtime?.cards.close();
+        releaseLock();
+        process.exit(0);
+      };
+      process.on("SIGINT", () => void shutdown());
+      process.on("SIGTERM", () => void shutdown());
+      process.on("exit", () => releaseLock());
+      return;
+    } catch (err) {
+      await runtime?.stop().catch(() => {});
+      runtime?.cards.close();
+      releaseLock();
+      throw err;
     }
   }
 
@@ -164,26 +270,6 @@ async function main(): Promise<void> {
     console.log(JSON.stringify({ pulse: runtime.cards.getPulse(), cards: runtime.cards.list().slice(0, 20) }, null, 2));
     await runtime.stop();
     runtime.cards.close();
-    return;
-  }
-
-  if (cmd === "up") {
-    const portIdx = args.indexOf("--port");
-    const hostIdx = args.indexOf("--host");
-    const port = portIdx >= 0 ? Number(args[portIdx + 1]) : undefined;
-    const host = hostIdx >= 0 ? args[hostIdx + 1] : undefined;
-    const server = startFleetHttpServer(runtime, { host, port });
-    await runtime.runDiagnostics();
-    console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${runtime.configStore.fleetHome})`);
-
-    const shutdown = async () => {
-      server.stop();
-      await runtime.stop();
-      runtime.cards.close();
-      process.exit(0);
-    };
-    process.on("SIGINT", () => void shutdown());
-    process.on("SIGTERM", () => void shutdown());
     return;
   }
 

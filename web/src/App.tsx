@@ -344,10 +344,6 @@ export function App() {
             await api.deleteInitiative(id);
             await refreshBootstrap();
           }}
-          onClusterInitiatives={async () => {
-            await api.clusterInitiatives();
-            await refreshBootstrap();
-          }}
           onCollapse={() => setSidebarCollapsed(true)}
         />
       </div>
@@ -382,10 +378,6 @@ export function App() {
               }}
               onDeleteInitiative={async (id) => {
                 await api.deleteInitiative(id);
-                await refreshBootstrap();
-              }}
-              onClusterInitiatives={async () => {
-                await api.clusterInitiatives();
                 await refreshBootstrap();
               }}
             />

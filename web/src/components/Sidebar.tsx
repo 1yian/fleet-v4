@@ -27,7 +27,6 @@ interface Props {
   onCreateLane: (name: string) => Promise<void>;
   onRenameInitiative?: (id: string, title: string) => Promise<void>;
   onDeleteInitiative?: (id: string) => Promise<void>;
-  onClusterInitiatives?: () => Promise<void>;
   onCollapse?: () => void;
 }
 
@@ -46,7 +45,6 @@ export function Sidebar({
   onCreateLane,
   onRenameInitiative,
   onDeleteInitiative,
-  onClusterInitiatives,
   onCollapse,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
@@ -169,7 +167,6 @@ export function Sidebar({
             initiatives={initiatives}
             onRenameInitiative={onRenameInitiative}
             onDeleteInitiative={onDeleteInitiative}
-            onClusterInitiatives={onClusterInitiatives}
           />
         </div>
       </div>
