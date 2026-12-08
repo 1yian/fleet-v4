@@ -1,31 +1,20 @@
-# Generative UI Guide
+# Generative UI guide
 
-Attach rich UI to a turn or Card with `emit_ui`. Keep prose brief and never explain how the UI controls work.
+Use `fleet ui --guide` for supported shapes and `fleet ui --spec` for a visual attached to this turn. Pick the smallest view that answers the question. Metrics summarize independent counts; use a table for exact values on the same dimensions; use bars for comparable quantities with the same unit and scale. A checklist is for tracking steps, not for certifying checks passed. An option picker explores alternatives; it does not authorize a merge. Identify the sample and time window when comparing results. Keep critical facts legible without color or interaction.
 
-## Declarative `spec`
+“Which lane is waiting longest?” With three comparable queue-age readings, show the chart below and say why Review needs attention. If all you know is that one job is waiting, say that instead. For a retry fix, show a diff only when you have the actual patch and that detail helps. Don't generate HTML to bypass a missing component.
 
-```json
-{
-  "title": "Short Title",
-  "subtitle": "Optional context",
-  "layout": "stack",
-  "blocks": [ ... ]
-}
+Pass one JSON object with `blocks` and optional `title`, `subtitle`, and `layout` (`stack` or `grid`). Examples, one spec per line:
+
+```jsonl
+{"blocks":[{"type":"metrics","items":[{"label":"Active","value":"4","delta":"+2","tone":"good"}]}]}
+{"blocks":[{"type":"table","columns":["Machine","Slots"],"rows":[["East","4"]],"searchable":true}]}
+{"blocks":[{"type":"chart","title":"Oldest waiting job · minutes","items":[{"label":"Build","value":12},{"label":"Review","value":35},{"label":"Docs","value":4}]}]}
+{"blocks":[{"type":"callout","tone":"warn","title":"Incomplete sample","body":"Two readings are missing."}]}
+{"blocks":[{"type":"code","language":"ts","title":"retry.ts","code":"retry();"}]}
+{"blocks":[{"type":"diff","filename":"retry.ts","hunks":"@@ -1 +1 @@\n-retry();\n+if (failed) retry();"}]}
+{"blocks":[{"type":"keyvalue","items":[{"key":"Branch","value":"main"}]}]}
+{"blocks":[{"type":"checklist","stateKey":"steps","items":[{"id":"a","label":"Read report","detail":"Before review","checked":false}]}]}
+{"blocks":[{"type":"options","stateKey":"choice","prompt":"Explore a rollout","options":[{"id":"slow","label":"Canary","description":"One lane first","recommended":true}]}]}
+{"blocks":[{"type":"tabs","stateKey":"tab","tabs":[{"id":"east","label":"East","blocks":[{"type":"callout","body":"One lane is idle."}]}]}]}
 ```
-
-### Block Types
-
-1. `metrics`: `{ "type": "metrics", "items": [{ "label": "Active", "value": "4", "delta": "+2", "tone": "good" | "warn" | "bad" | "neutral" }] }`
-2. `table`: `{ "type": "table", "columns": ["Col A", "Col B"], "rows": [["v1", "v2"]], "searchable": true }`
-3. `chart`: `{ "type": "chart", "title": "Title", "items": [{ "label": "A", "value": 42, "max": 100, "display": "42%" }] }`
-4. `callout`: `{ "type": "callout", "tone": "info" | "good" | "warn" | "bad", "title": "Heading", "body": "Details" }`
-5. `code`: `{ "type": "code", "language": "ts", "filename": "path.ts", "code": "..." }`
-6. `diff`: `{ "type": "diff", "filename": "path.ts", "patch": "@@ -1 +1 @@\n-old\n+new" }`
-7. `kv`: `{ "type": "kv", "items": [{ "key": "Branch", "value": "main" }] }`
-8. `checklist`: `{ "type": "checklist", "stateKey": "checks", "items": [{ "id": "a", "label": "Step A", "detail": "Optional", "checked": false }] }`
-9. `options`: `{ "type": "options", "stateKey": "choice", "prompt": "Pick one", "items": [{ "id": "opt_a", "label": "Option A", "description": "Why", "recommended": true }] }`
-10. `tabs`: `{ "type": "tabs", "stateKey": "tab", "tabs": [{ "id": "t1", "label": "Tab 1", "blocks": [...] }] }`
-
-## Sandboxed `html`
-
-Pass `html` for bespoke self-contained SVG diagrams, charts, or interactive prototypes. Avoid external CDN links.

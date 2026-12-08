@@ -1,3 +1,4 @@
+import { VisualBlock } from "../../../src/board/visualCatalog.ts";
 import { useState } from "react";
 import { Check, CheckSquare, Maximize2, Minimize2, Search, Square } from "lucide-react";
 import type { GenerativeUiSpec } from "../types.ts";
@@ -35,7 +36,9 @@ function SearchableTable({ columns, rows, searchable }: { columns: string[]; row
 }
 
 function RenderBlock({ block, uiState, onStateChange }: { block: Record<string, unknown>; uiState: Record<string, unknown>; onStateChange: (patch: Record<string, unknown>) => void }) {
-  const type = str(block["type"]);
+  const result = VisualBlock.safeParse(block);
+  if (!result.success) return <p role="status">Unsupported visual: {result.error.issues[0]?.message}</p>;
+  const type = result.data.type;
   if (type === "metrics") {
     const items = arr(block["items"]);
     const cols = items.length <= 1 ? "grid-cols-1" : items.length === 2 ? "grid-cols-1 sm:grid-cols-2" : items.length === 3 ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-4";

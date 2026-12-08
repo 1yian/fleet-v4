@@ -6,6 +6,8 @@ import { formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema, repo
 import { mateSkills, skillListing } from "./skills.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 
+import { visualError } from "../board/visualCatalog.ts";
+
 const UI_GUIDE_PATH = resolve(import.meta.dirname, "../../prompts/ui-compose.md");
 const BODY_PREVIEW_CHARS = 1200;
 const ENTRY_PREVIEW_CHARS = 600;
@@ -446,7 +448,7 @@ async function runWorkerAxi(
     };
     const help = formatCommandHelp(`${bin} ui [--guide | --spec '<json>' | --html '<html>']`, "Attach visual evidence to your card", flags, [
       `${bin} ui --guide`,
-      `${bin} ui --spec '{"blocks":[{"type":"metric","label":"Tests","value":"12 passed"}]}'`,
+      `${bin} ui --spec '{"blocks":[{"type":"metrics","items":[{"label":"Tests","value":"12 passed"}]}]}'`,
     ]);
     const p = parseArgs(rest, flags, help);
     if (!p.ok) return p.res;
@@ -457,9 +459,8 @@ async function runWorkerAxi(
     if (!rawSpec && !html) return usageErr("Provide --guide, --spec, or --html", help);
     const specParsed = parseJsonArg<GenerativeUiSpec>(rawSpec, "spec", help);
     if (!specParsed.ok) return specParsed.res;
-    if (specParsed.value && (!specParsed.value || typeof specParsed.value !== "object" || !Array.isArray((specParsed.value as { blocks?: unknown }).blocks))) {
-      return usageErr("--spec must be a JSON object with a blocks array", help);
-    }
+    const invalid = rawSpec !== undefined ? visualError(specParsed.value) : undefined;
+    if (invalid) return usageErr(invalid, help);
     const msg = backend.attachUi(principal, { spec: specParsed.value, html });
     return ok({ status: "attached", card: principal.cardId, message: msg });
   }
@@ -872,7 +873,7 @@ async function runMateAxi(
     };
     const help = formatCommandHelp(`${bin} ui [--guide | --spec '<json>' | --html '<html>']`, "Attach Generative UI to this chat turn", flags, [
       `${bin} ui --guide`,
-      `${bin} ui --spec '{"blocks":[{"type":"metric","label":"Cards","value":"3"}]}'`,
+      `${bin} ui --spec '{"blocks":[{"type":"metrics","items":[{"label":"Cards","value":"3"}]}]}'`,
     ]);
     const p = parseArgs(rest, flags, help);
     if (!p.ok) return p.res;
@@ -883,9 +884,8 @@ async function runMateAxi(
     if (!rawSpec && !html) return usageErr("Provide --guide, --spec, or --html", help);
     const specParsed = parseJsonArg<GenerativeUiSpec>(rawSpec, "spec", help);
     if (!specParsed.ok) return specParsed.res;
-    if (specParsed.value && (!specParsed.value || typeof specParsed.value !== "object" || !Array.isArray((specParsed.value as { blocks?: unknown }).blocks))) {
-      return usageErr("--spec must be a JSON object with a blocks array", help);
-    }
+    const invalid = rawSpec !== undefined ? visualError(specParsed.value) : undefined;
+    if (invalid) return usageErr(invalid, help);
     const msg = backend.attachUi(principal, { spec: specParsed.value, html });
     return ok({ status: "attached", message: msg });
   }
