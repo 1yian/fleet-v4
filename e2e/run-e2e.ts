@@ -89,11 +89,14 @@ async function verifyHostCheckGate(): Promise<void> {
   try {
     const repo = runtime.configStore.upsertRepo({
       id: "host-check-repo", name: "Host Checks", source: path, path,
-      hostId: runtime.configStore.getLocalHost().id, baseBranch: "main", delivery: "direct", mergePolicy: "ask_always", rigor: "standard",
+      hostId: runtime.configStore.getLocalHost().id, baseBranch: "main", delivery: "direct", mergePolicy: "auto", rigor: "standard",
       mergeMethod: "squash", sandbox: false, cowPaths: [], startupScript: "", review_reviewer_per_round: "same", maxReviewRounds: 3,
     });
     const mate = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+    const baseHead = fixture.git(path, "rev-parse", "HEAD");
+    runtime.cards.mergeQueue.admit({ project: repo.id, id: `origin/main@${baseHead}`, kind: "upstream", phase: "blocked", head: baseHead, approval: null });
     const command = "git diff --check main HEAD";
+    const bareCommand = "git diff --check HEAD^ HEAD";
     for (const result of ["fail", "not-runnable-in-sandbox"] as const) {
       const branchName = `fleet/host-check-${result}`;
       const worktreePath = join(E2E_ROOT, `host-check-${result}`);
@@ -117,22 +120,27 @@ async function verifyHostCheckGate(): Promise<void> {
         await attach("git diff --check", "--result", "pass");
       }
       const head = fixture.git(worktreePath, "rev-parse", "HEAD");
-      const report = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Diff check needs a host run", "--commit", head, "--checks", `${command}=${result}`]);
+      const checks = result === "fail" ? `${command}=fail` : `git diff --check=pass git status=pass; ${command}=${result}\n${bareCommand}`;
+      const report = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Diff check needs a host run", "--commit", head, "--checks", checks]);
       assert(report.exitCode === 0, report.stdout);
       const waiting = await merge();
+      const waitReason = `Awaiting mate host checks at ${head}: `;
       if (result === "fail") {
         assert(waiting.stdout.includes(`Builder reported a failing check: ${command}`), `Stale, untyped, or wrong-command host evidence cleared a failure: ${waiting.stdout}`);
       } else {
-        assert(waiting.stdout.includes(`Awaiting mate host checks at ${head}: ${command}`), waiting.stdout);
-        assert(runtime.cards.get(card.id)?.holder === "firstmate" && runtime.cards.get(card.id)?.verify?.status === "running", "Unrun check must wait with the mate instead of failing verification");
+        assert(waiting.stdout.includes(`${waitReason}${command}; ${bareCommand}.`), waiting.stdout);
+        assert(runtime.cards.get(card.id)?.holder === "firstmate" && runtime.cards.get(card.id)?.verify?.status === "running", "Unrun checks must wait with the mate instead of failing verification");
+        await attach(bareCommand, "--result", "pass");
+        const partial = await merge();
+        assert(partial.stdout.includes(`${waitReason}${command}.`), partial.stdout);
       }
       await attach(command, "--result", "pass");
       const cleared = await merge();
-      assert(cleared.stdout.includes("firstmate notified to request captain approval"), cleared.stdout);
+      assert(cleared.stdout.includes("Waiting in merge queue.") && runtime.cards.get(card.id)?.holder === "merge-queue", cleared.stdout);
       const history = (await runtime.executeAxi(mate, ["card", card.id, "--full"])).stdout;
       assert(history.includes(`${command},${result}`) && history.includes("result: pass"), `Card history must retain the builder and host results: ${history}`);
     }
-    console.log("PASS: Same-HEAD host checks supersede builder failure or sandbox block; stale and mismatched evidence do not.");
+    console.log("PASS: Mixed builder checks request only unrun commands and queue after exact same-HEAD host evidence; stale and mismatched evidence do not clear failures.");
   } finally {
     await runtime.stop();
     runtime.cards.close();
