@@ -88,12 +88,12 @@ const setup = {
   "add-repo": ["Added project", "projects"], "update-repo": ["Updated project", "projects"], "remove-repo": ["Removed project", "projects"],
   "add-machine": ["Added machine", "machines"], "remove-machine": ["Removed machine", "machines"],
   "add-lane": ["Saved lane", "lanes"], "remove-lane": ["Removed lane", "lanes"], "update-charter": ["Updated charter for", "lanes"],
-  "scan-machines": ["Scanned machines", "machines"], "scan-repos": ["Scanned for projects", "projects"],
 } as const;
 type SetupAction = keyof typeof setup;
 const aliases: Record<string, string> = { decide: "emit", view: "card" };
-const commands = new Set(["card", "cards", "status", "dispatch", "close", "cancel", "merge", "escalate", "return", "emit", "review", "needs", "setup", "handoff", "ui"]);
-const booleanFlags = new Set(["all", "full", "probe", "probe-machines", "force-ask", "cancel-exclusive-needs", "sandbox", "guide"]);
+const effects = new Set(["dispatch", "close", "cancel", "merge", "emit", "needs", "escalate", "return", "handoff", "ui", "initiative", "alert"]);
+const triggerChanges = new Set(["add", "pause", "resume", "rm"]);
+const booleanFlags = new Set(["all", "full", "probe", "probe-machines", "force-ask", "cancel-exclusive-needs", "sandbox", "guide", "clear", "repeat"]);
 const string = (value: unknown) => typeof value === "string" && !value.includes(dynamic) ? value : undefined;
 const cardId = (value: unknown) => typeof value === "string" && /^c-\d+$/u.test(value) ? value : undefined;
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -112,9 +112,9 @@ function invocation(words: string[]): Invocation | undefined {
   if (bin !== "fleet" && bin !== "fleet-worker" && bin !== "fleet-dreamer") return;
   const raw = words[i++] ?? (bin === "fleet-worker" ? "card" : "cards");
   const cmd = Object.hasOwn(aliases, raw) ? aliases[raw]! : raw;
-  const sub = cmd === "setup" ? (words[i++] ?? "").replaceAll("_", "-") : "";
+  const sub = cmd === "setup" || cmd === "trigger" ? (words[i++] ?? "").replaceAll("_", "-") : "";
   const flags = new Map<string, string[]>(), args: string[] = [];
-  let help = raw.startsWith("-") || raw === "help" || (cmd === "setup" && (!sub || sub.startsWith("-")));
+  let help = raw.startsWith("-") || raw === "help" || sub === "--help" || sub === "-h";
   let positional = false;
   for (; i < words.length; i++) {
     const word = words[i]!;
@@ -128,18 +128,31 @@ function invocation(words: string[]): Invocation | undefined {
     } else args.push(word);
   }
   const flag = (name: string) => string(flags.get(name)?.at(-1));
-  return { command: commands.has(cmd) ? cmd : "cli", sub, help: help || flag("guide") === "true", card: cardId(flag("card") ?? args[0]), flag, has: (name) => flags.has(name), list: (name) => flags.get(name)?.flatMap((v) => v.split(",").map((s) => s.trim()).filter((s) => cardId(s))) ?? [] };
+  return { command: cmd, sub, help: help || (cmd === "ui" && flag("guide")?.toLowerCase() === "true"), card: cardId(flag("card") ?? args[0]), flag, has: (name) => flags.has(name), list: (name) => flags.get(name)?.flatMap((v) => v.split(",").map((s) => s.trim()).filter((s) => cardId(s))) ?? [] };
 }
 
 export const hasFleetInvocation = (input: string) => shellCommands(input).some(({ words }) => invocation(words) !== undefined);
 
+function hasEffect(call: Invocation) {
+  if (call.help) return false;
+  switch (call.command) {
+    case "setup": return Object.hasOwn(setup, call.sub);
+    case "trigger": return triggerChanges.has(call.sub);
+    case "review": return call.has("fix") || call.has("decline");
+    case "wait": return call.has("on") || call.flag("clear")?.toLowerCase() === "true";
+    default: return effects.has(call.command);
+  }
+}
+
+const createdCard = (msg: string | undefined) => /^Created card (c-\d+) \([^\n]*?, title="(.*)"(?:, machine=([^\s)]+))?\)\.$/u.exec(msg ?? "");
 // Each AXI reply is TOON. Decode its top-level fields individually: a shell can
 // concatenate documents, and usage diagnostics and arbitrary shell output may follow.
 function replies(output: string) {
   const records: Record<string, unknown>[] = [];
   let reply: Record<string, unknown> = {};
   const flush = () => { if (Object.keys(reply).length) records.push(reply); reply = {}; };
-  for (const field of output.split(/\n(?=\S)/u)) {
+  const fields = output.trimStart().replaceAll("\r\n", "\n").split(/\n(?=\S)/u);
+  for (const [index, field] of fields.entries()) {
     // The HTTP layer can return a JSON error before AXI produces TOON.
     if (field.startsWith("{")) {
       try {
@@ -150,11 +163,26 @@ function replies(output: string) {
     }
     const key = /^([a-z_]\w*)(?:\[\d+[^\n]*?\](?:\{[^\n]*\})?)?:/iu.exec(field)?.[1];
     if (!key) continue;
-    if (key === "status" || key === "error" || Object.hasOwn(reply, key) || field.startsWith("card:\n") || (key === "cards" && (Object.hasOwn(reply, "status") || Object.hasOwn(reply, "card"))) || key === "count" || key === "bin") flush();
-    try { Object.assign(reply, record(decode(field.trimEnd(), { strict: false }))); } catch { /* truncated or not TOON */ }
+    // Most replies start with status, but older replies can put message first.
+    // Only split at status if the earlier fields are already a complete reply.
+    const startsReply = ["error", "count", "bin", "queue", "triggers", "trigger", "reviews", "waits"].includes(key)
+      || field.startsWith("card:\n")
+      || (key === "cards" && (reply.status !== undefined || reply.card !== undefined))
+      || (key === "id" && fields[index + 1]?.startsWith("op:"));
+    if (startsReply || Object.hasOwn(reply, key) || (key === "status" && isCompleteReply(reply))) flush();
+    try {
+      const decoded = record(decode(field.trimEnd(), { strict: false }));
+      // A legacy dispatch may start with its message after a separate reply.
+      if (createdCard(string(decoded.message)) && reply.status !== "dispatched" && reply.status !== "ok" && isCompleteReply(reply)) flush();
+      Object.assign(reply, decoded);
+    } catch { /* truncated or not TOON */ }
   }
   flush();
-  return records.filter((r) => r.status !== undefined || r.error !== undefined || r.card !== undefined || r.cards !== undefined);
+  return records.filter(isCompleteReply);
+}
+
+function isCompleteReply(r: Record<string, unknown>) {
+  return ["status", "error", "cards", "server", "wait", "initiative", "trigger", "triggers", "queue", "reviews", "waits", "op"].some((key) => Object.hasOwn(r, key)) || Boolean(cardId(record(r.card).id));
 }
 
 function matches(call: Invocation, r: Record<string, unknown>) {
@@ -162,16 +190,25 @@ function matches(call: Invocation, r: Record<string, unknown>) {
   if (r.action !== undefined) return call.command === "setup" && r.action === call.sub.replaceAll("-", "_");
   if (string(r.error)) return true;
   const id = cardId(r.card) ?? cardId(record(r.card).id);
+  if (hasEffect(call) && (r.server !== undefined || r.cards !== undefined || cardId(record(r.card).id))) return false;
   if (call.card && id && call.card !== id) return false;
   switch (call.command) {
-    case "return": return r.status === "returned";
-    case "escalate": return r.status === "escalated";
-    case "dispatch": return r.status === "dispatched";
+    case "dispatch": return r.status === "dispatched" || (r.status === "ok" && Boolean(createdCard(string(r.message))));
     case "close": return r.status === "done" || r.status === "already_done";
     case "cancel": return r.status === "canceled" || r.status === "already_canceled";
-    case "merge": return Boolean(id && (r.status === "ok" || r.status === "merged" || r.status === "pending" || r.status === "failed"));
-    case "review":
-    case "needs": return r.status === "updated";
+    case "merge": return Boolean((id ?? call.card) && (r.status === "ok" || r.status === "merged" || r.status === "pending" || r.status === "failed"));
+    case "needs": return r.status === "updated" && (r.needs !== undefined || !string(r.message)?.startsWith("Recorded decision for"));
+    case "review": return hasEffect(call) ? r.status === "updated" : r.reviews !== undefined;
+    case "wait": return hasEffect(call) ? Boolean(id && r.wait !== undefined) : r.waits !== undefined;
+    case "escalate": return r.status === "escalated";
+    case "return": return r.status === "returned";
+    case "initiative": return Boolean(id && r.initiative !== undefined);
+    case "trigger":
+      if (call.sub === "add") return r.trigger !== undefined && r.log === undefined;
+      if (triggerChanges.has(call.sub)) return r.op === call.sub;
+      return call.sub === "show" ? r.trigger !== undefined && r.log !== undefined : r.triggers !== undefined;
+    case "queue": return r.queue !== undefined;
+    case "alert": return r.status === "ok";
     case "emit": return r.status === "surfaced" || r.status === "ok" || (r.status === "failed" && r.card === undefined);
     case "setup": return r.status === "ok" || r.status === "pending" || Array.isArray(r.status);
     case "card": return Boolean(cardId(record(r.card).id));
@@ -195,7 +232,7 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
   const { command, flag, sub } = call;
   const msg = string(r.message);
   // Older AXI replies only reported these IDs/fields in their message.
-  const created = /^Created card (c-\d+) \([^\n]*?, title="(.*)"(?:, machine=([^\s)]+))?\)\.$/u.exec(msg ?? "");
+  const created = createdCard(msg);
   const surfaced = /^Card (c-\d+) surfaced to captain/u.exec(msg ?? "");
   const id = cardId(r.card) ?? cardId(record(r.card).id) ?? cardId(created?.[1]) ?? cardId(surfaced?.[1]) ?? call.card;
   const config = Object.hasOwn(setup, sub) && command === "setup" ? setup[sub as SetupAction] : undefined;
@@ -204,11 +241,11 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
   const outputError = output.replace(/<harness>[\s\S]*?<\/harness>/gu, "").trim() || /\[error\]\s*(.*)/u.exec(output)?.[1];
   const failure = string(r.error) || (r.status === "failed" ? msg || "Fleet reported a failure" : undefined) || (state === "error" ? outputError || "Shell command failed" : undefined);
   if (failure) return { ...base, text: `Fleet ${command}${id ? ` ${id}` : ""} failed: ${line(failure, 140)}`, tone: "error" };
-  if (call.help) return { ...base, text: "Fleet CLI help", tone: "quiet" };
-  if (state === "unknown") return { ...base, text: `Fleet ${command}${id ? ` ${id}` : ""} · no result`, tone: "quiet" };
+  const label = `Fleet ${command}${sub ? ` ${sub}` : ""}${id ? ` ${id}` : ""}`;
+  if (state === "unknown") return { ...base, text: label, tone: "quiet" };
   if (state === "running") {
-    const verb: Record<string, string> = { merge: "Merging", close: "Closing", cancel: "Canceling", dispatch: "Dispatching", emit: "Preparing captain request", needs: "Updating dependencies for", card: "Viewing", cards: "Listing Fleet cards", status: "Checking Fleet status" };
-    return { ...base, text: `${verb[command] ?? "Running Fleet " + command}${id ? ` ${id}` : ""}…`, tone: "running" };
+    const verb: Record<string, string> = { merge: "Merging", close: "Closing", cancel: "Canceling", dispatch: "Dispatching", emit: "Preparing captain request", needs: "Updating dependencies for" };
+    return { ...base, text: `${verb[command] ? verb[command] + (id ? ` ${id}` : "") : `Running ${label}`}…`, tone: "running" };
   }
   const item = (verb: string, detail?: string, limit?: number) => `${verb}${id ? ` ${id}` : ""}${detail ? `: ${line(detail, limit)}` : ""}`;
   let text: string;
@@ -249,9 +286,14 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
       else text = config ? `${config[0]}${targetId ? ` ${line(targetId)}` : ""}${sub === "update-repo" && call.has("startup-script") ? " (startup script)" : ""}` : "Ran Fleet setup";
       break;
     }
-    case "card": text = id ? item("Viewed") : "Viewed assigned card"; tone = "quiet"; break;
-    case "cards": text = "Listed Fleet cards"; tone = "quiet"; break;
-    case "status": text = "Checked Fleet status"; tone = "quiet"; break;
+    case "wait": text = r.wait === "cleared" ? item("Cleared wait for") : item("Set wait for", string(record(r.wait).reason) ?? flag("on")); break;
+    case "initiative": text = item("Updated initiative for", string(r.initiative)); break;
+    case "trigger": {
+      const triggerId = string(r.id) ?? string(record(r.trigger).id);
+      const verb = sub === "add" ? "Added" : sub === "rm" ? "Removed" : sub === "pause" ? "Paused" : "Resumed";
+      text = `${verb} trigger${triggerId ? ` ${line(triggerId)}` : ""}`;
+      break;
+    }
     case "handoff": text = item("Handed off", flag("summary"), 60); break;
     case "ui": text = item("Attached visual evidence to").replace(/ to$/u, ""); tone = "quiet"; break;
     default: text = "Ran Fleet CLI"; tone = "quiet";
@@ -261,7 +303,9 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
 
 export function fleetToolActions(tool: { name: string; input: string; output: string; status: "running" | "done" | "error" }) {
   const parsed = tool.name === "bash" ? shellCommands(tool.input).map(({ words, followsAnd }) => ({ call: invocation(words), followsAnd })) : [];
-  const results = replies(parsed.some(({ call }) => call) ? tool.output : "");
+  const hasOtherCommands = parsed.some(({ call }) => !call);
+  if (!parsed.some(({ call }) => call && hasEffect(call))) return { actions: [], hasOtherCommands };
+  const results = replies(tool.output);
   let next = 0;
   const annotated = parsed.map(({ call, followsAnd }) => {
     // Don't consume a later command's known success if an earlier one didn't
@@ -278,10 +322,9 @@ export function fleetToolActions(tool: { name: string; input: string; output: st
     if (unresolved >= 0 && annotated[unresolved]?.call) failed = unresolved;
   }
   const actions = annotated.flatMap(({ call, matched }, index) => {
-    if (!call) return [];
-    const only = parsed.length === 1;
-    const state = matched ? "done" : index === failed ? "error" : tool.status === "running" ? "running" : only ? tool.status : "unknown";
-    return [describe(call, matched ?? {}, state, only || index === failed ? tool.output : "")];
+    if (!call || !hasEffect(call)) return [];
+    const state = matched ? "done" : index === failed ? "error" : tool.status === "running" ? "running" : "unknown";
+    return [describe(call, matched ?? {}, state, index === failed ? tool.output : "")];
   });
-  return { actions, hasOtherCommands: parsed.some(({ call }) => !call) };
+  return { actions, hasOtherCommands };
 }

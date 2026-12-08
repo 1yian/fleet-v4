@@ -38,6 +38,19 @@ test("steering status and Remove are only shown until placement", () => {
   expect(placed).not.toContain(">Remove</button>");
 });
 
+const cards: ChatToolTrace = { ...close, id: "call-cards", input: "fleet cards", summary: "$ fleet cards", output: "cards: 0 open cards" };
+
+test("read-only Fleet calls stay in activity without chips in live and saved mate chat", () => {
+  const blocks = [{ type: "tools" as const, callId: cards.id }];
+  const history = renderToStaticMarkup(<ChatMessages messages={[{ ...message, tools: [cards], turnContent: blocks }]} />);
+  const live = renderToStaticMarkup(<LiveReply busy streamingText="" streamingThinking="" streamingThinkingActive={false} streamingTools={[{ ...cards, status: "running" }]} streamingTurnContent={blocks} />);
+  for (const html of [history, live]) {
+    expect(html).toContain("$ fleet cards");
+    expect(html).not.toContain('aria-label="Fleet command details"');
+    expect(html).not.toContain("no result");
+  }
+});
+
 test("history renders an inline card button with separate diagnostics, retaining non-Fleet steps", () => {
   const html = renderToStaticMarkup(<ChatMessages messages={[{ ...message, turnContent: [
     { type: "text", text: "Before action" }, { type: "tools", callId: close.id }, { type: "text", text: "After action" },
@@ -83,11 +96,14 @@ test("worker trace keeps one nested shell chip from live call to persisted codem
   const parent = { ...close, id: "script", name: "codemode", summary: "Run codemode", input: "", output: "", status: "running" as const };
   const child = { ...close, id: "script/1", parentCallId: "script" };
   const callRow = { ...message, text: "", tools: [parent] };
-  const resultRow = { ...callRow, id: "result", ts: 20, tools: [{ ...parent, status: "done" as const }, child] };
-  for (const rows of [joinToolResults([callRow], [child]), joinToolResults([callRow, resultRow], [])]) {
+  const read = { ...cards, id: "script/2", parentCallId: "script" };
+  const resultRow = { ...callRow, id: "result", ts: 20, tools: [{ ...parent, status: "done" as const }, child, read] };
+  for (const rows of [joinToolResults([callRow], [child, read]), joinToolResults([callRow, resultRow], [])]) {
     const html = renderToStaticMarkup(<ChatMessages messages={rows} onOpenCard={openCard} />);
     expect(rows).toHaveLength(1);
     expect(html.match(/Closed c-15: Passed/gu)).toHaveLength(1);
     expect(html).toContain("Closed c-15: Passed</span></button>");
+    expect(html.match(/aria-label="Fleet command details"/gu)).toHaveLength(1);
+    expect(html).toContain("$ fleet cards");
   }
 });

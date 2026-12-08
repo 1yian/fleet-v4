@@ -43,7 +43,7 @@ describe("Fleet shell chips", () => {
 
   test("needs supports repeatable CSV flags and uses the updated dependency list", () => {
     const input = "fleet needs --add=c-3,c-4 c-9 --add c-5";
-    expect(run(input).actions[0]?.text).toBe("c-9 now waits on c-3, c-4, c-5");
+    expect(run(input, reply({ status: "updated", card: "c-9" })).actions[0]?.text).toBe("c-9 now waits on c-3, c-4, c-5");
     expect(run(input, reply({ status: "updated", card: "c-9", needs: ["c-2", "c-3", "c-4", "c-5"] })).actions[0]?.text).toBe("c-9 now waits on c-2, c-3, c-4, c-5");
   });
 
@@ -56,26 +56,62 @@ describe("Fleet shell chips", () => {
     ["add_lane --name Infrastructure", "infra", "Saved lane infra", "lanes"],
     ["remove-lane --id infra", "infra", "Removed lane infra", "lanes"],
     ["update-charter --id infra --charter 'New charter'", "infra", "Updated charter for infra", "lanes"],
-    ["scan-machines", undefined, "Scanned machines", "machines"],
-    ["scan-repos", undefined, "Scanned for projects", "projects"],
   ])("formats and links setup %s", (input, id, text, settings) => {
     expect(run(`fleet setup ${input}`, reply({ status: "ok", ...(id ? { id } : {}), action: input.split(" ")[0]?.replaceAll("-", "_") })).actions[0]).toMatchObject({ text, targetId: id, settings });
   });
 
-  test("read-only commands and worker shim actions", () => {
-    const input = `fleet status && fleet card c-15; fleet cards\nfleet-worker card --full\nfleet-worker handoff --summary 'Needs review'`;
-    const output = reply({ status: "healthy", server: "http://localhost" }, { card: { id: "c-15" }, body: "Body" }, { cards: "0 open cards" }, { card: { id: "c-20" } }, { status: "handed_off", card: "c-20" });
-    expect(run(input, output).actions.map((a) => [a.text, a.tone])).toEqual([
-      ["Checked Fleet status", "quiet"], ["Viewed c-15", "quiet"], ["Listed Fleet cards", "quiet"], ["Viewed c-20", "quiet"], ["Handed off c-20: Needs review", "normal"],
+  test.each([
+    "fleet", "fleet cards", "fleet card c-15", "fleet view c-15", "fleet status --probe", "fleet queue",
+    "fleet skill", "fleet skill code-review", "fleet ui --guide", "fleet-worker ui --guide=TRUE",
+    "fleet --help", "fleet emit --help", "fleet setup add-repo -h", "fleet trigger add --repeat --help",
+    "fleet review", "fleet review c-15", "fleet trigger", "fleet trigger ls", "fleet trigger show t-1",
+    "fleet wait", "fleet wait ls", "fleet wait c-15", "fleet setup scan-repos", "fleet setup scan-machines",
+    "fleet-worker", "fleet-worker card --full", "fleet-dreamer status",
+  ])("keeps %s out of the transcript, including while running or on error", (input) => {
+    expect(run(input, "", "running").actions).toEqual([]);
+    expect(run(input, "status: ok").actions).toEqual([]);
+    expect(run(input, "error: unavailable", "error").actions).toEqual([]);
+  });
+
+  test("consumes read-only results without hiding subsequent actions in a shell chain", () => {
+    const input = `fleet status && fleet card c-15; fleet cards\nfleet-worker card --full\nfleet queue; fleet trigger show t-1; fleet wait ls; fleet review\nfleet-worker handoff --summary 'Needs review'`;
+    const output = reply({ status: "healthy", server: "http://localhost" }, { card: { id: "c-15" }, body: "Body" }, { cards: "0 open cards" }, { card: { id: "c-20" } }, { queue: [] }, { trigger: { id: "t-1" }, log: [] }, { waits: [] }, { reviews: [] }, { status: "handed_off", card: "c-20" });
+    expect(run(input, output).actions.map((a) => a.text)).toEqual(["Handed off c-20: Needs review"]);
+    expect(run("fleet card c-99; fleet close c-1 --result ok", "error: No such card\nstatus: done\ncard: c-1").actions.map((a) => a.text)).toEqual(["Closed c-1: ok"]);
+    expect(run("fleet card c-99 && fleet close c-1 --result ok", "error: No such card", "error").actions).toMatchObject([{ text: "Fleet close c-1", tone: "quiet" }]);
+  });
+
+  test("parses literal TOON with a message before status and quoted punctuation", () => {
+    const output = 'cards: 0 open cards\nmessage: "Created card c-86 (running, holder=worker, title=\\"Fix: parsing\\", machine=maverick)."\nstatus: ok\n';
+    expect(run("fleet cards; fleet dispatch --body task", output).actions).toMatchObject([
+      { text: "Dispatched c-86: Fix: parsing on maverick", cardId: "c-86", tone: "normal" },
     ]);
-    expect(run("fleet emit --help", "usage: fleet emit").actions[0]?.text).toBe("Fleet CLI help");
+    expect(run("fleet merge c-86", 'message: "Landed verified abc123 onto main."\r\nstatus: ok\r\n').actions[0]?.text).toBe("Merged c-86 into main");
+  });
+
+  test.each([
+    ["wait c-1 --on 'Check later'", "card: c-1\nwait:\n  reason: Check later", "Set wait for c-1: Check later"],
+    ["wait --clear c-1", "card: c-1\nwait: cleared", "Cleared wait for c-1"],
+    ["escalate c-1", "status: escalated\ncard: c-1\nholder: captain", "Escalated c-1: captain"],
+    ["return c-1 --summary 'Go ahead'", "status: returned\ncard: c-1\nholder: firstmate", "Returned c-1: firstmate"],
+    ["review c-1 --finding f-1 --decline 'By design'", "status: updated\ncard: c-1\nmessage: Recorded decision for f-1.", "Recorded review decision for c-1"],
+    ["trigger add --when 9am", "trigger:\n  id: t-1\n  state: active", "Added trigger t-1"],
+    ["trigger pause t-1", "id: t-1\nop: pause", "Paused trigger t-1"],
+    ["trigger rm t-1", "id: t-1\nop: rm", "Removed trigger t-1"],
+  ])("keeps the outcome for %s", (input, output, text) => {
+    expect(run(`fleet ${input}`, "", "running").actions[0]?.tone).toBe("running");
+    expect(run(`fleet ${input}`, output).actions[0]?.text).toBe(text);
+  });
+
+  test("uses a neutral action label when successful shell output cannot be parsed", () => {
+    expect(run("fleet dispatch --body task", "unexpected stdout").actions).toMatchObject([{ text: "Fleet dispatch", tone: "quiet" }]);
   });
 
   test("pairs individual chain results without claiming that skipped steps succeeded", () => {
     const input = "fleet close c-1 --result ok; fleet cancel c-2 --reason obsolete && fleet merge c-3";
     const output = reply({ status: "done", card: "c-1" }, { error: "Card c-2 was not found." });
     expect(run(input, output, "error").actions.map((a) => [a.text, a.tone])).toEqual([
-      ["Closed c-1: ok", "normal"], ["Fleet cancel c-2 failed: Card c-2 was not found.", "error"], ["Fleet merge c-3 · no result", "quiet"],
+      ["Closed c-1: ok", "normal"], ["Fleet cancel c-2 failed: Card c-2 was not found.", "error"], ["Fleet merge c-3", "quiet"],
     ]);
     expect(run("fleet close c-9 --result ok", "<harness>\n[error] Command exited with code 127\n</harness>", "error").actions[0]?.text).toBe("Fleet close c-9 failed: Command exited with code 127");
     const conditional = run("fleet close c-1 --result ok &&\n fleet merge c-3", "bash: fleet: command not found", "error");

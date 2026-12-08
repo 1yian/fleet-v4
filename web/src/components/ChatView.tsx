@@ -269,11 +269,15 @@ function TurnContent({ blocks = [], fleet, nav, text, live }: { blocks?: ChatTur
   const anchor = (t: ChatToolTrace) => t.parentCallId ?? t.id;
   const dispatches = new Set(fleet.flatMap(({ actions }) => actions.filter((a) => a.text.startsWith("Dispatched ")).map((a) => a.cardId)));
   const chips = (tools: FleetTool[]) => tools.map((f) => <FleetToolChips key={f.tool.id} {...f} {...nav} />);
+  const chipBlock = (callId: string) => {
+    const tools = fleet.filter(({ tool }) => anchor(tool) === callId);
+    return tools.length ? <div key={callId}>{chips(tools)}</div> : null;
+  };
   return (
     <div className="space-y-3">
       {chips(fleet.filter(({ tool }) => !refs.has(anchor(tool))))}
       {blocks.map((b, i) => b.type === "tools"
-        ? <div key={b.callId}>{chips(fleet.filter(({ tool }) => anchor(tool) === b.callId))}</div>
+        ? chipBlock(b.callId)
         : b.type === "card"
           ? dispatches.has(b.cardId) ? null : <div key={b.cardId} className="flex"><ActivityPill text={b.text} cardId={b.cardId} onOpenCard={nav.onOpenCard} /></div>
           : <MarkdownProse key={i} text={b.text} />)}
