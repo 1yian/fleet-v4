@@ -53,6 +53,8 @@ import { workerNudge, workerSettlement } from "./workerSettlement.ts";
 import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
 
 const LANDING_REBASE = "system:landing-rebase";
+const BUILDER_GRACE_MS = 2 * 60_000;
+const LANDING_REBASE_TIMEOUT_MS = 10 * 60_000;
 const MAX_SAME_BASE_ATTEMPTS = 3;
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
 const slugify = (raw: string) => raw.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-").replace(/^-|-$/gu, "");
@@ -497,6 +499,7 @@ export class FleetRuntime {
     return {
       getPulse: () => this.cards.getPulse(),
       listQueue: project => this.cards.mergeQueue.list(project),
+      manageQueue: (mate, project, id, action) => this.manageQueue(project, id, action, mate),
       listCards: (filter) => this.cards.list(filter),
       getCardDetail: (cardId) => {
         const card = this.cards.get(cardId);
@@ -1181,6 +1184,8 @@ export class FleetRuntime {
       }
     }
 
+    const queue = this.cards.mergeQueue;
+    const yieldSlot = () => queue.yieldBuilder(repo.id, card.id);
     const entries = this.cards.listEntries(card.id);
     const report = latestWorkerReport(entries, card.epoch)?.report;
     const lastRebase = entries.findLast((e) => e.by === LANDING_REBASE);
@@ -1203,6 +1208,10 @@ export class FleetRuntime {
       card, repo, host, report, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
       hostEvidence: (head) => liveHostEvidence(this.cards.listEntries(card.id), head)?.entry.text,
+      onCandidate: (change) => {
+        const previous = lastRebase?.meta?.candidateFingerprint ?? approvedFingerprint;
+        if (typeof previous === "string" && previous !== change.fingerprint) yieldSlot();
+      },
       review: async (change) => {
         const review = () => runReviewRound({ stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
         const round = await review();
@@ -1214,9 +1223,10 @@ export class FleetRuntime {
     if (this.stopped) return parkedGate;
     const cur = this.cards.get(cardId);
     if (!cur || cur.state !== card.state || cur.holder !== card.holder || cur.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${cardId} changed during verification.` };
-    this.cards.updateExecution(card.id, { verify: ver.verify });
+    this.cards.updateExecution(card.id, { verify: { ...ver.verify, fingerprint: ver.fingerprint } });
 
     if (ver.needsProof) {
+      yieldSlot();
       const head = ver.needsProof;
       if (!this.cards.listEntries(card.id).some((e) => e.by === "system:review-fix" && e.meta?.["proofHead"] === head)) {
         this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: `Code review passed. Exercise the change live once at ${head}. Use fleet-worker report --status done --summary "Live proof complete" --commit ${head} --evidence "<what you ran, expected, and observed>". Do not change the commit. If blocked, report blocked so your mate can attach host proof.`, meta: { proofHead: head } });
@@ -1230,6 +1240,7 @@ export class FleetRuntime {
     }
     const captainApproved = (opts.captainApproved && (!recovering || opts.approvedHead === ver.verify.verifiedHead)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
     if (ver.needsCaptainMerge && !captainApproved) {
+      yieldSlot();
       if (ver.verify.verdict?.code === "clear") this.cards.enqueueSystemWake(card.mate, "review.ready", `${card.id} ${reviewSummary(ver.verify.verdict)}`, { cardId: card.id });
       this.cards.hold(card.id, card.mate, {
         cardUi: {
@@ -1244,6 +1255,7 @@ export class FleetRuntime {
     }
     if (!ver.readyToMerge && !ver.needsCaptainMerge) {
       if (routeFindings(this.cards, card, ver.verify)) {
+        yieldSlot();
         return { status: "pending", message: `Review findings routed for ${card.id}.` };
       }
       holdVerificationFailure(this.cards, card, ver.verify, ver.reason, opts?.initiatedBy);
@@ -1255,7 +1267,6 @@ export class FleetRuntime {
       this.cards.hold(card.id, card.mate, { by: "system:review", reason: "No clear verdict covers the merge candidate." });
       return { status: "failed", message: "Merge held: missing clear verdict." };
     }
-    const queue = this.cards.mergeQueue;
     queue.admit({ project: repo.id, id: card.id, kind: "card", phase: "ready", head: verifiedHead, approval: captainApproved ? ver.fingerprint ?? null : null }, () => this.cards.parkForLanding(card.id));
     return this.drainQueue(repo, card.id);
   }
@@ -1275,21 +1286,29 @@ export class FleetRuntime {
     if (!this.cards.mergeQueue.list(repo.id).some(i => i.id === id)) this.cards.mergeQueue.admit({ project: repo.id, kind: "upstream", id, phase: "ready", head, approval: null });
   }
 
-  manageQueue(project: string, id: string, action: string): boolean {
+  manageQueue(project: string, id: string, action: string, mate?: string): boolean {
     const queue = this.cards.mergeQueue;
     const rows = queue.list(project);
     const index = rows.findIndex(row => row.id === id);
     const item = rows[index];
-    if (!item || (index === 0 && this.landingProjects.has(project))) return false;
-    if (item.phase === "builder" && (this.activeWorkers.has(id) || this.mergeGates.has(id))) return false;
+    const card = item?.kind === "card" ? this.cards.get(id) : null;
+    // An older pending card can become ready while Git is landing a follower,
+    // so the first displayed row is not necessarily the in-flight item.
+    if (!item || this.landingProjects.has(project) || (mate && mate !== "firstmate" && card?.mate !== mate)) return false;
+    const activeCount = rows.filter(row => row.phase !== "pending").length;
 
-    if (action === "up") {
-      if (!index || (index === 1 && (this.landingProjects.has(project) || rows[0]?.phase === "builder"))) return false;
-      queue.moveUp(project, id);
-    } else if (action === "remove") {
+    if (action === "yield" && item.phase === "builder") return queue.yieldBuilder(project, id);
+    if (action === "up" || action === "down" || action === "yield") {
+      if (item.phase === "pending" || item.phase === "builder" || (action === "yield" && item.phase !== "ready")) return false;
+      const to = action === "up" ? index - 1 : action === "down" ? index + 1 : activeCount - 1;
+      if (to < 0 || to >= activeCount || (to === 0 && rows[0]?.phase === "builder")) return false;
+      return queue.move(project, index, to);
+    }
+    if (action === "remove") {
+      const withBuilder = item.phase === "builder" || item.phase === "pending";
+      if (withBuilder && (card?.state === "running" || this.activeWorkers.has(id) || this.mergeGates.has(id))) return false;
       queue.remove(project, id, () => {
-        const card = this.cards.get(id);
-        if (card && (card.holder === "merge-queue" || (item.phase === "builder" && card.state === "queued"))) {
+        if (card && (card.holder === "merge-queue" || (withBuilder && card.state === "queued"))) {
           this.cards.hold(id, card.mate, { by: "captain", reason: "Removed from merge queue." });
         }
       });
@@ -1299,6 +1318,25 @@ export class FleetRuntime {
     return true;
   }
 
+  private queueBuilderOutstanding(card: Card): boolean {
+    return card.state !== "held" || this.activeWorkers.has(card.id) || this.mergeGates.has(card.id) ||
+      !!card.verify?.awaitingReviewAnswers || !!card.cardUi?.actions.some(isMergeChoice);
+  }
+
+  private builderShouldYield(card: Card): boolean {
+    if (card.verify?.awaitingReviewAnswers || card.cardUi?.actions.some(isMergeChoice)) return true;
+    const entries = this.cards.listEntries(card.id, false);
+    const rebase = entries.findLastIndex(e => e.by === LANDING_REBASE);
+    const newWork = entries.slice(rebase + 1).some(e => e.by === "system:review-fix" || e.by === "captain" ||
+      (e.by === card.mate && (e.kind === "reply" || e.kind === "answer" || e.kind === "escalation")));
+    if (newWork) return true;
+    // Start the clock at the rebase request, not at the last lease renewal.
+    const note = entries[rebase];
+    if (note && note.meta?.mechanical !== false) return Date.now() - note.createdAt >= LANDING_REBASE_TIMEOUT_MS;
+    const since = note?.createdAt ?? card.runningSince;
+    return since == null || Date.now() - since >= BUILDER_GRACE_MS;
+  }
+
   private async drainQueue(repo: RepoConfig, requested?: string): Promise<ActionReply> {
     const pending = { status: "pending", message: "Waiting in merge queue." } as const;
     if (this.landingProjects.has(repo.id)) return pending;
@@ -1306,7 +1344,13 @@ export class FleetRuntime {
     try {
       const queue = this.cards.mergeQueue;
       while (!this.stopped) {
-        const item = queue.list(repo.id)[0];
+        const rows = queue.list(repo.id);
+        for (const row of rows) {
+          if (row.phase !== "pending") continue;
+          const card = this.cards.get(row.id);
+          if (!card || !this.queueBuilderOutstanding(card)) queue.remove(repo.id, row.id);
+        }
+        const item = rows.find(row => row.phase !== "pending");
         if (!item) break;
         if (item.kind === "upstream") {
           if (item.phase === "blocked") break;
@@ -1325,12 +1369,12 @@ export class FleetRuntime {
         const card = this.cards.get(item.id);
         if (!card || card.state === "done" || card.state === "canceled") { queue.remove(repo.id,item.id); continue; }
         if (item.phase === "builder") {
-          // Approval travels up the mate chain before it reaches the captain.
-          const pendingApproval = card.cardUi?.actions.some(isMergeChoice);
-          if (card.state !== "held" || this.activeWorkers.has(card.id) || this.mergeGates.has(card.id) || pendingApproval) break;
-          // A decline or manual hold has taken this card out of the pipeline.
-          // Leave its holder/decision alone; a later approval can admit it again.
-          queue.remove(repo.id, item.id);
+          if (!this.queueBuilderOutstanding(card)) {
+            // A decline or manual hold took the card out of the pipeline.
+            queue.remove(repo.id, item.id);
+          } else if (this.builderShouldYield(card)) {
+            queue.yieldBuilder(repo.id, item.id);
+          } else break;
           continue;
         }
         if (card.holder !== "merge-queue") { queue.remove(repo.id,item.id); continue; }
@@ -1377,7 +1421,7 @@ export class FleetRuntime {
         this.cards.addEntry(card.id, {
           by: LANDING_REBASE, kind: "status", text: instruction,
           // Only an unchanged patch can retain its captain approval.
-          meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined },
+          meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined, candidateFingerprint: verify.fingerprint, mechanical: landing.status === "behind" },
         });
         this.cards.updateExecution(card.id, { verify: { status: "running", reviewRounds: verify.reviewRounds, landingMessage: landing.message, updatedAt: Date.now() } });
         this.cards.queue(card.id, { holder: "worker", resetAttempts: true });

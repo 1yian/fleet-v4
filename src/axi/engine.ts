@@ -54,6 +54,7 @@ export interface AxiBackend {
   readonly trigger:(owner:string,op:string,id:string,flags:Record<string,unknown>)=>Record<string,unknown>;
   readonly getPulse: () => FleetPulse;
   readonly listQueue: (project?: string) => import("../board/mergeQueue.ts").MergeItem[];
+  readonly manageQueue: (mate: string, project: string, id: string, action: "up" | "down" | "yield") => boolean;
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
   readonly getCardDetail: (cardId: string) => { readonly waitingOnTriggers?:readonly string[]; readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
   readonly getAccounts: () => Promise<readonly unknown[]>;
@@ -578,7 +579,7 @@ async function runMateAxi(
     "  merge <id>         Run verification and merge gate for a card branch",
     "  close <id>         Mark a finished card done",
     "  cancel <id>        Cancel an obsolete card",
-    "  queue [project]    Show approved landings in order",
+    "  queue [project]    Show approved landings in order (queue --help for controls)",
     "  accounts           List model accounts (read-only)",
     "  status             Inspect live Fleet health, machines, projects, and issues",
     "  skill [name]       List available skills or read a procedure",
@@ -612,7 +613,20 @@ async function runMateAxi(
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
 
   const rest = args.slice(1);
-  if (cmd === "queue") return ok({ queue: backend.listQueue(rest[0]) });
+  if (cmd === "queue") {
+    const help = "usage: fleet queue [project] | fleet queue <up|down|yield> <project> <id>";
+    if (rest[0] === "--help" || rest[0] === "-h") return ok(help);
+    const [op, project, id] = rest;
+    if (rest.length > 1 && (op === "up" || op === "down" || op === "yield")) {
+      if (!project || !id || rest.length !== 3) return usageErr("Project and queue item ID are required", help);
+      if (!backend.manageQueue(principal.mateId, project, id, op)) {
+        return { exitCode: 1, stdout: `${encodeToon({ error: "Queue move not allowed, queue changed, or landing in progress." })}\n` };
+      }
+      return ok({ queue: backend.listQueue(project) });
+    }
+    if (rest.length > 1) return usageErr("Expected a project or queue action", help);
+    return ok({ queue: backend.listQueue(op) });
+  }
   if (cmd === "cards") return renderCardsList(backend, bin, rest, true);
 
   if (cmd === "card" || cmd === "view") {

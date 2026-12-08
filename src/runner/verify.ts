@@ -59,6 +59,7 @@ export async function runInternalVerification(opts: {
   readonly report?: Pick<WorkerReport, "commit" | "checks" | "evidence">;
   readonly rebaseTarget?: string;
   readonly hostEvidence?: (head: string) => string | undefined;
+  readonly onCandidate?: (change: ReviewChange) => void;
   readonly review: (change: ReviewChange) => Promise<ReviewRound>;
   readonly decisions: DecisionLayer;
   readonly scrubber: SecretScrubber;
@@ -73,6 +74,7 @@ export async function runInternalVerification(opts: {
   } catch (err) {
     return failure(opts.scrubber.scrubText(String(err)));
   }
+  opts.onCandidate?.(diffData);
   if (!diffData.files.length) {
     return {
       verify: { status: "failed", reviewRounds: 0, reviewVerdict: "skipped", updatedAt: Date.now() },

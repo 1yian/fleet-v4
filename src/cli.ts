@@ -111,7 +111,8 @@ async function main(): Promise<void> {
       "  fleet host list | discover | add <ssh> | probe <id> | bootstrap <id>",
       "  fleet lock --slots N -- <cmd...>           Run a heavy command under the host semaphore",
       "", "AXI commands (against live daemon):",
-      "  fleet queue [project] | trigger | cards | card <id> | dispatch | initiative | needs | emit | evidence | merge | close | cancel | status | setup | ui",
+      "  fleet queue [project] | queue <up|down|yield> <project> <id>",
+      "  fleet trigger | cards | card <id> | dispatch | initiative | needs | emit | evidence | merge | close | cancel | status | setup | ui",
     ].join("\n"));
     return;
   }

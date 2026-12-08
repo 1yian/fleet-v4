@@ -490,13 +490,12 @@ test("declined builder releases its slot; unsafe upstream wakes once and can ret
     } });
     queue.admit({ project: repo.id, id: card.id, kind: "card", head, phase: "builder", approval: null });
     const upstream = { project: repo.id, id: "origin/" + baseBranch + "@" + head, kind: "upstream", head, phase: "ready", approval: null } as const;
-    queue.admit(upstream);
     await rt["drainQueue"](repo);
-    expect(queue.list(repo.id).map(i => i.id)).toEqual([card.id, upstream.id]);
+    expect(queue.list(repo.id)[0]?.phase).toBe("pending");
 
     rt.cards.hold(card.id, "captain", { by: "firstmate" });
     await rt["drainQueue"](repo);
-    expect(queue.list(repo.id)[0]?.id).toBe(card.id);
+    expect(queue.list(repo.id)[0]).toMatchObject({ id: card.id, phase: "pending" });
     await rt.resolveCaptainCard(card.id, { actionId: "decline" });
     expect(rt.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate });
     writeFileSync(join(path, "notes"), "tracked"); git(path, "add", "notes"); git(path, "commit", "-m", "Notes");
@@ -504,6 +503,7 @@ test("declined builder releases its slot; unsafe upstream wakes once and can ret
     git(path, "switch", "-c", "captain-side");
     writeFileSync(join(path, "notes"), "unsaved notes");
     writeFileSync(join(path, "change.txt"), "captain draft");
+    queue.admit(upstream);
     await rt["drainQueue"](repo);
     await rt["drainQueue"](repo);
     expect(queue.list(repo.id)).toEqual([{ ...upstream, phase: "blocked" }]);
@@ -564,7 +564,12 @@ test("project queue reserves the builder's place, permits captain edits, and res
     expect(inspection.stdout.indexOf(head)).toBeLessThan(inspection.stdout.indexOf(second));
     expect(inspection.stdout).toContain(second);
     expect(rt.manageQueue(repo.id,second,"up")).toBe(false);
-    expect(rt.manageQueue(repo.id,removed,"up")).toBe(true);
+    const queueAction = (action: string, id: string) => rt.executeAxi(mate, ["queue", action, repo.id, id]);
+    expect((await queueAction("up", removed)).exitCode).toBe(0);
+    expect(ids()).toEqual([head,removed,second]);
+    expect((await queueAction("down", removed)).exitCode).toBe(0);
+    expect(ids()).toEqual([head,second,removed]);
+    expect((await queueAction("yield", second)).exitCode).toBe(0);
     expect(ids()).toEqual([head,removed,second]);
     expect(rt.manageQueue(repo.id,removed,"remove")).toBe(true);
     expect(rt.cards.get(removed)?.holder).toBe("firstmate");
@@ -597,7 +602,8 @@ test("project queue reserves the builder's place, permits captain edits, and res
     seedBuilderReport(rt.cards, head, { commit: reviewed });
     expect((await rt["runMergeGate"](head,{allowRunning:true})).status).toBe("pending");
     expect(prompts[0]).toContain(`Read changes since ${original.head}`);
-    expect(ids()[0]).toBe(head);
+    expect(ids()[0]).toBe(second);
+    expect(rt.cards.mergeQueue.list(repo.id).at(-1)).toMatchObject({ id: head, phase: "pending" });
     rt.cards.claimCard(head);
     seedBuilderReport(rt.cards, head, { commit: reviewed, evidence: "exercised the resolution" });
     expect((await rt["runMergeGate"](head,{allowRunning:true})).status).toBe("merged");
@@ -621,6 +627,74 @@ test("project queue reserves the builder's place, permits captain edits, and res
     expect(git(path,"show","HEAD:change.txt")).toBe("Builder change");
   } finally { rt.cards.close(); f.close(); }
 }, 30_000);
+
+test.each(["review fix", "non-rebase grace", "rebase timeout", "mate yield"] as const)("queue lands a ready follower while the builder is still busy: %s", async (scenario) => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-yield-"));
+  const { path, worktreePath, baseBranch, branchName } = fixture(root);
+  const rt = await createFleetInstance({ fleetHome: root, startScheduler: false });
+  try {
+    const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, mergePolicy: "auto", rigor: "quick" });
+    rt.configStore.upsertRepo(repo);
+    const queue = rt.cards.mergeQueue;
+    const make = (wt: string, branch: string) => {
+      const c = rt.cards.create({ project: repo.id, mate: "firstmate", title: branch, body: "Change", state: "held", holder: "firstmate" });
+      rt.cards.updateExecution(c.id, { worktreePath: wt, branchName: branch });
+      return c.id;
+    };
+    const builder = make(worktreePath, branchName);
+    git(path, "commit", "--allow-empty", "-m", "Advance base");
+    expect((await rt["runMergeGate"](builder)).status).toBe("pending");
+    const slot = queue.list(repo.id)[0]!;
+    expect(slot).toMatchObject({ id: builder, phase: "builder" });
+    const rebase = rt.cards.listEntries(builder).findLast(e => e.by === "system:landing-rebase")!;
+    // Model a non-mechanical assignment (for example a conflicting rebase).
+    const assignedAt = scenario === "non-rebase grace"
+      ? rt.cards.addEntry(builder, { by: rebase.by, kind: "status", text: rebase.text, meta: { ...rebase.meta, mechanical: false } }).createdAt
+      : rebase.createdAt;
+    expect(rt.cards.claimCard(builder)?.state).toBe("running");
+
+    const followerWorktree = join(root, "follower");
+    git(path, "worktree", "add", "-b", "follower", followerWorktree);
+    writeFileSync(join(followerWorktree, "follower.txt"), "Ready to land");
+    git(followerWorktree, "add", "follower.txt");
+    git(followerWorktree, "commit", "-m", "Follower");
+    const follower = make(followerWorktree, "follower");
+    expect((await rt["runMergeGate"](follower)).status).toBe("pending");
+    expect(queue.list(repo.id).map(r => r.phase)).toEqual(["builder", "ready"]);
+
+    if (scenario === "review fix") {
+      rt.cards.addEntry(builder, { by: "system:review-fix", kind: "status", text: "Apply the review findings." });
+      await rt["drainQueue"](repo);
+    } else if (scenario === "mate yield") {
+      const stranger = rt.mintAxiToken({ role: "mate", mateId: "other" });
+      const mate = rt.mintAxiToken({ role: "mate", mateId: "firstmate" });
+      const args = ["queue", "yield", repo.id, builder];
+      expect((await rt.executeAxi(stranger, args)).exitCode).toBe(1);
+      expect((await rt.executeAxi(mate, args)).exitCode).toBe(0);
+      await rt["drainQueue"](repo);
+    } else {
+      const deadline = assignedAt + (scenario === "rebase timeout" ? 10 : 2) * 60_000;
+      const now = spyOn(Date, "now").mockReturnValue(deadline - 1);
+      try {
+        await rt["drainQueue"](repo);
+        expect(queue.list(repo.id).map(r => r.phase)).toEqual(["builder", "ready"]);
+        now.mockReturnValue(deadline);
+        await rt["drainQueue"](repo);
+      } finally { now.mockRestore(); }
+    }
+    expect(rt.cards.get(builder)?.state).toBe("running");
+    expect(rt.cards.get(follower)?.state).toBe("done");
+    expect(git(path, "show", "HEAD:follower.txt")).toBe("Ready to land");
+    expect(queue.list(repo.id)).toEqual([{ ...slot, phase: "pending" }]);
+    // No implicit re-admission while the builder keeps working.
+    await rt["drainQueue"](repo);
+    expect(queue.list(repo.id)).toEqual([{ ...slot, phase: "pending" }]);
+    git(worktreePath, "rebase", baseBranch);
+    expect((await rt["runMergeGate"](builder, { allowRunning: true })).status).toBe("merged");
+    expect(git(path, "show", "HEAD:change.txt")).toBe("Builder change");
+    expect(queue.list(repo.id)).toEqual([]);
+  } finally { rt.cards.close(); rmSync(root, { recursive: true, force: true }); }
+}, 20_000);
 
 test.each(["upstream", "local base and missing conversation", "captain approval", "conflict", "rebase cap"] as const)("landing rebase: %s", async (scenario) => {
   const f = createGitFixture();

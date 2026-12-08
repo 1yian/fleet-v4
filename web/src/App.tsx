@@ -281,7 +281,7 @@ export function App() {
           {view.kind === "card" && (
             <CardDetailView
               key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives} boardCards={data.cards}
-              queuePosition={(data.mergeQueue?.filter(r=>r.project===data.cards.find(c=>c.id===view.cardId)?.project).findIndex(r=>r.id===view.cardId) ?? -1)+1}
+              mergeQueue={data.mergeQueue}
               waitingOnTriggers={data.triggers.filter(t=>t.state==='active' && !t.fires && t.spec.link.includes(view.cardId)).map(t=>t.id)}
               cardId={view.cardId} refreshTick={refreshTick} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
               onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={(cardId) => selectView({ kind: "card", cardId })}

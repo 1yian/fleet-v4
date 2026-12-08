@@ -4,7 +4,7 @@ export interface MergeItem {
   project: string;
   id: string;
   kind: "card" | "upstream";
-  phase: "ready" | "builder" | "blocked";
+  phase: "ready" | "builder" | "pending" | "blocked";
   head: string;
   approval: string | null;
 }
@@ -24,9 +24,11 @@ export class MergeQueue {
 
   list(project?: string): MergeItem[] {
     const select = "SELECT project,id,kind,phase,head,approval FROM merge_queue";
+    // Pending builders keep their approval order (pos) but aren't eligible to land.
+    const order = "phase = 'pending', pos";
     return project === undefined
-      ? this.db.query<MergeItem, []>(`${select} ORDER BY project,pos`).all()
-      : this.db.query<MergeItem, [string]>(`${select} WHERE project=? ORDER BY pos`).all(project);
+      ? this.db.query<MergeItem, []>(`${select} ORDER BY project,${order}`).all()
+      : this.db.query<MergeItem, [string]>(`${select} WHERE project=? ORDER BY ${order}`).all(project);
   }
 
   // A returning builder updates its approved SHA without losing its place. Commit
@@ -51,13 +53,24 @@ export class MergeQueue {
     if (removed) this.changed();
   }
 
-  moveUp(project: string, id: string): void {
-    const rows = this.list(project);
-    const i = rows.findIndex(row => row.id === id);
-    if (i < 1) return;
-    [rows[i - 1], rows[i]] = [rows[i]!, rows[i - 1]!];
+  yieldBuilder(project: string, id: string): boolean {
+    const changed = this.db.query("UPDATE merge_queue SET phase='pending' WHERE project=? AND id=? AND phase='builder'").run(project, id).changes > 0;
+    if (changed) this.changed();
+    return changed;
+  }
+
+  move(project: string, from: number, to: number): boolean {
+    const rows = this.db.query<{ id: string; pos: number }, [string]>(
+      "SELECT id,pos FROM merge_queue WHERE project=? AND phase!='pending' ORDER BY pos"
+    ).all(project);
+    if (!rows[from] || !rows[to] || from === to) return false;
+    const positions = rows.map(row => row.pos);
+    rows.splice(to, 0, rows.splice(from, 1)[0]!);
     const setPosition = this.db.query("UPDATE merge_queue SET pos=? WHERE project=? AND id=?");
-    this.db.transaction(() => rows.forEach((row, index) => setPosition.run(index, project, row.id)))();
+    this.db.transaction(() => {
+      for (let i = Math.min(from, to); i <= Math.max(from, to); i++) setPosition.run(positions[i]!, project, rows[i]!.id);
+    })();
     this.changed();
+    return true;
   }
 }

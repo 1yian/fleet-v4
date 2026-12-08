@@ -108,6 +108,7 @@ export interface WakeLogRecord {
 
 export interface VerifySummary {
   readonly verifiedHead?: string;
+  readonly fingerprint?: string;
   readonly proofAccepted?: boolean;
   readonly status: "idle" | "running" | "passed" | "failed" | "landing" | "merged";
   readonly reviewRounds: number;

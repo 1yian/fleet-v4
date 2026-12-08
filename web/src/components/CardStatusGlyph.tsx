@@ -36,19 +36,19 @@ const tones: Partial<Record<CardStatus, string>> = {
   captain: "var(--brand)",
 };
 
-export function CardStatusGlyph({ status, decorative, rollup, className = "" }: {
-  status: CardStatus; decorative?: boolean; rollup?: boolean; className?: string;
+export function CardStatusGlyph({ status, decorative, rollup, label = CARD_STATUS_LABELS[status], className = "" }: {
+  status: CardStatus; decorative?: boolean; rollup?: boolean; label?: string; className?: string;
 }) {
-  const label = `${rollup ? "Most urgent card: " : ""}${CARD_STATUS_LABELS[status]}`;
+  const description = `${rollup ? "Most urgent card: " : ""}${label}`;
   return (
     <svg
       width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor"
       strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
       className={`inline-block shrink-0 align-text-bottom ${className}`}
       style={{ color: tones[status] ?? "var(--text-muted)" }}
-      role={decorative ? undefined : "img"} aria-hidden={decorative} aria-label={decorative ? undefined : label}
+      role={decorative ? undefined : "img"} aria-hidden={decorative} aria-label={decorative ? undefined : description}
     >
-      <title>{label}</title>
+      <title>{description}</title>
       {shapes[status]}
     </svg>
   );

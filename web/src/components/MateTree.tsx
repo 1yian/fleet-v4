@@ -3,6 +3,7 @@ import { Check, ChevronRight, Hourglass, Pencil, X } from "lucide-react";
 import type { BootstrapPayload, Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
+import { queueStatus } from "../queueStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { Collapsible } from "./ui.tsx";
@@ -174,7 +175,8 @@ export const MateTree = memo(function MateTree({
 
     if (card) {
       const active = view.kind === "card" && view.cardId === card.id;
-      const status = n.status!;
+      const queued = queueStatus(card, mergeQueue);
+      const status = queued?.status ?? n.status!;
       const needs = n.prerequisites ?? [];
       const waiting = card.wait ? `waiting: ${card.wait.reason}` : n.railFrom
         ? `Starts after ${needs[0]?.title ?? n.railFrom}` : null;
@@ -183,7 +185,7 @@ export const MateTree = memo(function MateTree({
       const detail = waiting ?? (failure ? "Verification failed" : null);
       const time = card.wait ? { until: card.wait.until }
         : status === "running" && card.runningSince != null ? { since: card.runningSince } : null;
-      const tooltip = [card.id, n.title, CARD_STATUS_LABELS[status], location, detail].filter(Boolean).join(" · ");
+      const tooltip = [card.id, n.title, queued?.label ?? CARD_STATUS_LABELS[status], location, detail].filter(Boolean).join(" · ");
       return (
         <li
           key={n.key}
@@ -200,13 +202,13 @@ export const MateTree = memo(function MateTree({
             title={tooltip}
             className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
           >
-            <CardStatusGlyph status={status} className="mt-0.5" />
+            <CardStatusGlyph status={status} label={queued?.label} className="mt-0.5" />
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-1.5 leading-snug">
                 <span className="min-w-0 flex-1 truncate">{n.title}</span>
                 {time && <CardTime time={time} tooltip={tooltip} />}
               </span>
-              {detail && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{detail}</span>}
+              {(queued?.label || detail) && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{queued?.label ?? detail}</span>}
             </span>
           </button>
           {!!n.children.length && toggleBtn(n, expanded)}
@@ -298,7 +300,7 @@ export const MateTree = memo(function MateTree({
           </button>
           {target && (n.children.length > 0 || lane) && toggleBtn(n, expanded, project ? "project " : "")}
         </div>
-        {project?.id && <small className="block ml-7 truncate text-[var(--text-muted)]">Merge queue: {queue.length} · landing: {queue[0]?.id ?? "—"}</small>}
+        {project?.id && <small className="block ml-7 truncate text-[var(--text-muted)]">Merge queue: {queue.length} · next: {queue.find(row => row.phase !== "pending")?.id ?? "—"}</small>}
         {lane && expanded && <div className="ml-7 text-xs text-[var(--text-muted)]">{triggerControls(lane.id)}</div>}
         {renderChildren(n, expanded)}
       </li>

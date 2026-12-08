@@ -8,13 +8,14 @@ import { AttachmentChips, attachmentEvents, ReplyField } from "./Attachments.tsx
 import { displayText, type Attachment } from "../../../src/attachments.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
+import { queueStatus } from "../queueStatus.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { WorkerTrace } from "./WorkerTrace.tsx";
 import { Badge, Button, SegmentedControl, SidebarOpenButton } from "./ui.tsx";
 
 interface Props {
-  queuePosition?:number; waitingOnTriggers?:string[]; cardId: string; initialCard?: Card; initiatives?: Initiative[]; boardCards?: Card[]; refreshTick: number;
+  mergeQueue?: import("../types.ts").BootstrapPayload["mergeQueue"]; waitingOnTriggers?:string[]; cardId: string; initialCard?: Card; initiatives?: Initiative[]; boardCards?: Card[]; refreshTick: number;
   sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onBack: () => void;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -72,7 +73,7 @@ function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply
   );
 }
 
-export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, initialCard, initiatives = [], boardCards = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
+export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, initialCard, initiatives = [], boardCards = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const [tab, setTab] = useState<"trace" | "summary">(
     !initialCard?.conversationId || (initialCard.state === "held" && initialCard.holder === "captain") ? "summary" : "trace",
   );
@@ -105,6 +106,7 @@ export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, 
   const builderId = reviewBuilderId(card);
   const reviewLinks = builderId ? [{ id: builderId, label: "Builder" }] :
     boardCards.filter((child) => reviewBuilderId(child) === card.id).map((child) => ({ id: child.id, label: "Review" }));
+  const queued = queueStatus(card, mergeQueue);
 
   const runAction = async (fn: () => Promise<void>) => {
     setBusy(true); setFeedback(null);
@@ -119,9 +121,8 @@ export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, 
           <button type="button" onClick={onBack} className="fleet-press rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
           <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
           <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)] truncate">{card.title}</h1>
-          {!!queuePosition && <p>Merge queue position: {queuePosition}</p>}
           {waitingOnTriggers.length>0 && <p className="text-xs text-[var(--text-muted)]">Waiting on trigger {waitingOnTriggers.join(", ")}</p>}
-          <CardStatusLabel card={card} pill />
+          {queued ? <Badge>{queued.label}</Badge> : <CardStatusLabel card={card} pill />}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {!isCaptainHeld && card.project && card.branchName && isOpen && (

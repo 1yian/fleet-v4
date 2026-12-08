@@ -13,9 +13,9 @@ const card = (id: string, project: string | null, state: Card["state"], updatedA
   result: "", createdBy: "firstmate", kindSource: null, entryCount: 0, wait: null,
 });
 
-function render(cards: Card[], showClosed: boolean, initiatives: Initiative[] = [], prefs: Record<string, boolean> = {}, reviewProgress?: BootstrapPayload["reviewProgress"]) {
+function render(cards: Card[], showClosed: boolean, initiatives: Initiative[] = [], prefs: Record<string, boolean> = {}, reviewProgress?: BootstrapPayload["reviewProgress"], mergeQueue?: BootstrapPayload["mergeQueue"]) {
   return renderToStaticMarkup(<MateTree cards={cards} lanes={[]} repos={[]} hosts={[]} localHostId="" initiatives={initiatives} triggers={[]}
-    reviewProgress={reviewProgress} prefs={prefs} save={() => {}} view={{ kind: "inbox" }} onSelect={() => {}} showClosed={showClosed} />);
+    reviewProgress={reviewProgress} mergeQueue={mergeQueue} prefs={prefs} save={() => {}} view={{ kind: "inbox" }} onSelect={() => {}} showClosed={showClosed} />);
 }
 
 test("renders the workspace rows without a First Mate wrapper or its saved collapse state", () => {
@@ -33,6 +33,20 @@ test("renders the workspace rows without a First Mate wrapper or its saved colla
   expect(tree).toContain('title="No project"');
   expect(tree).toContain('aria-label="Collapse Shipping"');
   expect(tree).toContain('+ New trigger');
+});
+
+test("merge queue positions, landing, and pending replace mate attention in the sidebar", () => {
+  const landing = { ...card("landing", "fleet", "held", 0), holder: "merge-queue", verify: { status: "landing", reviewRounds: 1, updatedAt: 0 } } as const;
+  const ready = { ...card("ready", "fleet", "held", 0), holder: "merge-queue" };
+  const pending = card("pending", "fleet", "running", 0);
+  const item = { project: "fleet", kind: "card", phase: "ready", head: "commit", approval: null } as const;
+  const markup = render([landing, ready, pending], false, [], {}, undefined, [
+    { ...item, id: landing.id }, { ...item, id: ready.id }, { ...item, id: pending.id, phase: "pending" },
+  ]);
+  expect(markup).toContain('aria-label="Landing"');
+  expect(markup).toContain('aria-label="In merge queue · #2"');
+  expect(markup).toContain('aria-label="Merge queue · Pending"');
+  expect(markup).not.toContain("Needs mate attention");
 });
 
 const history = ["one", "two"].flatMap((project) => Array.from({ length: 11 }, (_, i) =>
