@@ -16,10 +16,10 @@ const workerCommand = `set -ex
   pwd -P
   ls -di . "$FLEET_WORKTREE"
   if command -v findmnt >/dev/null; then findmnt -T . -o TARGET,SOURCE,FSTYPE; fi
-  uname -n
   test -f startup.ok
-  command -v hostname
-  hostname > ran.on
+  node=$(uname -n)
+  test -n "$node"
+  printf '%s\\n' "$node" > ran.on
   ls -li ran.on
   test -s ran.on
   git add -- ran.on startup.ok
@@ -63,7 +63,7 @@ try {
         ls -ldi . ran.on >&2
         if command -v findmnt >/dev/null; then findmnt -T . -o TARGET,SOURCE,FSTYPE >&2; fi
         ref=${shellQuote(`refs/heads/${card.branchName}`)}
-        expected=$(hostname)
+        expected=$(uname -n)
         test -n "$expected"
         test "$(cat ran.on)" = "$expected"
         test "$(git show "$ref:ran.on")" = "$expected"
