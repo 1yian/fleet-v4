@@ -15,7 +15,6 @@ export const arms = ['baseline','prompt-only','inline'] as const;
 type Arm = typeof arms[number];
 const providers = ['anthropic','openai-codex','xai'];
 type Trial = { id:string; arm:Arm; provider:string; repetition:number; case:number };
-const git = (...args:string[]) => execFileSync('git',args,{encoding:'utf8'}).trimEnd();
 const json = (file:string,v:unknown) => writeFileSync(file,JSON.stringify(v,null,2)+'\n');
 const read = <T>(file:string):T => JSON.parse(readFileSync(file,'utf8'));
 function shuffle<T>(a:T[]) { for(let i=a.length-1;i>0;i--){const j=randomInt(i+1);[a[i],a[j]]=[a[j]!,a[i]!];} return a; }
@@ -25,9 +24,7 @@ function prepare(dir:string) {
   for(const provider of providers) for(const repetition of [1,2]) for(const [i] of fixture.prompts.entries()) for(const arm of arms) trials.push({provider,repetition,case:i+1,arm,id:randomUUID()});
   json(join(dir,'private/trials.json'),shuffle(trials));
   json(join(dir,'fixture.json'),fixture);
-  for(const [arm,revision] of Object.entries({baseline:'c3fb109^','prompt-only':'c3fb109',inline:git('rev-parse','HEAD')})) {
-    json(join(dir,`private/${arm}.json`),{ revision:git('rev-parse',revision), mate:git('show',`${revision}:prompts/mate.md`), guide:git('show',`${revision}:prompts/ui-compose.md`)});
-  }
+  execFileSync('tar',['-xzf',join(import.meta.dir,'packet.tar.gz'),'-C',dir,'private/baseline-renderer.tsx',...arms.map(arm=>`private/${arm}.json`)]);
   const groups=trials.filter(t=>t.arm==='inline').map(t=>({question:fixture.prompts[t.case-1], replies:shuffle(trials.filter(o=>o.case===t.case && o.provider===t.provider && o.repetition===t.repetition).map(o=>o.id))}));
   json(join(dir,'review/groups.json'),groups);
   json(join(dir,'review/ballots.json'),groups.map(g=>({...g,ranking:[],reason:'', answers:g.replies.map(id=>({id,grounded:null,formatFit:null,clearWithoutUI:null,redundant:null,lookupSeconds:null,firstUsefulPart:null,misplacedParts:null,duplicateParts:null,replayLoss:null,approvalSideEffect:null,keyboardOK:null,narrowOK:null}))})));
@@ -68,11 +65,18 @@ async function main(){
     const visualTurn=new ChatTurnActivity(undefined,s=>s);
     let firstEvidenceMs:number|null=null, pending:GenerativeUiSpec|undefined, status='round-limit', attempts=0, totalTokens=0;
     for(let round=0;round<4;round++) {
-      const reply=await router.models.completeSimple(m,ctx,{maxTokens:1200,signal:AbortSignal.timeout(90000)});ctx.messages.push(reply); totalTokens+=reply.usage.output;
-      if(reply.stopReason==='error' || reply.stopReason==='aborted') throw Error(`Provider failed on ${t.id}; partial trial not saved. Resume with same command.`);
+      const signal=AbortSignal.timeout(90000);
+      let reply;
+      try { reply=await router.models.completeSimple(m,ctx,{maxTokens:1200,signal}); }
+      catch {
+        if(!signal.aborted) throw Error(`Provider transport failed on ${t.id}; resume with the same command.`);
+        status='timeout'; issues.push('Provider call timed out'); break;
+      }
+      ctx.messages.push(reply); totalTokens+=reply.usage.output;
+      const failure=signal.aborted || reply.stopReason==='aborted' ? 'timeout' : reply.stopReason==='error' ? 'error' : undefined;
       for(const b of reply.content) {
         if(b.type==='text' && b.text.trim()) { parts.push({type:'text',text:b.text}); presentedAtMs.push(Math.round(performance.now()-start)); firstEvidenceMs??=Math.round(performance.now()-start); }
-        if(b.type!=='toolCall') continue;
+        if(b.type!=='toolCall' || failure) continue;
         let result=p.guide,error=false;
         if(!b.arguments.guide){attempts++;try {
           const spec=JSON.parse(String(b.arguments.spec)) as GenerativeUiSpec; const issue=assess(t.arm,spec);if(issue) throw Error(issue);
@@ -81,6 +85,7 @@ async function main(){
         }catch(e){result=e instanceof SyntaxError?'Invalid JSON':String(e);issues.push(result);error=true;}}
         ctx.messages.push({role:'toolResult',toolCallId:b.id,toolName:b.name,content:[{type:'text',text:result}],isError:error,timestamp:Date.now()});
       }
+      if(failure){status=failure;issues.push(failure==='timeout'?'Provider call timed out':'Provider returned an error');break;}
       if(reply.stopReason!=='toolUse'){status=reply.stopReason;break;}
     }
     if(pending) presentedAtMs.push(Math.round(performance.now()-start));

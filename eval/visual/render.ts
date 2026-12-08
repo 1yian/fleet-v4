@@ -19,7 +19,7 @@ writeFileSync(join(dest,'theme.css'),css);
 // Pin the original permissive end renderer for the historical baseline arm.
 for(const old of [true,false]) {
  const entry=resolve('eval/visual/view.tsx');
- const build=await Bun.build({entrypoints:[entry],target:'browser',format:'iife',minify:true,define:{'process.env.NODE_ENV':'"production"'},plugins:old?[{name:'baseline',setup(b){b.onLoad({filter:/GenerativeUI\.tsx$/},({path})=>({contents:execFileSync('git',['show','c3fb109^:web/src/components/GenerativeUI.tsx'],{encoding:'utf8'}),loader:'tsx',resolveDir:resolve(path,'..')}));}}]:[]});
+ const build=await Bun.build({entrypoints:[entry],target:'browser',format:'iife',minify:true,define:{'process.env.NODE_ENV':'"production"'},plugins:old?[{name:'baseline',setup(b){b.onLoad({filter:/GenerativeUI\.tsx$/},({path})=>({contents:readFileSync(join(priv,'baseline-renderer.tsx'),'utf8'),loader:'tsx',resolveDir:resolve(path,'..')}));}}]:[]});
  if(!build.success) throw Error(build.logs.join('\n')); writeFileSync(join(dest,old?'surface-1.js':'surface-2.js'),await build.outputs[0]!.text());
 }
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH || chromium.executablePath()});
