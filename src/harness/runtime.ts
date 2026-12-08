@@ -27,6 +27,7 @@ import {
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult,
 } from "../runner/hosts.ts";
 import { createWorkerExecutionEnv, ensureMergeGuardShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
+import { readReviewChange } from "../runner/reviewChange.ts";
 import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -35,7 +36,7 @@ import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics
 import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { reviewSummary } from "../runner/reviewVerdict.ts";
-import { latestBuilderReport, runReviewRound } from "./reviewRound.ts";
+import { latestBuilderReport, restoreReviewTools, runReviewRound } from "./reviewRound.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { CaptainInbox, type BusyMode } from "./captainInbox.ts";
@@ -101,6 +102,10 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
   }
 }
 
+type GateOptions = { captainApproved?: boolean; approvedHead?: string; allowRunning?: boolean; initiatedBy?: string };
+type GateCheckpoint = Pick<Card, "epoch" | "state" | "holder"> & { options: GateOptions };
+const parkedGate = { status: "pending", message: "Merge gate parked for daemon restart." } as const;
+
 export class FleetRuntime {
   readonly configStore: ConfigStore;
   readonly secretStore: SecretStore;
@@ -132,7 +137,7 @@ export class FleetRuntime {
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>();
   private readonly chatMessages = new Map<string, ChatMessage[]>();
   private readonly liveStreams = new Map<string, LiveStreamState>();
-  private readonly mergeGates = new Set<string>();
+  private readonly mergeGates = new Map<string, Promise<ActionReply>>();
   private readonly activeWorkers = new Map<string, Promise<void>>();
   private readonly workerCheckpoints = new Map<string, () => void>();
   private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
@@ -415,7 +420,8 @@ export class FleetRuntime {
     for (const [mate, id] of this.mateConversations) this.bindMate(mate, String(id));
     this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
     beforeResume?.();
-    await this.resumeWorkers();
+    const gateOwners = this.resumeMergeGates();
+    await this.resumeWorkers(gateOwners);
     this.harness.resume();
     this.dreaming.seedScheduleIfNew();
     await diagPromise;
@@ -565,7 +571,7 @@ export class FleetRuntime {
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.harness?.close(BACKGROUND_CONTEXT);
-    await Promise.all(this.activeWorkers.values());
+    await Promise.allSettled([...this.activeWorkers.values(), ...this.mergeGates.values()]);
     await this.codemodeSandbox?.close().catch(() => {});
     this.codemodeSandbox = null;
   }
@@ -987,7 +993,28 @@ export class FleetRuntime {
     return (await this.runMergeGate(cardId, { initiatedBy: req?.role === "mate" ? req.mateId : undefined })).message;
   }
 
-  private async runMergeGate(cardId: string, opts?: { readonly captainApproved?: boolean; readonly builderProvider?: string; readonly allowRunning?: boolean; readonly initiatedBy?: string }): Promise<ActionReply> {
+  private resumeMergeGates(): Set<string> {
+    const pending = this.cards.gateCheckpoints<GateCheckpoint>("merge");
+    for (const [id, cp] of pending) {
+      const c = this.cards.get(id);
+      const question = c && legacyReviewDecision(this.cards, c);
+      if (c?.epoch !== cp.epoch || c.state !== cp.state || c.holder !== cp.holder || c.verify?.awaitingReviewAnswers || (question?.holder === "captain" && question.state === "held")) {
+        pending.delete(id);
+        this.cards.checkpointGate(id, "merge", null);
+      }
+    }
+    const owners = new Set(pending.keys());
+    restoreReviewTools(this.cards, this.reviewTools, owners);
+    for (const [id, cp] of pending) {
+      void this.runMergeGate(id, cp.options, true).catch(err => {
+        const c = this.cards.get(id);
+        if (!this.stopped && c?.epoch === cp.epoch && c.state === cp.state && c.holder === cp.holder) this.cards.hold(id, c.mate, { by: "system:verify", reason: this.scrubber.scrubText(String(err)) });
+      });
+    }
+    return owners;
+  }
+
+  private async runMergeGate(cardId: string, opts: GateOptions = {}, recovering = false): Promise<ActionReply> {
     const card = this.cards.get(cardId);
     if (card?.state === "queued" && card.holder === "worker") return { status: "pending", message: `Builder work queued for ${cardId}; the merge gate will retry after verification.` };
     if (card?.state === "running" && !opts?.allowRunning) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
@@ -998,11 +1025,29 @@ export class FleetRuntime {
     const question = card && legacyReviewDecision(this.cards, card);
     if (question?.state === "held" && question.holder === "captain") return { status: "pending", message: `Waiting on captain review decision ${question.id}.` };
     if (this.mergeGates.has(cardId)) return { status: "pending", message: `Merge gate already in progress for ${cardId}.` };
-    this.mergeGates.add(cardId);
-    try { return await this.verifyAndLand(cardId, opts); } finally { this.mergeGates.delete(cardId); }
+    if (!card) return { status: "failed", message: `Unknown card ${cardId}.` };
+    const options = opts.captainApproved ? { ...opts, approvedHead: opts.approvedHead ?? card.verify?.verifiedHead } : opts;
+    this.cards.checkpointGate(cardId, "merge", { epoch: card.epoch, state: card.state, holder: card.holder, options });
+    if (this.stopped) return parkedGate;
+    const run = this.verifyAndLand(cardId, options, recovering).finally(() => {
+      if (!this.stopped) {
+        this.cards.checkpointGate(cardId, "merge", null);
+        // A recovered gate can exit before invoking review (e.g. a dirty tree).
+        if (recovering) {
+          const cp = this.cards.gateCheckpoint<{ conversation: string }>(cardId, "review");
+          if (cp) {
+            this.reviewTools.assignments.delete(cp.conversation);
+            this.cards.checkpointGate(cardId, "review", null);
+          }
+        }
+      }
+      this.mergeGates.delete(cardId);
+    });
+    this.mergeGates.set(cardId, run);
+    return run;
   }
 
-  private async verifyAndLand(cardId: string, opts?: { readonly captainApproved?: boolean; readonly builderProvider?: string; readonly initiatedBy?: string }): Promise<ActionReply> {
+  private async verifyAndLand(cardId: string, opts: GateOptions, recovering: boolean): Promise<ActionReply> {
     const card = this.cards.get(cardId);
     if (!card || card.state === "done" || card.state === "canceled" || !card.project || !card.worktreePath || !card.branchName) return { status: "failed", message: `Card ${cardId} does not have an active repo worktree to merge.` };
     const repo = this.configStore.getRepo(card.project);
@@ -1013,6 +1058,20 @@ export class FleetRuntime {
     // retrying the gate is not an actionable change for the mate.
     this.cards.discardWait(card.id, `upstream ${repo.baseBranch} moved; rebase pending`);
     const rigor = card.rigor ?? repo.rigor;
+    // Git and the board do not share a transaction. Reconcile a committed ff-only
+    // landing before attempting to verify what would now be an empty diff.
+    if (recovering && (card.verify?.status === "landing" || card.verify?.status === "merged") && card.verify.verifiedHead) {
+      const head = card.verify.verifiedHead;
+      const change = await readReviewChange(card.worktreePath, repo.baseBranch, host);
+      if (change.head === head && change.base === head) {
+        const message = `Confirmed verified ${head} landed on ${repo.baseBranch}.`;
+        this.cards.updateExecution(cardId, { verify: { ...card.verify, status: "merged", landingMessage: message, updatedAt: Date.now() } });
+        const closed = this.cards.closeCard(cardId, message, "system:landing");
+        if (closed) this.cleanupCardWorktreeIfPresent(closed.card);
+        return { status: "merged", branch: repo.baseBranch, message };
+      }
+    }
+
     const entries = this.cards.listEntries(card.id);
     const evidence = latestBuilderReport(entries, card.id)?.text;
     const rebases = entries.filter((e) => e.by === LANDING_REBASE);
@@ -1020,12 +1079,14 @@ export class FleetRuntime {
     const rebaseTarget = lastRebase?.meta?.rebaseTarget;
     const approvedFingerprint = lastRebase?.meta?.approvedFingerprint;
 
+    if (this.stopped) return parkedGate;
     const ver = await runInternalVerification({
       card, repo, host, evidence, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
-      review: (change) => runReviewRound({ cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s) }),
+      review: (change) => runReviewRound({ stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s) }),
       decisions: this.decisions, scrubber: this.scrubber,
     });
+    if (this.stopped) return parkedGate;
     const cur = this.cards.get(cardId);
     if (!cur || cur.state !== card.state || cur.holder !== card.holder || cur.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${cardId} changed during verification.` };
     this.cards.updateExecution(card.id, { verify: ver.verify });
@@ -1042,7 +1103,7 @@ export class FleetRuntime {
       }
       return { status: "failed", message: ver.reason };
     }
-    const captainApproved = opts?.captainApproved || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
+    const captainApproved = (opts.captainApproved && (!recovering || opts.approvedHead === ver.verify.verifiedHead)) || (ver.fingerprint !== undefined && ver.fingerprint === approvedFingerprint);
     if (ver.needsCaptainMerge && !captainApproved) {
       if (ver.verify.verdict?.code === "clear") this.cards.enqueueSystemWake(card.mate, "review.ready", `${card.id} ${reviewSummary(ver.verify.verdict)}`, { cardId: card.id });
       this.cards.hold(card.id, "captain", {
@@ -1069,6 +1130,7 @@ export class FleetRuntime {
       this.cards.hold(card.id, card.mate, { by: "system:review", reason: "No clear verdict covers the merge candidate." });
       return { status: "failed", message: "Merge held: missing clear verdict." };
     }
+    this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "landing", updatedAt: Date.now() } });
     const landing = await landBranchOnBase({ repo, host, worktreePath: card.worktreePath, branchName: card.branchName, verifiedHead });
     if (landing.status === "merged") {
       this.cards.updateExecution(card.id, { verify: { ...ver.verify, status: "merged", landingMessage: landing.message, updatedAt: Date.now() } });
@@ -1076,8 +1138,10 @@ export class FleetRuntime {
       if (closed) this.cleanupCardWorktreeIfPresent(closed.card);
       return { status: "merged", branch: repo.baseBranch || "main", message: landing.message };
     }
+    if (this.stopped) return parkedGate;
     const live = this.cards.get(cardId);
     if (!live || live.state !== card.state || live.holder !== card.holder || live.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${cardId} changed during landing.` };
+    this.cards.updateExecution(card.id, { verify: ver.verify });
     if (landing.status === "behind" || landing.status === "conflict") {
       if (rebases.length >= MAX_LANDING_REBASES) {
         const reason = `Exceeded ${MAX_LANDING_REBASES} rebase-and-reverify landing cycles. ${landing.message}`;
@@ -1184,6 +1248,7 @@ export class FleetRuntime {
   reapExpiredLeases(now = Date.now()): number {
     let reaped = 0;
     for (const c of this.cards.listExpiredRunning(now)) {
+      if (this.mergeGates.has(c.id)) continue;
       reaped++;
       const abort = this.activeWorkerAborts.get(c.id);
       if (abort) void abort();
@@ -1241,7 +1306,7 @@ export class FleetRuntime {
     const claimed = this.cards.claimNextQueued(
       enabledHosts.length ? enabledHosts.map((h) => h.id) : [this.hostId],
       WORKER_ACTIVE_LEASE_MS,
-      [...this.activeWorkers.keys(), ...this.mergeGates],
+      [...this.activeWorkers.keys(), ...this.mergeGates.keys()],
     );
     if (!claimed) return;
     if (this.activeWorkers.has(claimed.id)) { this.cards.queue(claimed.id); return; }
@@ -1254,16 +1319,17 @@ export class FleetRuntime {
     this.conversationMeta.set(convKey, { role: "worker", mateId: card.mate, parentId: card.mate, cardId: card.id, repoId: repo.id, baseBranch: repo.baseBranch, worktreePath, branchName, charter: "", memorySummary: "" });
   }
 
-  private async resumeWorkers(): Promise<void> {
+  private async resumeWorkers(gateOwners: ReadonlySet<string>): Promise<void> {
     const now = Date.now();
     const running = this.cards.list({ state: "running" });
     const { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT);
     for (const card of running) {
       const repo = card.project && this.configStore.getRepo(card.project);
-      if (repo && card.conversationId && card.worktreePath && card.branchName)
+      if (!gateOwners.has(card.id) && repo && card.conversationId && card.worktreePath && card.branchName)
         this.bindWorker(card, card.conversationId, repo, card.worktreePath, card.branchName);
     }
     for (const card of this.cards.listExpiredRunning(now)) {
+      if (gateOwners.has(card.id)) continue;
       if (card.conversationId) {
         const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT);
         await conv?.abort(BACKGROUND_CONTEXT);
@@ -1272,6 +1338,7 @@ export class FleetRuntime {
     }
     this.reapExpiredLeases(now);
     for (const card of this.cards.list({ state: "running" })) {
+      if (gateOwners.has(card.id)) continue;
       const legacy = submissions.find((s) => s.type === "input" && !s.requestId && String(s.conversationId) === card.conversationId);
       void this.runWorkerCard(card, undefined, legacy?.id);
     }
@@ -1409,7 +1476,7 @@ export class FleetRuntime {
         }
         if (decision.action === "finish") {
           renew(WORKER_TOOL_LEASE_MS, true);
-          await this.runMergeGate(card.id, { allowRunning: true, builderProvider: sel.provider });
+          await this.runMergeGate(card.id, { allowRunning: true });
           return;
         }
         if (decision.action === "continue") {

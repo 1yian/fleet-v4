@@ -6,6 +6,7 @@ import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import { validateVerdict, type ReviewVerdict } from "../runner/reviewVerdict.ts";
 
 export interface ReviewAssignment {
+  onVerdict?: (verdict: ReviewVerdict) => void;
   host?: HostConfig; worktree: string; head: string; base: string; previous?: string; previousBase?: string; verdict?: ReviewVerdict;
 }
 export class ReviewWorkerTools {
@@ -15,7 +16,12 @@ export class ReviewWorkerTools {
     const r = this.assignments.get(id);
     if (!r || r.verdict) throw new Error("No open review assignment.");
     return runReviewerAxi(args, {
-      verdict: (raw) => { const v = validateVerdict(raw, r.head); r.verdict = validateVerdict({ ...v, note: this.scrub(v.note), findings: v.findings.map((f) => ({ ...f, id: this.scrub(f.id), file: this.scrub(f.file), text: this.scrub(f.text) })) }, r.head); },
+      verdict: (raw) => {
+        const v = validateVerdict(raw, r.head);
+        const verdict = validateVerdict({ ...v, note: this.scrub(v.note), findings: v.findings.map((f) => ({ ...f, id: this.scrub(f.id), file: this.scrub(f.file), text: this.scrub(f.text) })) }, r.head);
+        r.onVerdict?.(verdict);
+        r.verdict = verdict;
+      },
       read: async (kind, file, start) => {
         if (!file || file.startsWith("/") || file.split("/").includes("..") || file.includes("\0")) throw new Error("Expected a repository-relative path.");
         if (!Number.isSafeInteger(start) || start < 0) throw new Error("Invalid offset.");

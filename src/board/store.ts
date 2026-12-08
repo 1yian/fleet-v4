@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS mate_inbox (seq INTEGER PRIMARY KEY, mate TEXT NOT NU
 CREATE INDEX IF NOT EXISTS idx_mate_inbox ON mate_inbox(mate, seq);
 CREATE TABLE IF NOT EXISTS wake_log (id INTEGER PRIMARY KEY AUTOINCREMENT, mate TEXT NOT NULL, batch_id INTEGER NOT NULL, notes_json TEXT NOT NULL, delivered_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_wake_log_delivered ON wake_log(delivered_at DESC);
+CREATE TABLE IF NOT EXISTS gate_checkpoints (card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE, kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(card_id, kind));
 CREATE TABLE IF NOT EXISTS card_chases (card_id TEXT NOT NULL, mate TEXT NOT NULL, last_chased_at INTEGER NOT NULL, chase_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (card_id, mate));
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);`;
 
@@ -258,7 +259,7 @@ export class CardStore {
     const maxCount = opts?.maxCount ?? CHASE_MAX_COUNT;
     const expired = this.db.query("SELECT id FROM cards WHERE json_extract(wait_json, '$.until') <= ?").all(now) as { id: string }[];
     for (const { id } of expired) this.clearWait(id, "expired", now);
-    const rows = this.db.query(`SELECT c.id, c.title, c.holder, c.mate, c.updated_at, json_extract(c.verify_json, '$.awaitingReviewAnswers') AS review_pending FROM cards c WHERE ${CHASE_ELIGIBLE} AND c.updated_at <= ?`).all(now, now, now - Math.min(baseMs, REVIEW_QUESTION_REMINDER_MS)) as Array<{ id: string; title: string; holder: string; mate: string; updated_at: number; review_pending: number | null }>;
+    const rows = this.db.query(`SELECT c.id, c.title, c.holder, c.mate, c.updated_at, json_extract(c.verify_json, '$.awaitingReviewAnswers') AS review_pending FROM cards c WHERE ${CHASE_ELIGIBLE} AND NOT EXISTS (SELECT 1 FROM gate_checkpoints g WHERE g.card_id = c.id AND g.kind = 'merge') AND c.updated_at <= ?`).all(now, now, now - Math.min(baseMs, REVIEW_QUESTION_REMINDER_MS)) as Array<{ id: string; title: string; holder: string; mate: string; updated_at: number; review_pending: number | null }>;
     const hasPendingWake = (cardId: string, mate: string) =>
       Boolean(this.db.query("SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.card_id = ? LIMIT 1").get(mate, cardId));
     let count = 0;
@@ -615,6 +616,21 @@ export class CardStore {
 
   listExpiredRunning(now = Date.now()): Card[] {
     return (this.db.query(`${CARD_SELECT} WHERE c.state = 'running' AND c.lease_until IS NOT NULL AND c.lease_until <= ?`).all(now) as Row[]).map((r) => this.mapCard(r));
+  }
+
+  gateCheckpoints<T>(kind: "merge" | "review"): Map<string, T> {
+    const rows = this.db.query("SELECT card_id, data FROM gate_checkpoints WHERE kind = ?").all(kind) as { card_id: string; data: string }[];
+    return new Map(rows.map(row => [row.card_id, JSON.parse(row.data) as T]));
+  }
+
+  gateCheckpoint<T>(cardId: string, kind: "merge" | "review"): T | undefined {
+    const row = this.db.query("SELECT data FROM gate_checkpoints WHERE card_id = ? AND kind = ?").get(cardId, kind) as { data: string } | null;
+    return row ? JSON.parse(row.data) as T : undefined;
+  }
+
+  checkpointGate(cardId: string, kind: "merge" | "review", data: object | null): void {
+    if (data) this.db.run("INSERT OR REPLACE INTO gate_checkpoints VALUES (?, ?, ?)", [cardId, kind, JSON.stringify(data)]);
+    else this.db.run("DELETE FROM gate_checkpoints WHERE card_id = ? AND kind = ?", [cardId, kind]);
   }
 
   suspendWorker(id: string, epoch: number, summary?: string): void {

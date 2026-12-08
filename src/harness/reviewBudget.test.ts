@@ -7,8 +7,7 @@ function round(code: ReviewRound["verdict"]["code"], head = "old", base = "main"
 }
 function review(history: ReviewRound[], head: string, base: string, fingerprint: string) {
   return runReviewRound({ builder: { id: "builder" }, maxRounds: 2, change: { head, base, fingerprint },
-    cards: { listEntries: () => history.map((r) => ({ kind: "verify", by: "system:review", meta: { round: r } })), addEntry: () => {} },
-    router: { resolveReviewer: () => { throw new Error("review requested"); } },
+    cards: { listEntries: () => history.map((r) => ({ kind: "verify", by: "system:review", meta: { round: r } })), addEntry: () => {}, list: () => { throw new Error("review requested"); } },
   } as unknown as Parameters<typeof runReviewRound>[0]);
 }
 

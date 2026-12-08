@@ -63,26 +63,119 @@ test("the mate can surface a single review choice and settle the rest without re
   }
 });
 
+function fixture(root: string) {
+  const path = join(root, "repo");
+  const worktreePath = join(root, "worktree");
+  const baseBranch = "fixture-base";
+  const branchName = "fleet/fixture";
+  mkdirSync(path);
+  git(path, "init", "-b", baseBranch);
+  git(path, "config", "user.name", "Fleet Test");
+  git(path, "config", "user.email", "test@fleet.local");
+  git(path, "commit", "--allow-empty", "-m", "Base commit");
+  const base = git(path, "rev-parse", "HEAD");
+  git(path, "worktree", "add", "-b", branchName, worktreePath);
+  writeFileSync(join(worktreePath, "change.txt"), "Builder change\n");
+  git(worktreePath, "add", "change.txt");
+  git(worktreePath, "commit", "-m", "Builder change");
+
+  writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json") }));
+  return { path, worktreePath, baseBranch, branchName, base };
+}
+
+for (const scenario of ["code", "proof", "missing conversation"] as const) test(`restart during independent review: ${scenario}`, async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-parked-gate-"));
+  const { path, worktreePath, branchName, baseBranch } = fixture(root);
+  const reopen = () => createFleetInstance({ fleetHome: root, startScheduler: false });
+  let rt = await reopen();
+  try {
+    const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, mergePolicy: "auto", rigor: "careful", review_reviewer_per_round: "fresh" });
+    rt.configStore.upsertRepo(repo);
+    const builder = rt.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", project: repo.id, title: "Builder", body: "Add change" });
+    rt.cards.updateExecution(builder.id, { worktreePath, branchName });
+    const change = await readReviewChange(worktreePath, baseBranch);
+    const verdict = { code: "clear", risk: "low", note: "OK", findings: [], head: change.head };
+    if (scenario === "proof") rt.cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: "Code clear", meta: { round: { base: change.base, fingerprint: change.fingerprint, round: 1, model: "test/model", verdict } } });
+    rt.cards.addEntry(builder.id, { by: `worker:${builder.id}`, kind: "reply", text: `LIVE PROOF ${change.head}: ran live` });
+    const started = Promise.withResolvers<void>();
+    const waiting = Promise.withResolvers<never>();
+    const inputs: { requestId: string; content: string }[] = [];
+    const submitVerdict = async (id: string) => expect((await rt["reviewTools"].execute(id, ["verdict", JSON.stringify(verdict)])).exitCode).toBe(0);
+    const model = async () => ({ provider: "test", modelId: "model", family: "other", thinkingLevel: "low", tier: "default" } as const);
+    rt.router.resolveReviewer = model;
+    rt["harness"] = {
+      createConversation: async () => ({ id: 42, submit: async (input: typeof inputs[number]) => ({ wait: async () => {
+        inputs.push(input);
+        if (scenario === "proof") await submitVerdict("42"); // Tool committed before the durable turn settled.
+        started.resolve();
+        return waiting.promise;
+      } }) }),
+      close: async () => waiting.reject(new Error("Harness is closed")),
+    } as never;
+    const token = rt.mintAxiToken({ role: "mate", mateId: builder.mate });
+    const reply = rt.executeAxi(token, ["merge", builder.id]);
+    await started.promise;
+    expect(rt.cards.enqueueStaleChases(() => null, { baseMs: 1, now: Date.now() + 60_000 })).toBe(0);
+    await rt.stop();
+    await reply;
+    expect(rt.cards.pendingWakesByMate()).toEqual([]);
+    expect(rt.cards.get(builder.id)?.verify).toBeNull();
+    rt.cards.close();
+
+    rt = await reopen();
+    rt.router.resolveReviewer = model;
+    const restored = (id: number) => ({ id, submit: async (input: typeof inputs[number]) => ({ wait: async () => {
+      inputs.push(input);
+      if (scenario !== "proof") await submitVerdict(String(id));
+      return { status: "done" };
+    } }) });
+    rt["harness"] = {
+      conversation: async (id: number) => { expect(id).toBe(42); return scenario === "missing conversation" ? undefined : restored(id); },
+      createConversation: async () => { expect(scenario).toBe("missing conversation"); return restored(43); },
+    } as never;
+    rt["resumeMergeGates"](); // The same startup hook used before harness.resume(), without running the scheduler.
+    await Promise.all(rt["mergeGates"].values());
+    expect(inputs).toHaveLength(2);
+    if (scenario !== "missing conversation") expect(inputs[1]).toEqual(inputs[0]);
+    const card = rt.cards.get(builder.id)!;
+    expect(card.verify?.reviewRounds).toBe(1);
+    expect(card.state).toBe(scenario === "proof" ? "done" : "queued");
+    if (scenario === "proof") expect(git(path, "rev-parse", baseBranch)).toBe(change.head);
+    expect(rt.cards.pendingWakesByMate()).toEqual([]);
+    expect(rt.cards.gateCheckpoints("merge").size + rt.cards.gateCheckpoints("review").size).toBe(0);
+  } finally {
+    rt.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restart after git fast-forward reconciles the landing instead of failing empty-diff verification", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-landing-"));
+  const { path, worktreePath, branchName, baseBranch } = fixture(root);
+  const runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
+  try {
+    const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch });
+    runtime.configStore.upsertRepo(repo);
+    const card = runtime.cards.create({ mate: "firstmate", title: "Land", body: "Land the change", project: repo.id, state: "held", holder: "firstmate" });
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    runtime.cards.updateExecution(card.id, { branchName, worktreePath, verify: { status: "landing", verifiedHead: head, reviewRounds: 0, updatedAt: Date.now() } });
+    runtime.cards.checkpointGate(card.id, "merge", { epoch: card.epoch, state: card.state, holder: card.holder, options: {} });
+    git(path, "merge", "--ff-only", head);
+    runtime["resumeMergeGates"]();
+    await Promise.all(runtime["mergeGates"].values());
+    expect(runtime.cards.get(card.id)).toMatchObject({ state: "done", verify: { status: "merged", verifiedHead: head } });
+    expect(runtime.cards.gateCheckpoints("merge").size).toBe(0);
+  } finally {
+    runtime.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("standard fleet merge accepts a worker handoff as verification evidence", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-merge-evidence-"));
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
   try {
-    const path = join(root, "repo");
-    const worktreePath = join(root, "worktree");
-    const baseBranch = "fixture-base";
-    const branchName = "fleet/fixture";
-    mkdirSync(path);
-    git(path, "init", "-b", baseBranch);
-    git(path, "config", "user.name", "Fleet Test");
-    git(path, "config", "user.email", "test@fleet.local");
-    git(path, "commit", "--allow-empty", "-m", "Base commit");
-    const base = git(path, "rev-parse", "HEAD");
-    git(path, "worktree", "add", "-b", branchName, worktreePath);
-    writeFileSync(join(worktreePath, "change.txt"), "Builder change\n");
-    git(worktreePath, "add", "change.txt");
-    git(worktreePath, "commit", "-m", "Builder change");
-
-    writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json") }));
+    const { path, worktreePath, baseBranch, branchName, base } = fixture(root);
     runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
     const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, mergePolicy: "ask_always", rigor: "standard" });
     runtime.configStore.upsertRepo(repo);
