@@ -7,7 +7,6 @@ import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
 import { MateTurns } from "../src/harness/turnState.ts";
 import { readReviewChange } from "../src/runner/reviewChange.ts";
 import { validateVerdict } from "../src/runner/reviewVerdict.ts";
-import { detectBlockedMergeCommand } from "../src/runner/sandbox.ts";
 import { landBranchOnBase, rebaseWorktreeOntoBase, runInternalVerification } from "../src/runner/verify.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
@@ -119,8 +118,6 @@ async function run(): Promise<void> {
   try {
     const secretPlain = "sk-live-fleetdemo-9876543210xyz";
     const secretB64 = Buffer.from(secretPlain).toString("base64");
-    assert(detectBlockedMergeCommand("git push origin main") !== null, "git push origin main must be blocked");
-    assert(detectBlockedMergeCommand("gh pr merge 42 --squash") !== null, "gh pr merge must be blocked");
 
     const decisionCard = runtime.cards.create({
       mate: "firstmate",

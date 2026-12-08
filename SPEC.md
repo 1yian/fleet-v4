@@ -217,10 +217,9 @@ Fleet runs exclusively on our own harness, `ypi`, ported onto `@earendil-works/p
   - `auto`: Auto-merge once verification and required checks are green.
   - `ask_on_breaking`: Auto-merge green non-breaking changes; emit a captain merge approval card for breaking changes (API, schema, migration, config, or behavioral breaks). Assessed independently at the verification gate via Jev (`breaking | non_breaking | unclear`), failing safe to asking the captain on `unclear` or failure.
   - `ask_always`: Always emit a captain merge approval card before merging.
-- **Practical merge guardrails (zero per-lane token minting)**:
-  - Keep the host's single existing `gh` / SSH login rather than minting per-lane tokens.
-  - Block accidental agent merges and default-branch pushes (`gh pr merge`, `gh api .../merge`, `git push` targeting the repo's base branch) via both a `pi-durable` `beforeTool` hook on `bash` and tiny `~/.fleet/shims/{gh,git}` wrappers prepended to agent `PATH` (normal reads, commits, and feature-branch pushes pass straight through).
-  - Fleet's Server/Runner bypasses the shim and invokes the real binaries only after `merge_policy` passes.
+- **Landing and repository permissions**:
+  - Fleet's merge gate is the normal landing path. It applies `merge_policy`, required verification and reviews, and coordinates queued landings.
+  - Fleet uses the host's existing `gh` / SSH login rather than minting per-lane tokens. Direct commands are subject to ordinary repository permissions and branch protections, not Fleet shell blocks.
 - **Fast-moving `main` landing loop (strict up-to-date branch protection)**:
   - If the repo supports GitHub Merge Queue or `gh pr merge --auto`, enqueue directly and let GitHub serialize rebases and checks.
   - Otherwise, treat `auto` / `non_breaking` / captain `Merge` approval as a durable **landing intent** under a **per-repo landing lock** (1 PR landing at a time per repo so parallel Fleet workers do not race each other's CI).

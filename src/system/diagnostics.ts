@@ -141,7 +141,7 @@ export class DiagnosticsEngine {
         addIssue(`host-offline-${probe.hostId}`, "error", "host", `Machine "${probe.label}" is unreachable`, probe.error || `SSH connection to ${probe.sshTarget} failed.`, `Verify SSH access to ${probe.sshTarget} or disable the machine.`);
       } else {
         if (!probe.tools.git) addIssue(`host-nogit-${probe.hostId}`, "error", "host", `Git missing on "${probe.label}"`, "Workers require git to create isolated worktrees.", `Install git on ${probe.label}.`);
-        if (probe.sshTarget && !probe.shimsInstalled) addIssue(`host-bootstrap-${probe.hostId}`, "warn", "host", `Machine "${probe.label}" needs Fleet bootstrap`, "Remote workspace directory and merge guards are not initialized yet.", "Run bootstrap on this machine.");
+        if (probe.sshTarget && !probe.shimsInstalled) addIssue(`host-bootstrap-${probe.hostId}`, "warn", "host", `Machine "${probe.label}" needs Fleet bootstrap`, "Remote workspace or Fleet worker CLI shims need to be initialized or updated.", "Run bootstrap on this machine.");
       }
     }
 

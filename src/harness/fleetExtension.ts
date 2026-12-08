@@ -3,7 +3,6 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, GenerationTask, hook, section, ToolTask, type Extension } from "@earendil-works/pi-durable";
 import { skillPrompt } from "../axi/skills.ts";
-import { detectBlockedMergeCommand } from "../runner/sandbox.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { hasFleetInvocation } from "../axi/chatActions.ts";
 import type { ChatToolTrace } from "./runtime.ts";
@@ -61,7 +60,6 @@ export interface ConversationMeta {
   readonly parentId: string;
   readonly cardId?: string;
   readonly repoId?: string;
-  readonly baseBranch?: string;
   readonly worktreePath?: string;
   readonly branchName?: string;
   readonly charter: string;
@@ -154,10 +152,6 @@ export function createPiBaseExtension(opts: {
             if (call.name === "read" && secretDirs.some((d) => isInside(abs, d))) {
               return { block: "Blocked: cannot read secret files." };
             }
-          }
-          if (call.name === "bash" && typeof call.arguments["command"] === "string") {
-            const blocked = detectBlockedMergeCommand(call.arguments["command"], meta?.baseBranch ?? "main");
-            if (blocked) return { block: blocked };
           }
           return undefined;
         },

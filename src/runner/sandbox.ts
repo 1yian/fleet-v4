@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -6,78 +6,28 @@ import type { ExecutionEnv, ExecutionError, Result, ShellExecOptions, ShellExecR
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { FLEET_DREAMER_SHIM, FLEET_MATE_SHIM, FLEET_WORKER_SHIM } from "../axi/shims.ts";
 
-export const GH_SHIM_SCRIPT = `#!/bin/sh
-SHIMS_DIR="$(cd "$(dirname "$0")" && pwd)"
-REAL_GH=""
-OLD_IFS="$IFS"; IFS=":"
-for d in $PATH; do if [ "$d" != "$SHIMS_DIR" ] && [ -x "$d/gh" ]; then REAL_GH="$d/gh"; break; fi; done
-IFS="$OLD_IFS"
-if [ -z "$REAL_GH" ]; then echo "gh not found in PATH" >&2; exit 127; fi
-if [ "$1" = "pr" ] && [ "$2" = "merge" ]; then echo "Blocked by Fleet merge_policy: use Fleet merge gate instead of gh pr merge." >&2; exit 1; fi
-case "$*" in *"/pulls/"*"/merge"*) echo "Blocked by Fleet merge_policy: direct GitHub merge API calls are disabled for agents." >&2; exit 1 ;; esac
-exec "$REAL_GH" "$@"
-`;
-
-export const GIT_SHIM_SCRIPT = `#!/bin/sh
-SHIMS_DIR="$(cd "$(dirname "$0")" && pwd)"
-REAL_GIT=""
-OLD_IFS="$IFS"; IFS=":"
-for d in $PATH; do if [ "$d" != "$SHIMS_DIR" ] && [ -x "$d/git" ]; then REAL_GIT="$d/git"; break; fi; done
-IFS="$OLD_IFS"
-if [ -z "$REAL_GIT" ]; then echo "git not found in PATH" >&2; exit 127; fi
-BASE_BRANCH="\${FLEET_BASE_BRANCH:-main}"
-if [ "$1" = "push" ]; then
-  for arg in "$@"; do
-    case "$arg" in
-      main|master|"$BASE_BRANCH"|*:main|*:master|*:"$BASE_BRANCH"|refs/heads/main|refs/heads/master|refs/heads/"$BASE_BRANCH"|*:refs/heads/main|*:refs/heads/master|*:refs/heads/"$BASE_BRANCH")
-        echo "Blocked by Fleet merge_policy: direct push to protected branch '$BASE_BRANCH' is disabled for agents." >&2
-        exit 1 ;;
-    esac
-  done
-fi
-exec "$REAL_GIT" "$@"
-`;
-
 export function roleShimsDir(shimsDir: string, role: "mate" | "worker" | "dreamer"): string {
   return join(shimsDir, role);
 }
 
-export function ensureMergeGuardShims(shimsDir: string): string {
-  mkdirSync(shimsDir, { recursive: true });
-  const write = (dir: string, name: string, script: string) => {
-    mkdirSync(dir, { recursive: true });
-    const p = join(dir, name);
-    writeFileSync(p, script, { mode: 0o755 });
-    chmodSync(p, 0o755);
+export function ensureRoleShims(shimsDir: string): void {
+  // Remove obsolete Fleet wrappers so existing installs stop shadowing git and gh.
+  const removeLegacyWrappers = (dir: string) => {
+    for (const bin of ["git", "gh"]) rmSync(join(dir, bin), { force: true });
   };
-  write(shimsDir, "gh", GH_SHIM_SCRIPT);
-  write(shimsDir, "git", GIT_SHIM_SCRIPT);
+  removeLegacyWrappers(shimsDir);
   for (const [role, bin, script] of [
     ["mate", "fleet", FLEET_MATE_SHIM],
     ["worker", "fleet-worker", FLEET_WORKER_SHIM],
     ["dreamer", "fleet-dreamer", FLEET_DREAMER_SHIM],
   ] as const) {
     const dir = roleShimsDir(shimsDir, role);
-    write(dir, "gh", GH_SHIM_SCRIPT);
-    write(dir, "git", GIT_SHIM_SCRIPT);
-    write(dir, bin, script);
+    removeLegacyWrappers(dir);
+    mkdirSync(dir, { recursive: true });
+    const p = join(dir, bin);
+    writeFileSync(p, script, { mode: 0o755 });
+    chmodSync(p, 0o755);
   }
-  return shimsDir;
-}
-
-export function detectBlockedMergeCommand(command: string, baseBranch = "main"): string | null {
-  const normalized = command.replaceAll(/\s+/gu, " ").trim();
-  if (/\bgh\s+pr\s+merge\b/u.test(normalized)) {
-    return "Blocked by Fleet merge_policy: agents cannot run `gh pr merge`. Hand off to Fleet's merge gate.";
-  }
-  if (/\bgh\s+api\b.*\/pulls\/[^/\s]+\/merge\b/u.test(normalized)) {
-    return "Blocked by Fleet merge_policy: agents cannot call GitHub merge API directly.";
-  }
-  const escaped = baseBranch.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  if (new RegExp(`\\bgit\\s+(?:-C\\s+\\S+\\s+)?push\\b[^;&|]*(?:\\s|:)(?:refs/heads/)?(?:main|master|${escaped})(?:\\s|$|;|&|\\|)`, "u").test(normalized)) {
-    return `Blocked by Fleet merge_policy: direct push to protected branch '${baseBranch}' is disabled for agents.`;
-  }
-  return null;
 }
 
 export interface SandboxSpec {
@@ -133,7 +83,7 @@ export function checkSandboxReadiness(): { readonly platform: string; readonly t
 }
 
 export function createWorkerExecutionEnv(spec: SandboxSpec, extraEnv?: Record<string, string>): ExecutionEnv {
-  ensureMergeGuardShims(spec.shimsDir);
+  ensureRoleShims(spec.shimsDir);
   const base = new NodeExecutionEnv({ cwd: spec.worktreePath, shellEnv: buildCleanShellEnv(spec, extraEnv) });
   if (!spec.enabled || !checkSandboxReadiness().available) return base;
   const os = platform();

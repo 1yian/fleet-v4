@@ -14,7 +14,7 @@ Do the assigned work yourself. Follow the project's `AGENTS.md` or `CONTRIBUTING
 ## Rules
 
 1. **Scope.** Edit only inside `$FLEET_WORKTREE` and leave it clean with focused commits before finishing. Put scratch files in `$TMPDIR`.
-2. **Never merge or push default branches.** Never run `gh pr merge` or push directly to `main`/`master`/base branch. Commit on `$FLEET_BRANCH`; verification and landing run automatically when you finish.
+2. **Use Fleet's normal landing flow.** Commit on `$FLEET_BRANCH` and leave landing to Fleet by default. Verification, any required review, and the merge gate run when you finish.
 3. **Verify before finishing.** Run the project's relevant checks (typecheck, lint, tests, or end-to-end proof) and report what you actually verified. Never claim an unverified result works.
 4. **Retries and blockers.** Fix local errors with new evidence or a concrete change. After two failed attempts with no progress, or when hitting missing credentials, permissions, product choices, or destructive actions, run `fleet-worker handoff` with concrete evidence, options, and a recommendation, then stop.
 5. **Secrets.** Never print or commit secrets, `.env` contents, or tokens.

@@ -19,7 +19,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { FLEET_WORKER_SHIM } from "../axi/shims.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
-import { GH_SHIM_SCRIPT, GIT_SHIM_SCRIPT } from "./sandbox.ts";
+import { roleShimsDir } from "./sandbox.ts";
 
 export interface HostCommandResult { readonly ok: boolean; readonly exitCode: number; readonly stdout: string; readonly stderr: string; readonly durationMs: number; }
 export interface HostToolPresence { readonly git: string | null; readonly bun: string | null; readonly node: string | null; readonly gh: string | null; readonly sandboxTool: string | null; }
@@ -122,7 +122,7 @@ export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
       cpus: Math.max(1, cpus().length), memoryGb: Math.round(totalmem() / 1024 ** 3), diskFree: "local",
       tools: { git: Bun.which("git"), bun: Bun.which("bun"), node: Bun.which("node"), gh: Bun.which("gh"), sandboxTool },
       fleetHomeExists: existsSync(fhPath),
-      shimsInstalled: existsSync(join(fhPath, "shims", "git")) && existsSync(join(fhPath, "shims", "gh")),
+      shimsInstalled: existsSync(join(roleShimsDir(join(fhPath, "shims"), "worker"), "fleet-worker")),
       probedAt: Date.now(),
     };
   }
@@ -136,7 +136,7 @@ export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
     'echo "NODE=$(command -v node 2>/dev/null || true)"', 'echo "GH=$(command -v gh 2>/dev/null || true)"',
     'if [ -x /usr/bin/sandbox-exec ]; then echo "SANDBOX=sandbox-exec"; elif command -v bwrap >/dev/null 2>&1; then echo "SANDBOX=bwrap"; else echo "SANDBOX="; fi',
     `[ -d ${fh} ] && echo "FLEET_HOME=1" || echo "FLEET_HOME=0"`,
-    `[ -x ${fh}/shims/git ] && [ -x ${fh}/shims/gh ] && echo "SHIMS=1" || echo "SHIMS=0"`,
+    `[ -x ${fh}/shims/fleet-worker ] && [ ! -e ${fh}/shims/git ] && [ ! -e ${fh}/shims/gh ] && echo "SHIMS=1" || echo "SHIMS=0"`,
   ].join("; ");
 
   const res = await runOnHost(host, cmd, { timeoutMs: 12_000 });
@@ -165,10 +165,9 @@ export async function bootstrapRemoteHost(host: HostConfig): Promise<HostProbeRe
   const script = [
     `FLEET_DIR=${resolveRemotePathExpr(host.fleetHome || "~/.fleet-v4")}`,
     'mkdir -p "$FLEET_DIR/workspaces" "$FLEET_DIR/shims"',
-    `cat > "$FLEET_DIR/shims/gh" << 'FLEET_SHIM_EOF'\n${GH_SHIM_SCRIPT}FLEET_SHIM_EOF`,
-    `cat > "$FLEET_DIR/shims/git" << 'FLEET_SHIM_EOF'\n${GIT_SHIM_SCRIPT}FLEET_SHIM_EOF`,
+    'rm -f "$FLEET_DIR/shims/git" "$FLEET_DIR/shims/gh"',
     `cat > "$FLEET_DIR/shims/fleet-worker" << 'FLEET_SHIM_EOF'\n${FLEET_WORKER_SHIM}FLEET_SHIM_EOF`,
-    'chmod 755 "$FLEET_DIR/shims/gh" "$FLEET_DIR/shims/git" "$FLEET_DIR/shims/fleet-worker"',
+    'chmod 755 "$FLEET_DIR/shims/fleet-worker"',
   ].join("\n");
   const res = await runOnHost(host, script, { timeoutMs: 20_000 });
   const probed = await probeHost(host);

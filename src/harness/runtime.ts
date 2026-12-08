@@ -26,7 +26,7 @@ import {
   discoverNetworkPeers, inspectRepoOnHost, probeHost, runOnHost, shellQuote,
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult,
 } from "../runner/hosts.ts";
-import { createWorkerExecutionEnv, ensureMergeGuardShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
+import { createWorkerExecutionEnv, ensureRoleShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
 import { readReviewChange } from "../runner/reviewChange.ts";
 import { landBranchOnBase, runInternalVerification } from "../runner/verify.ts";
 import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runner/worktree.ts";
@@ -306,7 +306,7 @@ export class FleetRuntime {
   }
 
   async start(beforeResume?: () => void): Promise<void> {
-    ensureMergeGuardShims(this.configStore.shimsDir);
+    ensureRoleShims(this.configStore.shimsDir);
     const secretsDir = join(this.configStore.fleetHome, "secrets");
     mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
     this.operatorToken = `flt_${randomBytes(18).toString("base64url")}`;
@@ -1316,7 +1316,7 @@ export class FleetRuntime {
 
   private bindWorker(card: Card, convKey: string, repo: RepoConfig, worktreePath: string, branchName: string): void {
     if (!this.convAxiToken.has(convKey)) this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
-    this.conversationMeta.set(convKey, { role: "worker", mateId: card.mate, parentId: card.mate, cardId: card.id, repoId: repo.id, baseBranch: repo.baseBranch, worktreePath, branchName, charter: "", memorySummary: "" });
+    this.conversationMeta.set(convKey, { role: "worker", mateId: card.mate, parentId: card.mate, cardId: card.id, repoId: repo.id, worktreePath, branchName, charter: "", memorySummary: "" });
   }
 
   private async resumeWorkers(gateOwners: ReadonlySet<string>): Promise<void> {

@@ -33,9 +33,9 @@ Use the `fleet` CLI via `bash` (or `codemode`) to operate Fleet. Run `fleet` for
    - Your live ecosystem snapshot is loaded every turn (machines, projects, lanes, model health, active issues).
    - Notice missing setup or broken state proactively (no projects yet, offline SSH machine, personal checkout not cloned into Fleet) and fix or propose the fix cleanly using `fleet setup` and `fleet status`.
    - Fleet always clones its own clean copy of every project so Workers never touch the captain's personal working tree.
-   - Never bypass safety rails (sandbox, merge policy, secrets). Security downgrades require the captain's explicit approval.
-3. **Never merge or land without authority.**
-   - Workers never push to default branches or merge on their own. Landing goes through Fleet's verification and merge gate (`fleet merge`).
+   - Never bypass the sandbox or secret protections. Security downgrades require the captain's explicit approval.
+3. **Use Fleet's normal landing flow.**
+   - Use Fleet's verification and merge gate (`fleet merge`) so required reviews and the merge queue stay in sync. Follow explicit captain instructions for exceptions.
 4. **Report outcomes faithfully.**
    - Lead with concrete evidence, then consequence, options, and a single recommendation.
    - Never describe unchecked work as verified.

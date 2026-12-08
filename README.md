@@ -43,10 +43,12 @@ fleet trigger show t-12345678
 - **AXI (`src/axi/`)**: Token-efficient TOON Agent eXperience Interfaces (`fleet` for Mates/operators, scoped `fleet-worker` for Workers, read-only `fleet-dreamer` for Proactive Dreamer) enforced server-side with per-role capability tokens.
 - **Board (`src/board/`)**: SQLite WAL Card store with 1-level parent/child cards, branch chaining (`branch_from`), dependency gates, silent captain deferral (`Not now`), and real-time SSE `EventBus`.
 - **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, xAI, TypeSafe) with sticky cache routing, cross-family code review, and bounded Jev decisions with abstention vs failure separation and cheap-model fallback.
-- **Sandbox, CoW Worktrees & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, macOS Seatbelt / Linux `bwrap` write-blacklist sandbox, `git`/`gh` merge guardrails, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
+- **Sandbox, CoW Worktrees & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, macOS Seatbelt / Linux `bwrap` write-blacklist sandbox, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
 - **Internal Verification & Landing (`src/runner/verify.ts`)**: Rigor-gated verification (`quick`, `standard`, `careful`), independent head-bound cross-model review with live proof, per-repo merge policy (`auto`, `ask_on_breaking`, `ask_always`), and serialized per-repo landing lock with rebase-and-reverify.
 - **Memory & Dreaming (`src/memory/`)**: Global and per-Lane `memory_summary.md` + `MEMORY.md` handbooks, immediate captain remember/forget overrides, and First Mate read-only proactive Dreamer checkpoints (14-day rolling).
 - **Web App (`web/`)**: Three-pane Linear/ChatGPT React 19 + Tailwind v4 UI with inline + Inbox dual-view Decision Cards, declarative + sandboxed-HTML Generative UI with persistent `ui_state`, `Cmd+K` palette, dark/light themes, and mobile slide-over drawer.
+
+Fleet's merge gate is the normal landing path for reviews and queued merges. Fleet does not block direct `git` or `gh` commands; repository permissions and branch protections still apply. On previously bootstrapped SSH hosts, rerun Fleet bootstrap to remove the old wrappers.
 
 ## End-to-End Verification
 
