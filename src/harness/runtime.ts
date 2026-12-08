@@ -19,7 +19,7 @@ import { turnTranscript } from "./turnState.ts";
 import { readEvidence } from "../board/types.ts";
 import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
-import type { ConfigStore } from "../config/store.ts";
+import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { decisionProject, mentionedInitiative, referencedCards } from "../board/decisionProject.ts";
 import { InitiativeGrouping } from "../memory/initiativeGrouping.ts";
@@ -152,6 +152,7 @@ export class FleetRuntime {
   private harness!: Harness;
   private codemodeSandbox: CodemodeSandbox | null = null;
   private mateExtensions: Extension[] = [];
+  private reviewExtensions: Extension[] = [];
   private workerExtensions: Extension[] = [];
   private dreamerRemovedTools: ToolRegistration[] = [];
   private roleToolNames: Record<"mate" | "worker" | "dreamer", string[]> = { mate: [], worker: [], dreamer: [] };
@@ -263,6 +264,13 @@ export class FleetRuntime {
     const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT);
     if (!conv) throw new Error("Worker transcript unavailable.");
     return { conv, owner: { cardId, conversationId: card.conversationId, mateId: card.mate } };
+  }
+
+  async steerReviewer(cardId: string, text: string) {
+    const id = this.cards.get(cardId)?.conversationId;
+    if (!id || !this.reviewTools.assignments.has(id)) return;
+    const { conv } = await this.workerConversation(cardId);
+    await conv.submit({ type: "input", content: `Captain guidance: ${this.scrubber.scrubText(text)}`, whenBusy: "steer" }, BACKGROUND_CONTEXT);
   }
 
   async watchWorkerTrace(cardId: string, publish: (event: unknown) => void) { const { conv, owner } = await this.workerConversation(cardId); return watchWorkerTrace(conv, owner, this.scrubber, publish); }
@@ -422,6 +430,8 @@ export class FleetRuntime {
     registry.install(historyExt);
 
     this.mateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt];
+    // web_fetch executes on the server rather than inside the assigned sandbox.
+    this.reviewExtensions = [codingExt, codemodeExt];
     this.workerExtensions = [baseExt, codingExt, codemodeExt, webExt];
     this.dreamerRemovedTools = (codingExt.tools ?? []).filter((t) => t.name === "write" || t.name === "edit");
     const toolNamesOf = (exts: readonly Extension[]) => exts.flatMap((e) => (e.tools ?? []).filter((t) => !t.name.startsWith("pi.codemode.")).map((t) => t.name));
@@ -437,6 +447,13 @@ export class FleetRuntime {
       env: ({ conversationId, cwd }) => {
         const convKey = String(conversationId);
         const m = this.conversationMeta.get(convKey);
+        // Durable cwd also identifies orphaned and historical reviewer sessions.
+        // Never give one the default mate environment, even before rebinding.
+        const a = this.reviewTools.assignments.get(convKey);
+        if (a || cwd?.endsWith(".review")) {
+          if (!a?.launch || a.worktree !== cwd || a.verdict) throw new Error("No open reviewer sandbox.");
+          return createRemoteWorkerExecutionEnv({ host: a.host, worktreePath: cwd, baseBranch: "", review: a.launch });
+        }
         const axiToken = this.convAxiToken.get(convKey) ?? "";
         if (m?.role === "worker" && m.worktreePath) {
           const repo = m.repoId ? this.configStore.getRepo(m.repoId) : undefined;
@@ -1342,7 +1359,7 @@ export class FleetRuntime {
         if (typeof previous === "string" && previous !== change.fingerprint) yieldSlot();
       },
       review: async (change) => {
-        const review = () => runReviewRound({ stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
+        const review = () => runReviewRound({ extraProtected: host.sshTarget ? [] : [join(this.configStore.fleetHome, "secrets"), expandHome(this.configStore.get().piAuthPath)], extensions: this.reviewExtensions, removedTools: this.dreamerRemovedTools, attachmentsDir: this.configStore.attachmentsDir, stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
         const round = await review();
         // Read already-attached host proof before asking the worker for another run.
         return change.head !== deltaHead && !this.stopped && round.verdict.code === "clear" && !round.proofAccepted && liveHostEvidence(this.cards.listEntries(card.id), change.head) ? review() : round;
