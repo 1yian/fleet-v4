@@ -1,0 +1,19 @@
+AXI rejected nonexistent attachment: c-1/absent
+58 |   assert.deepEqual(labels(msg.turnContent),order);
+59 |   const saved=runtime.getChatHistory('firstmate').find(m=>m.id===msg.id)!;
+60 |   assert.deepEqual(saved.turnContent,msg.turnContent);
+61 |   for(const n of [2,4])assert(streams.some(s=>JSON.stringify(labels(s.turnContent))===JSON.stringify(order.slice(0,n))));
+62 |   const live=streams.find(s=>labels(s.turnContent).length===4&&s.partialText===narration[2]);
+63 |   assert(live,'stream should publish both complete visuals and final text');
+       ^
+AssertionError: stream should publish both complete visuals and final text
+ generatedMessage: false,
+     actual: undefined,
+   expected: true,
+   operator: "==",
+       diff: "simple",
+       code: "ERR_ASSERTION"
+
+      at /Users/yian/.fleet-v4/workspaces/c-85/e2e/visual-replies.ts:63:3
+
+Bun v1.4.5 (macOS arm64)
