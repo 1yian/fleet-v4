@@ -227,7 +227,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const body = await readJson<{ text?: string; attachments?: string[] }>(req);
       const attachments = resolveAttachments(body.attachments);
       const text = attachedText(body.text ?? '', attachments);
-      return text ? json({ entry: runtime.cards.addEntry(id, { by: "captain", kind: "reply", text, meta: attachments.length ? { attachments } : null }), card: runtime.cards.get(id) }) : json({ error: "Reply text required" }, 400);
+      if (!text) return json({ error: "Reply text required" }, 400);
+      const entry = runtime.cards.addEntry(id, { by: "captain", kind: "reply", text, meta: attachments.length ? { attachments } : null });
+      await runtime.steerReviewer(id, text);
+      return json({ entry, card: runtime.cards.get(id) });
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => { const c = await runtime.resolveCaptainCard(dec(m), await readJson(req)); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/snooze$/u, async ({ req, m }) => { const b = await readJson<{ snoozeUntil?: number | null; reason?: string }>(req); const c = runtime.cards.snooze(dec(m), b.snoozeUntil ?? null, b.reason); return c ? json({ card: c }) : notFound("Card not found"); }],
