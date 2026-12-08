@@ -12,7 +12,7 @@ test("Seatbelt denies checkout and common-dir writes; only scratch is writable",
   expect(profile).toContain('(deny mach-lookup (global-name "com.apple.SecurityServer")');
   expect(profile).toContain('(global-name-prefix "com.apple.securityd.")');
   expect(profile).toContain('(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd")');
-  expect(profile).toContain('(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))');
+  expect(profile).toContain('(deny process-exec* file-map-executable file-read-data (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))');
   expect(profile).not.toContain('(deny file-read-data)');
   const readRule = profile?.split('\n').find(line => line.startsWith('(deny file-read* '));
   for (const path of ['/Users/test/.fleet-v4/secrets', '/custom fleet/secrets', '/Users/test/.ssh', '/Users/test/.pi/agent/auth.json', '/Users/test/Library/Keychains', '/Library/Keychains']) {
