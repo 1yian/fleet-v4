@@ -124,6 +124,12 @@ export function navigationTree(
   const initById = new Map(initiatives.map((init) => [init.id, init]));
   const initByProject = new Map<NavNode, Map<string, NavNode>>();
   const cardsById = new Map(cards.map((card) => [card.id, card]));
+  // Size is board-wide, not limited by the project's bucket or the closed toggle.
+  const initiativeSizes = new Map<string, number>();
+  for (const card of cardsById.values()) {
+    const initiative = card.initiativeId ? initById.get(card.initiativeId) : undefined;
+    if (initiative?.mate === card.mate) initiativeSizes.set(initiative.id, (initiativeSizes.get(initiative.id) ?? 0) + 1);
+  }
   const now = Date.now();
   for (const c of cards) {
     const closed = isClosed(c);
@@ -155,7 +161,7 @@ export function navigationTree(
       return { id, title: need?.title ?? id, exists: !!need, problem };
     });
     const initiative = c.initiativeId ? initById.get(c.initiativeId) : undefined;
-    if (initiative?.mate === c.mate) {
+    if (initiative?.mate === c.mate && (initiativeSizes.get(initiative.id) ?? 0) >= 2) {
       // A cross-project initiative is shown in each bucket with only that bucket's cards.
       let nodes = initByProject.get(group);
       if (!nodes) initByProject.set(group, nodes = new Map());

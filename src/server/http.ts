@@ -125,9 +125,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/initiatives$/u, async ({ req }) => {
       const b = await readJson<{ mate?: string; title?: string; summary?: string; cardIds?: string[] }>(req);
       if (!b.title?.trim()) return json({ error: "title is required" }, 400);
-      const initiative = runtime.cards.upsertInitiative({ mate: b.mate ?? "firstmate", title: b.title, summary: b.summary });
-      for (const cid of b.cardIds ?? []) if (runtime.cards.get(cid)) runtime.cards.assignCardInitiative(cid, initiative.id);
-      return json({ initiative }, 201);
+      const initiative = Array.isArray(b.cardIds) && b.cardIds.every(id => typeof id === "string") && runtime.cards.createInitiativeWithCards({ mate: b.mate ?? "firstmate", title: b.title, summary: b.summary }, b.cardIds, "manual");
+      return initiative ? json({ initiative }, 201) : json({ error: "An initiative needs at least two distinct cards from the same mate" }, 400);
     }],
     ["PATCH", /^\/api\/initiatives\/([^/]+)$/u, async ({ req, m }) => {
       const b = await readJson<{ title?: string; summary?: string }>(req);

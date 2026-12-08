@@ -276,8 +276,7 @@ export class DreamingService {
         const current = this.opts.cards.get(id);
         return original && current && current.initiativeSource !== "manual" && original.initiativeId === current.initiativeId && !claimed.has(id);
       };
-      const assign = (cardId: string, initiativeId: string) => {
-        if (!movable(cardId) || !this.opts.cards.assignCardInitiative(cardId, initiativeId, "auto")) return;
+      const recordAssignment = (cardId: string, initiativeId: string) => {
         claimed.add(cardId);
         assigned++;
         this.opts.bus.publish("initiative.decision", { cardId, initiativeId, method: "llm", confidence: null });
@@ -293,14 +292,16 @@ export class DreamingService {
         }>("dream-initiatives.md", this.opts.scrubber.scrubText(JSON.stringify(payload)), 25_000);
         if (!plan || !["assign", "create", "rename", "retire"].some(key => key in plan)) throw new Error("Missing clustering plan");
         for (const { cardId, initiativeId } of plan.assign ?? []) {
-          if (known.has(initiativeId) && this.opts.cards.getInitiative(initiativeId) && snapshot.get(cardId)?.initiativeId !== initiativeId) assign(cardId, initiativeId);
+          if (known.has(initiativeId) && this.opts.cards.getInitiative(initiativeId) && snapshot.get(cardId)?.initiativeId !== initiativeId
+            && movable(cardId) && this.opts.cards.assignCardInitiative(cardId, initiativeId, "auto")) recordAssignment(cardId, initiativeId);
         }
         for (const group of plan.create ?? []) {
           const ids = [...new Set(group.cardIds)].filter(movable);
           if (ids.length < 2 || !group.title?.trim()) continue;
-          const init = this.opts.cards.upsertInitiative({ mate: mateId, title: this.opts.scrubber.scrubText(group.title), summary: this.opts.scrubber.scrubText(group.summary ?? "") });
+          const init = this.opts.cards.createInitiativeWithCards({ mate: mateId, title: this.opts.scrubber.scrubText(group.title), summary: this.opts.scrubber.scrubText(group.summary ?? "") }, ids, "auto");
+          if (!init) continue;
           created++;
-          for (const id of ids) assign(id, init.id);
+          for (const id of ids) recordAssignment(id, init.id);
         }
         for (const item of plan.rename ?? []) {
           if (known.has(item.id) && item.title?.trim()) this.opts.cards.renameInitiative(item.id, this.opts.scrubber.scrubText(item.title), this.opts.scrubber.scrubText(item.summary ?? ""));
@@ -313,6 +314,7 @@ export class DreamingService {
       }
     }
 
+    this.opts.cards.pruneUndersizedInitiatives(mate);
     const initiatives = this.opts.cards.listInitiatives(mate);
     if (created || assigned) this.opts.bus.publish("dream.initiatives_updated", { mate: mate ?? "all", created, assigned });
     return { created, assigned, initiatives };

@@ -119,6 +119,13 @@ export class CardStore {
     const chaseCols = this.db.query("PRAGMA table_info(card_chases)").all() as Array<{ name: string }>;
     if (!chaseCols.some((c) => c.name === "chase_count")) this.db.run("ALTER TABLE card_chases ADD COLUMN chase_count INTEGER NOT NULL DEFAULT 0");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_cards_initiative ON cards(initiative_id)");
+    this.db.transaction(() => {
+      // Board DB migration 1: remove legacy initiatives without a shared effort.
+      if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 1) {
+        this.pruneUndersizedInitiatives();
+        this.db.run("PRAGMA user_version = 1");
+      }
+    }).immediate();
     this.counter = (this.db.query("SELECT COUNT(*) as c FROM cards").get() as { c: number } | null)?.c ?? 0;
   }
 
@@ -372,6 +379,22 @@ export class CardStore {
     return initiative;
   }
 
+  createInitiativeWithCards(
+    input: { readonly mate: string; readonly title: string; readonly summary?: string },
+    cardIds: readonly string[], source: Card["initiativeSource"],
+  ): Initiative | null {
+    return this.db.transaction(() => {
+      const ids = [...new Set(cardIds)];
+      if (ids.length < 2 || ids.some(id => {
+        const card = this.get(id);
+        return card?.mate !== input.mate || (source === "auto" && card.initiativeSource === "manual");
+      })) return null;
+      const initiative = this.upsertInitiative(input);
+      for (const id of ids) this.assignCardInitiative(id, initiative.id, source);
+      return this.getInitiative(initiative.id);
+    }).immediate();
+  }
+
   renameInitiative(id: string, title: string, summary?: string): Initiative | null {
     const existing = this.getInitiative(id);
     if (!existing) return null;
@@ -389,6 +412,15 @@ export class CardStore {
       this.emit("initiative.deleted", null, { id });
       return true;
     })();
+  }
+
+  pruneUndersizedInitiatives(mate?: string): void {
+    this.db.transaction(() => {
+      // Closed cards still count while they are on the board.
+      const rows = this.db.query(`SELECT i.id FROM initiatives i WHERE ${mate === undefined ? "" : "i.mate = ? AND "}
+        (SELECT COUNT(*) FROM cards c WHERE c.initiative_id = i.id) < 2`).all(...(mate === undefined ? [] : [mate])) as Array<{ id: string }>;
+      for (const { id } of rows) this.deleteInitiative(id);
+    }).immediate();
   }
 
   assignCardInitiative(cardId: string, initiativeId: string | null, source: Card["initiativeSource"] = "manual"): Card | null {

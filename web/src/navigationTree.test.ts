@@ -38,6 +38,25 @@ describe("project navigation", () => {
     expect(root.cardCount).toBe(4);
   });
 
+  test("shows a legacy singleton directly under its project, not as an initiative row", () => {
+    const lone = card("held", "ship", "ship", null, fleet.id);
+    const rows = groups(navigationTree([], [lone], [release], [fleet]))[0]?.children;
+    expect(rows).toHaveLength(1);
+    expect(rows?.[0]?.initiative).toBeUndefined();
+    expect(rows?.[0]?.card).toEqual(lone);
+  });
+
+  test("counts a closed second card without nesting it under the initiative", () => {
+    const open = card("held", "ship", "ship", null, fleet.id);
+    const done = card("done", "ship", "ship", null, fleet.id);
+    for (const showClosed of [false, true]) {
+      const rows = groups(navigationTree([], [open, done], [release], [fleet], showClosed))[0]?.children;
+      expect(rows?.[0]?.initiative).toEqual(release);
+      expect(rows?.[0]?.children.map(n => n.card)).toEqual([open]);
+      expect(rows?.slice(1).map(n => n.card)).toEqual(showClosed ? [done] : []);
+    }
+  });
+
   test("puts closed cards in their own lane and project, including missing and unassigned projects", () => {
     const open = card("running", "ship", "ship", null, fleet.id);
     const older = { ...card("done", "ship", "ship", null, fleet.id), updatedAt: 20, createdAt: 10 };
@@ -120,7 +139,8 @@ describe("sidebar dependencies", () => {
 
   test("labels forks, cross-project needs and initiative boundaries instead of drawing misleading rails", () => {
     const cards = [task("a", "queued"), task("b", "waiting", ["a"]), task("c", "waiting", ["a"]),
-      task("d", "waiting", ["a"], { initiativeId: "release" }), task("e", "waiting", ["a"], { project: "other" })];
+      task("d", "waiting", ["a"], { initiativeId: "release" }), task("e", "waiting", ["a"], { project: "other" }),
+      task("f", "done", [], { initiativeId: "release" })];
     const root = navigationTree([], cards, [{ ...release, mate: "firstmate" }], [fleet]);
     const [project, other] = root.children;
     expect(project?.children[0]?.card?.id).toBe("a");

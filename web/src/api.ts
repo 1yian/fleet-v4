@@ -43,7 +43,7 @@ export const api = {
     send<{ card: Card }>("POST", "/api/cards", payload),
   addCardNeeds: (cardId: string, needs: string[]) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/needs`, { needs }),
   assignCardInitiative: (cardId: string, initiativeId: string | null) => send<{ card: Card }>("PATCH", `/api/cards/${enc(cardId)}/initiative`, { initiativeId }),
-  createInitiative: (payload: { mate?: string; title: string; summary?: string; cardIds?: string[] }) => send<{ initiative: Initiative }>("POST", "/api/initiatives", payload),
+  createInitiative: (payload: { mate?: string; title: string; summary?: string; cardIds: string[] }) => send<{ initiative: Initiative }>("POST", "/api/initiatives", payload),
   renameInitiative: (id: string, title: string, summary?: string) => send<{ initiative: Initiative }>("PATCH", `/api/initiatives/${enc(id)}`, { title, summary }),
   deleteInitiative: (id: string) => send<{ ok: boolean }>("DELETE", `/api/initiatives/${enc(id)}`),
   resolveCard: (cardId: string, payload: CaptainAnswer) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/resolve`, payload),
