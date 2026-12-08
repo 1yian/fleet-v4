@@ -7,6 +7,7 @@ import { visualError } from "../src/board/visualCatalog.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { routeFindings } from "../src/harness/reviewHandoff.ts";
+import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import { runReviewRound } from "../src/harness/reviewRound.ts";
 import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
 import { MateTurns } from "../src/harness/turnState.ts";
@@ -708,14 +709,16 @@ async function run(): Promise<void> {
           },
         }),
       };
+      const coding = createCodingTools();
       const mockHarness = {
         createConversation: async (p: { agent: { extensions: { name: string }[] } }) => {
-          assert(p.agent.extensions.map((e) => e.name).join(",") === "fleet-review", "Reviewer must only have read-only fleet-review extension");
+          assert(p.agent.extensions.some(e => e.name === coding.name), "Reviewer needs sandboxed coding tools");
           return mockConv;
         },
         conversation: async () => mockConv,
       };
       const runMockReview = async (change?: Awaited<ReturnType<typeof readReviewChange>>) => runReviewRound({
+        extensions: [coding], removedTools: (coding.tools ?? []).filter(t => t.name === "write" || t.name === "edit"), attachmentsDir: runtime.configStore.attachmentsDir,
         cards: runtime.cards,
         builder: runtime.cards.get(boundBuilder.id)!,
         tools: rTools,

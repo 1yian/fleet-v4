@@ -5,13 +5,13 @@ export interface ReviewLaunch { os: string; copy: string; gitDir: string; scratc
 
 /** Construct argv on the runner, never from reviewer-provided paths/options. */
 export function reviewLaunchArgs({ os, copy, gitDir, scratch }: ReviewLaunch, command: string): string[] {
-  if (![copy, gitDir, scratch].every(p => p.startsWith("/") && !/[\x00-\x1f]/u.test(p))) throw new Error("Invalid review launch paths");
+  if (![copy, gitDir, scratch].every(p => p.startsWith("/") && [...p].every(c => c.charCodeAt(0) >= 32))) throw new Error("Invalid review launch paths");
   const env = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", `HOME=${scratch}`, `TMPDIR=${scratch}`, "GIT_OPTIONAL_LOCKS=0", "/bin/sh", "-c", command];
   if (os === "Darwin") {
     const sub = (p: string) => `(subpath ${JSON.stringify(p)})`;
     const profile = ["(version 1)", "(allow default)", "(deny network*)", "(deny file-read-data)",
       `(allow file-read-data ${[copy, gitDir, scratch, "/bin", "/sbin", "/usr", "/System", "/Library/Developer", "/opt/homebrew", "/private/etc", "/dev"].map(sub).join(" ")})`,
-      "(deny file-write*)", `(allow file-write* ${sub(scratch)} (literal \"/dev/null\"))`,
+      "(deny file-write*)", `(allow file-write* ${sub(scratch)} (literal "/dev/null"))`,
       `(deny file-write* ${sub(copy)} ${sub(gitDir)})`].join("\n");
     return ["/usr/bin/sandbox-exec", "-p", profile, ...env];
   }
@@ -27,7 +27,10 @@ export async function prepareReviewLaunch(host: HostConfig, copy: string): Promi
   // Host-side acceptance test before exposing the session. Open existing files for
   // append without writing data; failed confinement cannot corrupt the checkout.
   const probe = await reviewExec(host, launch, `set -eu; test -r .git; test -r ${q(`${gitDir}/HEAD`)}; touch "$TMPDIR/probe"; rm "$TMPDIR/probe"; if (: >> .git) || (: >> ${q(`${gitDir}/HEAD`)}); then exit 1; fi`);
-  if (!probe.ok) throw new Error(`Reviewer sandbox preflight failed: ${probe.stderr.trim()}`);
+  if (!probe.ok) {
+    await runOnHost(host, `rmdir -- ${q(scratch)}`);
+    throw new Error(`Reviewer sandbox preflight failed: ${probe.stderr.trim()}`);
+  }
   return launch;
 }
 
