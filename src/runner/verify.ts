@@ -61,8 +61,9 @@ export async function runInternalVerification(opts: {
   readonly rebaseTarget?: string;
   readonly hostEvidence?: (head: string) => {
     readonly liveProof?: string;
-    readonly checks: ReadonlyMap<string, { readonly result: "pass" | "fail"; readonly text: string }>;
+    readonly checks: ReadonlyMap<string, { readonly result: "pass" | "fail"; readonly text: string; readonly by: string }>;
   };
+  readonly onMateRebase?: (range: { candidate: string; head: string; base: string }) => void;
   readonly onCandidate?: (change: ReviewChange) => void;
   readonly deltaHead?: string;
   readonly expectedHead?: string;
@@ -92,9 +93,25 @@ export async function runInternalVerification(opts: {
   }
   const rigor = opts.card.rigor ?? opts.repo.rigor;
   const { evidence, checks, commit } = opts.report ?? {};
-  const delta = diffData.head === opts.deltaHead;
-  if (!delta && commit && commit !== diffData.head) return failure(`Reported commit ${commit} does not match current HEAD ${diffData.head}. Re-run checks and report for current HEAD.`);
+  let delta = diffData.head === opts.deltaHead;
   const host = opts.hostEvidence?.(diffData.head);
+  if (!delta && commit && commit !== diffData.head) {
+    const required = [...(checks ?? []).map(check => check.command), ...opts.repo.fastChecks ?? []];
+    const confirmed = required.length && required.every(command => {
+      const check = host?.checks.get(command);
+      return check?.by === `mate:${opts.card.mate}` && check.result === "pass";
+    });
+    const upstream = diffData.base === opts.rebaseTarget ? diffData.base : opts.repo.baseBranch;
+    const before = confirmed && await runOnHost(opts.host, [
+      `old=$(git merge-base ${shellQuote(commit)} ${shellQuote(upstream)})`,
+      `test "$old" != ${shellQuote(diffData.base)}`,
+      `git merge-base --is-ancestor "$old" ${shellQuote(diffData.base)}`,
+      'echo "$old"',
+    ].join(" && "), { cwd: opts.worktreePath });
+    if (!opts.onMateRebase || !before || !before.ok) return failure(`Reported commit ${commit} does not match current HEAD ${diffData.head}. Report for the current HEAD or, after rebasing onto a newer base, attach passing mate host evidence for every check.`);
+    opts.onMateRebase({ candidate: diffData.head, head: commit, base: before.stdout.trim() });
+    delta = true;
+  }
   const hostChecks = Array.from(host?.checks.values() ?? []);
   const blocked = new Set<string>();
   for (const check of checks ?? []) {

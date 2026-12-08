@@ -1394,10 +1394,9 @@ export class FleetRuntime {
     const lastRebase = entries.findLast((e) => e.by === LANDING_REBASE);
     const approvedFingerprint = lastRebase?.meta?.approvedFingerprint;
     const delta = entries.findLast(e => e.by === "system:landing-delta")?.meta;
-    const deltaRange = typeof delta?.head === "string" && typeof delta.previous === "string" && typeof delta.base === "string"
+    let deltaRange = typeof delta?.head === "string" && typeof delta.previous === "string" && typeof delta.base === "string"
       ? { candidate: delta.head, head: delta.previous, base: delta.base } : undefined;
-    const deltaHead = deltaRange?.candidate;
-    const deltaTarget = expectedHead && expectedHead === deltaHead ? delta?.target : undefined;
+    const deltaTarget = expectedHead && expectedHead === deltaRange?.candidate ? delta?.target : undefined;
     const rebaseTarget = deltaTarget ?? lastRebase?.meta?.rebaseTarget;
 
     if (this.stopped) return parkedGate;
@@ -1413,21 +1412,28 @@ export class FleetRuntime {
       }
     }
     const ver = await runInternalVerification({
-      card, repo, host, report, deltaHead, expectedHead, worktreePath: card.worktreePath,
+      card, repo, host, report, deltaHead: deltaRange?.candidate, expectedHead, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
       hostEvidence: (head) => {
         const entries = this.cards.listEntries(card.id);
         return { liveProof: liveHostEvidence(entries, head)?.entry.text, checks: hostCheckResults(entries, head) };
+      },
+      onMateRebase: range => {
+        deltaRange = range;
+        const by = `mate:${card.mate}`;
+        if (!entries.some(e => e.by === by && e.kind === "verify" && e.meta?.rebasedFrom === range.head && e.meta.head === range.candidate)) {
+          this.cards.addEntry(card.id, { by, kind: "verify", text: `Mate rebased ${range.head} to ${range.candidate}; reviewing delta with passing host checks.`, meta: { rebasedFrom: range.head, head: range.candidate, previousBase: range.base } });
+        }
       },
       onCandidate: (change) => {
         const previous = lastRebase?.meta?.candidateFingerprint ?? approvedFingerprint;
         if (typeof previous === "string" && previous !== change.fingerprint) yieldSlot();
       },
       review: async (change) => {
-        const review = () => runReviewRound({ extraProtected: host.sshTarget ? [] : [join(this.configStore.fleetHome, "secrets"), expandHome(this.configStore.get().piAuthPath)], extensions: this.reviewExtensions, removedTools: this.dreamerRemovedTools, attachmentsDir: this.configStore.attachmentsDir, stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
+        const review = () => runReviewRound({ extraProtected: host.sshTarget ? [] : [join(this.configStore.fleetHome, "secrets"), expandHome(this.configStore.get().piAuthPath)], extensions: this.reviewExtensions, removedTools: this.dreamerRemovedTools, attachmentsDir: this.configStore.attachmentsDir, stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaRange?.candidate ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
         const round = await review();
         // Read already-attached host proof before asking the worker for another run.
-        return change.head !== deltaHead && !this.stopped && round.verdict.code === "clear" && !round.proofAccepted && liveHostEvidence(this.cards.listEntries(card.id), change.head) ? review() : round;
+        return change.head !== deltaRange?.candidate && !this.stopped && round.verdict.code === "clear" && !round.proofAccepted && liveHostEvidence(this.cards.listEntries(card.id), change.head) ? review() : round;
       },
       decisions: this.decisions, scrubber: this.scrubber,
     });
@@ -1465,7 +1471,7 @@ export class FleetRuntime {
     if ((repo.delivery === "pr" || card.verify?.pull) && (ver.readyToMerge || ver.needsCaptainMerge)) {
       const head = ver.verify.verifiedHead;
       try {
-        if (!head || ver.verify.verdict?.head !== head || ver.verify.verdict.code !== "clear" || (rigor === "careful" && !ver.verify.proofAccepted && head !== deltaHead)) throw Error("No clear review covers the PR head.");
+        if (!head || ver.verify.verdict?.head !== head || ver.verify.verdict.code !== "clear" || (rigor === "careful" && !ver.verify.proofAccepted && head !== deltaRange?.candidate)) throw Error("No clear review covers the PR head.");
         const published = await this.publishPull(repo, card, card.branchName, head);
         const live = this.cards.get(card.id);
         if (live?.state !== card.state || live.epoch !== card.epoch || live.holder !== card.holder) return { status: "failed", message: "Card changed while publishing its PR." };
@@ -1500,7 +1506,7 @@ export class FleetRuntime {
     }
 
     const verifiedHead = ver.verify.verifiedHead;
-    if (!verifiedHead || (rigor === "careful" && (ver.verify.verdict?.head !== verifiedHead || ver.verify.verdict.code !== "clear" || (!ver.verify.proofAccepted && verifiedHead !== deltaHead)))) {
+    if (!verifiedHead || (rigor === "careful" && (ver.verify.verdict?.head !== verifiedHead || ver.verify.verdict.code !== "clear" || (!ver.verify.proofAccepted && verifiedHead !== deltaRange?.candidate)))) {
       this.cards.hold(card.id, card.mate, { by: "system:review", reason: "No clear verdict covers the merge candidate." });
       return { status: "failed", message: "Merge held: missing clear verdict." };
     }
@@ -1733,6 +1739,7 @@ export class FleetRuntime {
       }
 
       const target = landing.rebaseTarget;
+      let resumePullBuilder = false;
       if (landing.status === "behind" && target) {
         let rb: Awaited<ReturnType<typeof mechanicalRebase>>;
         try {
@@ -1747,6 +1754,9 @@ export class FleetRuntime {
           return { status: "failed", message: reason };
         }
         if (this.stopped) return parkedGate;
+        if (prDelivery && rb.conflict && card.conversationId) {
+          resumePullBuilder = Boolean(await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT));
+        }
         const currentCard = this.cards.get(card.id);
         if (!currentCard || currentCard.epoch !== card.epoch || currentCard.holder !== card.holder || currentCard.state !== card.state) return { status: "failed", message: "Card changed during mechanical rebase." };
         if (rb.after) {
@@ -1787,7 +1797,7 @@ export class FleetRuntime {
         by: LANDING_REBASE, kind: "status", text: instruction,
         meta: { rebaseTarget: target, approvedFingerprint: item.approval ?? undefined, candidateFingerprint: verify.fingerprint, mechanical: false },
       });
-      if (prDelivery) {
+      if (prDelivery && !resumePullBuilder) {
         record();
         return this.parkPull(item, card, rebaseKey, landing.message);
       }

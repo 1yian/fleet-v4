@@ -90,7 +90,7 @@ export async function runReviewRound(opts: { extraProtected?: string[]; extensio
   if (!proofOnly && previous?.verdict.code === "clear" && previous.verdict.head === change.head && (previous.proofAccepted || !currentProof)) return previous;
   if (!proofOnly && previous?.fingerprint === change.fingerprint) {
     if (previous.verdict.head === change.head && !reconsider && (previous.proofAccepted || !currentProof)) return previous;
-    if (previous.verdict.code === "clear") {
+    if (!opts.delta && previous.verdict.code === "clear") {
       const carried = { ...previous, proofAccepted: Boolean(previous.proofAccepted), verdict: { ...previous.verdict, head: change.head }, base: change.base };
       cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: `Identical change: carried clear verdict from ${previous.verdict.head} to ${change.head}.`, meta: { round: carried } });
       return carried;

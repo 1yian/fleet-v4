@@ -90,23 +90,36 @@ esac
       const reviewer = { id: 42, configure: async () => {}, submit: async () => ({ wait: async () => {
         const assignment = tools.assignments.get("42")!;
         reviewBases.push(assignment.base);
+        if (scenario === "merge-race" && assignment.head !== original) {
+          assert.equal(assignment.previous, original);
+          assert.equal(assignment.previousBase, git(origin, "rev-parse", `${original}^`));
+          const delta = await tools.execute("42", ["read", "range-diff", "shared"]);
+          assert.equal(delta.exitCode, 0, delta.stdout);
+          assert.match(delta.stdout, /builder/u);
+        }
         const head = git(worktreePath, "rev-parse", "HEAD");
         const result = await tools.execute("42", ["verdict", JSON.stringify({ head, code: "clear", risk: "low", note: "Fixture review cleared", findings: [] })]);
         assert.equal(result.exitCode, 0, result.stdout);
         return { status: "done" };
       } }) };
-      Object.assign(runtime, { reviewTools: tools, harness: { createConversation: async () => reviewer, conversation: async () => reviewer } });
+      Object.assign(runtime, { reviewTools: tools, harness: { createConversation: async () => reviewer, conversation: async (id: number) => id === 42 ? reviewer : id === 17 && scenario === "dirty" ? { id } : undefined } });
       Object.assign(runtime.router, { resolveReviewer: async () => ({ provider: "test", modelId: "reviewer", thinkingLevel: "low", tier: "default", family: "other" }) });
       const card = runtime.cards.create({ mate: "firstmate", title: "Update shared", body: "Apply builder change", project: repo.id });
-      runtime.cards.updateExecution(card.id, { branchName, worktreePath });
+      runtime.cards.updateExecution(card.id, { branchName, worktreePath, conversationId: "17" });
       const mate = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
       const merge = () => runtime.executeAxi(mate, ["merge", card.id]);
+      const commands = ["git diff --check HEAD^ HEAD", "git status --porcelain"];
+      const attachPass = async (command: string) => {
+        assert.equal(git(worktreePath, ...command.split(" ").slice(1)), "");
+        const attached = await runtime.executeAxi(mate, ["evidence", card.id, "--kind", "checks", "--command", command, "--result", "pass", "--summary", "Host check exited zero"]);
+        assert.equal(attached.exitCode, 0, attached.stdout);
+      };
       const report = async () => {
         const claimed = runtime.cards.claimCard(card.id)!;
-        const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, convId: "pr-builder", epoch: claimed.epoch });
+        const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, convId: claimed.conversationId ?? "pr-builder", epoch: claimed.epoch });
         const head = git(worktreePath, "rev-parse", "HEAD");
-        git(worktreePath, "diff", "--check", "HEAD^", "HEAD");
-        const result = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Committed builder change", "--commit", head, "--checks", "git diff --check HEAD^ HEAD=pass"]);
+        for (const command of commands) assert.equal(git(worktreePath, ...command.split(" ").slice(1)), "");
+        const result = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Committed builder change", "--commit", head, "--checks", commands.map(command => `${command}=pass`).join("; ")]);
         assert.equal(result.exitCode, 0, result.stdout);
       };
       await report();
@@ -127,25 +140,46 @@ esac
       const landing = await runtime["drainQueue"](repo, card.id);
       if (conflict) {
         assert.match(landing.message, /GitHub PR conflicts with main.*Rebase conflicts: shared/u);
-        assert.equal(runtime.cards.get(card.id)?.state, "held");
-        assert.equal(runtime.cards.get(card.id)?.holder, "firstmate");
+        const routed = runtime.cards.get(card.id)!;
+        if (scenario === "dirty") {
+          assert.equal(routed.state, "queued");
+          assert.equal(routed.holder, "worker");
+          assert.equal(routed.conversationId, "17");
+          assert.equal(routed.worktreePath, worktreePath);
+          assert.equal(routed.branchName, branchName);
+        } else {
+          assert.equal(routed.state, "held");
+          assert.equal(routed.holder, "firstmate");
+          assert.ok(runtime.cards.nextWakeBatch("firstmate")?.notes.some(note => note.includes(url) && note.includes("Rebase conflicts: shared")));
+        }
         assert.deepEqual(runtime.cards.mergeQueue.list(repo.id), []);
-        assert.ok(runtime.cards.nextWakeBatch("firstmate")?.notes.some(note => note.includes(url) && note.includes("Rebase conflicts: shared")));
         assert.equal(git(origin, "rev-parse", branchName), original);
         assert.equal(git(worktreePath, "status", "--porcelain"), "");
+        if (scenario === "merge-race") {
+          commitFile(worktreePath, "unrelated", "same base\n");
+          for (const command of commands) await attachPass(command);
+          assert.match((await merge()).stdout, /Reported commit .* does not match current HEAD/u);
+          git(worktreePath, "reset", "--keep", original);
+        }
         assert.throws(() => git(worktreePath, "rebase", advanced));
         assert.equal(git(worktreePath, "diff", "--name-only", "--diff-filter=U"), "shared");
         writeFileSync(join(worktreePath, "shared"), shared("upstream\nbuilder", "base tail"));
         git(worktreePath, "add", "shared");
         git(worktreePath, "-c", "core.editor=true", "rebase", "--continue");
-        runtime.cards.queue(card.id, { holder: "worker" });
-        await report();
+        if (scenario === "dirty") await report();
+        else {
+          for (const command of commands) {
+            assert.match((await merge()).stdout, /Reported commit .* does not match current HEAD/u);
+            await attachPass(command);
+          }
+        }
         const updated = await merge();
         assert.equal(runtime.cards.get(card.id)?.state, "done", updated.stdout);
       }
       const rebased = runtime.cards.get(card.id)?.verify?.pull?.head;
       assert.ok(rebased);
       assert.notEqual(rebased, original);
+      if (scenario === "merge-race") assert.ok(runtime.cards.listEntries(card.id).some(e => e.by === "mate:firstmate" && e.meta?.rebasedFrom === original && e.meta.head === rebased));
       assert.equal(git(origin, "rev-parse", `${rebased}^`), advanced);
       if (scenario === "behind") assert.equal(reviewBases.length, 1);
       else assert.equal(reviewBases.at(-1), advanced);
