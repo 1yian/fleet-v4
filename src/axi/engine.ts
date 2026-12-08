@@ -43,7 +43,7 @@ export interface AxiBackend {
   readonly trigger:(owner:string,op:string,id:string,flags:Record<string,unknown>)=>Record<string,unknown>;
   readonly getPulse: () => FleetPulse;
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
-  readonly getCardDetail: (cardId: string) => { readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
+  readonly getCardDetail: (cardId: string) => { readonly waitingOnTriggers?:readonly string[]; readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
   readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
   readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly rigor?: Card["rigor"]; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<ActionReply>;
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
@@ -241,6 +241,7 @@ function renderCardDetailOutput(
       holder: card.holder,
       project: card.project ?? "none",
       branch: card.branchName ?? "none",
+      ...(detail.waitingOnTriggers?.length ? { waiting_on_trigger:detail.waitingOnTriggers.join(", ") } : {}),
       verify: formatVerifySummary(card),
       ...(card.wait ? { wait: card.wait } : {}),
       ...(card.needs.length ? { needs: card.needs.join(", ") } : {}),
@@ -562,10 +563,11 @@ async function runMateAxi(
 
   if (cmd === "trigger") {
     const flags:FlagMap = Object.fromEntries(["when","every","note","timezone","machine","until","mode","do","project","body","rigor"].map(k=>[k,{type:"string",desc:k}]));
-    const spec:FlagMap={...flags,repeat:{type:"boolean",desc:"Repeat after firing"},link:{type:"list",desc:"Waiting cards"},"max-fires":{type:"number",desc:"Fire limit"}};
+    const spec:FlagMap={...flags,"timeout-ms":{type:"number",desc:"Check timeout (100–300000 ms)"},repeat:{type:"boolean",desc:"Repeat after firing"},link:{type:"list",desc:"Waiting cards"},"max-fires":{type:"number",desc:"Fire limit"}};
     const help=formatCommandHelp("fleet trigger add|ls|show|pause|resume|rm [id]", "Manage owned triggers",spec,["fleet trigger add --when 'check:test -f ~/ready' --every 1m --note Ready"]);
     const p=parseArgs(rest.slice(1),spec,help); if(!p.ok) return p.res; if(p.parsed.help||rest[0]==="--help") return ok(help);
-    const {["max-fires"]:max,...input}=p.parsed.flags;
+    const {["max-fires"]:max,["timeout-ms"]:timeout,...input}=p.parsed.flags;
+    if(timeout!==undefined) input['timeoutMs']=timeout;
     try { return ok(backend.trigger(principal.mateId,rest[0]??"ls",p.parsed.positionals[0]??"",max===undefined?input:{...input,maxFires:max})); } catch(e) { return usageErr(String(e),help); }
   }
   if (cmd === "dispatch") {

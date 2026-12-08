@@ -609,7 +609,7 @@ export class CardStore {
     return card;
   }
 
-  hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string; readonly wakeNote?: string }): Card | null {
+  hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string; readonly failed?: boolean; readonly wakeNote?: string }): Card | null {
     return this.db.transaction(() => {
       const existing = this.get(id);
       if (!existing) return null;
@@ -622,6 +622,7 @@ export class CardStore {
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;
+      if (opts?.failed) this.emit("card.failed", id, { card });
       this.emit("card.held", id, { card, holder }, by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}` } : undefined);
       return card;
     })();

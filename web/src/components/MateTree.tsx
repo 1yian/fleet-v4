@@ -291,6 +291,10 @@ export const MateTree = memo(function MateTree({
     const countTip = n.closedCount ? `${n.cardCount - n.closedCount} active · ${n.closedCount} closed` : `${n.cardCount} active cards`;
     const owner = lane?.id ?? 'firstmate';
     const watches = project ? [] : triggers.filter(t => t.owner === owner);
+    const closed = watches.filter(t => t.state === 'fired' || t.state === 'expired');
+    const renderTrigger = (t: (typeof watches)[number]) => <button key={t.id} className="block w-full py-1 text-left hover:text-[var(--text-primary)]" onClick={()=>onSelect({kind:'trigger',id:t.id,owner})}>
+            ◷ {t.spec.note}<small className="block pl-3">{t.state==='active'?(t.spec.when.startsWith('event:')?'Listening':'Next '+new Date(t.next).toLocaleTimeString()):t.state}{t.last?' · Last '+new Date(t.last).toLocaleTimeString():''}{t.expires?' · '+Math.max(0,Math.ceil((t.expires-Date.now())/60000))+'m left':''}</small>
+          </button>;
 
     return (
       <li key={n.key}>
@@ -313,9 +317,8 @@ export const MateTree = memo(function MateTree({
           </button>
         </div>
         {!project && expanded && <div className="ml-7 text-xs text-[var(--text-muted)]">
-          {watches.map(t=><button key={t.id} className="block w-full py-1 text-left hover:text-[var(--text-primary)]" onClick={()=>onSelect({kind:'trigger',id:t.id,owner})}>
-            ◷ {t.spec.note}<small className="block pl-3">{t.state==='active'?(t.spec.when.startsWith('event:')?'Listening':'Next '+new Date(t.next).toLocaleTimeString()):t.state}{t.last?' · Last '+new Date(t.last).toLocaleTimeString():''}{t.expires?' · '+Math.max(0,Math.ceil((t.expires-Date.now())/60000))+'m left':''}</small>
-          </button>)}
+          {watches.filter(t => t.state !== 'fired' && t.state !== 'expired').map(renderTrigger)}
+          {closed.length > 0 && <details><summary>Closed triggers · {closed.length}</summary>{closed.map(renderTrigger)}</details>}
           <button className="py-1" onClick={()=>onSelect({kind:'trigger',id:'new',owner})}>+ New trigger</button>
         </div>}
         {renderChildren(n, expanded)}

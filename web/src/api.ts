@@ -23,7 +23,7 @@ const send = <T>(method: string, path: string, body?: unknown) =>
 
 export const api = {
   triggerDetail:(id:string)=>req<{log:Array<{occurrence:string;time:number;result:string;tail:string}>}>(`/api/triggers/${enc(id)}`),
-  trigger:(id:string,op:string,spec?:unknown,owner?:string)=>send<{id:string}>("POST",`/api/triggers/${enc(id)}`,{op,spec,owner}),
+  trigger:(id:string,op:string,token:string,spec?:unknown,owner?:string)=>req<{id:string}>(`/api/triggers/${enc(id)}`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:JSON.stringify({op,spec,owner})}),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
   getChat: (mateId: string) => req<{ mateId: string; messages: ChatMessage[]; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}`),

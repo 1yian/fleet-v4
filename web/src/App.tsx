@@ -246,6 +246,7 @@ export function App() {
           {view.kind === "card" && (
             <CardDetailView
               key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives}
+              waitingOnTriggers={data.triggers.filter(t=>t.state==='active' && !t.fires && t.spec.link.includes(view.cardId)).map(t=>t.id)}
               cardId={view.cardId} refreshTick={refreshTick} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
               onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
               onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup}

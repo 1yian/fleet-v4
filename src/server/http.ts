@@ -66,8 +66,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
     ["GET", /^\/api\/triggers\/([^/]+)$/u, ({m})=>json(runtime.cards.triggers.manage(dec(m),"show"))],
-    ["POST", /^\/api\/triggers\/([^/]+)$/u, async ({req,url,m})=>{
-      if(req.headers.get("origin")!==url.origin || !req.headers.get("content-type")?.startsWith("application/json")) return json({error:"Captain UI only"},403);
+    ["POST", /^\/api\/triggers\/([^/]+)$/u, async ({req,m})=>{
+      const operator=runtime.getOperatorToken();
+      if(!operator || req.headers.get('authorization')!==`Bearer ${operator}`) return json({error:'Captain operator token required'},403);
       const {op,spec,owner}=await readJson<{op:string;spec:unknown;owner:string}>(req);
       if(op==='add') {
         if(owner!=='firstmate' && !runtime.configStore.get().lanes.some(l=>l.id===owner)) return json({error:'Unknown owner'},400);

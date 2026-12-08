@@ -55,7 +55,35 @@ function buildRemoteScript(command: string, opts?: { readonly cwd?: string; read
   return [...parts, command].join(" && ");
 }
 
-export async function runOnHost(host: HostConfig | undefined, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number }): Promise<HostCommandResult> {
+// A check is host-side, not a worker: do not source project setup, login profiles,
+// shim credentials or secret environments. Bound both pipe buffers and process life.
+async function runHostCheck(host: HostConfig | undefined, command: string, timeout: number): Promise<HostCommandResult> {
+  const started = Date.now();
+  const clean = 'cd "$HOME" && exec env -i HOME="$HOME" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" /bin/sh -c ' + shellQuote(command);
+  // SSH concatenates its argv into a shell command. Enforce the deadline on the
+  // far side too, since disconnecting a client doesn't kill remote descendants.
+  const watchdog = 'my ($sec,$cmd)=@ARGV; my $pid=fork(); defined $pid or exit 125; if (!$pid) { POSIX::setsid(); exec "/bin/sh","-c",$cmd; exit 125 } $SIG{ALRM}=sub { kill 9,-$pid; exit 124 }; alarm $sec; waitpid $pid,0; exit (($? & 127) ? 128+($? & 127) : $? >> 8)';
+  const argv = host?.sshTarget ? ['ssh', ...SSH_ARGS, host.sshTarget, `exec perl -MPOSIX -e ${shellQuote(watchdog)} ${Math.ceil(timeout/1000)} ${shellQuote(clean)}`] : ['/bin/sh','-c',clean];
+  const proc = Bun.spawn(argv,{stdin:'ignore',stdout:'pipe',stderr:'pipe',detached:true});
+  let failure = '';
+  const abort = (why:string) => { failure=why; try { process.kill(-proc.pid,'SIGKILL'); } catch { proc.kill('SIGKILL'); } };
+  const timer=setTimeout(()=>abort('Check timed out'),timeout);
+  async function collect(stream:ReadableStream<Uint8Array>) {
+    const chunks:Uint8Array[]=[]; let size=0;
+    const reader=stream.getReader();
+    for (;;) { const {value,done}=await reader.read(); if(done) break; size+=value.length;
+      if(size>1024*1024) {abort('Check output exceeds 1 MiB'); await reader.cancel(); break;} chunks.push(value);
+    }
+    return Buffer.concat(chunks).toString();
+  }
+  try {
+    const [stdout,stderr,code]=await Promise.all([collect(proc.stdout),collect(proc.stderr),proc.exited]);
+    return {ok:!failure && code===0,exitCode:failure?-1:code,stdout:failure?'':stdout,stderr:failure||stderr,durationMs:Date.now()-started};
+  } finally {clearTimeout(timer);}
+}
+
+export async function runOnHost(host: HostConfig | undefined, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly isolatedCheck?:boolean }): Promise<HostCommandResult> {
+  if(opts?.isolatedCheck) return runHostCheck(host,command,opts.timeoutMs??30000);
   const started = Date.now();
   const proc = host?.sshTarget
     ? Bun.spawn(["ssh", ...SSH_ARGS, host.sshTarget, "/bin/sh", "-lc", buildRemoteScript(command, opts)], { stdout: "pipe", stderr: "pipe" })

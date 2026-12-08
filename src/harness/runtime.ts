@@ -138,6 +138,7 @@ export class FleetRuntime {
   private readonly workerLogByCard = new Map<string, ChatMessage[]>();
   private readonly dreamerAlerts = new Map<string, string[]>();
   private dreamingBusy = false;
+  private triggerTicks=new Set<Promise<void>>();
   private stopTriggerEvents?:()=>void;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
@@ -472,6 +473,7 @@ export class FleetRuntime {
         return {
           card,
           entries: this.cards.listEntries(cardId, false),
+          waitingOnTriggers:this.cards.triggers.list().filter(t=>t.state==="active" && !t.fires && t.spec.link.includes(cardId)).map(t=>t.id),
           initiative: init ? { id: init.id, title: init.title } : null,
           unblocks: this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state })),
         };
@@ -550,6 +552,7 @@ export class FleetRuntime {
     this.stopped = true;
     this.stopGrouping?.();
     this.stopTriggerEvents?.();
+    await Promise.allSettled(this.triggerTicks);
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.harness?.close(BACKGROUND_CONTEXT);
@@ -1160,7 +1163,7 @@ export class FleetRuntime {
         this.cards.queue(c.id);
         this.cards.addEntry(c.id, { by: "system:lease", kind: "status", text: `Worker lease expired after inactivity; re-queued (attempt ${c.attempts}/${MAX_WORKER_ATTEMPTS}).` });
       } else {
-        this.cards.hold(c.id, c.mate, { by: "system:lease", reason: `Worker went silent and reached ${c.attempts} attempts without finishing.` });
+        this.cards.hold(c.id, c.mate, { by: "system:lease", failed:true, reason: `Worker went silent and reached ${c.attempts} attempts without finishing.` });
       }
     }
     return reaped;
@@ -1173,11 +1176,12 @@ export class FleetRuntime {
   private async tick(): Promise<void> {
     if (this.stopped) return;
     const cfg = this.configStore.get();
-    void this.cards.triggers.tick(async s=>{
+    const triggerTick=this.cards.triggers.tick(async s=>{
       const host=cfg.hosts.find(h=>h.id===(s.machine??this.hostId));
       if ((s.machine && !host) || host?.enabled===false) throw Error("Machine unavailable");
-      return runOnHost(host, 'exec env -i HOME="$HOME" PATH="$PATH" /bin/sh -c '+shellQuote(s.when.slice(6)), {cwd:"~",timeoutMs:30000});
-    },s=>this.scrubber.scrubText(s)).catch(e=>this.bus.publish("trigger.error",{reason:this.scrubber.scrubText(String(e))}));
+      return runOnHost(host,s.when.slice(6),{isolatedCheck:true,timeoutMs:s.timeoutMs});
+    },s=>this.scrubber.scrubText(s)).catch(e=>{this.bus.publish("trigger.error",{reason:this.scrubber.scrubText(String(e))});});
+    this.triggerTicks.add(triggerTick); void triggerTick.finally(()=>this.triggerTicks.delete(triggerTick));
     this.reapExpiredLeases();
     const pipelineActive = (id: string) => this.activeWorkers.has(id) || this.mergeGates.has(id);
     this.mateTurns.poll(
@@ -1388,7 +1392,7 @@ export class FleetRuntime {
       const liveCard = this.cards.get(card.id);
       if (liveCard?.state === "running" && liveCard.epoch === card.epoch) {
         const reason = `Worker error: ${this.scrubber.scrubText(err instanceof Error ? err.message : String(err))} (attempt ${card.attempts}/${MAX_WORKER_ATTEMPTS})`;
-        if (card.attempts >= MAX_WORKER_ATTEMPTS) this.cards.hold(card.id, card.mate, { reason, by: "system:runner" });
+        if (card.attempts >= MAX_WORKER_ATTEMPTS) this.cards.hold(card.id, card.mate, { failed:true, reason, by: "system:runner" });
         else {
           this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: reason });
           this.cards.queue(card.id);
