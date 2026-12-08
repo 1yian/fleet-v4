@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
-import { startFleetHttpServer } from "../src/server/http.ts";
+import { MateTurns } from "../src/harness/turnState.ts";
 import { detectBlockedMergeCommand } from "../src/runner/sandbox.ts";
+import { runInternalVerification } from "../src/runner/verify.ts";
+import { startFleetHttpServer } from "../src/server/http.ts";
 
 const E2E_ROOT = "/tmp/fleet-v4-e2e-run";
 const E2E_HOME = join(E2E_ROOT, "fleet-home");
@@ -490,6 +492,86 @@ async function run(): Promise<void> {
     await page.screenshot({ path: join(SHOTS_DIR, "09-mobile.png"), fullPage: false });
 
     assert(consoleErrors.length === 0, `Browser page errors encountered: ${consoleErrors.join("; ")}`);
+
+    console.log("[7b/8] Testing exponential chase backoff, 3s wake coalescing, lease reaping, startup recovery, remote claim & empty-diff guard...");
+    await runtime.stop();
+    const chaseMate = "recovery-lane";
+    const chaseCard = runtime.cards.create({
+      mate: chaseMate,
+      title: "Verify recovery escalation",
+      body: "Stays held until chased through exponential backoff.",
+      state: "held",
+      holder: chaseMate,
+      createdBy: "captain",
+    });
+    const chaseStart = chaseCard.updatedAt;
+    assert(runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: chaseStart + 5_000 }) === 0, "Undelivered initial wake must pause chasing");
+    const initBatch = runtime.cards.nextWakeBatch(chaseMate);
+    assert(initBatch && initBatch.notes.length === 1, "Initial wake should be queued");
+    runtime.cards.acknowledgeWakeBatch(chaseMate, initBatch.id, initBatch.notes);
+    const deliveredAt = Date.now();
+    assert(runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: deliveredAt + 500 }) === 0, "Chase #1 must not fire before baseMs after delivery");
+    assert(runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: deliveredAt + 1_100 }) >= 1, "Chase #1 should fire at baseMs");
+    const b1 = runtime.cards.nextWakeBatch(chaseMate)!;
+    runtime.cards.acknowledgeWakeBatch(chaseMate, b1.id, b1.notes);
+    const d1 = Date.now();
+    assert(runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: d1 + 1_500 }) === 0, "Chase #2 must respect 2x exponential backoff");
+    assert(runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: d1 + 2_100 }) >= 1, "Chase #2 should fire at 2*baseMs");
+    const b2 = runtime.cards.nextWakeBatch(chaseMate)!;
+    runtime.cards.acknowledgeWakeBatch(chaseMate, b2.id, b2.notes);
+    const d2 = Date.now();
+    assert(runtime.cards.enqueueStaleChases(() => "firstmate", { baseMs: 1_000, maxIntervalMs: 8_000, maxCount: 2, now: d2 + 4_100 }) >= 1, "Cap breach should escalate to captain stall card");
+    const stalled = runtime.cards.get(chaseCard.id)!;
+    assert(stalled.state === "held" && stalled.holder === "captain" && stalled.cardUi?.actions.length === 2, `Expected captain stall card at cap, got ${stalled.state}/${stalled.holder}`);
+    runtime.cards.cancelCard(chaseCard.id, "Cleanup", "captain");
+
+    const coalesceMate = "coalesce-lane";
+    const c1 = runtime.cards.create({ mate: coalesceMate, title: "Burst A", body: "A", state: "held", holder: coalesceMate, createdBy: "captain" });
+    const c2 = runtime.cards.create({ mate: coalesceMate, title: "Burst B", body: "B", state: "held", holder: coalesceMate, createdBy: "captain" });
+    const deliveredBatches: string[][] = [];
+    const batchCount = () => deliveredBatches.length;
+    const testTurns = new MateTurns(1_000, 300);
+    testTurns.poll(runtime.cards, new Set([coalesceMate]), async (_m, _id, notes) => { deliveredBatches.push(notes); }, () => {});
+    assert(batchCount() === 0, "Coalesce window must hold wakes before 300ms");
+    await new Promise((r) => setTimeout(r, 360));
+    testTurns.poll(runtime.cards, new Set([coalesceMate]), async (_m, _id, notes) => { deliveredBatches.push(notes); }, () => {});
+    await new Promise((r) => setTimeout(r, 80));
+    assert(batchCount() === 1 && deliveredBatches[0]!.length === 2, `Expected 1 coalesced batch of 2 notes, got ${JSON.stringify(deliveredBatches)}`);
+    runtime.cards.cancelCard(c1.id, "Cleanup", "captain");
+    runtime.cards.cancelCard(c2.id, "Cleanup", "captain");
+
+    const remoteCard = runtime.cards.create({ mate: "firstmate", title: "Remote host task", body: "Runs on frontera", project: "demo-app", host: "frontera", state: "queued" });
+    const claimedRemote = runtime.cards.claimNextQueued([runtime.configStore.getLocalHost().id, "frontera"], 1_000);
+    assert(claimedRemote?.id === remoteCard.id && claimedRemote.state === "running" && claimedRemote.attempts === 1, "Enabled remote host card must be claimable");
+    assert(runtime.cards.renewLease(remoteCard.id, -1_000), "Lease renewal should update lease_until");
+    assert(runtime.reapExpiredLeases() === 1, "Expired running lease must be reaped");
+    assert(runtime.cards.get(remoteCard.id)?.state === "queued", "First expired lease should re-queue card");
+    const claimed2 = runtime.cards.claimCard(remoteCard.id, 60_000)!;
+    assert(claimed2.attempts === 2, "Second claim should increment attempts");
+    const rec = runtime.cards.recoverOrphanedRunning(3);
+    assert(rec.requeued.some((c) => c.id === remoteCard.id) && runtime.cards.get(remoteCard.id)?.state === "queued", "Startup recovery must re-queue orphaned running card");
+    const claimed3 = runtime.cards.claimCard(remoteCard.id, -1_000)!;
+    assert(claimed3.attempts === 3, "Third claim should reach MAX_WORKER_ATTEMPTS");
+    assert(runtime.reapExpiredLeases() === 1, "Expired lease at attempt cap must be reaped");
+    const heldAfterCap = runtime.cards.get(remoteCard.id)!;
+    assert(heldAfterCap.state === "held" && heldAfterCap.holder === "firstmate", `Expected held/firstmate after 3 attempts, got ${heldAfterCap.state}/${heldAfterCap.holder}`);
+    runtime.cards.cancelCard(remoteCard.id, "Cleanup", "captain");
+
+    const demoRepo = runtime.configStore.getRepo("demo-app")!;
+    const noopCard = runtime.cards.create({ mate: "firstmate", title: "No-op verify check", body: "Check empty diff guard", project: "demo-app", state: "held" });
+    const emptyVer = await runInternalVerification({
+      card: noopCard,
+      repo: { ...demoRepo, mergePolicy: "auto" },
+      worktreePath: demoRepo.path,
+      semaphore: runtime.semaphore,
+      router: runtime.router,
+      decisions: runtime.decisions,
+      scrubber: runtime.scrubber,
+    });
+    assert(!emptyVer.readyToMerge && emptyVer.reason.includes("no code changes"), `Empty diff must not auto-merge: ${JSON.stringify(emptyVer)}`);
+    runtime.cards.cancelCard(noopCard.id, "Cleanup", "captain");
+    console.log("   PASS: Exponential chase backoff, 3s coalesce, remote claim, lease reaping, startup recovery & empty-diff guard verified!");
+
     console.log("[8/8] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS!");
   } finally {
     await browser.close();

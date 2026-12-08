@@ -77,6 +77,14 @@ export async function runInternalVerification(opts: {
   }
 
   const diffData = await getWorktreeDiff(opts.worktreePath, opts.repo.baseBranch, opts.host);
+  if (diffData.diff.trim().length === 0 && diffData.files.length === 0 && !diffData.dirty) {
+    return {
+      verify: { status: "failed", checks, reviewRounds: 0, reviewVerdict: "skipped", updatedAt: Date.now() },
+      readyToMerge: false,
+      needsCaptainMerge: false,
+      reason: "Worker produced no code changes to merge.",
+    };
+  }
   let reviewVerdict: VerifySummary["reviewVerdict"] = "skipped";
   let reviewNotes = "";
   let reviewerModel: string | undefined;

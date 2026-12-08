@@ -131,7 +131,6 @@ export interface Card {
   readonly snoozeUntil: number | null;
   readonly epoch: number;
   readonly attempts: number;
-  readonly claimBy: string | null;
   readonly leaseUntil: number | null;
   readonly result: string;
   readonly createdBy: string;

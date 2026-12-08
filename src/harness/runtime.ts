@@ -6,7 +6,7 @@ import { AssistantEntry, createRegistry, Harness, type Conversation, type Conver
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { EventBus } from "../board/bus.ts";
-import type { CardStore } from "../board/store.ts";
+import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import type { Card, CardAction, GenerativeUiSpec, PendingRepoChange } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -27,7 +27,7 @@ import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createFreehandExtension, type ConversationMeta, type FleetSetupArgs } from "./freehand.ts";
 import { OptChatArchive } from "./optchat.ts";
-import { ChatTurnActivity, ChatTurnStream, MateTurns, type ChatTurnBlock } from "./turnState.ts";
+import { ChatTurnActivity, ChatTurnStream, generationSnapshot, MateTurns, type ChatTurnBlock } from "./turnState.ts";
 import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
@@ -107,8 +107,11 @@ export class FleetRuntime {
   private readonly liveStreams = new Map<string, LiveStreamState>();
   private readonly mergeGates = new Set<string>();
   private readonly activeWorkers = new Set<string>();
+  private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
+  private readonly workerLeaseRenewers = new Map<string, (leaseMs: number, immediate?: boolean) => void>();
   private readonly workerLogByCard = new Map<string, ChatMessage[]>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private stopped = false;
   private lastChaseAt = 0;
   private readonly chatLogDir: string;
   private readonly convMapPath: string;
@@ -282,16 +285,24 @@ export class FleetRuntime {
           const m = this.conversationMeta.get(convId);
           if (m?.role === "worker" && m.cardId) this.cards.updateCardUi(m.cardId, { spec: payload.spec, html: payload.html });
         },
-        onToolStart: (convId, info) => updateTools(convId, (map) => map.set(info.id, {
-          id: info.id, name: info.name, summary: this.scrubber.scrubText(summarizeToolCall(info.name, info.args)), status: "running",
-          input: info.name === "bash" && typeof info.args["command"] === "string" ? this.scrubber.scrubText(info.args["command"]) : this.scrubber.scrubText(JSON.stringify(info.args, null, 2)).slice(0, 4000),
-          output: "", startedAt: Date.now(),
-        })),
-        onToolEnd: (convId, info) => updateTools(convId, (map) => {
-          const prev = map.get(info.id);
-          const now = Date.now();
-          map.set(info.id, { id: info.id, name: info.name, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrubber.scrubText(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1 });
-        }),
+        onToolStart: (convId, info) => {
+          const m = this.conversationMeta.get(convId);
+          if (m?.role === "worker" && m.cardId) this.workerLeaseRenewers.get(m.cardId)?.(WORKER_TOOL_LEASE_MS, true);
+          updateTools(convId, (map) => map.set(info.id, {
+            id: info.id, name: info.name, summary: this.scrubber.scrubText(summarizeToolCall(info.name, info.args)), status: "running",
+            input: info.name === "bash" && typeof info.args["command"] === "string" ? this.scrubber.scrubText(info.args["command"]) : this.scrubber.scrubText(JSON.stringify(info.args, null, 2)).slice(0, 4000),
+            output: "", startedAt: Date.now(),
+          }));
+        },
+        onToolEnd: (convId, info) => {
+          const m = this.conversationMeta.get(convId);
+          if (m?.role === "worker" && m.cardId) this.workerLeaseRenewers.get(m.cardId)?.(WORKER_ACTIVE_LEASE_MS, true);
+          updateTools(convId, (map) => {
+            const prev = map.get(info.id);
+            const now = Date.now();
+            map.set(info.id, { id: info.id, name: info.name, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrubber.scrubText(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1 });
+          });
+        },
         onStatusCheck: async (_id, probe) => {
           const r = await this.diagnostics.run({ probeRemoteHosts: probe });
           return JSON.stringify({
@@ -357,11 +368,14 @@ export class FleetRuntime {
       settings: { stream: { timeoutMs: 120_000 }, retry: { maxRetries: 2 }, progress: { partialIntervalMs: 40, outputIntervalMs: 40, persistWithinMs: 1_000 }, toolExecution: "parallel" },
     }, BACKGROUND_CONTEXT);
     this.harness.resume();
+    this.cards.recoverOrphanedRunning(MAX_WORKER_ATTEMPTS);
     await this.diagnostics.run();
     this.pollTimer = setInterval(() => { void this.tick(); }, 1_000);
   }
 
   async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     await this.harness.close(BACKGROUND_CONTEXT);
   }
@@ -691,6 +705,10 @@ export class FleetRuntime {
       return landing.message;
     }
     if (landing.status === "conflict") {
+      if (cur.attempts >= MAX_WORKER_ATTEMPTS) {
+        this.cards.hold(card.id, card.mate, { reason: `${landing.message} Reached ${cur.attempts} worker attempts; needs review.`, by: "system:landing", initiatedBy: opts?.initiatedBy });
+        return `${landing.message} Reached retry cap (${cur.attempts}); held for ${card.mate}.`;
+      }
       this.cards.addEntry(card.id, { by: "system:landing", kind: "status", text: `${landing.message} Waking worker to resolve conflicts.` });
       this.cards.queue(card.id);
       return `${landing.message} Re-queued worker for conflict resolution.`;
@@ -721,8 +739,8 @@ export class FleetRuntime {
     const resumeOrHold = (reason: string) => {
       if (card.directResume && card.conversationId) {
         this.cards.queue(cardId);
-        const latest = this.cards.get(cardId);
-        if (latest && !this.activeWorkers.has(cardId)) void this.runWorkerCard(latest, reason);
+        const claimed = !this.activeWorkers.has(cardId) ? this.cards.claimCard(cardId) : null;
+        if (claimed) void this.runWorkerCard(claimed, reason);
       } else this.cards.hold(cardId, card.mate, { reason, by: "captain" });
     };
 
@@ -755,8 +773,25 @@ export class FleetRuntime {
     if (repo && card.worktreePath) cleanupWorktree(repo.path, card.worktreePath, this.configStore.getHost(repo.hostId));
   }
 
+  reapExpiredLeases(now = Date.now()): number {
+    let reaped = 0;
+    for (const c of this.cards.listExpiredRunning(now)) {
+      reaped++;
+      const abort = this.activeWorkerAborts.get(c.id);
+      if (abort) void abort();
+      if (c.attempts < MAX_WORKER_ATTEMPTS) {
+        this.cards.queue(c.id);
+        this.cards.addEntry(c.id, { by: "system:lease", kind: "status", text: `Worker lease expired after inactivity; re-queued (attempt ${c.attempts}/${MAX_WORKER_ATTEMPTS}).` });
+      } else {
+        this.cards.hold(c.id, c.mate, { by: "system:lease", reason: `Worker went silent and reached ${c.attempts} attempts without finishing.` });
+      }
+    }
+    return reaped;
+  }
+
   private async tick(): Promise<void> {
     const cfg = this.configStore.get();
+    this.reapExpiredLeases();
     this.mateTurns.poll(
       this.cards,
       new Set(["firstmate", ...cfg.lanes.map((l) => l.id)]),
@@ -768,11 +803,12 @@ export class FleetRuntime {
     this.cards.resurfaceExpiredSnoozes();
     if (Date.now() - this.lastChaseAt >= 60_000) {
       this.lastChaseAt = Date.now();
-      this.cards.enqueueStaleChases(10 * 60_000, 3, (mateId) => (mateId === "firstmate" ? null : (cfg.lanes.find((l) => l.id === mateId)?.parentMateId ?? "firstmate")));
+      this.cards.enqueueStaleChases((mateId) => (mateId === "firstmate" ? null : (cfg.lanes.find((l) => l.id === mateId)?.parentMateId ?? "firstmate")));
     }
-    const maxWorkers = cfg.hosts.reduce((s, h) => s + (h.enabled ? h.maxConcurrentWorkers : 0), 0) || 8;
+    const enabledHosts = cfg.hosts.filter((h) => h.enabled);
+    const maxWorkers = enabledHosts.reduce((s, h) => s + h.maxConcurrentWorkers, 0) || 8;
     if (this.activeWorkers.size >= maxWorkers) return;
-    const claimed = this.cards.claimNextQueued(this.hostId);
+    const claimed = this.cards.claimNextQueued(enabledHosts.length ? enabledHosts.map((h) => h.id) : [this.hostId]);
     if (!claimed) return;
     if (!claimed.project) this.cards.hold(claimed.id, claimed.mate, { initiatedBy: claimed.createdBy });
     else void this.runWorkerCard(claimed);
@@ -781,7 +817,16 @@ export class FleetRuntime {
   async runWorkerCard(card: Card, resumeMessage?: string): Promise<void> {
     if (this.activeWorkers.has(card.id)) return;
     this.activeWorkers.add(card.id);
-    const leaseTimer = setInterval(() => { this.cards.renewLease(card.id, this.hostId); }, 20_000);
+    let lastRenewAt = 0;
+    const renew = (leaseMs: number, immediate = false) => {
+      const now = Date.now();
+      if (!immediate && now - lastRenewAt < 5_000) return;
+      lastRenewAt = now;
+      this.cards.renewLease(card.id, leaseMs);
+    };
+    this.workerLeaseRenewers.set(card.id, renew);
+    renew(WORKER_ACTIVE_LEASE_MS, true);
+    let watch: Awaited<ReturnType<Conversation["watch"]>> | undefined;
     try {
       const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!repo) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
@@ -789,18 +834,21 @@ export class FleetRuntime {
       let { worktreePath, branchName } = card;
 
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
+        renew(WORKER_TOOL_LEASE_MS, true);
         const prov = await provisionWorktree({ workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, branchFromRef: card.branchFrom ? this.cards.get(card.branchFrom)?.branchName ?? null : null, secretStore: this.secretStore, scrubber: this.scrubber });
         ({ worktreePath, branchName } = prov);
         this.cards.updateExecution(card.id, { worktreePath, branchName });
         this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Provisioned worktree ${branchName} on ${host.id} (CoW: ${prov.cowCloned.join(", ") || "none"}, startup: ${prov.startupOk ? "ok" : "failed"} in ${prov.startupDurationMs}ms).` });
         if (prov.startupLog) this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-startup`, mateId: card.mate, role: "system", text: `Startup script output:\n${prov.startupLog}`, ts: Date.now(), cardId: card.id });
         if (!prov.startupOk) { this.cards.hold(card.id, card.mate, { reason: `Startup script failed:\n${prov.startupLog}`, by: "system:runner" }); return; }
+        renew(WORKER_ACTIVE_LEASE_MS, true);
       }
 
       const tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
       const sel = await this.router.resolve(tierDec.value === "trivial" ? "quick" : tierDec.value === "hard" ? "deep" : "default", { stickyKey: `card:${card.id}` });
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
 
+      const hadConversation = Boolean(card.conversationId);
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
       if (!conv) {
         conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, maxTurns: 25 } }, BACKGROUND_CONTEXT);
@@ -808,10 +856,28 @@ export class FleetRuntime {
       }
       const convKey = String(conv.id);
       this.conversationMeta.set(convKey, { role: "worker", mateId: card.mate, parentId: card.mate, cardId: card.id, repoId: repo.id, baseBranch: repo.baseBranch, worktreePath, branchName, charter: this.configStore.getCharter(card.mate), memorySummary: this.dreaming.readScope(card.mate === "firstmate" ? "global" : card.mate).summary });
+      this.activeWorkerAborts.set(card.id, async () => { await conv!.abort(BACKGROUND_CONTEXT).catch(() => {}); });
+
+      watch = await conv.watch(BACKGROUND_CONTEXT);
+      let prevSig = `${watch.value.entries.length}:0:0`;
+      watch.start(async (call) => {
+        if (call.kind !== "value") return;
+        const snap = generationSnapshot(call.value);
+        const sig = `${call.value.entries.length}:${snap.partialText.length}:${snap.partialThinking.length}`;
+        if (sig !== prevSig) {
+          prevSig = sig;
+          renew(WORKER_ACTIVE_LEASE_MS);
+        }
+      });
 
       const workerTools = new Map<string, ChatToolTrace>();
       this.activeTurnTools.set(convKey, workerTools);
-      const prompt = resumeMessage ?? [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, `Task:\n${card.body}`].join("\n\n");
+      const latestNote = hadConversation && !resumeMessage
+        ? [...this.cards.listEntries(card.id, false)].reverse().find((e) => e.by.startsWith("system:") || e.by === "captain")
+        : undefined;
+      const prompt = resumeMessage ?? (latestNote
+        ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\nLatest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`
+        : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, `Task:\n${card.body}`].join("\n\n"));
       const modelLabel = `${sel.provider}/${sel.modelId}`;
       this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrubber.scrubText(prompt), ts: Date.now(), model: modelLabel, cardId: card.id });
 
@@ -829,13 +895,20 @@ export class FleetRuntime {
       }
       const cleanReply = this.scrubber.scrubText(replyText || "Worker turn finished.");
       this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrubber.scrubText(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
-      if (this.cards.get(card.id)?.state !== "running") return;
+      const liveCard = this.cards.get(card.id);
+      if (!liveCard || liveCard.state !== "running" || liveCard.epoch !== card.epoch || settled.status !== "done") return;
       this.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: cleanReply });
+      renew(WORKER_TOOL_LEASE_MS, true);
       await this.runMergeGate(card.id, { allowRunning: true, builderProvider: sel.provider });
     } catch (err) {
-      this.cards.hold(card.id, card.mate, { reason: `Worker error: ${this.scrubber.scrubText(err instanceof Error ? err.message : String(err))}`, by: "system:runner" });
+      const liveCard = this.cards.get(card.id);
+      if (liveCard?.state === "running" && liveCard.epoch === card.epoch) {
+        this.cards.hold(card.id, card.mate, { reason: `Worker error: ${this.scrubber.scrubText(err instanceof Error ? err.message : String(err))}`, by: "system:runner" });
+      }
     } finally {
-      clearInterval(leaseTimer);
+      await watch?.stop().catch(() => {});
+      this.workerLeaseRenewers.delete(card.id);
+      this.activeWorkerAborts.delete(card.id);
       this.activeWorkers.delete(card.id);
     }
   }

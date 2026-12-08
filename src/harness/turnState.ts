@@ -101,13 +101,15 @@ export class ChatTurnActivity {
   }
 }
 
+export const WAKE_COALESCE_MS = 3_000;
+
 export class MateTurns {
   private readonly tails = new Map<string, Promise<void>>();
   private readonly scheduled = new Set<string>();
   private readonly retryAfter = new Map<string, number>();
   private readonly lastWakeAt = new Map<string, number>();
 
-  constructor(private readonly minWakeGapMs = 15_000) {}
+  constructor(private readonly minWakeGapMs = 15_000, private readonly coalesceMs = WAKE_COALESCE_MS) {}
 
   run<T>(mate: string, turn: () => Promise<T>): Promise<T> {
     const result = (this.tails.get(mate) ?? Promise.resolve()).then(turn);
@@ -118,8 +120,9 @@ export class MateTurns {
 
   poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, id: number, notes: string[]) => Promise<void>, onError: (mate: string, err: unknown) => void): void {
     const now = Date.now();
-    for (const mate of store.matesWithPendingWakes()) {
+    for (const { mate, earliestAt, hasBatch } of store.pendingWakesByMate()) {
       if (!mates.has(mate) || this.scheduled.has(mate) || (this.retryAfter.get(mate) ?? 0) > now) continue;
+      if (!hasBatch && now - earliestAt < this.coalesceMs) continue;
       const last = this.lastWakeAt.get(mate);
       if (last !== undefined && now - last < this.minWakeGapMs) continue;
       this.scheduled.add(mate);
