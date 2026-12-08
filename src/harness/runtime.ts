@@ -41,6 +41,7 @@ import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { CaptainInbox, type BusyMode } from "./captainInbox.ts";
 import { ChatTurnActivity, ChatTurnStream, generationSnapshot, MateTurns, type ChatTurnBlock } from "./turnState.ts";
+import { checkpointWorktree, monitorWorker, progressSignature } from "./workerWorktree.ts";
 import { workerNudge, workerSettlement } from "./workerSettlement.ts";
 import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
 
@@ -139,6 +140,7 @@ export class FleetRuntime {
   private readonly liveStreams = new Map<string, LiveStreamState>();
   private readonly mergeGates = new Map<string, Promise<ActionReply>>();
   private readonly activeWorkers = new Map<string, Promise<void>>();
+  private readonly deferredCleanup = new Set<string>();
   private readonly workerCheckpoints = new Map<string, () => void>();
   private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
   private readonly workerLeaseRenewers = new Map<string, (leaseMs: number, immediate?: boolean) => void>();
@@ -676,12 +678,12 @@ export class FleetRuntime {
     const existingId = this.mateConversations.get(mateId);
     let conv = existingId !== undefined ? await this.harness.conversation(existingId, BACKGROUND_CONTEXT) : undefined;
     if (!conv) {
-      conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), maxTurns: 20, extensions: this.mateExtensions } }, BACKGROUND_CONTEXT);
+      conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), extensions: this.mateExtensions } }, BACKGROUND_CONTEXT);
       this.mateConversations.set(mateId, conv.id);
       this.saveConvMap();
     }
     this.bindMate(mateId, String(conv.id));
-    await conv.configure({ model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), extensions: this.mateExtensions }, BACKGROUND_CONTEXT);
+    await conv.configure({ maxTurns: null, model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), extensions: this.mateExtensions }, BACKGROUND_CONTEXT);
     return { conv, selectionLabel: `${sel.provider}/${sel.modelId}` };
   }
 
@@ -1025,7 +1027,7 @@ export class FleetRuntime {
   private async runMergeGate(cardId: string, opts: GateOptions = {}, recovering = false): Promise<ActionReply> {
     const card = this.cards.get(cardId);
     if (card?.state === "queued" && card.holder === "worker") return { status: "pending", message: `Builder work queued for ${cardId}; the merge gate will retry after verification.` };
-    if (card?.state === "running" && !opts?.allowRunning) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
+    if ((card?.state === "running" || this.activeWorkers.has(cardId)) && !opts?.allowRunning) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
     if (card?.state === "held" && card.holder === "captain") {
       return { status: "pending", message: card.cardUi?.actions.some(isMergeChoice) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
     }
@@ -1250,6 +1252,11 @@ export class FleetRuntime {
   }
 
   private cleanupCardWorktreeIfPresent(card: Card): void {
+    if (this.activeWorkers.has(card.id)) { this.deferredCleanup.add(card.id); return; }
+    this.removeCardWorktree(card);
+  }
+
+  private removeCardWorktree(card: Card): void {
     const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
     if (repo && card.worktreePath) cleanupWorktree(repo.path, card.worktreePath, this.configStore.getHost(repo.hostId));
   }
@@ -1284,6 +1291,9 @@ export class FleetRuntime {
       return runOnHost(host,s.when.slice(6),{isolatedCheck:true,timeoutMs:s.timeoutMs});
     },s=>this.scrubber.scrubText(s)).catch(e=>{this.bus.publish("trigger.error",{reason:this.scrubber.scrubText(String(e))});});
     this.triggerTicks.add(triggerTick); void triggerTick.finally(()=>this.triggerTicks.delete(triggerTick));
+    for (const [id, abort] of this.activeWorkerAborts) {
+      if (this.cards.get(id)?.state !== "running") void abort();
+    }
     this.reapExpiredLeases();
     const pipelineActive = (id: string) => this.activeWorkers.has(id) || this.mergeGates.has(id);
     this.mateTurns.poll(
@@ -1344,6 +1354,7 @@ export class FleetRuntime {
         await conv?.abort(BACKGROUND_CONTEXT);
         this.revokeConvAxiToken(card.conversationId);
       }
+      await this.checkpointWorkerFiles(card).catch(err => this.reportCheckpointFailure(card, err));
     }
     this.reapExpiredLeases(now);
     for (const card of this.cards.list({ state: "running" })) {
@@ -1360,6 +1371,19 @@ export class FleetRuntime {
     const run = this.driveWorker(card, resumeMessage, pendingId).finally(() => this.activeWorkers.delete(card.id));
     this.activeWorkers.set(card.id, run);
     return run;
+  }
+
+  private async checkpointWorkerFiles(card: Card): Promise<void> {
+    const repo = card.project && this.configStore.getRepo(card.project);
+    if (!repo || !card.worktreePath || !card.branchName) return;
+    const head = await checkpointWorktree(this.configStore.getHost(repo.hostId), card.worktreePath, card.branchName);
+    if (head) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Checkpointed uncommitted work at ${head}.` });
+  }
+
+  private reportCheckpointFailure(card: Card, err: unknown): void {
+    const message = this.scrubber.scrubText(String(err));
+    this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: message });
+    this.cards.enqueueSystemWake(card.mate, "worker.checkpoint_failed", `${card.id}: ${message}`, { cardId: card.id });
   }
 
   private async driveWorker(card: Card, resumeMessage?: string, pendingId?: SubmissionId): Promise<void> {
@@ -1379,6 +1403,8 @@ export class FleetRuntime {
       this.cards.suspendWorker(card.id, card.epoch, last ? this.scrubber.scrubText(last).slice(-2000) : undefined);
     });
     let workerConvKey: string | undefined;
+    let stopMonitor: (() => void) | undefined;
+    const checkpointFiles = () => this.checkpointWorkerFiles(this.cards.get(card.id) ?? card);
     try {
       const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!repo) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
@@ -1416,10 +1442,10 @@ export class FleetRuntime {
         resumeMessage = `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrubber.scrubText(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${last?.text ?? "(none recorded)"}\n${resumeMessage ?? rebaseNote?.text ?? ""}`;
       }
       if (!conv) {
-        conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, maxTurns: 25, extensions: this.workerExtensions } }, BACKGROUND_CONTEXT);
+        conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, extensions: this.workerExtensions } }, BACKGROUND_CONTEXT);
         this.cards.updateExecution(card.id, { conversationId: String(conv.id) });
       } else {
-        await conv.configure({ extensions: this.workerExtensions, cwd: worktreePath }, BACKGROUND_CONTEXT);
+        await conv.configure({ maxTurns: null, extensions: this.workerExtensions, cwd: worktreePath }, BACKGROUND_CONTEXT);
       }
       const convKey = String(conv.id);
       workerConvKey = convKey;
@@ -1452,10 +1478,15 @@ export class FleetRuntime {
       const checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) =>
         e.by === "system:runner" && e.meta?.workerRun === baseId);
       let step = checkpoint ? Number(checkpoint.meta?.continuation) : 0;
+      let transientRetries = Number(checkpoint ? checkpoint.meta?.transientRetries ?? 0 : 0);
       const stillRunning = () => {
         const live = this.cards.get(card.id);
         return !this.stopped && live?.state === "running" && live.epoch === card.epoch;
       };
+      let reports = 0;
+      stopMonitor = monitorWorker(async () => `${await progressSignature(host, worktreePath)}:${reports}`, () => {
+        if (stillRunning()) this.cards.enqueueSystemWake(card.mate, "worker.no_progress", `${card.id}: no observed file changes, commits or reports for 30 minutes. Worker is still running.`, { cardId: card.id });
+      });
       while (stillRunning()) {
         const startedAt = Date.now();
         const pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
@@ -1476,21 +1507,22 @@ export class FleetRuntime {
         workerTools.clear();
         if (!stillRunning()) return; // Includes explicit handoff, cancellation and shutdown.
         if (cleanReply) this.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: cleanReply });
-        const decision = workerSettlement(settled, cleanReply, step);
+        if (cleanReply) reports++;
+        const decision = workerSettlement(settled, cleanReply, transientRetries);
         const message = this.scrubber.scrubText(decision.message);
         if (decision.action === "fail") throw new Error(message);
-        if (decision.action === "hold") {
-          this.cards.hold(card.id, card.mate, { reason: message, by: "system:runner" });
-          return;
-        }
         if (decision.action === "finish") {
           renew(WORKER_TOOL_LEASE_MS, true);
+          stopMonitor();
+          await checkpointFiles();
+          if (!stillRunning()) return;
           await this.runMergeGate(card.id, { allowRunning: true });
           return;
         }
         if (decision.action === "continue") {
           step++;
-          this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `${message}; continuing on the same attempt (continuation ${step}).`, meta: { workerRun: baseId, continuation: step } });
+          transientRetries = decision.delayMs ? transientRetries + 1 : 0;
+          this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `${message}; continuing on the same attempt (continuation ${step}).`, meta: { workerRun: baseId, continuation: step, transientRetries } });
           renew(WORKER_ACTIVE_LEASE_MS, true);
           if (decision.delayMs) await Bun.sleep(decision.delayMs);
         }
@@ -1507,6 +1539,14 @@ export class FleetRuntime {
         }
       }
     } finally {
+      stopMonitor?.();
+      try {
+        await checkpointFiles();
+        const live = this.cards.get(card.id);
+        if (this.deferredCleanup.has(card.id) && live && (live.state === "done" || live.state === "canceled")) this.removeCardWorktree(live);
+      } catch (err) {
+        this.reportCheckpointFailure(card, err);
+      } finally { this.deferredCleanup.delete(card.id); }
       if (workerConvKey) {
         this.activeTurnTools.delete(workerConvKey);
         this.revokeConvAxiToken(workerConvKey);

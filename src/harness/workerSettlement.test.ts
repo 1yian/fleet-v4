@@ -4,13 +4,13 @@ import { workerSettlement as decide } from "./workerSettlement.ts";
 test("25 tool turns are progress, not a failed attempt", () => {
   const turn = { status: "unanswered", reason: "turn_limit", detail: "25 turns" };
   expect(decide(turn, "", 0)).toEqual({ action: "continue", delayMs: 0, message: "Worker turn ended unanswered (turn_limit: 25 turns)" });
-  expect(decide(turn, "", 3).action).toBe("hold");
+  expect(decide(turn, "", 1000).action).toBe("continue");
 });
 
 test("only an explicit final completion requests landing", () => {
   const turn = { status: "done" };
   expect(decide(turn, "Tests next", 0).action).toBe("continue");
-  expect(decide(turn, "Tests next", 3).action).toBe("hold");
+  expect(decide(turn, "Tests next", 1000).action).toBe("continue");
   expect(decide(turn, "Tests passed\nFLEET_DONE\n", 3).action).toBe("finish");
 });
 

@@ -198,7 +198,7 @@ for (const scenario of ["code", "proof", "missing conversation"] as const) test(
 
     rt = await reopen();
     rt.router.resolveReviewer = model;
-    const restored = (id: number) => ({ id, submit: async (input: typeof inputs[number]) => ({ wait: async () => {
+    const restored = (id: number) => ({ id, configure: async (change: unknown) => { expect(change).toEqual({ maxTurns: null }); }, submit: async (input: typeof inputs[number]) => ({ wait: async () => {
       inputs.push(input);
       if (scenario !== "proof") await submitVerdict(String(id));
       return { status: "done" };
@@ -236,7 +236,7 @@ test.each(["land", "landing failure", "missing proof"] as const)("careful merge 
     const review = rt.cards.create({ mate: builder.mate, branchFrom: builder.id, project: repo.id, state: "held", createdBy: "system:review", title: "Review", body: "Independent review" });
     const head = git(worktreePath, "rev-parse", "HEAD");
     const prompts: string[] = [];
-    const conversation = { id: 42, submit: async ({ content }: { content: string }) => ({ wait: async () => {
+    const conversation = { id: 42, configure: async (change: unknown) => { expect(change).toEqual({ maxTurns: null }); }, submit: async ({ content }: { content: string }) => ({ wait: async () => {
       prompts.push(content);
       const verdict = { code: "clear", risk: "low", note: "OK", findings: [], head };
       expect((await rt["reviewTools"].execute("42", ["verdict", JSON.stringify(verdict)])).exitCode).toBe(0);
