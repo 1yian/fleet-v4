@@ -36,36 +36,31 @@ describe("project navigation", () => {
     expect(new Set([groups(root)[0]?.key, ...projectGroups.map((n) => n.key)]).size).toBe(4);
     expect(new Set(projectGroups.map((n) => n.children[0]?.key)).size).toBe(3);
     expect(root.cardCount).toBe(4);
+    expect(root.children.some((n) => n.closedSection)).toBe(false);
   });
 
-  test("keeps closed-only projects and No project, with history outside initiatives", () => {
-    const cards = [card("running", "ship", "ship", null, fleet.id), card("done", "ship", "ship", null, cleo.id), card("canceled")];
-    const [cleoGroup, fleetGroup, unassigned] = groups(navigationTree([lane("ship")], cards, [release], [fleet, cleo]).children[0]!);
-    expect([cleoGroup, fleetGroup, unassigned].map((n) => [n?.title, n?.status, n?.cardCount, n?.closedCount])).toEqual([
-      ["Cleo", "done", 1, 1], ["Fleet", "running", 1, 0], ["No project", "canceled", 1, 1],
-    ]);
-    expect(fleetGroup?.children.map((n) => n.title)).toEqual(["Release"]);
-    for (const [group, closed] of [[cleoGroup, cards[1]], [unassigned, cards[2]]] as const) {
-      expect(group?.children).toHaveLength(1);
-      expect(group?.children[0]?.closedSection).toBe(true);
-      expect(group?.children[0]?.children.map((n) => n.card)).toEqual([closed]);
-    }
-  });
-
-  test("appends flat history ordered by last update, with a separate key per lane and project", () => {
+  test("puts all closed cards in one flat section after lanes, projects, and No project", () => {
     const open = card("running", "ship", "ship", null, fleet.id);
     const older = { ...card("done", "ship", "ship", null, fleet.id), updatedAt: 20, createdAt: 10 };
-    const newer = { ...card("canceled", "ship", "ship", null, fleet.id), updatedAt: 30, createdAt: 0, needs: [older.id] };
-    const elsewhere = card("done", "firstmate", "firstmate", null, fleet.id);
-    for (const cards of [[older, open, newer, elsewhere], [newer, elsewhere, open, older]]) {
-      const root = navigationTree([lane("ship")], cards, [release], [fleet]);
-      const project = groups(root.children[0]!)[0]!;
-      expect(project.children.map((n) => n.title)).toEqual(["Release", "Closed"]);
-      expect(project.children[0]?.cardCount).toBe(1);
-      const history = project.children[1]!;
-      expect(history.children.map((n) => n.card)).toEqual([newer, older]);
-      expect(history.children.every((n) => !n.railFrom && !n.railTo)).toBe(true);
-      expect(history.key).not.toBe(groups(root)[0]?.children[0]?.key);
+    const newer = { ...card("canceled", "ship", "ship", null, cleo.id), updatedAt: 30, needs: [older.id] };
+    const unassigned = { ...card("done", "unassigned"), updatedAt: 20 };
+    const missingProject = card("done", "firstmate", "firstmate", null, "missing");
+    const cards = [older, open, newer, unassigned, missingProject,
+      card("queued", "firstmate", "firstmate", null, fleet.id), card("held", "firstmate", "firstmate")];
+    for (const input of [cards, cards.toReversed()]) {
+      const root = navigationTree([lane("ship")], input, [release], [fleet, cleo]);
+      expect(root.children.map((n) => n.title)).toEqual(["ship", "Fleet", "No project", "Closed"]);
+      const ship = root.children[0]!;
+      expect(ship.children.map((n) => n.title)).toEqual(["Fleet"]);
+      const project = ship.children[0]!;
+      expect(project.children.map((n) => n.title)).toEqual(["Release"]);
+      expect([ship.closedCount, project.cardCount, project.closedCount]).toEqual([0, 1, 0]);
+      const history = root.children.at(-1)!;
+      expect(history.closedSection).toBe(true);
+      expect(history.closedCount).toBe(4);
+      expect(history.children.map((n) => n.card)).toEqual([newer, older, unassigned, missingProject]);
+      expect(history.children.map((n) => n.closedProjectLabel)).toEqual(["Cleo", "Fleet", "No project", "missing"]);
+      expect(history.children.every((n) => !n.children.length && !n.railFrom && !n.railTo)).toBe(true);
     }
   });
 
@@ -79,8 +74,8 @@ describe("sidebar dependencies", () => {
   const task = (id: string, state: Card["state"], needs: string[] = [], override: Partial<Card> = {}) => ({
     ...card(state, "firstmate", "firstmate", null, fleet.id), id, initiativeId: null, title: `Title of ${id}`, needs, ...override,
   });
-  const build = (cards: ReturnType<typeof task>[]) =>
-    navigationTree([], cards, [{ ...release, mate: "firstmate" }], [fleet]).children[0]!.children;
+  const tree = (cards: ReturnType<typeof task>[]) => navigationTree([], cards, [{ ...release, mate: "firstmate" }], [fleet]);
+  const build = (cards: ReturnType<typeof task>[]) => tree(cards).children[0]!.children;
   const ids = (rows: ReturnType<typeof build>) => rows.map((n) => n.card?.id);
 
   test("puts prerequisites first, then running, captain attention and oldest ready cards", () => {
@@ -103,12 +98,13 @@ describe("sidebar dependencies", () => {
   });
 
   test("retains links to satisfied needs even when mixed with open prerequisites", () => {
-    const rows = build([task("a", "running"), task("b", "waiting", ["a", "done"]), task("ready", "queued", ["done"]), task("done", "done")]);
-    expect(ids(rows.slice(0, -1))).toEqual(["a", "b", "ready"]);
+    const root = tree([task("a", "running"), task("b", "waiting", ["a", "done"]), task("ready", "queued", ["done"]), task("done", "done", [], { project: "archived" })]);
+    const rows = root.children[0]!.children;
+    expect(ids(rows)).toEqual(["a", "b", "ready"]);
     expect(rows[1]?.railFrom).toBe("a");
     expect(rows[1]?.prerequisites?.map((n) => n.id)).toEqual(["a", "done"]);
     expect(rows[2]?.prerequisites).toEqual([{ id: "done", title: "Title of done", exists: true, satisfied: true }]);
-    expect(ids(rows.at(-1)!.children)).toEqual(["done"]);
+    expect(ids(root.children.at(-1)!.children)).toEqual(["done"]);
   });
 
   test("labels forks, cross-project needs and initiative boundaries instead of drawing misleading rails", () => {
@@ -124,12 +120,13 @@ describe("sidebar dependencies", () => {
   test("retains canceled, failed and missing prerequisites without rail links", () => {
     const cards = [task("no", "canceled"), task("failed", "held", [], { verify: { status: "failed", reviewRounds: 1, updatedAt: 1 } }),
       task("a", "held", ["no"]), task("b", "waiting", ["failed"]), task("c", "waiting", ["missing"]), task("d", "queued")];
-    const rows = build(cards);
-    expect(rows.find((n) => n.card?.id === "a")?.prerequisites?.[0]?.problem).toBe("canceled");
+    const root = tree(cards);
+    const rows = root.children[0]!.children;
+    expect(rows.find((n) => n.card?.id === "a")?.prerequisites?.[0]).toEqual({ id: "no", title: "Title of no", exists: true, problem: "canceled" });
     expect(rows.find((n) => n.card?.id === "b")?.prerequisites?.[0]?.problem).toBe("failed");
     expect(rows.find((n) => n.card?.id === "c")?.prerequisites?.[0]?.exists).toBe(false);
     expect(rows.some((n) => n.railFrom || n.railTo)).toBe(false);
-    expect(ids(rows.at(-1)!.children)).toEqual(["no"]);
+    expect(ids(root.children.at(-1)!.children)).toEqual(["no"]);
   });
 
   test("preserves every row without claiming rails for cycles (including self needs)", () => {

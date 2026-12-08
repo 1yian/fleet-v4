@@ -770,13 +770,26 @@ async function run(): Promise<void> {
     await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
 
     await repoAndWorkerPromise;
-    const demoProject = 'aside nav li:has(> div > button[title^="Demo App ·"])';
-    const projectButtons = `${demoProject} button`;
-    const closedState = await page.waitFor<string>(`[...document.querySelectorAll(${JSON.stringify(projectButtons)})]
-      .find((button) => button.textContent.startsWith("Closed · "))?.getAttribute("aria-expanded")`, "Demo App Closed section");
-    assert(closedState === "false", "Demo App history should start collapsed");
-    await page.clickText(projectButtons, /^Closed · /);
-    await page.clickText(projectButtons, "Add multiply helper");
+    const history = 'aside nav[aria-label^="Mate, project"] > ul > li > .fleet-collapse > div > ul > li:last-child:has(> button[aria-expanded])';
+    const closedButton = `${history} > button`;
+    const closedState = await page.waitFor<string>(`[...document.querySelectorAll(${JSON.stringify(closedButton)})]
+      .find((button) => button.textContent.startsWith("Closed · "))?.getAttribute("aria-expanded")`, "sidebar Closed section");
+    assert(closedState === "false", "Sidebar history should start collapsed");
+    const closedLabels = await page.eval<string[]>(`[...document.querySelectorAll('aside nav button')]
+      .map((button) => button.textContent).filter((label) => label.startsWith("Closed · "))`);
+    assert(closedLabels.length === 1, "Sidebar should have exactly one Closed section");
+    await page.clickText(closedButton, /^Closed · /);
+    const traceRow = `${history} li[data-card-id] > button`;
+    const hasTrace = `[...document.querySelectorAll(${JSON.stringify(traceRow)})].some((button) => button.textContent.includes('Add multiply helper'))`;
+    const closedRows = () => page!.eval<number>(`document.querySelectorAll(${JSON.stringify(traceRow)}).length`);
+    const initialRows = await closedRows();
+    const closedTotal = Number(closedLabels[0]!.split(" · ")[1]);
+    assert(initialRows === Math.min(10, closedTotal), "Closed should render at most ten cards initially");
+    for (let rows = initialRows; !(await page.eval<boolean>(hasTrace)) && rows < closedTotal; rows += 10) {
+      await page.clickText(`${history} button`, "Show older…");
+      await page.waitFor(`document.querySelectorAll(${JSON.stringify(traceRow)}).length >= ${Math.min(rows + 10, closedTotal)}`, "next history page");
+    }
+    await page.clickText(traceRow, /Add multiply helper.*Demo App/);
     await page.waitForText("Worker trace");
     await page.screenshot(join(SHOTS_DIR, "02b-worker-trace.png"));
 

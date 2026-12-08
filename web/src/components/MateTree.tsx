@@ -11,7 +11,11 @@ const STORAGE_KEY = "fleet-navigation-v1";
 const CLOSED_PAGE_SIZE = 10;
 export function useNavigationPrefs() {
   const [prefs, setPrefs] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") ?? {}; } catch { return {}; }
+    try {
+      const stored: Record<string, boolean> = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") ?? {};
+      // Keep open-tree preferences, but discard the old per-project history toggles.
+      return Object.fromEntries(Object.entries(stored).filter(([key]) => !key.startsWith("project:") || !key.endsWith("]:closed")));
+    } catch { return {}; }
   });
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); } catch {}
@@ -95,11 +99,11 @@ export const MateTree = memo(function MateTree({
   const [editTitle, setEditTitle] = useState("");
   const [hoveredCard, setHoveredCard] = useState<string | null>(null);
   const [focusedCard, setFocusedCard] = useState<string | null>(null);
-  const [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
+  const [closedLimit, setClosedLimit] = useState(CLOSED_PAGE_SIZE);
   const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos), [lanes, cards, initiatives, repos]);
   const shownChildren = useCallback((n: NavNode) => n.closedSection
-    ? n.children.slice(0, closedLimits[n.key] ?? CLOSED_PAGE_SIZE)
-    : n.children, [closedLimits]);
+    ? n.children.slice(0, closedLimit)
+    : n.children, [closedLimit]);
   const projectHosts = useMemo(() => new Map(repos.map(({ id, hostId }) => [id, hostId || localHostId])), [repos, localHostId]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const clockActive = useMemo(() => cards.some((card) => card.state === "running" || card.wait), [cards]);
@@ -129,7 +133,7 @@ export const MateTree = memo(function MateTree({
           {children.map(row)}
           {children.length < n.children.length && (
             <li>
-              <button type="button" onClick={() => setClosedLimits((prev) => ({ ...prev, [n.key]: (prev[n.key] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))}
+              <button type="button" onClick={() => setClosedLimit((prev) => prev + CLOSED_PAGE_SIZE)}
                 className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">
                 Show older…
               </button>
@@ -201,14 +205,15 @@ export const MateTree = memo(function MateTree({
             type="button"
             aria-current={active ? "page" : undefined}
             onClick={() => onSelect({ kind: "card", cardId: card.id })}
-            title={[card.id, n.title, CARD_STATUS_LABELS[status], location, waiting ?? (card.needs.length ? `needs ${card.needs.join(", ")}` : null)].filter(Boolean).join(" · ")}
+            title={[card.id, n.title, CARD_STATUS_LABELS[status], n.closedProjectLabel, location, waiting ?? (card.needs.length ? `needs ${card.needs.join(", ")}` : null)].filter(Boolean).join(" · ")}
             className="flex min-w-0 items-start gap-1.5 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg"
           >
             <CardStatusGlyph status={status} className="mt-0.5" />
             <span className="min-w-0 flex-1">
               <span className="line-clamp-2 leading-snug [overflow-wrap:anywhere]">{n.title}</span>
-              {(waiting || location || runningSince != null) && (
+              {(closed || waiting || location || runningSince != null) && (
                 <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight font-normal text-[var(--text-muted)]">
+                  {closed && <span className="truncate">{n.closedProjectLabel}</span>}
                   {waiting && <span className="truncate">{waiting}{card.wait && <> · <TimeLeft until={card.wait.until} /></>}</span>}
                   {location && <span className="truncate">{location}</span>}
                   {runningSince != null && <RunningElapsed since={runningSince} />}
