@@ -206,7 +206,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/memory\/override$/u, async ({ req }) => { const b = await readJson<{ scope?: string; mode: "remember" | "forget"; text?: string }>(req); return json({ memory: runtime.dreaming.writeManualOverride(b.scope ?? "global", b.text ?? "", b.mode) }); }],
     ["POST", /^\/api\/dreamer\/run$/u, async ({ req }) => {
       const b = await readJson<{ kind?: "heartbeat" | "daily" }>(req);
-      return json({ checkpoint: await runtime.dreaming.runProactiveDreamer(b.kind ?? "heartbeat", runtime.getChatHistory("firstmate").slice(-15).map((m) => `${m.role}: ${m.text}`).join("\n")) });
+      return json({ checkpoint: await runtime.runProactiveDreamer(b.kind ?? "heartbeat") });
     }],
     ["POST", /^\/api\/dreamer\/cluster$/u, async ({ req }) => json(await runtime.dreaming.clusterInitiatives((await readJson<{ mate?: string }>(req).catch(() => ({ mate: undefined }))).mate))],
   ];

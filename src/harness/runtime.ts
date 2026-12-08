@@ -110,6 +110,8 @@ export class FleetRuntime {
   private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
   private readonly workerLeaseRenewers = new Map<string, (leaseMs: number, immediate?: boolean) => void>();
   private readonly workerLogByCard = new Map<string, ChatMessage[]>();
+  private readonly dreamerAlerts = new Map<string, string[]>();
+  private dreamingBusy = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private lastChaseAt = 0;
@@ -274,7 +276,7 @@ export class FleetRuntime {
     };
 
     registry.install(createFreehandExtension({
-      scrubber: this.scrubber, optchat: this.optchat, matePrompt: PROMPT("mate.md"), workerPrompt: PROMPT("worker.md"),
+      scrubber: this.scrubber, optchat: this.optchat, matePrompt: PROMPT("mate.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
         getMeta: (id) => this.conversationMeta.get(id),
         getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
@@ -347,6 +349,16 @@ export class FleetRuntime {
         },
         onHandoff: (id, args) => this.handleWorkerHandoff(id, args),
         onMergeRequest: (id, cardId) => this.handleMergeRequest(id, cardId),
+        onNotifyFirstMate: async (convId, prompt) => {
+          const clean = this.scrubber.scrubText(prompt.trim());
+          if (!clean) return "Skipped empty alert.";
+          const sent = this.dreamerAlerts.get(convId);
+          if (sent && sent.length > 0) return "Already notified First Mate during this run.";
+          sent?.push(clean);
+          if (!this.dreaming.shouldDeliverWake(clean)) return "Alert matched the previous proactive update; suppressed duplicate wake.";
+          this.cards.enqueueSystemWake("firstmate", "dream.alert", `Proactive Dreamer alert:\n${clean}`, { source: "dreamer" });
+          return "Notified First Mate via durable inbox.";
+        },
       },
     }));
 
@@ -369,6 +381,7 @@ export class FleetRuntime {
     }, BACKGROUND_CONTEXT);
     this.harness.resume();
     this.cards.recoverOrphanedRunning(MAX_WORKER_ATTEMPTS);
+    this.dreaming.seedScheduleIfNew();
     await this.diagnostics.run();
     this.pollTimer = setInterval(() => { void this.tick(); }, 1_000);
   }
@@ -571,6 +584,63 @@ export class FleetRuntime {
     if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
     const note = clustered.created || clustered.assigned ? ` Grouped ${clustered.assigned} card(s) across ${clustered.initiatives.length} initiative(s).` : "";
     return this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-sys`, mateId, role: "system", text: `Memory updated (${scope}): ${res.changesSummary}${note}`, ts: Date.now() });
+  }
+
+  async runProactiveDreamer(kind: "heartbeat" | "daily" = "heartbeat") {
+    const recentText = this.getChatHistory("firstmate").slice(-25).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
+    const sel = (await this.router.resolve("default")) ?? (await this.router.resolve("compact"));
+    if (!sel) return this.dreaming.runProactiveDreamer(kind, recentText);
+
+    const startedAt = new Date();
+    const conv = await this.harness.createConversation({
+      ownership: { kind: "ownerless" },
+      agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), maxTurns: 15 },
+    }, BACKGROUND_CONTEXT);
+    const convKey = String(conv.id);
+    const alerts: string[] = [];
+    this.dreamerAlerts.set(convKey, alerts);
+    this.conversationMeta.set(convKey, {
+      role: "dreamer", mateId: "firstmate", parentId: "firstmate",
+      charter: this.configStore.getCharter("firstmate"),
+      memorySummary: this.dreaming.readScope("global").summary,
+    });
+    try {
+      const brief = this.dreaming.buildProactiveContext(kind, recentText);
+      const settled = await (await conv.submit({ type: "input", content: brief }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+      let checkpointMd = "";
+      if (settled.status === "done" && settled.type === "input") {
+        const answer = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
+        const firstMsg = answer?.model?.[0];
+        checkpointMd = extractBlocks(firstMsg?.content, "text");
+        this.recordUsageFromMessage(sel.provider, firstMsg as never);
+      }
+      const wakeSummary = alerts[0] ?? "";
+      return await this.dreaming.saveProactiveCheckpoint(kind, checkpointMd, Boolean(wakeSummary), wakeSummary, startedAt);
+    } finally {
+      this.dreamerAlerts.delete(convKey);
+      this.conversationMeta.delete(convKey);
+    }
+  }
+
+  async runNightlyDreaming(): Promise<void> {
+    const cfg = this.configStore.get();
+    const scopes: Array<{ readonly mateId: string; readonly scope: string }> = [
+      { mateId: "firstmate", scope: "global" },
+      ...cfg.lanes.map((l) => ({ mateId: l.id, scope: l.id })),
+    ];
+    for (const { mateId, scope } of scopes) {
+      const history = this.getChatHistory(mateId);
+      const lastMsgAt = history.at(-1)?.ts ?? 0;
+      const snap = this.dreaming.readScope(scope);
+      if (lastMsgAt > snap.updatedAt) {
+        const recent = history.slice(-40).map((m) => `${m.role}: ${m.text}`).join("\n");
+        await this.dreaming.synthesizeRollout(scope, recent).catch(() => {});
+        const convId = this.mateConversations.get(mateId);
+        if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
+      }
+    }
+    await this.runProactiveDreamer("daily").catch(() => {});
+    this.dreaming.markNightlyComplete();
   }
 
   async dispatchCard(input: { readonly mate: string; readonly title?: string; readonly body: string; readonly project?: string | null; readonly initiativeId?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly createdBy?: string }): Promise<Card> {
@@ -804,6 +874,15 @@ export class FleetRuntime {
     if (Date.now() - this.lastChaseAt >= 60_000) {
       this.lastChaseAt = Date.now();
       this.cards.enqueueStaleChases((mateId) => (mateId === "firstmate" ? null : (cfg.lanes.find((l) => l.id === mateId)?.parentMateId ?? "firstmate")));
+      if (!this.dreamingBusy) {
+        if (this.dreaming.isNightlyDue()) {
+          this.dreamingBusy = true;
+          void this.runNightlyDreaming().finally(() => { this.dreamingBusy = false; });
+        } else if (this.dreaming.isHeartbeatDue()) {
+          this.dreamingBusy = true;
+          void this.runProactiveDreamer("heartbeat").catch(() => {}).finally(() => { this.dreamingBusy = false; });
+        }
+      }
     }
     const enabledHosts = cfg.hosts.filter((h) => h.enabled);
     const maxWorkers = enabledHosts.reduce((s, h) => s + h.maxConcurrentWorkers, 0) || 8;

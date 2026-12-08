@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { EventBus } from "../board/bus.ts";
@@ -5,7 +6,17 @@ import type { CardStore } from "../board/store.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 
+export const PROACTIVE_INTERVAL_MS = 3 * 60 * 60_000;
+export const NIGHTLY_DREAM_HOUR = 3;
+
 const promptPath = (file: string) => resolve(import.meta.dirname, "../../prompts", file);
+const localDateKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+export interface DreamScheduleState {
+  readonly lastHeartbeatAt: number;
+  readonly lastNightlyDate: string | null;
+  readonly lastWakeHash: string | null;
+}
 
 export interface MemorySnapshot {
   readonly scope: string;
@@ -130,49 +141,120 @@ export class DreamingService {
     return { itemsAdded: items.length, changesSummary };
   }
 
-  async runProactiveDreamer(
-    kind: "heartbeat" | "daily",
-    recentFirstMateText: string,
-  ): Promise<{ readonly checkpoint: DreamerCheckpoint; readonly wakeFirstMate: boolean; readonly wakeSummary: string }> {
+  private schedulePath(): string {
+    return join(this.opts.memoryDir, "dreamer_runs", "schedule.json");
+  }
+
+  getScheduleState(): DreamScheduleState {
+    const p = this.schedulePath();
+    if (!existsSync(p)) return { lastHeartbeatAt: 0, lastNightlyDate: null, lastWakeHash: null };
+    try {
+      const parsed = JSON.parse(readFileSync(p, "utf8")) as Partial<DreamScheduleState>;
+      return {
+        lastHeartbeatAt: typeof parsed.lastHeartbeatAt === "number" ? parsed.lastHeartbeatAt : 0,
+        lastNightlyDate: typeof parsed.lastNightlyDate === "string" ? parsed.lastNightlyDate : null,
+        lastWakeHash: typeof parsed.lastWakeHash === "string" ? parsed.lastWakeHash : null,
+      };
+    } catch {
+      return { lastHeartbeatAt: 0, lastNightlyDate: null, lastWakeHash: null };
+    }
+  }
+
+  updateScheduleState(patch: Partial<DreamScheduleState>): DreamScheduleState {
+    const next = { ...this.getScheduleState(), ...patch };
+    const p = this.schedulePath();
+    mkdirSync(join(this.opts.memoryDir, "dreamer_runs"), { recursive: true });
+    writeFileSync(p, JSON.stringify(next, null, 2), "utf8");
+    return next;
+  }
+
+  seedScheduleIfNew(now = new Date()): void {
+    const s = this.getScheduleState();
+    if (s.lastHeartbeatAt === 0 && s.lastNightlyDate === null) {
+      this.updateScheduleState({ lastHeartbeatAt: now.getTime(), lastNightlyDate: localDateKey(now) });
+    }
+  }
+
+  isHeartbeatDue(now = Date.now(), intervalMs = PROACTIVE_INTERVAL_MS): boolean {
+    const { lastHeartbeatAt } = this.getScheduleState();
+    return now - lastHeartbeatAt >= intervalMs;
+  }
+
+  isNightlyDue(now = new Date(), hour = NIGHTLY_DREAM_HOUR): boolean {
+    if (now.getHours() < hour) return false;
+    return this.getScheduleState().lastNightlyDate !== localDateKey(now);
+  }
+
+  markNightlyComplete(now = new Date()): void {
+    this.updateScheduleState({ lastNightlyDate: localDateKey(now) });
+  }
+
+  shouldDeliverWake(summary: string): boolean {
+    const clean = summary.replaceAll(/\s+/gu, " ").trim();
+    if (!clean) return false;
+    const hash = createHash("sha256").update(clean).digest("hex").slice(0, 16);
+    if (this.getScheduleState().lastWakeHash === hash) return false;
+    this.updateScheduleState({ lastWakeHash: hash });
+    return true;
+  }
+
+  buildProactiveContext(kind: "heartbeat" | "daily", recentFirstMateText: string): string {
     const now = new Date();
-    const dateStr = now.toISOString().slice(0, 10);
-    const timeStr = now.toISOString().slice(11, 19).replaceAll(":", "-");
+    const openCards = this.opts.cards.list().filter((c) => c.state !== "done" && c.state !== "canceled");
+    const globalMem = this.readScope("global");
+    const prev = this.listCheckpoints(1)[0];
+    return [
+      `Run kind: ${kind}`,
+      `UTC timestamp: ${now.toISOString()}`,
+      `Local time: ${now.toLocaleString()} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`,
+      `Previous checkpoint (${prev ? `${prev.kind} at ${new Date(prev.createdAt).toISOString()}` : "none - first run"}):\n${prev?.content ?? "(none)"}`,
+      `Global memory_summary.md:\n${globalMem.summary}`,
+      `Global MEMORY.md:\n${globalMem.handbook}`,
+      `Open cards (${openCards.length}):\n${openCards.slice(0, 30).map((c) => `- [${c.id}] ${c.state} (holder=${c.holder}${c.project ? `, project=${c.project}` : ""}${c.snoozeUntil ? `, snoozed_until=${new Date(c.snoozeUntil).toISOString()}` : ""}): ${c.title}`).join("\n") || "(none)"}`,
+      `Recent captain-First Mate conversation:\n${this.opts.scrubber.scrubText(recentFirstMateText.slice(-8_000)) || "(none)"}`,
+    ].join("\n\n");
+  }
+
+  async saveProactiveCheckpoint(
+    kind: "heartbeat" | "daily",
+    markdown: string,
+    wakeFirstMate: boolean,
+    wakeSummary: string,
+    startedAt = new Date(),
+  ): Promise<{ readonly checkpoint: DreamerCheckpoint; readonly wakeFirstMate: boolean; readonly wakeSummary: string }> {
+    const dateStr = startedAt.toISOString().slice(0, 10);
+    const timeStr = startedAt.toISOString().slice(11, 19).replaceAll(":", "-");
     const baseDir = kind === "daily" ? join(this.opts.memoryDir, "dreamer_runs", "heartbeat", "daily") : join(this.opts.memoryDir, "dreamer_runs", "heartbeat", dateStr);
     mkdirSync(baseDir, { recursive: true });
     const filePath = join(baseDir, kind === "daily" ? `${dateStr}.md` : `${timeStr}Z.md`);
-    const openCards = this.opts.cards.list().filter((c) => c.state !== "done" && c.state !== "canceled");
+    const cleanMd = this.opts.scrubber.scrubText(markdown.trim()) || `# Heartbeat | ${startedAt.toISOString()}\n\n## Summary\n- Stayed quiet.\n`;
+    const cleanWake = this.opts.scrubber.scrubText(wakeSummary.trim());
+    writeFileSync(filePath, cleanMd, "utf8");
 
-    let checkpointMarkdown = `# Proactive ${kind} (${now.toISOString()})\n\n- Open cards: ${openCards.length}\n- No urgent action needed.\n`;
-    let wakeFirstMate = false;
-    let wakeSummary = "";
-
-    try {
-      const parsed = await this.completeJson<{ checkpoint_markdown?: string; wake_firstmate?: boolean; wake_summary?: string }>(
-        "dreamer-proactive.md",
-        [
-          `Run kind: ${kind}`,
-          `Timestamp: ${now.toISOString()}`,
-          `Previous checkpoint:\n${this.listCheckpoints(1)[0]?.content ?? "(none)"}`,
-          `Global memory_summary.md:\n${this.readScope("global").summary}`,
-          `Open cards (${openCards.length}):\n${openCards.slice(0, 20).map((c) => `- [${c.id}] ${c.state} (holder=${c.holder}${c.snoozeUntil ? ", snoozed" : ""}): ${c.title}`).join("\n")}`,
-          `Recent First Mate context:\n${this.opts.scrubber.scrubText(recentFirstMateText.slice(-4000))}`,
-        ].join("\n\n"),
-      );
-      if (parsed?.checkpoint_markdown) checkpointMarkdown = this.opts.scrubber.scrubText(parsed.checkpoint_markdown);
-      wakeFirstMate = Boolean(parsed?.wake_firstmate);
-      wakeSummary = this.opts.scrubber.scrubText(parsed?.wake_summary ?? "");
-    } catch {}
-
-    writeFileSync(filePath, checkpointMarkdown, "utf8");
     const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
     for (const cp of this.listCheckpoints(500)) {
       if (cp.createdAt < cutoff) try { rmSync(cp.path, { force: true }); } catch {}
     }
 
-    const checkpoint: DreamerCheckpoint = { id: `${kind}-${dateStr}-${timeStr}`, kind, path: filePath, createdAt: now.getTime(), content: checkpointMarkdown };
+    this.updateScheduleState(kind === "daily" ? { lastHeartbeatAt: startedAt.getTime(), lastNightlyDate: localDateKey(startedAt) } : { lastHeartbeatAt: startedAt.getTime() });
+    const checkpoint: DreamerCheckpoint = { id: `${kind}-${dateStr}-${timeStr}`, kind, path: filePath, createdAt: startedAt.getTime(), content: cleanMd };
     await this.clusterInitiatives().catch(() => {});
-    this.opts.bus.publish("dream.proactive", { kind, wakeFirstMate, wakeSummary, checkpointId: checkpoint.id });
-    return { checkpoint, wakeFirstMate, wakeSummary };
+    this.opts.bus.publish("dream.proactive", { kind, wakeFirstMate, wakeSummary: cleanWake, checkpointId: checkpoint.id, path: filePath });
+    return { checkpoint, wakeFirstMate, wakeSummary: cleanWake };
+  }
+
+  async runProactiveDreamer(
+    kind: "heartbeat" | "daily",
+    recentFirstMateText: string,
+  ): Promise<{ readonly checkpoint: DreamerCheckpoint; readonly wakeFirstMate: boolean; readonly wakeSummary: string }> {
+    const startedAt = new Date();
+    const res = await this.opts.router.completeText("compact", {
+      systemPrompt: readFileSync(promptPath("dreamer-proactive.md"), "utf8"),
+      prompt: this.buildProactiveContext(kind, recentFirstMateText),
+      timeoutMs: 45_000,
+    });
+    const fallback = `# Heartbeat | ${startedAt.toISOString()}\n\n## Summary\n- Stayed quiet (fallback run).\n`;
+    return this.saveProactiveCheckpoint(kind, res?.text || fallback, false, "", startedAt);
   }
 
   async clusterInitiatives(

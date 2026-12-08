@@ -493,7 +493,22 @@ async function run(): Promise<void> {
 
     assert(consoleErrors.length === 0, `Browser page errors encountered: ${consoleErrors.join("; ")}`);
 
-    console.log("[7b/8] Testing exponential chase backoff, 3s wake coalescing, lease reaping, startup recovery, remote claim & empty-diff guard...");
+    console.log("[7b/8] Testing real agentic Proactive Dreamer, 3h/nightly schedule, wake dedup, chase backoff, 3s coalesce, leases & empty-diff guard...");
+    const dreamRes = await runtime.runProactiveDreamer("heartbeat");
+    assert(dreamRes.checkpoint.content.trim().length > 20 && existsSync(dreamRes.checkpoint.path), "Proactive Dreamer must save a real checkpoint markdown file");
+    assert(runtime.dreaming.isHeartbeatDue(dreamRes.checkpoint.createdAt + 3 * 60 * 60_000 + 1_000), "Heartbeat should be due after 3 hours");
+    assert(!runtime.dreaming.isHeartbeatDue(dreamRes.checkpoint.createdAt + 60_000), "Heartbeat must not re-fire before 3 hours");
+    const tomorrow3am = new Date(Date.now() + 24 * 60 * 60_000);
+    tomorrow3am.setHours(3, 5, 0, 0);
+    assert(runtime.dreaming.isNightlyDue(tomorrow3am), "Nightly dream should be due at 3am next day");
+    assert(runtime.dreaming.shouldDeliverWake("Unique P1 alert: repo check"), "First alert should pass wake dedup");
+    assert(!runtime.dreaming.shouldDeliverWake("Unique P1 alert: repo check"), "Identical repeated alert must be suppressed");
+    runtime.cards.enqueueSystemWake("firstmate", "dream.alert", "Alert v1");
+    runtime.cards.enqueueSystemWake("firstmate", "dream.alert", "Alert v2");
+    const sysBatch = runtime.cards.nextWakeBatch("firstmate");
+    assert(sysBatch && sysBatch.notes.filter((n) => n.startsWith("Alert v")).length === 1 && sysBatch.notes.includes("Alert v2"), "System wakes of same type must coalesce");
+    if (sysBatch) runtime.cards.acknowledgeWakeBatch("firstmate", sysBatch.id, sysBatch.notes);
+
     await runtime.stop();
     const chaseMate = "recovery-lane";
     const chaseCard = runtime.cards.create({

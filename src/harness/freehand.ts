@@ -11,7 +11,7 @@ import type { OptChatArchive } from "./optchat.ts";
 const UI_GUIDE_PATH = resolve(import.meta.dirname, "../../prompts/ui-compose.md");
 
 export interface ConversationMeta {
-  readonly role: "mate" | "worker"; readonly mateId: string; readonly parentId: string;
+  readonly role: "mate" | "worker" | "dreamer"; readonly mateId: string; readonly parentId: string;
   readonly cardId?: string; readonly repoId?: string; readonly baseBranch?: string;
   readonly worktreePath?: string; readonly branchName?: string; readonly charter: string; readonly memorySummary: string;
 }
@@ -43,6 +43,7 @@ export interface FleetToolCallbacks {
   readonly onCancelCard: (id: string, cardId: string, reason: string, cancelExclusiveNeeds?: boolean) => Promise<string>;
   readonly onHandoff: (id: string, args: { readonly summary: string; readonly recommendation?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }) => Promise<string>;
   readonly onMergeRequest: (id: string, cardId: string) => Promise<string>;
+  readonly onNotifyFirstMate?: (id: string, prompt: string) => Promise<string>;
 }
 
 const ACTION_ARRAY = arr(
@@ -68,19 +69,21 @@ const scrubContent = (s: SecretScrubber, c: unknown): unknown =>
 
 export function createFreehandExtension(opts: {
   readonly scrubber: SecretScrubber; readonly optchat: OptChatArchive; readonly callbacks: FleetToolCallbacks;
-  readonly matePrompt: string; readonly workerPrompt: string;
+  readonly matePrompt: string; readonly workerPrompt: string; readonly dreamerPrompt: string;
 }): Extension {
   const { scrubber, optchat, callbacks } = opts;
-  const mateOnly = (k: string, msg: string) => (callbacks.getMeta(k)?.role === "worker" ? textOut(msg, true) : null);
+  const mateOnly = (k: string, msg: string) => (callbacks.getMeta(k)?.role !== "mate" ? textOut(msg, true) : null);
+  const notDreamer = (k: string, msg: string) => (callbacks.getMeta(k)?.role === "dreamer" ? textOut(msg, true) : null);
+  const notWorker = (k: string, msg: string) => (callbacks.getMeta(k)?.role === "worker" ? textOut(msg, true) : null);
 
   const tools = [
     createBashTool(),
     defineTool({
       name: "fleet_status",
-      description: "Mates only: inspect live Fleet health, machines, projects, lanes, model accounts, and active setup issues.",
+      description: "Mates and Dreamer: inspect live Fleet health, machines, projects, lanes, model accounts, and active setup issues.",
       parameters: obj({ probe_machines: opt(bool({ description: "Set true to live-probe remote SSH machines." })) }),
       replay: "safe",
-      execute: async (a, api) => mateOnly(String(api.conversationId), "Workers cannot run fleet_status.") ?? textOut(scrubber.scrubText(await callbacks.onStatusCheck(String(api.conversationId), Boolean(a.probe_machines)))),
+      execute: async (a, api) => notWorker(String(api.conversationId), "Workers cannot run fleet_status.") ?? textOut(scrubber.scrubText(await callbacks.onStatusCheck(String(api.conversationId), Boolean(a.probe_machines)))),
     }),
     defineTool({
       name: "fleet_setup",
@@ -142,6 +145,9 @@ export function createFreehandExtension(opts: {
       description: "Attach a declarative Generative UI component tree (`spec`) or sandboxed HTML/SVG (`html`) to this chat turn or card.",
       parameters: obj({ spec: opt(unknown()), html: opt(str()) }),
       execute: async (a, api) => {
+        const k = String(api.conversationId);
+        const denied = notDreamer(k, "Proactive Dreamer is read-only and cannot emit UI.");
+        if (denied) return denied;
         let parsedSpec: GenerativeUiSpec | undefined;
         if (a.spec !== undefined && a.spec !== null) {
           let c: unknown = a.spec;
@@ -172,7 +178,7 @@ export function createFreehandExtension(opts: {
       name: "fleet_emit_card",
       description: "Surface a decision card (2-3 actions, one default) or milestone proof card to the captain or update an existing card.",
       parameters: obj({ card_id: opt(str()), title: str(), summary: str(), recommendation: opt(str()), consequences: opt(str()), actions: opt(ACTION_ARRAY), spec: opt(unknown()), html: opt(str()), force_ask: opt(bool()) }),
-      execute: async (a, api) => textOut(await callbacks.onEmitCard(String(api.conversationId), {
+      execute: async (a, api) => notDreamer(String(api.conversationId), "Proactive Dreamer cannot contact the captain directly. Use fleet_notify_firstmate instead.") ?? textOut(await callbacks.onEmitCard(String(api.conversationId), {
         cardId: a.card_id, title: a.title, summary: a.summary, recommendation: a.recommendation, consequences: a.consequences,
         actions: normalizeActions(a.actions), spec: a.spec as GenerativeUiSpec | undefined, html: a.html ? scrubber.scrubText(a.html) : undefined, holder: "captain", forceAsk: Boolean(a.force_ask),
       })),
@@ -195,28 +201,41 @@ export function createFreehandExtension(opts: {
       name: "fleet_close",
       description: "Mates only: mark a finished card done with a concise result.",
       parameters: obj({ card_id: str(), result: str() }),
-      execute: async (a, api) => textOut(await callbacks.onCloseCard(String(api.conversationId), a.card_id, a.result)),
+      execute: async (a, api) => mateOnly(String(api.conversationId), "Only Mates can close cards.") ?? textOut(await callbacks.onCloseCard(String(api.conversationId), a.card_id, a.result)),
     }),
     defineTool({
       name: "fleet_cancel",
       description: "Mates only: cancel an obsolete card (wakes any waiting dependents; optionally cancels exclusive unmet needs).",
       parameters: obj({ card_id: str(), reason: str(), cancel_exclusive_needs: opt(bool()) }),
-      execute: async (a, api) => textOut(await callbacks.onCancelCard(String(api.conversationId), a.card_id, a.reason, a.cancel_exclusive_needs)),
+      execute: async (a, api) => mateOnly(String(api.conversationId), "Only Mates can cancel cards.") ?? textOut(await callbacks.onCancelCard(String(api.conversationId), a.card_id, a.reason, a.cancel_exclusive_needs)),
     }),
     defineTool({
       name: "fleet_handoff",
       description: "Workers only: hand your card back to your Mate with concrete evidence, recommendation, and options.",
       parameters: obj({ summary: str(), recommendation: opt(str()), actions: opt(ACTION_ARRAY), spec: opt(unknown()), html: opt(str()) }),
-      execute: async (a, api) => ({
-        ...textOut(await callbacks.onHandoff(String(api.conversationId), { summary: a.summary, recommendation: a.recommendation, actions: normalizeActions(a.actions), spec: a.spec as GenerativeUiSpec | undefined, html: a.html ? scrubber.scrubText(a.html) : undefined })),
-        control: { terminate: true },
-      }),
+      execute: async (a, api) => {
+        if (callbacks.getMeta(String(api.conversationId))?.role !== "worker") return textOut("Only Workers can call fleet_handoff.", true);
+        return {
+          ...textOut(await callbacks.onHandoff(String(api.conversationId), { summary: a.summary, recommendation: a.recommendation, actions: normalizeActions(a.actions), spec: a.spec as GenerativeUiSpec | undefined, html: a.html ? scrubber.scrubText(a.html) : undefined })),
+          control: { terminate: true },
+        };
+      },
     }),
     defineTool({
       name: "fleet_merge",
       description: "Request Fleet's verification & merge gate to land a completed card branch according to repo merge_policy.",
       parameters: obj({ card_id: str() }),
-      execute: async (a, api) => textOut(await callbacks.onMergeRequest(String(api.conversationId), a.card_id)),
+      execute: async (a, api) => notDreamer(String(api.conversationId), "Proactive Dreamer is read-only and cannot merge.") ?? textOut(await callbacks.onMergeRequest(String(api.conversationId), a.card_id)),
+    }),
+    defineTool({
+      name: "fleet_notify_firstmate",
+      description: "Proactive Dreamer only: send one crisp, prioritized research alert to First Mate when you found something genuinely new, urgent, or helpful. Do not call if nothing warrants waking First Mate.",
+      parameters: obj({ prompt: str({ description: "Prioritized findings starting with UTC timestamp, deadlines/consequences, sources, uncertainty, and suggested next steps." }) }),
+      execute: async (a, api) => {
+        const k = String(api.conversationId);
+        if (callbacks.getMeta(k)?.role !== "dreamer" || !callbacks.onNotifyFirstMate) return textOut("Only Proactive Dreamer can call fleet_notify_firstmate.", true);
+        return textOut(scrubber.scrubText(await callbacks.onNotifyFirstMate(k, a.prompt)));
+      },
     }),
   ];
 
@@ -224,6 +243,7 @@ export function createFreehandExtension(opts: {
     section("fleet-role", (i) => {
       const m = callbacks.getMeta(String(i.conversationId));
       if (!m) return opts.matePrompt;
+      if (m.role === "dreamer") return opts.dreamerPrompt;
       return m.role === "worker"
         ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "")
         : opts.matePrompt.replaceAll("$FLEET_MATE", m.mateId).replaceAll("$FLEET_PARENT", m.parentId);

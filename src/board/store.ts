@@ -90,12 +90,17 @@ export class CardStore {
     const { lastInsertRowid } = this.db.query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)").run(type, cardId, JSON.stringify(payload), Date.now());
     if (wake && wake.mate !== "captain") {
       const coalesceType = wake.coalesceKind ?? (type === "card.held" ? "card.held" : null);
-      if (coalesceType && cardId) {
-        this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND card_id = ?)").run(wake.mate, coalesceType, cardId);
+      if (coalesceType) {
+        if (cardId) this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND card_id = ?)").run(wake.mate, coalesceType, cardId);
+        else this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND card_id IS NULL)").run(wake.mate, coalesceType);
       }
-      this.db.query("INSERT INTO mate_inbox(seq, mate, note) VALUES (?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.replaceAll(/\s+/gu, " ").slice(0, 350));
+      this.db.query("INSERT INTO mate_inbox(seq, mate, note) VALUES (?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.replaceAll(/\s+/gu, " ").slice(0, 1200));
     }
     this.bus.publish(type, { cardId, ...payload });
+  }
+
+  enqueueSystemWake(mate: string, type: string, note: string, payload: Record<string, unknown> = {}): void {
+    this.emit(type, null, payload, { mate, note, coalesceKind: type });
   }
 
   pendingWakesByMate(): Array<{ readonly mate: string; readonly earliestAt: number; readonly hasBatch: boolean }> {
