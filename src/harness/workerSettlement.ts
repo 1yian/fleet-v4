@@ -1,16 +1,16 @@
 // A pi input can span many tool turns. Reaching maxTurns ends that input, not the card.
-export const workerNudge = "Continue the task from your current progress. If verified and done, end your report with FLEET_DONE on its own line; if blocked, use fleet-worker handoff.";
-const transientRetryLimit = 3;
+export const workerNudge = "End this turn with a fleet-worker report: done with verification, blocked/needs-decision if you need your mate, or paused with --until for an outside wait. Otherwise keep working in this conversation.";
+const continuationBudget = 3;
 
 type Settlement = { status: string; reason?: string; detail?: unknown };
-type Decision = { action: "finish" | "fail"; message: string } | { action: "continue"; message: string; delayMs: number };
+type Decision = { action: "stop" | "fail"; message: string } | { action: "continue"; message: string; delayMs: number };
 
-export function workerSettlement(turn: Settlement, reply: string, transientRetries: number): Decision {
-  if (turn.status === "done" && /(?:^|\n)FLEET_DONE$/.test(reply.trimEnd())) return { action: "finish", message: "" };
+export function workerSettlement(turn: Settlement, continuations: number, transientRetries = 0): Decision {
   const detail = typeof turn.detail === "string" ? turn.detail : JSON.stringify(turn.detail);
-  const message = turn.status === "done" ? "Worker replied without signaling completion" : `Worker turn ended ${turn.status} (${turn.reason ?? "unknown reason"}${detail ? `: ${detail}` : ""})`;
+  const message = turn.status === "done" ? "Worker replied without a handoff or tracked wait" : `Worker turn ended ${turn.status} (${turn.reason ?? "unknown reason"}${detail ? `: ${detail}` : ""})`;
   const progress = turn.status === "done" || (turn.status === "unanswered" && turn.reason === "turn_limit");
   const transient = turn.status === "unanswered" && (turn.reason === "model_error" || turn.reason === "run_failed") && /\b(?:408|429|5\d\d|overloaded|unavailable|econnreset|etimedout|timeout)\b|rate.?limit|timed out|connection reset|fetch failed|temporar(?:y|ily)/i.test(detail ?? "");
-  if ((!progress && !transient) || (transient && transientRetries >= transientRetryLimit)) return { action: "fail", message };
+  if ((!progress && !transient) || (transient && transientRetries >= continuationBudget)) return { action: "fail", message };
+  if (turn.status === "done" && continuations >= continuationBudget) return { action: "stop", message: `${message}; continuation budget exhausted. Review the worker's progress.` };
   return { action: "continue", message, delayMs: transient ? 1000 * 2 ** transientRetries : 0 };
 }

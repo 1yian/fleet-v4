@@ -30,9 +30,16 @@ const reviewFinding = { id: "F1", action: "ask-user", severity: "warning", file:
 function startReview(code: "blocked" | "findings" | "clear" | null = null, builder = cards.create({ mate: "firstmate", title: "Builder", body: "Implement change", project: "fleet-v4", state: "running" })) {
   const head = "a".repeat(40);
   const tools = new ReviewWorkerTools((s) => s);
+  cards.recordWorkerReport(builder.id, builder.epoch, {
+    status: "in-review", summary: "Patch ready", commit: head, evidence: "Verified the expected behavior",
+    checks: [{ command: "bun test", result: "pass" }],
+  });
+  cards.addEntry(builder.id, { by: `worker:${builder.id}`, kind: "reply", text: "Untyped claim to ignore" });
   const conv = {
     id: 42,
-    submit: async () => {
+    submit: async ({ content }: { content: string }) => {
+      expect(content).toContain(`Commit: ${head}\nbun test: pass\nVerified the expected behavior`);
+      expect(content).not.toContain("Untyped claim to ignore");
       const child = cards.list().find((c) => c.branchFrom === builder.id);
       expect(child).toMatchObject({ state: "held", holder: "reviewer", kindSource: "host:review", project: builder.project, conversationId: "42" });
       expect(cards.pendingWakesByMate()).toEqual([]);
@@ -82,7 +89,7 @@ test("a review turn without a verdict still wakes only the mate", async () => {
   })).rejects.toThrow("Review turn ended without a completed typed verdict");
   expect(cards.list({ holder: "reviewer", state: "held" })).toHaveLength(1);
   expect(cards.pendingWakesByMate().map(({ mate }) => mate)).toEqual(["firstmate"]);
-  expect(cards.nextWakeBatch("firstmate")?.notes).toEqual([expect.stringContaining("Review turn ended without a completed typed verdict")]);
+  expect(cards.nextWakeBatch("firstmate")?.notes).toEqual([expect.stringContaining("c-1 in-review: Patch ready"), expect.stringContaining("Review turn ended without a completed typed verdict")]);
 });
 
 test("ask-user findings wake the mate once; the two-hour backstop never escalates", async () => {

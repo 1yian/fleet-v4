@@ -168,6 +168,7 @@ export async function bootstrapRemoteHost(host: HostConfig): Promise<HostProbeRe
     'rm -f "$FLEET_DIR/shims/git" "$FLEET_DIR/shims/gh"',
     `cat > "$FLEET_DIR/shims/fleet-worker" << 'FLEET_SHIM_EOF'\n${FLEET_WORKER_SHIM}FLEET_SHIM_EOF`,
     'chmod 755 "$FLEET_DIR/shims/fleet-worker"',
+    'ln -sf fleet-worker "$FLEET_DIR/shims/fleet"',
   ].join("\n");
   const res = await runOnHost(host, script, { timeoutMs: 20_000 });
   const probed = await probeHost(host);

@@ -40,7 +40,8 @@ import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension,
 import { liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { reviewSummary } from "../runner/reviewVerdict.ts";
-import { latestBuilderReport, restoreReviewTools, runReviewRound } from "./reviewRound.ts";
+import { restoreReviewTools, runReviewRound } from "./reviewRound.ts";
+import { latestWorkerReport, REPORT_EFFECTS, reportAdvice, reportWaitError, type WorkerReport } from "../board/reports.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { CaptainInbox, type BusyMode } from "./captainInbox.ts";
@@ -586,10 +587,26 @@ export class FleetRuntime {
         if (p.convId) this.pendingUiByConv.set(p.convId, { ...this.pendingUiByConv.get(p.convId), spec: cleanSpec, html: cleanHtml });
         return "Generative UI attached to this turn.";
       },
-      workerHandoff: async (p, args) => {
-        const msg = await this.handleWorkerHandoff(p.cardId, p.mateId, args);
-        this.terminateConvs.add(p.convId);
-        return msg;
+      workerReport: (p, report, ui) => {
+        if (this.mergeGates.has(p.cardId)) return { status: "failed", message: `Merge gate in progress for ${p.cardId}.` };
+        const scrub = (text?: string) => text === undefined ? undefined : this.scrubber.scrubText(text);
+        const clean: WorkerReport = {
+          ...report, summary: scrub(report.summary)!, evidence: scrub(report.evidence), needs: scrub(report.needs),
+          pr: scrub(report.pr) === report.pr ? report.pr : undefined, replyTo: scrub(report.replyTo),
+          checks: report.checks?.map((check) => ({ ...check, command: scrub(check.command)! })),
+        };
+        const cardUi = ui && (ui.actions?.length || ui.spec || ui.html) ? {
+          summary: clean.summary, recommendation: clean.needs,
+          actions: ui.actions?.map((action) => ({ ...action, id: scrub(action.id)!, label: scrub(action.label)! })) ?? [],
+          spec: ui.spec && JSON.parse(this.scrubber.scrubText(JSON.stringify(ui.spec))) as GenerativeUiSpec,
+          html: scrub(ui.html), uiState: {},
+        } : undefined;
+        const invalidWait = reportWaitError(clean);
+        if (invalidWait) return { status: "failed", message: invalidWait };
+        const card = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { cardUi });
+        if (!card) return { status: "failed", message: `Card ${p.cardId} is no longer running for this worker.` };
+        if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
+        return { status: "reported", report: report.status, card: card.id, state: card.state, message: `Reported ${report.status}. ${card.id} is now ${card.state}. ${reportAdvice(report.status, card.state)}` };
       },
       dreamerAlert: async (p, prompt) => {
         const clean = this.scrubber.scrubText(prompt.trim());
@@ -1043,16 +1060,6 @@ export class FleetRuntime {
     return { status: "surfaced", card: card.id, title, message: `Card ${card.id} surfaced to ${card.holder} ("${title}").` };
   }
 
-  private async handleWorkerHandoff(cardId: string, mateId: string, args: { readonly summary: string; readonly recommendation?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }): Promise<string> {
-    if (this.mergeGates.has(cardId)) return `Merge gate in progress for ${cardId}.`;
-    const clean = this.scrubber.scrubText(args.summary);
-    this.cards.hold(cardId, mateId, {
-      cardUi: { summary: clean, recommendation: args.recommendation ? this.scrubber.scrubText(args.recommendation) : undefined, actions: [...(args.actions ?? [])], spec: args.spec, html: args.html, uiState: {} },
-      reason: clean, by: `worker:${cardId}`,
-    });
-    return `Card ${cardId} handed off and worker hibernated.`;
-  }
-
   async handleMergeRequest(convId: string, cardId: string): Promise<string> {
     const req = this.conversationMeta.get(convId);
     return (await this.runMergeGate(cardId, { initiatedBy: req?.role === "mate" ? req.mateId : undefined })).message;
@@ -1084,6 +1091,7 @@ export class FleetRuntime {
     if (card?.holder === "merge-queue") return { status:"pending",message:"Waiting in merge queue." };
     if (card?.state === "queued" && card.holder === "worker") return { status: "pending", message: `Builder work queued for ${cardId}; the merge gate will retry after verification.` };
     if ((card?.state === "running" || this.activeWorkers.has(cardId)) && !opts?.allowRunning) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
+    if (card?.wait && card.wait.until > Date.now()) return { status: "pending", message: `Merge deferred: ${cardId} is waiting until ${new Date(card.wait.until).toISOString()}.` };
     if (card?.state === "held" && card.holder === "captain") {
       return { status: "pending", message: card.cardUi?.actions.some(isMergeChoice) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
     }
@@ -1143,7 +1151,7 @@ export class FleetRuntime {
     }
 
     const entries = this.cards.listEntries(card.id);
-    const evidence = latestBuilderReport(entries, card.id)?.text;
+    const report = latestWorkerReport(entries, card.epoch)?.report;
     const lastRebase = entries.findLast((e) => e.by === LANDING_REBASE);
     const rebaseTarget = lastRebase?.meta?.rebaseTarget;
     const approvedFingerprint = lastRebase?.meta?.approvedFingerprint;
@@ -1161,7 +1169,7 @@ export class FleetRuntime {
       }
     }
     const ver = await runInternalVerification({
-      card, repo, host, evidence, worktreePath: card.worktreePath,
+      card, repo, host, report, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
       hostEvidence: (head) => liveHostEvidence(this.cards.listEntries(card.id), head)?.entry.text,
       review: async (change) => {
@@ -1180,7 +1188,7 @@ export class FleetRuntime {
     if (ver.needsProof) {
       const head = ver.needsProof;
       if (!this.cards.listEntries(card.id).some((e) => e.by === "system:review-fix" && e.meta?.["proofHead"] === head)) {
-        this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: `Code review passed. Exercise the change live once at ${head}. Report what you ran, expected, and observed; begin the final report exactly with LIVE PROOF ${head}: . Do not change the commit. If blocked, hand off so your mate can attach host proof.`, meta: { proofHead: head } });
+        this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: `Code review passed. Exercise the change live once at ${head}. Use fleet-worker report --status done --summary "Live proof complete" --commit ${head} --evidence "<what you ran, expected, and observed>". Do not change the commit. If blocked, report blocked so your mate can attach host proof.`, meta: { proofHead: head } });
         this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
         return { status: "pending", message: ver.reason };
       } else {
@@ -1331,7 +1339,7 @@ export class FleetRuntime {
 
       const target = landing.rebaseTarget;
       const onto = target ? `the new base commit ${target} (${repo.baseBranch})` : `the latest ${repo.baseBranch} base (fetch it from origin if configured)`;
-      const instruction = `${landing.message} Rebase your branch onto ${onto} in this worktree. Resolve any conflicts preserving both the upstream changes and the task's intent; do not overwrite or push the base branch. Re-run the relevant checks, leave the rebased commits on the card branch with a clean worktree, and report the results ending with FLEET_DONE on its own line so the gate can re-review and land. If you cannot safely resolve the rebase, use fleet-worker handoff with concrete evidence and stop.`;
+      const instruction = `${landing.message} Rebase your branch onto ${onto} in this worktree. Resolve any conflicts preserving both the upstream changes and the task's intent; do not overwrite or push the base branch. Re-run the relevant checks, leave the rebased commits on the card branch with a clean worktree, and use fleet-worker report --status done with the new HEAD and check results so the gate can re-review and land. If you cannot safely resolve the rebase, report blocked with concrete evidence and stop.`;
       queue.admit({ ...item, phase: "builder" }, () => {
         this.cards.addEntry(card.id, {
           by: LANDING_REBASE, kind: "status", text: instruction,
@@ -1658,12 +1666,12 @@ export class FleetRuntime {
         e.by === "system:runner" && e.meta?.workerRun === baseId);
       let step = checkpoint ? Number(checkpoint.meta?.continuation) : 0;
       let transientRetries = Number(checkpoint ? checkpoint.meta?.transientRetries ?? 0 : 0);
+      let nudges = Number(checkpoint ? checkpoint.meta?.nudges ?? 0 : 0);
       const stillRunning = () => {
         const live = this.cards.get(card.id);
         return !this.stopped && live?.state === "running" && live.epoch === card.epoch;
       };
-      let reports = 0;
-      stopMonitor = monitorWorker(async () => `${await progressSignature(host, worktreePath)}:${reports}`, () => {
+      stopMonitor = monitorWorker(async () => `${await progressSignature(host, worktreePath)}:${latestWorkerReport(this.cards.listEntries(card.id), card.epoch)?.entry.id ?? ""}`, () => {
         if (stillRunning()) this.cards.enqueueSystemWake(card.mate, "worker.no_progress", `${card.id}: no observed file changes, commits or reports for 30 minutes. Worker is still running.`, { cardId: card.id });
       });
       while (stillRunning()) {
@@ -1684,24 +1692,39 @@ export class FleetRuntime {
         const cleanReply = this.scrubber.scrubText(replyText);
         this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrubber.scrubText(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
         workerTools.clear();
-        if (!stillRunning()) return; // Includes explicit handoff, cancellation and shutdown.
+        if (!stillRunning()) {
+          const live = this.cards.get(card.id);
+          if (!this.stopped && live?.epoch === card.epoch && live.state === "held" && live.holder === card.mate) {
+            const status = latestWorkerReport(this.cards.listEntries(card.id), card.epoch)?.report.status;
+            if (status === "done" || status === "merged") {
+              stopMonitor();
+              await checkpointFiles();
+              const current = this.cards.get(card.id);
+              if (!this.stopped && current?.epoch === card.epoch && current.state === "held" && current.holder === card.mate) {
+                await this.runMergeGate(card.id, { allowRunning: true });
+              }
+            }
+          }
+          return;
+        }
         if (cleanReply) this.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: cleanReply });
-        if (cleanReply) reports++;
-        const decision = workerSettlement(settled, cleanReply, transientRetries);
+        const decision = workerSettlement(settled, nudges, transientRetries);
         const message = this.scrubber.scrubText(decision.message);
         if (decision.action === "fail") throw new Error(message);
-        if (decision.action === "finish") {
-          renew(WORKER_TOOL_LEASE_MS, true);
-          stopMonitor();
-          await checkpointFiles();
-          if (!stillRunning()) return;
-          await this.runMergeGate(card.id, { allowRunning: true });
+        if (decision.action === "stop") {
+          const lastText = cleanReply.trim() || [...watch.value.entries].reverse()
+            .map((e) => AssistantEntry.is(e) ? extractBlocks(e.model?.[0]?.content, "text").trim() : "").find(Boolean);
+          this.cards.recordWorkerReport(card.id, card.epoch, {
+            status: "stopped", summary: lastText ? this.scrubber.scrubText(lastText).slice(0, 2000) : message,
+            needs: `${message} Resume or redirect work.`,
+          }, { synthetic: true });
           return;
         }
         if (decision.action === "continue") {
           step++;
           transientRetries = decision.delayMs ? transientRetries + 1 : 0;
-          this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `${message}; continuing on the same attempt (continuation ${step}).`, meta: { workerRun: baseId, continuation: step, transientRetries } });
+          if (settled.status === "done") nudges++;
+          this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `${message}; continuing on the same attempt (continuation ${step}).`, meta: { workerRun: baseId, continuation: step, transientRetries, nudges } });
           renew(WORKER_ACTIVE_LEASE_MS, true);
           if (decision.delayMs) await Bun.sleep(decision.delayMs);
         }
@@ -1711,7 +1734,7 @@ export class FleetRuntime {
       const liveCard = this.cards.get(card.id);
       if (liveCard?.state === "running" && liveCard.epoch === card.epoch) {
         const reason = `Worker error: ${this.scrubber.scrubText(err instanceof Error ? err.message : String(err))} (attempt ${card.attempts}/${MAX_WORKER_ATTEMPTS})`;
-        if (card.attempts >= MAX_WORKER_ATTEMPTS) this.cards.hold(card.id, card.mate, { failed:true, reason, by: "system:runner" });
+        if (card.attempts >= MAX_WORKER_ATTEMPTS) this.cards.recordWorkerReport(card.id, card.epoch, { status: "failed", summary: reason }, { synthetic: true });
         else {
           this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: reason });
           this.cards.queue(card.id);

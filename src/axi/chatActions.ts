@@ -91,7 +91,7 @@ const setup = {
 } as const;
 type SetupAction = keyof typeof setup;
 const aliases: Record<string, string> = { decide: "emit", view: "card" };
-const effects = new Set(["dispatch", "close", "cancel", "merge", "emit", "needs", "escalate", "return", "handoff", "ui", "initiative", "alert"]);
+const effects = new Set(["dispatch", "close", "cancel", "merge", "emit", "needs", "escalate", "return", "handoff", "report", "ui", "initiative", "alert"]);
 const triggerChanges = new Set(["add", "pause", "resume", "rm"]);
 const booleanFlags = new Set(["all", "full", "probe", "probe-machines", "force-ask", "cancel-exclusive-needs", "sandbox", "guide", "clear", "repeat"]);
 const string = (value: unknown) => typeof value === "string" && !value.includes(dynamic) ? value : undefined;
@@ -215,6 +215,7 @@ function matches(call: Invocation, r: Record<string, unknown>) {
     case "cards": return r.cards !== undefined;
     case "status": return r.server !== undefined;
     case "handoff": return r.status === "handed_off";
+    case "report": return r.status === "reported";
     case "ui": return r.status === "attached";
     default: return false;
   }
@@ -295,6 +296,7 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
       break;
     }
     case "handoff": text = item("Handed off", flag("summary"), 60); break;
+    case "report": text = item(`Reported ${string(r.report) ?? flag("status") ?? "update"} on`, flag("summary"), 60); break;
     case "ui": text = item("Attached visual evidence to").replace(/ to$/u, ""); tone = "quiet"; break;
     default: text = "Ran Fleet CLI"; tone = "quiet";
   }

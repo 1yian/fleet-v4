@@ -544,7 +544,7 @@ async function run(): Promise<void> {
           card: boundBuilder,
           repo: carefulRepo,
           worktreePath: REVIEW_WT,
-          evidence: "Verified locally.",
+          report: { evidence: "Verified locally." },
           review: badReview as never,
           decisions: runtime.decisions,
           scrubber: runtime.scrubber,
@@ -639,7 +639,12 @@ async function run(): Promise<void> {
       const fixChange = await readReviewChange(REVIEW_WT, "main");
       const round2 = await runMockReview(fixChange);
       assert(round2.verdict.code === "clear" && !round2.proofAccepted, "Round 2 clear verdict must require live proof before proofAccepted");
-      runtime.cards.addEntry(boundBuilder.id, { by: `worker:${boundBuilder.id}`, kind: "reply", text: `**LIVE PROOF ${round2.verdict.head}:** Executed feature.ts and observed clean-fix output.` });
+      runtime.cards.queue(boundBuilder.id);
+      const proofBuilder = runtime.cards.claimCard(boundBuilder.id)!;
+      runtime.cards.recordWorkerReport(proofBuilder.id, proofBuilder.epoch, {
+        status: "done", summary: "Live proof complete", commit: round2.verdict.head,
+        evidence: "Executed feature.ts and observed clean-fix output.",
+      });
       const round3 = await runMockReview(fixChange);
       assert(round3.verdict.code === "clear" && round3.proofAccepted === true, "Round 3 must accept head-bound live proof");
 

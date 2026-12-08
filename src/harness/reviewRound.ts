@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { ConversationId, Harness, InputSubmissionDraft } from "@earendil-works/pi-durable";
 import type { CardStore } from "../board/store.ts";
-import type { Card, Entry } from "../board/types.ts";
+import { formatReportEvidence, latestWorkerReport } from "../board/reports.ts";
+import type { Card } from "../board/types.ts";
 import type { HostConfig } from "../config/schema.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import { runOnHost, shellQuote } from "../runner/hosts.ts";
@@ -11,27 +12,11 @@ import type { ReviewChange, ReviewRound } from "../runner/verify.ts";
 import { liveHostEvidence } from "./hostEvidence.ts";
 import type { ReviewAssignment, ReviewWorkerTools } from "./reviewWorker.ts";
 
-export function latestBuilderReport(entries: readonly Entry[], builderId: string): Entry | undefined {
-  // Worker handoffs are recorded as escalations by CardStore.hold.
-  return entries.findLast((e) => e.by === `worker:${builderId}` && (e.kind === "reply" || e.kind === "escalation"));
-}
-
-function extractLiveProof(entries: ReturnType<CardStore["listEntries"]>, builderId: string, head: string) {
+function extractLiveProof(entries: ReturnType<CardStore["listEntries"]>, head: string) {
   const host = liveHostEvidence(entries, head);
   if (host) {
     const { entry, evidence } = host;
     return { id: entry.id, author: entry.by, host: evidence, text: `${entry.text}\nHost: ${evidence.host}${evidence.command ? `\nCommand: ${evidence.command}` : ""}` };
-  }
-  const re = new RegExp(`^(?:[#>*_\\s])*LIVE PROOF ${head}:\\s*(.*)$`, "im");
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i]!;
-    if (e.by !== `worker:${builderId}` || e.kind !== "reply") continue;
-    const match = re.exec(e.text.trim());
-    if (match) {
-      const idx = match.index + match[0].length - (match[1]?.length ?? 0);
-      const body = e.text.trim().slice(idx).trim();
-      if (body) return { id: e.id, author: e.by, host: undefined, text: body };
-    }
   }
   return undefined;
 }
@@ -79,8 +64,16 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
   const lastRoundIndex = entries.findLastIndex((e) => e.by === "system:review" && e.kind === "verify" && !!e.meta?.["round"]);
   const reconsider = previous?.verdict.code === "findings" && previous.verdict.head === change.head &&
     entries.slice(lastRoundIndex + 1).some((e) => e.meta?.["head"] === change.head && Array.isArray(e.meta?.["reviewIds"]));
-  const candidate = previous?.verdict.head === change.head && !previous.proofAccepted ? extractLiveProof(entries, builder.id, change.head) : undefined;
-  const proof = previous?.verdict.code === "clear" || (candidate?.host && previous?.proofEntryId && previous.proofEntryId !== candidate.id) ? candidate : undefined;
+  const latest = latestWorkerReport(entries, builder.epoch);
+  const report = latest?.report;
+  const candidate = previous?.verdict.head === change.head && !previous.proofAccepted ? extractLiveProof(entries, change.head) : undefined;
+  const workerProof = latest && entries.indexOf(latest.entry) > lastRoundIndex && report?.status === "done"
+    && report.commit === change.head && report.evidence
+    ? { id: latest.entry.id, author: latest.entry.by, host: undefined, text: formatReportEvidence(report) } : undefined;
+  const proof = previous?.verdict.head === change.head && !previous.proofAccepted
+    ? previous.verdict.code === "clear" ? candidate ?? workerProof
+      : candidate?.host && previous.proofEntryId && previous.proofEntryId !== candidate.id ? candidate : undefined
+    : undefined;
   if (!proof && previous?.verdict.code === "clear" && previous.verdict.head === change.head) return previous;
   if (!proof && previous?.fingerprint === change.fingerprint) {
     if (previous.verdict.head === change.head && !reconsider) return previous;
@@ -131,7 +124,8 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
         if (!delta.ok) throw new Error("Cannot read changed-file checklist since last review.");
         files = delta.stdout.split("\0").filter(Boolean);
       }
-      const report = latestBuilderReport(entries, builder.id);
+      const evidence = report ? formatReportEvidence(report) : "";
+      const brief = latest ? `${latest.report.status}: ${latest.entry.text}\n${evidence || "(no verification evidence)"}` : "(none)";
       const promptParts = proof
         ? [
             `Independent live-proof review of ${builder.title}. Assigned head: ${change.head}. Base: ${change.base}.`,
@@ -145,8 +139,8 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
             "Independently inspect the committed change.",
             `Changed-file checklist: ${JSON.stringify(files)}`,
             assignment.previous ? `Read changes since ${assignment.previous} with diff and range-diff. Include fixes and regressions, not resolved issues.` : "Read the full patch by file with fleet-review read diff.",
-            `Latest builder report:\n${report?.text ?? "(none)"}`,
-            `Captain instructions and review history:\n${entries.filter((e) => e.id !== report?.id && (!e.internal || e.by === "captain")).map((e) => `${e.by}: ${e.text}`).join("\n")}`,
+            `Latest builder report:\n${brief}`,
+            `Captain instructions and review history:\n${entries.filter((e) => e.kind !== "report" && e.by !== `worker:${builder.id}` && (!e.internal || e.by === "captain")).map((e) => `${e.by}: ${e.text}`).join("\n")}`,
             "Respect all previous captain decisions. Submit a verdict with stable finding IDs, file and line; do not ask answered questions again.",
           ];
       let prompt: InputSubmissionDraft["content"] = opts.scrub(promptParts.join("\n\n"));

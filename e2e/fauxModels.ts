@@ -121,9 +121,9 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>): 
         { stopReason: "toolUse" },
       );
     } else {
-      msg = fauxAssistantMessage(
-        "Added multiply(a, b) in src/math.ts and a test in src/math.test.ts. Verified with bun test (2 pass, 0 fail) and committed cleanly.\nFLEET_DONE",
-      );
+      msg = fauxAssistantMessage([
+        fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Added multiply and a regression test" --commit "$(git rev-parse HEAD)" --checks "bun test=pass"' }),
+      ], { stopReason: "toolUse" });
     }
   } else if (userText.includes("OAuth token rotation")) {
     let ids: string[] = [];

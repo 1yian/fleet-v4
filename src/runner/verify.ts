@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { formatReportEvidence, type WorkerReport } from "../board/reports.ts";
 import type { Card, VerifySummary } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -54,7 +55,7 @@ export async function runInternalVerification(opts: {
   readonly repo: RepoConfig;
   readonly host?: HostConfig;
   readonly worktreePath: string;
-  readonly evidence?: string;
+  readonly report?: Pick<WorkerReport, "commit" | "checks" | "evidence">;
   readonly rebaseTarget?: string;
   readonly hostEvidence?: (head: string) => string | undefined;
   readonly review: (change: ReviewChange) => Promise<ReviewRound>;
@@ -80,8 +81,13 @@ export async function runInternalVerification(opts: {
     };
   }
   const rigor = opts.card.rigor ?? opts.repo.rigor;
-  const evidence = opts.evidence?.trim() || opts.hostEvidence?.(diffData.head);
-  if (rigor !== "quick" && !evidence) return failure("Verification evidence is required: report builder checks or attach same-head host live proof.");
+  const { evidence, checks, commit } = opts.report ?? {};
+  if (commit && commit !== diffData.head) return failure(`Reported commit ${commit} does not match current HEAD ${diffData.head}. Re-run checks and report for current HEAD.`);
+  const failedCheck = checks?.find((check) => check.result === "fail");
+  if (failedCheck) return failure(`Builder reported a failing check: ${failedCheck.command}.`);
+  if (rigor !== "quick" && !evidence?.trim() && !opts.hostEvidence?.(diffData.head) && !checks?.some((check) => check.result === "pass")) {
+    return failure("Verification evidence is required: report builder checks or attach same-head host live proof.");
+  }
   let review: Partial<VerifySummary> = { reviewRounds: 0, reviewVerdict: "skipped" };
   if (rigor === "careful") {
     let round: ReviewRound;
@@ -115,7 +121,7 @@ export async function runInternalVerification(opts: {
   let breakingVerdict: VerifySummary["breakingVerdict"];
   let needsCaptainMerge = opts.repo.mergePolicy === "ask_always";
   if (opts.repo.mergePolicy === "ask_on_breaking") {
-    const gate = await opts.decisions.screenBreakingChange(`${JSON.stringify(diffData.files)}\n\n${diffData.diff.slice(0, 4000)}`, review.reviewNotes ?? evidence ?? "");
+    const gate = await opts.decisions.screenBreakingChange(`${JSON.stringify(diffData.files)}\n\n${diffData.diff.slice(0, 4000)}`, review.reviewNotes ?? (formatReportEvidence({ evidence, checks, commit }) || opts.hostEvidence?.(diffData.head) || ""));
     breakingVerdict = gate.value;
     needsCaptainMerge = gate.value !== "non_breaking";
   }

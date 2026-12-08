@@ -19,6 +19,7 @@ export function ensureRoleShims(shimsDir: string): void {
   for (const [role, bin, script] of [
     ["mate", "fleet", FLEET_MATE_SHIM],
     ["worker", "fleet-worker", FLEET_WORKER_SHIM],
+    ["worker", "fleet", FLEET_WORKER_SHIM],
     ["dreamer", "fleet-dreamer", FLEET_DREAMER_SHIM],
   ] as const) {
     const dir = roleShimsDir(shimsDir, role);

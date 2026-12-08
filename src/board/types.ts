@@ -11,6 +11,7 @@ export const ENTRY_KINDS = [
   "answer",
   "verify",
   "evidence",
+  "report",
   "system",
 ] as const;
 export type EntryKind = (typeof ENTRY_KINDS)[number];
@@ -153,7 +154,7 @@ export interface Card {
   readonly cardUi: CardUiPayload | null;
   readonly attachments: readonly CardAttachment[];
   readonly verify: VerifySummary | null;
-  readonly wait: { readonly reason: string; readonly until: number; readonly trigger?: string; readonly declaredBy: string; readonly at: number } | null;
+  readonly wait: { readonly reason: string; readonly until: number; readonly trigger?: string; readonly workerReportId?: string; readonly declaredBy: string; readonly at: number } | null;
   readonly snoozeUntil: number | null;
   readonly epoch: number;
   readonly attempts: number;

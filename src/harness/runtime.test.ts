@@ -7,6 +7,8 @@ import type { InputSubmissionDraft } from "@earendil-works/pi-durable";
 import { readEvidence } from "../board/types.ts";
 import { createFleetInstance } from "../cli.ts";
 import { RepoConfigSchema } from "../config/schema.ts";
+import { latestWorkerReport, type ReportStatus } from "../board/reports.ts";
+import { installFauxE2eProviders } from "../../e2e/fauxModels.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { readReviewChange } from "../runner/reviewChange.ts";
 import { routeFindings } from "./reviewHandoff.ts";
@@ -302,7 +304,7 @@ test("restart after git fast-forward reconciles the landing instead of failing e
   }
 });
 
-test("standard fleet merge accepts a worker handoff as verification evidence", async () => {
+test("standard fleet merge uses typed report fields, not prose", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-merge-evidence-"));
   let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
   try {
@@ -315,13 +317,24 @@ test("standard fleet merge accepts a worker handoff as verification evidence", a
     const claimed = runtime.cards.claimCard(card.id)!;
     const worker = runtime.mintAxiToken({ role: "worker", mateId: card.mate, cardId: card.id, convId: "worker-test", epoch: claimed.epoch });
     const mate = runtime.mintAxiToken({ role: "mate", mateId: card.mate });
-    const summary = "Verified with git diff --check; no whitespace errors.";
-    expect((await runtime.executeAxi(worker, ["handoff", "--summary", summary, "--actions", JSON.stringify([{ id: "check", label: "Review evidence" }])])).exitCode).toBe(0);
-    expect(runtime.cards.listEntries(card.id)).toContainEqual(expect.objectContaining({ by: `worker:${card.id}`, kind: "escalation", text: summary }));
+    expect((await runtime.executeAxi(worker, ["handoff", "--summary", "Verified: all tests passed."])).exitCode).toBe(0);
+    expect(latestWorkerReport(runtime.cards.listEntries(card.id), claimed.epoch)?.report.status).toBe("done");
+    expect((await runtime.executeAxi(mate, ["merge", card.id])).stdout).toContain("Verification evidence is required");
 
-    expect(runtime.cards.get(card.id)).toMatchObject({ holder: card.mate, cardUi: { actions: [{ id: "check" }] } });
-    const merge = await runtime.executeAxi(mate, ["merge", card.id]);
-    expect(merge.stdout).toContain("firstmate notified to request captain approval");
+    for (const [commit, result, expected] of [
+      [base, "pass", "does not match current HEAD"],
+      [git(worktreePath, "rev-parse", "HEAD"), "fail", "failing check: git diff --check"],
+      [git(worktreePath, "rev-parse", "HEAD"), "pass", "firstmate notified to request captain approval"],
+    ] as const) {
+      runtime.cards.queue(card.id);
+      const next = runtime.cards.claimCard(card.id)!;
+      const token = runtime.mintAxiToken({ role: "worker", mateId: card.mate, cardId: card.id, convId: "worker-test", epoch: next.epoch });
+      expect((await runtime.executeAxi(token, ["report", "--status", "done", "--summary", "Implemented change", "--commit", commit, "--checks", `git diff --check=${result} bun test=pass`])).exitCode).toBe(0);
+      const recorded = latestWorkerReport(runtime.cards.listEntries(card.id), next.epoch)?.report;
+      expect(recorded).toMatchObject({ commit, checks: [{ command: "git diff --check", result }, { command: "bun test", result: "pass" }] });
+      runtime.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: "This prose is not verification evidence." });
+      expect((await runtime.executeAxi(mate, ["merge", card.id])).stdout).toContain(expected);
+    }
     expect(runtime.cards.get(card.id)?.verify?.status).toBe("passed");
     expect(git(path, "rev-parse", baseBranch)).toBe(base);
   } finally {
@@ -732,6 +745,96 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
       expect(fleet.cards.pendingWakesByMate()).toEqual([]);
       if (careful) expect(fleet.cards.listEntries(card.id).some((e) => e.text.includes("carried clear verdict"))).toBe(true);
     }
+  } finally {
+    runtime?.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("missing a report nudges the same conversation, then records a synthetic stopped report", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-report-nudge-"));
+  let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
+  try {
+    const path = join(root, "repo");
+    mkdirSync(path);
+    git(path, "init", "-b", "main");
+    git(path, "-c", "user.name=Fleet Test", "-c", "user.email=test@fleet.local", "commit", "--allow-empty", "-m", "Base");
+    writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json") }));
+    runtime = await createFleetInstance({
+      fleetHome: root, startScheduler: false, pollIntervalMs: 60_000,
+      beforeStart: (inst) => installFauxE2eProviders(inst.router.models),
+    });
+    runtime.configStore.upsertRepo(RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch: "main" }));
+    // Skip unrelated host discovery (including the operator's SSH config).
+    const diagnostics = spyOn(runtime.diagnostics, "run").mockResolvedValueOnce(undefined as never);
+    try { await runtime.start(); } finally { diagnostics.mockRestore(); }
+    const card = runtime.cards.create({ mate: "firstmate", title: "No handoff fixture", body: "Only return a plain reply", project: "fixture" });
+    const claimed = runtime.cards.claimCard(card.id)!;
+    await runtime.runWorkerCard(claimed);
+    const live = runtime.cards.get(card.id)!;
+    const entries = runtime.cards.listEntries(card.id);
+    expect(live).toMatchObject({ state: "held", holder: "firstmate", attempts: 1, epoch: claimed.epoch });
+    expect(live.conversationId).not.toBeNull();
+    expect(entries.flatMap((entry) => entry.meta?.continuation ?? [])).toEqual([1, 2, 3]);
+    expect(latestWorkerReport(entries, live.epoch)).toMatchObject({
+      entry: { by: "system:runner", text: "OK" }, report: { status: "stopped", stateAfter: "held" },
+    });
+    expect(runtime.cards.nextWakeBatch(card.mate)?.notes).toEqual([expect.stringContaining(`${card.id} stopped: OK (card now held)`)]);
+  } finally {
+    await runtime?.stop();
+    runtime?.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test("reports map all statuses, batch quiet lines, and wake once when a pause expires", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleet-report-status-"));
+  let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
+  try {
+    writeFileSync(join(root, "fleet.yaml"), JSON.stringify({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json") }));
+    runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
+    const { cards } = runtime;
+    const expected = {
+      working: ["running", false], note: ["running", false], resolved: ["running", false], "in-review": ["running", false],
+      paused: ["held", false], merged: ["held", false], done: ["held", true], blocked: ["held", true],
+      "needs-decision": ["held", true], failed: ["held", true], stopped: ["held", true],
+    } as const satisfies Record<ReportStatus, readonly [string, boolean]>;
+    const expires = Date.now() + 60_000;
+    let pausedId = "";
+    for (const status of Object.keys(expected) as ReportStatus[]) {
+      const [state, wakes] = expected[status];
+      const card = cards.create({ mate: status, title: status, body: "Status fixture", state: "queued" });
+      const claimed = cards.claimCard(card.id)!;
+      const worker = runtime.mintAxiToken({ role: "worker", mateId: card.mate, cardId: card.id, convId: `conv-${status}`, epoch: claimed.epoch });
+      const args = ["report", "--status", status, "--summary", "Observed\n  one thing", "--needs", "A follow-up",
+        "--pr", "https://github.com/fleet/project/pull/42", "--commit", "a".repeat(40), "--reply-to", "e-example"];
+      if (status === "paused") {
+        pausedId = card.id;
+        for (const invalid of [[], ["--until", "tomorrow"], ["--until", new Date(0).toISOString()], ["--until", new Date(Date.now() + 90_000_000).toISOString()]]) {
+          expect((await runtime.executeAxi(worker, [...args, ...invalid])).exitCode).toBe(2);
+        }
+        args.push("--until", new Date(expires).toISOString());
+      }
+      const res = await runtime.executeAxi(worker, args);
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toContain(`Reported ${status}. ${card.id} is now ${state}.`);
+      expect(cards.get(card.id)).toMatchObject({ state, holder: card.mate, wait: status === "paused" ? expect.objectContaining({ until: expires }) : null });
+      expect(cards.pendingWakesByMate().some((wake) => wake.mate === card.mate)).toBe(wakes);
+      if (state === "held") expect((await runtime.executeAxi(worker, args)).exitCode).toBe(1);
+      if (wakes) expect(cards.nextWakeBatch(card.mate)?.notes).toEqual([
+        `[fleet] ${card.id} ${status}: Observed one thing (aaaaaaaaaaaa) (https://github.com/fleet/project/pull/42) (card now held) (needs A follow-up) (replies e-example)`,
+      ]);
+    }
+    expect(cards.nextWakeBatch("paused")).toBeNull();
+    cards.enqueueStaleChases({ now: expires - 1 });
+    expect(cards.nextWakeBatch("paused")).toBeNull();
+    cards.enqueueStaleChases({ now: expires });
+    cards.enqueueStaleChases({ now: expires });
+    expect(cards.get(pausedId)).toMatchObject({ state: "held", wait: null });
+    expect(cards.nextWakeBatch("paused")?.notes).toEqual([
+      expect.stringContaining(`${pausedId} paused: Observed one thing`),
+      expect.stringContaining(`${pausedId} paused-expired: Observed one thing`),
+    ]);
   } finally {
     runtime?.cards.close();
     rmSync(root, { recursive: true, force: true });

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { encode as encodeToon } from "@toon-format/toon";
 import { EVIDENCE_KINDS, readEvidence, type Card, type CardAction, type Entry, type Evidence, type FleetPulse, type GenerativeUiSpec } from "../board/types.ts";
+import { formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema, reportWaitError, type WorkerReport } from "../board/reports.ts";
 import { mateSkills, skillListing } from "./skills.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 
@@ -68,7 +69,7 @@ export interface AxiBackend {
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
   readonly setWait: (cardId: string, mate: string, input: { reason: string; until?: number; trigger?: string } | null) => Card;
   readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => string;
-  readonly workerHandoff: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, args: { readonly summary: string; readonly recommendation?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }) => Promise<string>;
+  readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport, ui?: { readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }) => ActionReply;
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
 }
 
@@ -244,6 +245,8 @@ function renderCardDetailOutput(
   const formattedEntries = shownEntries.map((e) => {
     const t = truncateText(e.text, ENTRY_PREVIEW_CHARS, full);
     if (t.truncated) truncated = true;
+    const report = readReport(e);
+    if (report) return { id: e.id, by: e.by, kind: e.kind, text: full ? e.text : formatReportLine(card.id, e.text, report), ...(full ? { report } : {}) };
     const evidence = readEvidence(e);
     return { by: e.by, kind: e.kind, text: t.text, ...(evidence ? { evidence: { ...evidence, files: evidence.files.map((file) => ({ ...file, url: `/api/cards/${card.id}/evidence/${file.id}` })) } } : {}) };
   });
@@ -261,6 +264,7 @@ function renderCardDetailOutput(
       ...(card.needs.length ? { needs: card.needs.join(", ") } : {}),
       ...(unblocks.length ? { unblocks: unblocks.map((u) => `${u.id} (${u.state})`).join(", ") } : {}),
       ...(initiative ? { initiative: initiative.title } : {}),
+      ...(card.snoozeUntil ? { snooze_until: new Date(card.snoozeUntil).toISOString() } : {}),
       ...(card.result ? { result: card.result } : {}),
       entries_count: entries.length,
     },
@@ -317,6 +321,20 @@ function renderCardsList(
   return ok(out);
 }
 
+function parseReportChecks(raw: string): WorkerReport["checks"] | null {
+  const checks: NonNullable<WorkerReport["checks"]> = [];
+  const text = raw.trim();
+  const re = /(.+?)=(pass|fail)(?:\s+|$)/gsyu;
+  let end = 0;
+  for (const match of text.matchAll(re)) {
+    const command = match[1]!.trim();
+    if (!command) return null;
+    checks.push({ command, result: match[2] === "pass" ? "pass" : "fail" });
+    end = match.index + match[0].length;
+  }
+  return end === text.length && checks.length ? checks : null;
+}
+
 async function runWorkerAxi(
   principal: Extract<AxiPrincipal, { readonly role: "worker" }>,
   backend: AxiBackend,
@@ -328,7 +346,8 @@ async function runWorkerAxi(
     "description: Interact with your assigned task card",
     "commands:",
     "  card      View your assigned card and history (default)",
-    "  handoff   Hand your card back with evidence, options, and recommendation",
+    "  report    Record progress, a tracked wait, or a handoff",
+    "  handoff   Alias for report --status done or needs-decision",
     "  ui        Attach visual evidence to your card (or print schema with --guide)",
     "examples:",
     `  ${bin}`,
@@ -349,7 +368,7 @@ async function runWorkerAxi(
       ...view,
       help: [
         ...existingHelp,
-        `Run \`${bin} handoff --summary "<evidence>" [--recommendation "<choice>"]\` if blocked`,
+        `Run \`${bin} report --status blocked --summary "<what happened>" --needs "<next action>"\` if blocked`,
         `Run \`${bin} ui --guide\` before attaching structured visual evidence`,
       ],
     });
@@ -369,32 +388,54 @@ async function runWorkerAxi(
     return ok(renderCardDetailOutput(detail, Boolean(p.parsed.flags["full"]), `${bin} card --full`));
   }
 
-  if (cmd === "handoff") {
+  if (cmd === "report" || cmd === "handoff") {
+    const alias = cmd === "handoff";
     const flags: FlagMap = {
-      summary: { type: "string", required: true, desc: "Concrete evidence of what you tried and what blocks you" },
-      recommendation: { type: "string", desc: "Recommended path forward" },
-      actions: { type: "string", desc: "JSON array of 2-3 decision choices [{id,label,style,isDefault,declines,effect}]" },
-      spec: { type: "string", desc: "JSON Generative UI spec object with blocks array" },
-      html: { type: "string", desc: "Sandboxed HTML/SVG visual evidence" },
+      status: { type: "string", required: !alias, desc: alias ? "done or needs-decision (inferred from decision flags if omitted)" : REPORT_STATUSES.join(", ") },
+      summary: { type: "string", required: true, desc: "What happened, in one or two sentences" },
+      evidence: { type: "string", desc: "Observed verification or live proof, separate from the summary" },
+      commit: { type: "string", desc: "Full verified commit SHA" },
+      checks: { type: "string", desc: 'Check results, e.g. "bun test=pass bun run lint=pass"' },
+      needs: { type: "string", desc: "What you need next" },
+      pr: { type: "string", desc: "Full GitHub pull request URL" },
+      "reply-to": { type: "string", desc: "Entry ID you are responding to" },
+      ...(alias ? {
+        recommendation: { type: "string", desc: "Recommended path forward" },
+        actions: { type: "string", desc: "JSON decision choices [{id,label,style,isDefault,declines,effect}]" },
+        spec: { type: "string", desc: "JSON Generative UI spec object with blocks array" },
+        html: { type: "string", desc: "Sandboxed HTML/SVG visual evidence" },
+      } as const : { until: { type: "string" as const, desc: "ISO 8601 timestamp with timezone, required only for paused (within 24 hours)" } }),
     };
-    const help = formatCommandHelp(`${bin} handoff --summary "..." [flags]`, "Hand your card back and stop your run", flags, [
-      `${bin} handoff --summary "Missing Stripe test key" --recommendation "Add STRIPE_TEST_KEY secret"`,
+    const help = formatCommandHelp(`${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report", flags, [
+      `${bin} ${cmd}${alias ? "" : " --status done"} --summary "Implemented the fix" --checks "bun test=pass"`,
     ]);
     const p = parseArgs(rest, flags, help);
     if (!p.ok) return p.res;
     if (p.parsed.help) return ok(help);
-    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.parsed.flags["actions"] as string | undefined, "actions", help);
+    if (p.parsed.positionals.length) return usageErr("Unexpected positional arguments.", help);
+    const get = (key: string) => p.parsed.flags[key] as string | undefined;
+    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(get("actions"), "actions", help);
     if (!actionsParsed.ok) return actionsParsed.res;
-    const specParsed = parseJsonArg<GenerativeUiSpec>(p.parsed.flags["spec"] as string | undefined, "spec", help);
+    const specParsed = parseJsonArg<GenerativeUiSpec>(get("spec"), "spec", help);
     if (!specParsed.ok) return specParsed.res;
-    const msg = await backend.workerHandoff(principal, {
-      summary: p.parsed.flags["summary"] as string,
-      recommendation: p.parsed.flags["recommendation"] as string | undefined,
-      actions: normalizeActions(actionsParsed.value as never),
-      spec: specParsed.value,
-      html: p.parsed.flags["html"] as string | undefined,
+    const status = get("status") ?? (get("recommendation") || get("needs") || get("actions") ? "needs-decision" : "done");
+    if (alias && status !== "done" && status !== "needs-decision") return usageErr("handoff accepts only done or needs-decision.", help);
+    const until = get("until");
+    if (until !== undefined && !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/u.test(until)) {
+      return usageErr("--until must be an ISO 8601 timestamp with a timezone.", help);
+    }
+    const rawChecks = get("checks");
+    const checks = rawChecks === undefined ? undefined : parseReportChecks(rawChecks);
+    if (checks === null) return usageErr("--checks expects one or more <command>=pass|fail results.", help);
+    const parsed = WorkerReportSchema.safeParse({ status, summary: get("summary"), evidence: get("evidence"), commit: get("commit"), checks,
+      until: until === undefined ? undefined : Date.parse(until), needs: get("needs") ?? get("recommendation"), pr: get("pr"), replyTo: get("reply-to"),
     });
-    return ok({ status: "handed_off", card: principal.cardId, message: msg });
+    if (!parsed.success) return usageErr(parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "), help);
+    const invalidWait = reportWaitError(parsed.data);
+    if (invalidWait) return usageErr(invalidWait, help);
+    const res = backend.workerReport(principal, parsed.data, alias ? { actions: normalizeActions(actionsParsed.value as never), spec: specParsed.value, html: get("html") } : undefined);
+    if (res.status === "failed") return cmdErr(res.message);
+    return ok(alias ? { ...res, status: "handed_off" } : res);
   }
 
   if (cmd === "ui") {
@@ -423,7 +464,7 @@ async function runWorkerAxi(
     return ok({ status: "attached", card: principal.cardId, message: msg });
   }
 
-  return usageErr(`unknown command '${cmd}' (valid: card, handoff, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: card, report, handoff, ui)`, topHelp);
 }
 
 async function runDreamerAxi(
