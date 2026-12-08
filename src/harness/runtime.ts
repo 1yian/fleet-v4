@@ -833,15 +833,11 @@ export class FleetRuntime {
       this.optchat.append(mateId, role, text);
     }
 
-<<<<<<< HEAD
     const { conv, selectionLabel, tier } = await this.ensureMateConversation(mateId);
-=======
-    const { conv, selectionLabel } = await this.ensureMateConversation(mateId);
     const prevCtx = this.mateContext.get(mateId);
     if (prevCtx && prevCtx.tokens >= this.coldCompactMinTokens && Date.now() - prevCtx.lastTurnAt >= this.cacheColdMs) {
       await this.performMateCompaction(mateId, "cache_cold", conv);
     }
->>>>>>> 538e4d8 (refactor: first-principles reset for AGENTS, compaction, dreaming, UI and review)
     const convKey = String(conv.id);
     let startedAt = Date.now();
     const liveTools = new Map<string, ChatToolTrace>();
@@ -892,10 +888,7 @@ export class FleetRuntime {
           answer = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
           const firstMsg = answer?.model?.[0];
           finalText = extractBlocks(firstMsg?.content, "text");
-<<<<<<< HEAD
           this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, firstMsg as never);
-=======
-          this.recordUsageFromMessage(selectionLabel.split("/")[0]!, firstMsg as never);
           const usage = (firstMsg as { usage?: { input?: number; cacheRead?: number; cacheWrite?: number } } | undefined)?.usage;
           if (usage) {
             const contextTokens = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
@@ -907,7 +900,6 @@ export class FleetRuntime {
             const prev = this.mateContext.get(mateId);
             this.mateContext.set(mateId, { tokens: prev?.tokens ?? 0, lastTurnAt: Date.now() });
           }
->>>>>>> 538e4d8 (refactor: first-principles reset for AGENTS, compaction, dreaming, UI and review)
         } else if (settled.status === "unanswered") finalText = `Turn ended unanswered (${settled.reason}).`;
 
         const cleanText = this.scrubber.scrubText(finalText || "Done.");
