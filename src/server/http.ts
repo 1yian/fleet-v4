@@ -6,6 +6,9 @@ import type { FleetRuntime } from "../harness/runtime.ts";
 import { checkSandboxReadiness } from "../runner/sandbox.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 
+import { AccountSignIn } from '../router/signIn.ts';
+import { z } from 'zod';
+
 const WEB_DIST_DIR = resolve(import.meta.dirname, "../../web/dist");
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".json": "application/json; charset=utf-8", ".woff2": "font/woff2" };
@@ -46,6 +49,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   const port = opts?.port ?? cfg.port ?? 4100;
   const notifyCfg = async (kind: string, id?: string) => { await runtime.runDiagnostics(); runtime.bus.publish("config.updated", id ? { kind, id } : { kind }); };
 
+  const signIn = new AccountSignIn(runtime.router);
   type Ctx = { req: Request; url: URL; m: RegExpExecArray };
   const routes: Array<[string, RegExp, (ctx: Ctx) => Response | Promise<Response>]> = [
     ["POST", /^\/api\/axi$/u, async ({ req }) => {
@@ -64,6 +68,21 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const status = res.exitCode === 0 ? 200 : res.exitCode === 2 ? 400 : 422;
       return new Response(res.stdout, { status, headers: { "Content-Type": "text/plain; charset=utf-8", ...CORS } });
     }],
+    ["GET", /^\/api\/accounts$/u, async () => json({accounts: await runtime.router.getAccountStatuses(), agy: process.env.FLEET_ANTIGRAVITY === '1' ? !!Bun.which('agy') : null})],
+    ["POST", /^\/api\/accounts\/login$/u, async ({req}) => {
+      try { const {provider, account} = z.object({provider:z.enum(['openai-codex','anthropic','xai']), account:z.string().optional()}).parse(await req.json());
+        if (account && !(await runtime.router.getAccountStatuses()).some(a => a.id === account)) return notFound();
+        return json(signIn.start(provider, account), 201);
+      } catch { return json({error:'Cannot start provider sign-in'}, 400); }
+    }],
+    ["GET", /^\/api\/accounts\/login\/([\w-]+)$/u, ({m}) => { const view = signIn.view(dec(m)); return view ? Response.json(view,{headers:{'Cache-Control':'no-store'}}) : notFound(); }],
+    ["POST", /^\/api\/accounts\/login\/([\w-]+)$/u, async ({req,m}) => { try { const {code} = z.object({code:z.string().trim().min(1).max(4096)}).parse(await req.json()); signIn.submit(dec(m),code); return json({ok:true}); } catch { return json({error:'Cannot submit authorization code'},400); } }],
+    ["DELETE", /^\/api\/accounts\/login\/([\w-]+)$/u, ({m}) => {signIn.cancel(dec(m)); return json({ok:true});}],
+    ["PATCH", /^\/api\/accounts\/([\w-]+)$/u, async ({req,m}) => {
+      const id = dec(m); if (!(await runtime.router.getAccountStatuses()).some(a => a.id === id)) return notFound();
+      try { const patch = z.object({name:z.string().trim().min(1).max(64).optional(), preferred:z.boolean().optional(), paused:z.boolean().optional()}).strict().parse(await req.json()); runtime.router.accounts.patch(id,patch); return json({ok:true}); } catch { return json({error:'Invalid account update'},400); }
+    }],
+    ["DELETE", /^\/api\/accounts\/([\w-]+)$/u, async ({m}) => {const id = dec(m); if (!(await runtime.router.getAccountStatuses()).some(a => a.id === id)) return notFound(); await runtime.router.accounts.delete(id); return json({ok:true});}],
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
     ["GET", /^\/api\/triggers\/([^/]+)$/u, ({m})=>json(runtime.cards.triggers.manage(dec(m),"show"))],
     ["POST", /^\/api\/triggers\/([^/]+)$/u, async ({req,m})=>{

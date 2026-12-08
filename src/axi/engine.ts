@@ -45,6 +45,7 @@ export interface AxiBackend {
   readonly listQueue: (project?: string) => import("../board/mergeQueue.ts").MergeItem[];
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
   readonly getCardDetail: (cardId: string) => { readonly waitingOnTriggers?:readonly string[]; readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
+  readonly getAccounts: () => Promise<readonly unknown[]>;
   readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
   readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly rigor?: Card["rigor"]; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<ActionReply>;
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
@@ -521,6 +522,7 @@ async function runMateAxi(
     "  close <id>         Mark a finished card done",
     "  cancel <id>        Cancel an obsolete card",
     "  queue [project]    Show approved landings in order",
+    "  accounts           List model accounts (read-only)",
     "  status             Inspect live Fleet health, machines, projects, and issues",
     "  skill [name]       List available skills or read a procedure",
     "  setup <action>     Configure machines, projects, lanes, or charters",
@@ -577,6 +579,12 @@ async function runMateAxi(
     const {["max-fires"]:max,["timeout-ms"]:timeout,...input}=p.parsed.flags;
     if(timeout!==undefined) input['timeoutMs']=timeout;
     try { return ok(backend.trigger(principal.mateId,rest[0]??"ls",p.parsed.positionals[0]??"",max===undefined?input:{...input,maxFires:max})); } catch(e) { return usageErr(String(e),help); }
+  }
+  if (cmd === "accounts") {
+    const help = formatCommandHelp(`${bin} accounts [list|status]`, "List account status (read-only)", {}, [`${bin} accounts`]);
+    if (args[1] === "--help") return ok(help);
+    if (args.length > 2 || (args[1] && !["list", "status"].includes(args[1]))) return usageErr("Read-only command", help);
+    return ok({ accounts: await backend.getAccounts() });
   }
   if (cmd === "dispatch") {
     const flags: FlagMap = {

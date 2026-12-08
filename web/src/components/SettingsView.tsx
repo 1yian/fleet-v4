@@ -5,7 +5,9 @@ import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, 
 import { InstructionsSection } from "./InstructionsSection.tsx";
 import { Badge, Button, Input, SegmentedControl, Select, SettingRow, SettingSection, SidebarOpenButton, StatusDot, Textarea } from "./ui.tsx";
 
-export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models";
+import { AccountsView } from "./AccountsView.tsx";
+
+export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models" | "accounts";
 
 interface Props {
   data: BootstrapPayload; initialTab?: SettingsTab; projectId?: string; theme: "dark" | "light";
@@ -20,6 +22,7 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }>
   { id: "projects", label: "Projects", icon: FolderGit2 },
   { id: "machines", label: "Machines", icon: Server },
   { id: "lanes", label: "Lanes & Memory", icon: Layers },
+  { id: "accounts", label: "Accounts", icon: KeyRound },
   { id: "models", label: "Models & Safety", icon: Cpu },
 ];
 
@@ -49,6 +52,7 @@ export function SettingsView({ data, initialTab = "general", projectId, theme, s
             {tab === "projects" && <ProjectsSection key={projectId ?? "default"} data={data} projectId={projectId} onRefresh={onRefresh} />}
             {tab === "machines" && <MachinesSection data={data} onRefresh={onRefresh} />}
             {tab === "lanes" && <LanesMemorySection data={data} onRefresh={onRefresh} onOpenLane={onOpenLane} />}
+            {tab === "accounts" && <AccountsView />}
             {tab === "models" && <ModelsSafetySection data={data} />}
           </div>
         </div>

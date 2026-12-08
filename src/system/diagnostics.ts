@@ -112,8 +112,8 @@ export class DiagnosticsEngine {
   async run(opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> {
     const cfg = this.deps.configStore.get();
     const localHost = this.deps.configStore.getLocalHost();
-    const [healthyAccounts] = await Promise.all([
-      this.deps.router.getAccountStatuses().then((list) => list.filter((a) => a.healthy)),
+    const [accounts] = await Promise.all([
+      this.deps.router.getAccountStatuses(),
       refreshTailscaleStatus(),
     ]);
     const jevStats = this.deps.decisions.getStats();
@@ -140,6 +140,8 @@ export class DiagnosticsEngine {
 
     const discoveredPeers = this.discoverPeers(detail => addIssue("peer-discovery", "info", "host", "Peer discovery incomplete", detail, "Configure machines manually or check SSH config access."));
 
+    const healthyAccounts = accounts.filter(a => a.healthy);
+    for (const a of accounts) if (a.status === "Expired") addIssue(`auth-expired-${a.id}`, "warn", "auth", `Expired credential: ${a.name}`, "The saved access token has expired.", "Open Settings → Accounts and choose Sign in again.");
     if (healthyAccounts.length === 0) {
       addIssue("auth-none", "error", "auth", "No authenticated model accounts", "Workers and Mates cannot run without at least one working model provider.", "Authenticate an Anthropic or OpenAI account.");
     }

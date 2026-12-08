@@ -503,6 +503,7 @@ export class FleetRuntime {
           unblocks: this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state })),
         };
       },
+      getAccounts: () => this.router.getAccountStatuses(),
       getStatus: async (probe) => {
         const r = await this.diagnostics.run({ probeRemoteHosts: probe });
         return {
