@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../api.ts";
-import { cardStatus, isClosed } from "../navigationTree.ts";
+import { isClosed } from "../navigationTree.ts";
+import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import type { Card, FleetConfig } from "../types.ts";
 import type { NavView } from "./Sidebar.tsx";
 import { Button, SettingSection, SidebarOpenButton } from "./ui.tsx";
@@ -94,7 +95,7 @@ export function LaneView({
           {active.map((c) => (
             <button key={c.id} type="button" className="w-full px-4 py-2.5 flex justify-between gap-3 text-left hover:bg-[var(--bg-hover)] cursor-pointer transition-colors" onClick={() => onSelect({ kind: "card", cardId: c.id })}>
               <span className="text-[var(--text-primary)]">{c.title}</span>
-              <span className="shrink-0 text-[12.5px] text-[var(--text-muted)]">{cardStatus(c)}</span>
+              <CardStatusLabel card={c} />
             </button>
           ))}
         </SettingSection>

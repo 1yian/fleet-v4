@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip, Sparkles } from "lucide-react";
 import type { CaptainAnswer, Card } from "../types.ts";
+import { cardStatus } from "../cardStatus.ts";
+import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { usePresence } from "./ui.tsx";
 
@@ -38,7 +40,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
   const snoozePresence = usePresence(showSnooze, 150);
 
   const isCaptainHeld = card.state === "held" && card.holder === "captain";
-  const isSnoozed = isCaptainHeld && card.snoozeUntil !== null && card.snoozeUntil > Date.now();
+  const isSnoozed = cardStatus(card) === "snoozed";
   const actions = card.cardUi?.actions ?? [];
 
   const handleAction = async (actionId?: string) => {
@@ -62,23 +64,13 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
     }
   };
 
-  const pillCls = isSnoozed
-    ? "bg-zinc-500/15 text-zinc-400"
-    : isCaptainHeld
-      ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-      : card.state === "done" || card.state === "running"
-        ? "bg-[var(--ok-soft)] text-[var(--ok)]"
-        : "bg-zinc-500/15 text-zinc-400";
-
   return (
     <div className="fleet-msg-enter rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-visible transition-colors">
       <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5 bg-[var(--bg-elevated)]/60 rounded-t-2xl">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
-            <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${pillCls}`}>
-              {isSnoozed ? "Snoozed" : isCaptainHeld ? "Needs you" : card.state}
-            </span>
+            <CardStatusLabel card={card} pill />
             {card.branchName && (
               <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-muted)]">
                 <GitBranch className="h-3.5 w-3.5" /> {card.branchName}

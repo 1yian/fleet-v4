@@ -2,10 +2,11 @@ import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, Server, Terminal, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
+import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { WorkerTrace } from "./WorkerTrace.tsx";
-import { Badge, Button, SegmentedControl, SidebarOpenButton, StatusDot } from "./ui.tsx";
+import { Badge, Button, SegmentedControl, SidebarOpenButton } from "./ui.tsx";
 
 interface Props {
   cardId: string; initialCard?: Card; initiatives?: Initiative[]; refreshTick: number;
@@ -36,11 +37,10 @@ const DepList = ({ title, cards, onOpenCard }: { title: string; cards: Card[]; o
       {cards.map((dep) => (
         <button key={dep.id} type="button" onClick={() => onOpenCard(dep.id)} className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer">
           <span className="flex items-center gap-2 min-w-0">
-            <StatusDot tone={dep.state === "done" ? "ok" : dep.state === "running" ? "info" : "neutral"} />
             <span className="font-mono text-[11.5px] text-[var(--text-muted)]">{dep.id}</span>
             <span className="text-[13px] text-[var(--text-primary)] truncate">{dep.title}</span>
           </span>
-          <Badge tone={dep.state === "done" ? "ok" : "neutral"}>{dep.state}</Badge>
+          <CardStatusLabel card={dep} pill />
         </button>
       ))}
     </div>
@@ -92,7 +92,7 @@ export function CardDetailView({ cardId, initialCard, initiatives = [], refreshT
           <button type="button" onClick={onBack} className="fleet-press rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
           <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
           <h1 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)] truncate">{card.title}</h1>
-          <Badge tone={card.state === "done" ? "ok" : card.state === "running" ? "info" : isCaptainHeld ? "warn" : "neutral"}>{card.state}</Badge>
+          <CardStatusLabel card={card} pill />
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {!isCaptainHeld && card.project && card.branchName && isOpen && (

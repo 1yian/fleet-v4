@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Cpu, FolderGit2, Inbox, Layers, MessageSquare, Moon, Search, Server, Settings, Sun } from "lucide-react";
 import type { Card, LaneConfig } from "../types.ts";
+import { CARD_STATUS_LABELS, cardStatus } from "../cardStatus.ts";
+import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { usePresence } from "./ui.tsx";
 
@@ -33,11 +35,14 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
     { id: "s-lanes", label: "Settings: Lanes & Memory", meta: "Settings", icon: <Layers className={ic} />, run: () => onSelect({ kind: "settings", tab: "lanes" }) },
     { id: "s-models", label: "Settings: Models & Safety", meta: "Settings", icon: <Cpu className={ic} />, run: () => onSelect({ kind: "settings", tab: "models" }) },
     { id: "theme", label: theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode", meta: "Appearance", icon: theme === "dark" ? <Sun className={ic} /> : <Moon className={ic} />, run: onToggleTheme },
-    ...cards.slice(0, 30).map((c) => ({
-      id: `card:${c.id}`, label: `${c.id} · ${c.title}`, meta: `${c.state} · ${c.mate}`,
-      icon: <span className="h-2 w-2 rounded-full bg-[var(--text-muted)]" />,
-      run: () => onSelect({ kind: "card", cardId: c.id }),
-    })),
+    ...cards.slice(0, 30).map((c) => {
+      const status = cardStatus(c);
+      return {
+        id: `card:${c.id}`, label: `${c.id} · ${c.title}`, meta: `${CARD_STATUS_LABELS[status]} · ${c.mate}`,
+        icon: <CardStatusGlyph status={status} decorative />,
+        run: () => onSelect({ kind: "card", cardId: c.id }),
+      };
+    }),
   ];
 
   const q = query.trim().toLowerCase();

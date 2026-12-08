@@ -1,7 +1,9 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
-import { BellRing, Check, ChevronRight, CircleCheck, CircleX, Clock3, Layers, MessageSquare, PauseCircle, Pencil, PlayCircle, X } from "lucide-react";
+import { Check, ChevronRight, Layers, MessageSquare, Pencil, X } from "lucide-react";
 import type { Card, Initiative, LaneConfig, RepoConfig } from "../types.ts";
-import { cardStatus, navigationTree, type NavNode } from "../navigationTree.ts";
+import { navigationTree, type NavNode } from "../navigationTree.ts";
+import { CARD_STATUS_LABELS } from "../cardStatus.ts";
+import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { Collapsible } from "./ui.tsx";
 
@@ -9,17 +11,6 @@ const STORAGE_KEY = "fleet-navigation-v1";
 const readPrefs = (): Record<string, boolean> => {
   try { return (JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, boolean>) ?? {}; } catch { return {}; }
 };
-
-const STATES = {
-  running: [PlayCircle, "var(--ok)"],
-  waiting: [Clock3, "var(--info)"],
-  queued: [Clock3, "var(--info)"],
-  held: [PauseCircle, "var(--text-secondary)"],
-  "needs attention": [BellRing, "var(--warn)"],
-  done: [CircleCheck, "var(--text-muted)"],
-  canceled: [CircleX, "var(--text-muted)"],
-  snoozed: [Clock3, "var(--text-muted)"],
-} as const;
 
 function formatElapsed(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1_000));
@@ -148,8 +139,9 @@ export const MateTree = memo(function MateTree({
     const active = card
       ? view.kind === "card" && view.cardId === card.id
       : (view.kind === "chat" && view.mateId === (lane?.id ?? "firstmate")) || (view.kind === "lane" && view.laneId === lane?.id);
-    const status = card ? cardStatus(card) : null;
-    const [Icon, color] = status ? STATES[status] : [lane ? Layers : MessageSquare, "var(--text-secondary)"];
+    const status = n.status;
+    const statusTip = status ? `${card ? "" : "Most urgent card: "}${CARD_STATUS_LABELS[status]}` : null;
+    const EmptyBranchIcon = lane ? Layers : MessageSquare;
     const needsTip = card?.needs.length ? `needs ${card.needs.join(", ")}` : null;
     const project = card?.project;
     const host = card?.host || (project ? projectHosts.get(project) : null);
@@ -164,11 +156,11 @@ export const MateTree = memo(function MateTree({
             type="button"
             onClick={() => onSelect(target)}
             aria-current={active ? "page" : undefined}
-            title={[card?.id, n.title, status, location, needsTip].filter(Boolean).join(" · ")}
+            title={[card?.id, n.title, statusTip, location, needsTip].filter(Boolean).join(" · ")}
             className={`fleet-press flex flex-1 min-w-0 gap-1.5 pr-2 text-left text-[13.5px] cursor-pointer ${card ? "items-start py-1.5" : "items-center py-2"}`}
           >
-            <Icon size={15} style={{ color }} className={`shrink-0 ${card ? "mt-0.5" : ""} ${status === "running" ? "animate-pulse-soft" : ""}`} />
-            <span className="sr-only">{status}</span>
+            {status ? <CardStatusGlyph status={status} rollup={!card} className={card ? "mt-0.5" : ""} />
+              : <EmptyBranchIcon size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />}
             {card ? (
               <span className="min-w-0 flex-1">
                 <span className="line-clamp-2 leading-snug [overflow-wrap:anywhere]">{n.title}</span>
