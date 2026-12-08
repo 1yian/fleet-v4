@@ -1,6 +1,6 @@
 import { attachmentRoot, lookupAttachment } from "../server/attachments.ts";
 import { existsSync, readFileSync } from "node:fs";
-import { arch, cpus, homedir, hostname, platform, totalmem } from "node:os";
+import { arch, cpus, homedir, hostname, platform, totalmem, freemem, loadavg } from "node:os";
 import { join, posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import {
@@ -29,7 +29,7 @@ export interface HostToolPresence { readonly git: string | null; readonly bun: s
 export interface HostProbeResult {
   readonly hostId: string; readonly label: string; readonly sshTarget: string | null; readonly reachable: boolean;
   readonly latencyMs: number; readonly hostname: string; readonly platform: string; readonly arch: string;
-  readonly cpus: number; readonly memoryGb: number; readonly diskFree: string; readonly tools: HostToolPresence;
+  readonly load?: number; readonly freeMemoryGb?: number; readonly cpus: number; readonly memoryGb: number; readonly diskFree: string; readonly tools: HostToolPresence;
   readonly fleetHomeExists: boolean; readonly shimsInstalled: boolean; readonly error?: string; readonly probedAt: number;
 }
 export interface DiscoveredPeer {
@@ -91,7 +91,7 @@ export async function runOnHost(host: HostConfig | undefined, command: string, o
   if(opts?.isolatedCheck) return runHostCheck(host,command,opts.timeoutMs??30000);
   const started = Date.now();
   const proc = host?.sshTarget
-    ? Bun.spawn(["ssh", ...SSH_ARGS, host.sshTarget, "/bin/sh", "-lc", shellQuote(buildRemoteScript(command, opts))], { stdout: "pipe", stderr: "pipe" })
+    ? Bun.spawn(["ssh", ...SSH_ARGS, host.sshTarget, "/bin/sh", "-s"], { stdin: new Blob([buildRemoteScript(command, opts)]), stdout: "pipe", stderr: "pipe" })
     : Bun.spawn(["/bin/sh", "-c", command], { cwd: opts?.cwd ? expandHome(opts.cwd) : process.cwd(), env: { ...process.env, ...opts?.env }, stdout: "pipe", stderr: "pipe" });
   const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, opts?.timeoutMs ?? 60_000);
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -124,7 +124,7 @@ export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
     return {
       hostId: host.id, label: host.label, sshTarget: null, reachable: true, latencyMs: Math.max(0, Date.now() - started),
       hostname: hostname().split(".")[0] || host.id, platform: platform(), arch: arch(),
-      cpus: Math.max(1, cpus().length), memoryGb: Math.round(totalmem() / 1024 ** 3), diskFree: "local",
+      load: loadavg()[0], freeMemoryGb: freemem() / 1024 ** 3, cpus: Math.max(1, cpus().length), memoryGb: Math.round(totalmem() / 1024 ** 3), diskFree: "local",
       tools: { git: Bun.which("git"), bun: Bun.which("bun"), node: Bun.which("node"), gh: Bun.which("gh"), sandboxTool },
       fleetHomeExists: existsSync(fhPath),
       shimsInstalled: existsSync(join(roleShimsDir(join(fhPath, "shims"), "worker"), "fleet-worker")),
@@ -135,6 +135,8 @@ export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
   const cmd = [
     'echo "HOST=$(hostname -s 2>/dev/null || hostname)"', 'echo "OS=$(uname -s | tr A-Z a-z)"', 'echo "ARCH=$(uname -m)"',
     'echo "CPUS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 1)"',
+    'echo "LOAD=$(awk \'{print $1}\' /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg | awk \'{print $2}\')"',
+    'echo "FREE_GB=$(awk \'/MemAvailable/{print $2/1048576}\' /proc/meminfo 2>/dev/null || vm_stat | awk \'/page size/{s=$8} /Pages free/{print $3*s/1073741824}\')"',
     'echo "MEM_BYTES=$(sysctl -n hw.memsize 2>/dev/null || awk \'/MemTotal/{print $2*1024}\' /proc/meminfo 2>/dev/null || echo 0)"',
     'echo "DISK=$(df -h "$HOME" 2>/dev/null | awk \'NR==2{print $4}\')"',
     'echo "GIT=$(command -v git 2>/dev/null || true)"', 'echo "BUN=$(command -v bun 2>/dev/null || true)"',
@@ -159,7 +161,7 @@ export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
     hostId: host.id, label: host.label, sshTarget: host.sshTarget, reachable: true, latencyMs: res.durationMs,
     hostname: kv["HOST"] || host.id, platform: kv["OS"] || "unknown", arch: kv["ARCH"] || "unknown",
     cpus: Math.max(1, Number(kv["CPUS"] || "1") || 1), memoryGb: mem > 0 ? Math.round(mem / 1024 ** 3) : 0,
-    diskFree: kv["DISK"] || "unknown",
+    load: Number(kv["LOAD"]), freeMemoryGb: Number(kv["FREE_GB"]), diskFree: kv["DISK"] || "unknown",
     tools: { git: kv["GIT"] || null, bun: kv["BUN"] || null, node: kv["NODE"] || null, gh: kv["GH"] || null, sandboxTool: kv["SANDBOX"] || null },
     fleetHomeExists: kv["FLEET_HOME"] === "1", shimsInstalled: kv["SHIMS"] === "1", probedAt: Date.now(),
   };
@@ -351,19 +353,34 @@ export async function remoteAttachmentRefs(host: HostConfig, prompt: string) {
   });
 }
 
-export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig; readonly worktreePath: string; readonly baseBranch: string; readonly extraEnv?: Record<string, string>; readonly skillsRoot?: string; readonly review?: ReviewLaunch }): ExecutionEnv {
+export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig; readonly worktreePath: string; readonly baseBranch: string; readonly extraEnv?: Record<string, string>; readonly sandboxRepo?: string; readonly skillsRoot?: string; readonly review?: ReviewLaunch }): ExecutionEnv {
   const shimsDirExpr = `${resolveRemotePathExpr(opts.host.fleetHome || "~/.fleet-v4")}/shims`;
   const hostId = `ssh:${opts.host.id}`;
   const resolveRemote = (p: string): string => posix.resolve(opts.worktreePath, p);
   const run = (cmd: string, options?: Parameters<typeof runOnHost>[2]) => {
     if (opts.review) return reviewExec(opts.host, opts.review, cmd);
     const root = opts.skillsRoot;
-    if (root) {
+    if (root && !opts.sandboxRepo) {
       const profile = `(version 1)(allow default)(deny file-write* (subpath ${JSON.stringify(root)}))`;
       const shell = `/bin/sh -c ${shellQuote(cmd)}`;
       cmd = `if [ "$(uname -s)" = Darwin ]; then exec /usr/bin/sandbox-exec -p ${shellQuote(profile)} ${shell}; else exec bwrap --bind / / --dev-bind /dev /dev --ro-bind ${shellQuote(root)} ${shellQuote(root)} ${shell}; fi`;
     }
-    return runOnHost(opts.host, cmd, options);
+    return runOnHost(opts.host, opts.sandboxRepo ? `set -eu
+wt=${shellQuote(opts.worktreePath)}
+common=$(cd ${resolveRemotePathExpr(opts.sandboxRepo)}/.git && pwd -P)
+admin=$(git -C "$wt" rev-parse --absolute-git-dir)
+test "$(dirname "$admin")" = "$common/worktrees" && test "$(cat "$admin/gitdir")" = "$wt/.git" || exit 126
+export FLEET_WORKER_SANDBOX=1
+if [ "$(uname -s)" = Linux ]; then
+  set -- bwrap --die-with-parent --ro-bind / / --proc /proc --dev /dev --tmpfs /dev/shm --tmpfs /tmp --bind "$wt" "$wt"
+  for p in "$admin" "$common/objects" "$common/refs/heads" "$common/logs/refs/heads" "$HOME/.cache" "$HOME/.bun"; do [ ! -d "$p" ] || set -- "$@" --bind "$p" "$p"; done
+  for p in ${resolveRemotePathExpr(opts.host.fleetHome)}/secrets "$HOME/.ssh" "$HOME/.aws" "$HOME/.gnupg" "$HOME/.fleet-secrets"; do [ ! -d "$p" ] || set -- "$@" --tmpfs "$p"; done
+  exec "$@" --chdir ${shellQuote(options?.cwd ?? opts.worktreePath)} /bin/sh -c ${shellQuote(cmd)}
+fi
+profile='(version 1)(allow default)(deny file-write*)'
+for p in "$wt" "$admin" "$common/objects" "$common/refs/heads" "$common/logs/refs/heads" "$(getconf DARWIN_USER_TEMP_DIR)"; do profile="$profile(allow file-write* (subpath \\"$p\\"))"; done
+for p in ${resolveRemotePathExpr(opts.host.fleetHome)}/secrets "$HOME/.ssh" "$HOME/.aws" "$HOME/.gnupg" "$HOME/.fleet-secrets"; do profile="$profile(deny file-read* (subpath \\"$p\\"))"; done
+exec sandbox-exec -p "$profile" /bin/sh -c ${shellQuote(cmd)}` : cmd, options);
   };
   const remoteFileInfo = async (p: string): Promise<Result<FileInfo, FileError>> => {
     const abs = resolveRemote(p);
@@ -446,6 +463,6 @@ export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig
     },
   };
   return new Proxy(new NodeExecutionEnv({ cwd: process.cwd() }), {
-    get: (target, prop, receiver) => (Object.hasOwn(overrides, prop) ? overrides[prop as keyof ExecutionEnv] : opts.review ? undefined : Reflect.get(target, prop, receiver)),
+    get: (target, prop, receiver) => (Object.hasOwn(overrides, prop) ? overrides[prop as keyof ExecutionEnv] : opts.review || opts.sandboxRepo ? undefined : Reflect.get(target, prop, receiver)),
   });
 }

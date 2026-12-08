@@ -258,6 +258,7 @@ export async function landBranchOnBase(opts: {
   readonly branchName: string;
   readonly verifiedHead: string;
   readonly queued?: boolean;
+  readonly transferred?: boolean;
 }): Promise<LandingOutcome> {
   return withRepoLandingLock(opts.repo.id, async () => {
     const base = opts.repo.baseBranch || "main";
@@ -272,7 +273,7 @@ export async function landBranchOnBase(opts: {
       `HEAD_SHA=${shellQuote(opts.verifiedHead)}`,
       'fail() { echo "LAND_STATUS=failed"; echo "LAND_MSG=$1"; exit 0; }',
       'behind() { echo "LAND_STATUS=behind"; echo "LAND_MSG=$1"; echo "LAND_REBASE_TARGET=$2"; exit 0; }',
-      '[ "$(git -C "$WT" rev-parse HEAD)" = "$HEAD_SHA" ] && [ "$(cat "$REPO/.git/refs/heads/$BRANCH" 2>/dev/null || git -C "$REPO" rev-parse "refs/heads/$BRANCH")" = "$HEAD_SHA" ] || fail "Branch changed since verification; re-review the current head."',
+      (opts.transferred ? '' : '[ "$(git -C "$WT" rev-parse HEAD)" = "$HEAD_SHA" ] && ') + '[ "$(cat "$REPO/.git/refs/heads/$BRANCH" 2>/dev/null || git -C "$REPO" rev-parse "refs/heads/$BRANCH")" = "$HEAD_SHA" ] || fail "Branch changed since verification; re-review the current head."',
       opts.queued ? ':' : 'if git -C "$REPO" remote get-url origin >/dev/null 2>&1; then git -C "$REPO" fetch origin "$BASE" || fail "Cannot confirm remote base."; REMOTE_HEAD=$(git -C "$REPO" rev-parse --verify FETCH_HEAD) || fail "Cannot confirm fetched remote base."; git -C "$REPO" merge-base --is-ancestor "$REMOTE_HEAD" "$HEAD_SHA" || behind "Remote base advanced; rebase and re-verify." "$REMOTE_HEAD"; fi',
       '[ "$(cat "$REPO/.git/HEAD" 2>/dev/null)" = "ref: refs/heads/$BASE" ] || git -C "$REPO" checkout --no-overwrite-ignore "$BASE" || fail "Could not checkout base."',
       'LOCAL_HEAD=$(git -C "$REPO" rev-parse --verify HEAD) || fail "Cannot confirm local base."',

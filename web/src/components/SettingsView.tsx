@@ -100,10 +100,10 @@ function GeneralSection({ data, theme, onToggleTheme, charterRevision, onRefresh
 }
 
 interface RepoForm { delivery: RepoConfig["delivery"]; mergeMethod: RepoConfig["mergeMethod"]; prCiTimeoutMinutes: string; selectedId: string; id: string; name: string; source: string; hostId: string; baseBranch: string; mergePolicy: MergePolicy; rigor: Rigor; maxReviewRounds: string; reviewCadence: "same" | "fresh"; publishToOrigin: boolean; sandbox: boolean; cowText: string; startupScript: string; }
-const repoToForm = (r: RepoConfig | null | undefined, localHostId: string): RepoForm => ({
+const repoToForm = (r: RepoConfig | null | undefined): RepoForm => ({
   selectedId: r?.id ?? "__new__", id: r?.id ?? "", name: r?.name ?? "", source: r?.source || r?.path || "",
   delivery: r?.delivery ?? "direct", mergeMethod: r?.mergeMethod ?? "squash", prCiTimeoutMinutes: String((r?.prCiTimeoutMs ?? 30 * 60_000) / 60_000),
-  hostId: r?.hostId || localHostId, baseBranch: r?.baseBranch ?? "main", mergePolicy: r?.mergePolicy ?? "ask_on_breaking",
+  hostId: r?.hostId || "", baseBranch: r?.baseBranch ?? "main", mergePolicy: r?.mergePolicy ?? "ask_on_breaking",
   maxReviewRounds: String(r?.maxReviewRounds ?? 2), rigor: r?.rigor ?? "standard", reviewCadence: r?.review_reviewer_per_round ?? "same",
   publishToOrigin: r?.publishToOrigin ?? false,
   sandbox: r?.sandbox ?? true,
@@ -114,7 +114,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
   const { repos, hosts } = data.config;
   const localHostId = data.diagnostics.server.localHostId;
   const initialRepo = repos.find((r) => r.id === projectId) ?? repos[0];
-  const [form, setForm] = useState<RepoForm>(() => repoToForm(initialRepo, localHostId));
+  const [form, setForm] = useState<RepoForm>(() => repoToForm(initialRepo));
   const [busy, setBusy] = useState<"" | "save" | "clone" | "scan" | "test">("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [discovered, setDiscovered] = useState<DiscoveredRepo[] | null>(null);
@@ -122,7 +122,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
   const [secret, setSecret] = useState({ name: "", value: "", scope: initialRepo?.id ?? "global" });
 
   const patch = (p: Partial<RepoForm>) => setForm((f) => ({ ...f, ...p }));
-  const selectRepo = (repo: RepoConfig | null) => { setTestOutput(null); setStatusMsg(null); setForm(repoToForm(repo, localHostId)); setSecret((s) => ({ ...s, scope: repo?.id ?? "global" })); };
+  const selectRepo = (repo: RepoConfig | null) => { setTestOutput(null); setStatusMsg(null); setForm(repoToForm(repo)); setSecret((s) => ({ ...s, scope: repo?.id ?? "global" })); };
   const selectedRepo = repos.find((r) => r.id === form.selectedId) ?? null;
   const selectedHealth = data.diagnostics.repos.find((r) => r.id === form.selectedId);
 
@@ -151,7 +151,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
             <Plus className="h-3.5 w-3.5" /> Add project
           </button>
         </div>
-        <Button variant="secondary" size="xs" disabled={busy === "scan"} onClick={async () => { setBusy("scan"); try { setDiscovered((await api.discoverRepos(form.hostId)).repos); } finally { setBusy(""); } }}>
+        <Button variant="secondary" size="xs" disabled={busy === "scan"} onClick={async () => { setBusy("scan"); try { setDiscovered((await api.discoverRepos(form.hostId || localHostId)).repos); } finally { setBusy(""); } }}>
           {busy === "scan" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />} Scan machine
         </Button>
       </div>
@@ -159,7 +159,7 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
       <Notice text={statusMsg} />
 
       {discovered && (
-        <SettingSection title={`Discovered repos on ${form.hostId}`} description="Click Clone to add a clean Fleet-managed copy." action={<Button variant="ghost" size="xs" onClick={() => setDiscovered(null)}>Close</Button>}>
+        <SettingSection title={`Discovered repos on ${form.hostId || localHostId}`} description="Click Clone to add a clean Fleet-managed copy." action={<Button variant="ghost" size="xs" onClick={() => setDiscovered(null)}>Close</Button>}>
           {discovered.length === 0 ? <SettingRow label="No git repositories found" description="Checked ~/Projects, ~/code, ~/src, and ~/dev."><span /></SettingRow> : discovered.slice(0, 10).map((item) => (
             <SettingRow key={item.path} label={item.name} description={`${item.path} · branch ${item.baseBranch}`}>
               {repos.some((r) => r.id === item.id) ? <Badge tone="ok">Added</Badge> : (
@@ -209,8 +209,8 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           <SettingRow label="Name" description="Optional display name (derived from repo if blank).">
             <Input value={form.name} onChange={(e) => patch({ name: e.target.value })} placeholder="e.g. Web App" className="w-full sm:w-56" />
           </SettingRow>
-          <SettingRow label="Machine" description="Host where Fleet clones this repo and runs Workers.">
-            <Select value={form.hostId} onChange={(e) => patch({ hostId: e.target.value })} className="w-full sm:w-56">{hosts.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}</Select>
+          <SettingRow label="Preferred machine" description="Fleet chooses a machine for each card based on its needs and available capacity.">
+            <Select value={form.hostId} onChange={(e) => patch({ hostId: e.target.value })} className="w-full sm:w-56"><option value="">Automatic</option>{hosts.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}</Select>
           </SettingRow>
           <SettingRow label="Base branch" description="Target branch for new worktrees and landings.">
             <Input value={form.baseBranch} onChange={(e) => patch({ baseBranch: e.target.value })} className="w-full sm:w-40 font-mono text-[12px]" />
@@ -365,7 +365,7 @@ function MachinesSection({ data, onRefresh }: { data: BootstrapPayload; onRefres
   return (
     <div className="space-y-6">
       <Notice text={message} />
-      <SettingSection title="Connected machines" description="Workers run natively on each project's assigned machine over local execution or SSH.">
+      <SettingSection title="Connected machines" description="Fleet places each worker locally or over SSH.">
         {data.config.hosts.map((host) => {
           const probe = probesById.get(host.id);
           const details = [host.sshTarget ? `ssh ${host.sshTarget}` : "Local host", ...(probe?.reachable ? [`${probe.platform}/${probe.arch}`, `${probe.cpus} cores · ${probe.memoryGb}GB`, `${probe.latencyMs}ms`] : probe?.error ? [probe.error] : [])];

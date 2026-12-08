@@ -107,13 +107,15 @@ export async function provisionWorktree(opts: {
   readonly cardId: string;
   readonly repo: RepoConfig;
   readonly host?: HostConfig;
+  readonly warmCache?: boolean;
+  readonly resumeRef?: string | null;
   readonly branchFromRef?: string | null;
   readonly branchFromWorktree?: string | null;
   readonly secretStore: SecretStore;
   readonly scrubber: SecretScrubber;
 }): Promise<ProvisionedWorktree> {
   const branchName = `fleet/${opts.cardId}`;
-  const startRef = opts.branchFromRef || `refs/heads/${opts.repo.baseBranch}`;
+  const startRef = opts.resumeRef || opts.branchFromRef || `refs/heads/${opts.repo.baseBranch}`;
   const cacheSeed = opts.repo.source && !isGitRemoteUrl(opts.repo.source) ? opts.repo.source : null;
   const wsRootExpr = opts.host?.sshTarget
     ? `${resolveRemotePathExpr(opts.host.fleetHome || "~/.fleet-v4")}/workspaces`
@@ -149,6 +151,7 @@ export async function provisionWorktree(opts: {
       `  if git -C "$REPO" show-ref --verify --quiet ${shellQuote("refs/heads/" + branchName)}; then git -C "$REPO" worktree add -q "$WT" ${shellQuote(branchName)}; else git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)}; fi`,
       "fi",
     ]),
+    ...(opts.resumeRef ? [`test "$(git -C "$WT" symbolic-ref --short HEAD)" = ${shellQuote(branchName)} && git -C "$WT" merge --ff-only ${shellQuote(opts.resumeRef)} && test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$WT" rev-parse ${shellQuote(opts.resumeRef)})" || exit 1`] : []),
     ...cowLines,
     'echo "WORKTREE_PATH=$(cd "$WT" && pwd)"; echo "REPO_PATH=$(cd "$REPO" && pwd)"',
   ].join("\n");
@@ -160,6 +163,17 @@ export async function provisionWorktree(opts: {
   const worktreePath = kv["WORKTREE_PATH"] || "";
   if (!worktreePath) throw new Error("Worktree path was not returned.");
   const startup = await runStartupScript(worktreePath, opts.repo, opts.secretStore, opts.scrubber, 90_000, opts.host);
+  if (opts.warmCache && startup.ok) {
+    const paths = opts.repo.cowPaths.filter(p => p && !p.startsWith("/") && !p.split("/").includes(".."));
+    if (paths.length) await runOnHost(opts.host, `repo=${resolveRemotePathExpr(opts.repo.path)}
+for p in ${paths.map(shellQuote).join(" ")}; do
+  [ -d "$p" ] && [ ! -e "$repo/$p" ] || continue
+  mkdir -p "$(dirname "$repo/$p")" && mkdir "$repo/$p.fleet-lock" 2>/dev/null || continue
+  temp=$(mktemp -d "$repo/.warm.XXXXXXXX") || exit 1
+  if [ "$(uname -s)" = Darwin ]; then cp -cR "$p" "$temp/cache"; else cp --reflink=auto -a "$p" "$temp/cache"; fi && mv "$temp/cache" "$repo/$p"
+  rm -rf "$temp"; rmdir "$repo/$p.fleet-lock"
+done`, {cwd:worktreePath});
+  }
   return {
     worktreePath, branchName, repoPath: kv["REPO_PATH"] || opts.repo.path, baseBranch: opts.repo.baseBranch,
     cowCloned, startupLog: startup.scrubbedOutput, startupOk: startup.ok, startupDurationMs: startup.durationMs,

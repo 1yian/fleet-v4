@@ -90,7 +90,7 @@ function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequ
 }
 
 export const MateTree = memo(function MateTree({
-  mergeQueue = [], triggers, lanes, cards, reviewProgress, repos, hosts, localHostId, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed,
+  mergeQueue = [], triggers, lanes, cards, reviewProgress, repos, hosts, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed,
 }: {
   lanes: LaneConfig[];
   mergeQueue?: import("../types.ts").BootstrapPayload["mergeQueue"];
@@ -118,7 +118,6 @@ export const MateTree = memo(function MateTree({
     return historyStart < 0 ? n.children : n.children.slice(0, historyStart + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE));
   }, [closedLimits]);
   const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed, reviewProgress), [lanes, cards, initiatives, repos, showClosed, reviewProgress]);
-  const projectHosts = useMemo(() => new Map(repos.map(({ id, hostId }) => [id, hostId || localHostId])), [repos, localHostId]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const clockActive = useMemo(() => cards.some((card) => card.state === "running" || card.wait), [cards]);
 
@@ -180,7 +179,7 @@ export const MateTree = memo(function MateTree({
       const needs = n.prerequisites ?? [];
       const waiting = card.wait ? `waiting: ${card.wait.reason}` : n.railFrom
         ? `Starts after ${needs[0]?.title ?? n.railFrom}` : null;
-      const location = card.host && card.host !== (card.project ? projectHosts.get(card.project) : undefined) ? hostLabel(card.host) : null;
+      const location = card.host ? hostLabel(card.host) : null;
       const failure = card.state === "held" && card.verify?.status === "failed";
       const detail = waiting ?? (failure ? "Verification failed" : null);
       const time = card.wait ? { until: card.wait.until }
@@ -282,7 +281,7 @@ export const MateTree = memo(function MateTree({
     const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId
       : lane && ((view.kind === "chat" && view.mateId === lane.id) || (view.kind === "lane" && view.laneId === lane.id));
     const queue = mergeQueue.filter(r => r.project === project?.id);
-    const machine = project?.id != null ? (project.hostId !== undefined ? hostLabel(project.hostId || localHostId) : "Not configured") : null;
+    const machine = project?.id != null ? (project.hostId !== undefined ? (project.hostId ? hostLabel(project.hostId) : "Automatic") : "Not configured") : null;
 
     return (
       <li key={n.key}>

@@ -173,7 +173,7 @@ export class DiagnosticsEngine {
       addIssue("repos-empty", "info", "repo", "No projects added yet", "Add a project so First Mate can dispatch isolated Workers.", "Ask First Mate to add a project or add one in Projects.");
     }
     for (const repo of cfg.repos) {
-      const host = this.deps.configStore.getHost(repo.hostId);
+      const host = this.deps.configStore.getHost(repo.cloneHostId ?? repo.hostId);
       if (repo.delivery === "pr" && !(await runOnHost(host, "gh auth status >/dev/null 2>&1", { timeoutMs: 10000 }).catch(() => ({ ok: false }))).ok) {
         addIssue(`repo-gh-${repo.id}`, "error", "repo", `GitHub CLI unavailable for ${repo.name}`, `PR delivery requires authenticated gh on ${host.label}.`, "Install gh and run gh auth login on the project machine.");
       }

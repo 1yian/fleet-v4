@@ -94,6 +94,53 @@ async function setupReviewRepo(): Promise<void> {
   commit(REVIEW_WT, "feature.ts", "add large feature");
 }
 
+async function verifyFluidPlacement() {
+  const root = join(E2E_ROOT, 'placement');
+  const bin = process.env.FLEET_FIXTURE_BIN!, path = join(root,'project'), remote = join(root,'remote');
+  for (const p of [bin,path,remote]) mkdirSync(p,{recursive:true});
+  const offline = join(remote,'offline');
+  writeFileSync(join(bin,'ssh'), `#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != placement-peer ]; do shift; done\n[ "$#" -gt 0 ] && [ ! -f ${shellQuote(offline)} ] || exit 255\nshift\nexec /bin/sh -c "$*"\n`,{mode:0o755});
+  fixture.init(path);
+  writeFileSync(join(path,'base'),'base'); writeFileSync(join(path,'.gitignore'),'.startup\ncache/\n'); commit(path,'-A','base');
+  const runtime = await createFleetInstance({fleetHome:join(root,'fleet'),startScheduler:false});
+  try {
+    const local = runtime.configStore.getLocalHost();
+    runtime.configStore.upsertHost({...local,id:'peer',label:'Peer',sshTarget:'placement-peer',fleetHome:remote});
+    runtime.secretStore.set('fluid','PLACEMENT_ENV','fixture-value');
+    const {repo} = await runtime.addOrCloneRepo({source:path,id:'fluid',sandbox:false,cowPaths:['cache'],startupScript:'test "$PLACEMENT_ENV" = fixture-value && mkdir -p cache && touch cache/ready && printf started > .startup'});
+    const dispatch = async (branchFrom?:string) => {
+      const card = await runtime.dispatchCard({mate:'firstmate',title:'Placement proof',body:'Trivial task',project:repo.id,branchFrom});
+      await runtime.runWorkerCard(runtime.cards.claimCard(card.id)!);
+      const current = runtime.cards.get(card.id)!;
+      assert(current.worktreePath && existsSync(join(current.worktreePath,'.startup')), `Missing provision/startup: ${runtime.cards.listEntries(card.id).map(e=>e.text)}`);
+      assert(runtime.cards.listEntries(card.id).some(e=>e.by==='system:placement' && e.text.includes('fallback')), 'Missing fallback reason');
+      return current;
+    };
+    writeFileSync(offline,'offline');
+    const parent = await dispatch();
+    assert(parent.host===local.id,'Offline peer received work');
+    writeFileSync(join(parent.worktreePath!,'parent'),'parent'); commit(parent.worktreePath!,'parent','Parent feature');
+    const parentHead = fixture.git(parent.worktreePath!,'rev-parse','HEAD');
+    rmSync(offline);
+    const busy = runtime.cards.create({mate:'firstmate',title:'Active local worker',project:repo.id,body:'Busy',host:local.id});
+    runtime.cards.claimCard(busy.id);
+    const probe = await runtime.probeHostById('peer');
+    assert(probe.reachable, `Fake SSH peer did not come online: ${probe.error}`);
+    const child = await dispatch(parent.id);
+    assert(child.host==='peer' && child.worktreePath!.startsWith(remote+'/') && fixture.git(child.worktreePath!,'rev-parse','HEAD')===parentHead,`Child did not continue on idle peer: ${child.host}, ${child.worktreePath}, ${runtime.cards.listEntries(child.id).map(e=>e.text)}`);
+    assert(existsSync(join(remote,'repos',repo.id,'cache','ready')), 'Replica did not retain a warm cache');
+    writeFileSync(offline,'offline');
+    runtime.cards.queue(child.id);
+    await runtime.runWorkerCard(runtime.cards.claimCard(child.id)!);
+    const resumed = runtime.cards.get(child.id)!;
+    assert(resumed.host === local.id && resumed.worktreePath && fixture.git(resumed.worktreePath,'rev-parse','HEAD') === parentHead,'Offline worker did not resume from its managed checkpoint');
+    installFauxE2eProviders(runtime.router.models);
+    const classified = await runtime.dispatchCard({mate:'firstmate',project:repo.id,title:'Classifier placement',body:'Trivial task'});
+    assert(classified.host === local.id && runtime.cards.listEntries(classified.id).some(e=>e.by==='system:placement' && e.text.includes('Selected by')), 'Configured decision model did not place card at dispatch');
+    console.log('PASS: Classifier and fallback placement, offline exclusion, load balancing, remote startup and cache, cross-machine parent HEAD, and checkpoint failover.');
+  } finally { await runtime.stop(); runtime.cards.close(); rmSync(join(bin,'ssh')); }
+}
+
 async function verifyHostCheckGate(): Promise<void> {
   const path = join(E2E_ROOT, "host-check-repo");
   mkdirSync(path);
@@ -265,6 +312,7 @@ async function launchFastFixture(): Promise<void> {
   const child = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2), "--fixture-child"], {
     env: {
       HOME: home,
+      FLEET_FIXTURE_BIN: bin,
       PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
       TMPDIR: E2E_ROOT,
       GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
@@ -1322,14 +1370,17 @@ try {
   else if (process.argv.includes("--host-evidence-only")) await verifyHostCheckGate();
   else if (LIVE || process.argv.includes("--fixture-child")) {
     const startedAt = performance.now();
-    await verifyMateRestart(E2E_ROOT);
-    await verifyHostCheckGate();
-    await run();
-    await verifyPullBlockers();
-    await verifyPullRebase();
-    if (!process.exitCode) {
-      const elapsed = (performance.now() - startedAt) / 1000;
-      console.log(`[8/8] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${elapsed.toFixed(2)}s!`);
+    if (!LIVE) await verifyFluidPlacement();
+    if (!process.argv.includes("--placement-only")) {
+      await verifyMateRestart(E2E_ROOT);
+      await verifyHostCheckGate();
+      await run();
+      await verifyPullBlockers();
+      await verifyPullRebase();
+      if (!process.exitCode) {
+        const elapsed = (performance.now() - startedAt) / 1000;
+        console.log(`[8/8] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${elapsed.toFixed(2)}s!`);
+      }
     }
   } else await launchFastFixture();
 } catch (err) {

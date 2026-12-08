@@ -9,11 +9,11 @@ const mergePolicyLabels = { auto: "Automatic", ask_on_breaking: "Ask on breaking
 const RECENT_LIMIT = 10;
 
 export const ProjectView = memo(function ProjectView({
-  id, config, cards, queue = [], localHostId, secrets, sidebarCollapsed, onToggleSidebar, onSelect,
+  id, config, cards, queue = [], secrets, sidebarCollapsed, onToggleSidebar, onSelect,
 }: { queue?: import("../../../src/board/mergeQueue.ts").MergeItem[]; id: string; config: Pick<FleetConfig, "repos" | "hosts">; cards: Card[]; localHostId: string; secrets: Pick<SecretMeta, "scope" | "name">[] } & WorkspaceDetailNav) {
   const repo = config.repos.find((r) => r.id === id);
-  const hostId = repo?.hostId || localHostId;
-  const machine = config.hosts.find((h) => h.id === hostId)?.label ?? (hostId || "local");
+  const hostId = repo?.hostId;
+  const machine = config.hosts.find((h) => h.id === hostId)?.label ?? (hostId || "Automatic");
   const { active, recent } = useMemo(() => {
     const projectCards = cards.filter((c) => c.project === id).sort((a, b) => b.updatedAt - a.updatedAt);
     return {
@@ -24,7 +24,7 @@ export const ProjectView = memo(function ProjectView({
   // Match runner scope: global names and this project's names, never masked or resolved values.
   const secretNames = [...new Set(secrets.filter((s) => s.scope === "global" || s.scope === id).map((s) => s.name))].sort();
   const fields = repo ? [
-    ["Machine", machine],
+    ["Preferred machine", machine],
     ["Base branch", repo.baseBranch],
     ["Last origin sync", repo.lastSync ? `${new Date(repo.lastSync.at).toLocaleString()} · ${repo.lastSync.state}` : "Not synced yet"],
     ["Merge policy", mergePolicyLabels[repo.mergePolicy]],

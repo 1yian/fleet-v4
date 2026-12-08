@@ -209,7 +209,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const sum = () => ({ card, entries: runtime.cards.listEntries(id, true), initiative: card.initiativeId ? runtime.cards.getInitiative(card.initiativeId) : null, needsCards: card.needs.map((n) => runtime.cards.get(n)).filter((c): c is NonNullable<typeof c> => Boolean(c)), unblocksCards: runtime.cards.listDependents(id) });
       if (m[2] === "summary") return json(sum());
       const repo = card.project ? runtime.configStore.getRepo(card.project) : undefined;
-      const diff = card.worktreePath ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", repo ? runtime.configStore.getHost(repo.hostId) : undefined) : null;
+      const diff = card.worktreePath ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", runtime.configStore.getHost(card.host ?? repo?.cloneHostId)) : null;
       return m[2] === "diff" ? json({ diff }) : json({ ...sum(), workerLogs: runtime.getWorkerLogs(id), diff });
     }],
     ["GET", /^\/api\/cards\/(c-[0-9a-z-]+)\/evidence\/([0-9a-f-]+)$/u, ({ m }) => {
@@ -287,8 +287,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       }
       const input = RepoConfigSchema.parse(b);
       const previous = runtime.configStore.getRepo(input.id);
-      const lastSync = previous && previous.path === input.path && previous.baseBranch === input.baseBranch && previous.hostId === (input.hostId || runtime.configStore.getLocalHost().id) ? previous.lastSync : undefined;
-      const repo = runtime.configStore.upsertRepo({ ...input, lastSync });
+      const lastSync = previous && previous.path === input.path && previous.baseBranch === input.baseBranch && previous.cloneHostId === (input.cloneHostId ?? previous.cloneHostId) ? previous.lastSync : undefined;
+      const repo = runtime.configStore.upsertRepo({ ...input, cloneHostId: previous?.cloneHostId ?? input.cloneHostId, lastSync });
       await notifyCfg("repo", repo.id);
       return json({ repo });
     }],
@@ -296,7 +296,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/repos\/([^/]+)\/test-startup$/u, async ({ m }) => {
       const repo = runtime.configStore.getRepo(dec(m));
       if (!repo) return notFound("Repo not found");
-      const host = runtime.configStore.getHost(repo.hostId);
+      const host = runtime.configStore.getHost(repo.cloneHostId ?? repo.hostId);
       if (host.sshTarget) return json({ result: await runStartupScript(repo.path, repo, runtime.secretStore, runtime.scrubber, 45_000, host) });
       const scratch = mkdtempSync(join(tmpdir(), `fleet-startup-${repo.id}-`));
       try { return json({ result: await runStartupScript(scratch, repo, runtime.secretStore, runtime.scrubber, 45_000) }); }

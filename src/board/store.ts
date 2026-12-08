@@ -594,9 +594,10 @@ export class CardStore {
 
   updateUiState(id: string, statePatch: Record<string, unknown>): Card | null { return this.updateCardUi(id, { uiState: statePatch }); }
 
-  updateExecution(id: string, patch: { readonly rigor?: Card["rigor"]; readonly conversationId?: string | null; readonly worktreePath?: string | null; readonly branchName?: string | null; readonly prUrl?: string | null; readonly verify?: VerifySummary | null }): Card | null {
+  updateExecution(id: string, patch: { readonly host?: string; readonly rigor?: Card["rigor"]; readonly conversationId?: string | null; readonly worktreePath?: string | null; readonly branchName?: string | null; readonly prUrl?: string | null; readonly verify?: VerifySummary | null }): Card | null {
     if (!this.get(id)) return null;
     const cols: Record<string, string | number | null> = {};
+    if (patch.host !== undefined) cols.host = patch.host;
     if (patch.conversationId !== undefined) cols.conversation_id = patch.conversationId;
     if (patch.worktreePath !== undefined) cols.worktree_path = patch.worktreePath;
     if (patch.branchName !== undefined) cols.branch_name = patch.branchName;

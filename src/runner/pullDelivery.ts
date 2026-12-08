@@ -28,7 +28,7 @@ export class PullDelivery {
     return r.stdout.trim();
   }
 
-  async publish(head: string, card: Card, body: string): Promise<Published> {
+  async publish(head: string, card: Card, body: string, localBranch = this.branch): Promise<Published> {
     if (!/^[a-f0-9]{40,64}$/u.test(head)) throw Error("Invalid verified head.");
     await this.run("gh auth status >/dev/null 2>&1", "Authenticate gh on the project machine.");
     const target = await this.run('gh repo view "$(git remote get-url origin)" --json nameWithOwner --jq .nameWithOwner', "Cannot identify GitHub origin.");
@@ -41,7 +41,7 @@ export class PullDelivery {
     if (prior && prior.state !== "open") return { url: prior.url, head: prior.head, state: prior.state, ci: prior.ci, publishedAt };
     const ref = `refs/heads/${this.branch}`;
     const lease = prior && saved?.head === prior.head ? q(`--force-with-lease=${ref}:${prior.head}`) : "";
-    await this.run(`test "$(git rev-parse ${q(ref)})" = ${q(head)} && git push ${lease} origin ${q(`${head}:${ref}`)}`, "Cannot push verified worker branch; check origin and branch history.");
+    await this.run(`test "$(git rev-parse ${q(`refs/heads/${localBranch}`)})" = ${q(head)} && git push ${lease} origin ${q(`${head}:${ref}`)}`, "Cannot push verified worker branch; check origin and branch history.");
     if (existing) {
       if (prior?.head !== head) await this.run(`${gh} edit ${q(existing)} --body ${q(body)}`, "Cannot update PR evidence.");
       return { url: existing, head, publishedAt, state: "open", ci: prior?.head === head ? prior.ci : "pending" };
