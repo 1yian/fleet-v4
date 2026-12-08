@@ -11,7 +11,11 @@ const home = realpathSync(process.env.FLEET_HOME!);
 if (!home.startsWith(realpathSync(tmpdir()) + '/')) throw Error('Use a temporary Fleet home');
 const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false });
 const server = startFleetHttpServer(runtime, { host: '127.0.0.1', port: 0 });
-const browser = await chromium.launch({ channel: 'chrome' });
+// Optional local Playwright server (e.g. Linux headless Chromium in Docker).
+// Forward loopback so the fixture server never needs a public listening port.
+const browser = process.env.PERF_BROWSER_WS
+  ? await chromium.connect(process.env.PERF_BROWSER_WS, {exposeNetwork: '<loopback>'})
+  : await chromium.launch({ channel: 'chrome' });
 try {
   const page = await browser.newPage({viewport: {width: 1440, height: 900}});
   await page.addInitScript(() => {
@@ -59,6 +63,13 @@ try {
   await cdp.send('Tracing.end'); await completed;
   if(process.env.TRACE_PATH) await Bun.write(process.env.TRACE_PATH,JSON.stringify({traceEvents:chunks}));
   console.log({loadMs,idleFrameP95,...stats,commits:stats.commits-initial, cardCommits, cardBootstraps:bootstrap-before, heapMB:(await cdp.send('Runtime.getHeapUsage')).usedSize/1e6});
+  // Unknown/non-board events must refresh bootstrap-only data (e.g. diagnostics).
+  const afterCard = bootstrap;
+  if (!process.argv.includes('--baseline')) {
+    const refresh = page.waitForRequest(r => r.url().endsWith('/api/bootstrap'), {timeout: 5000});
+    runtime.bus.publish('wake.error', { error: 'fixture' });
+    await refresh;
+  }
   if (process.argv.includes('--control')) {
     // Same renderer, viewport and display cadence, but no Fleet code or CSS.
     await page.goto('about:blank');
@@ -69,6 +80,7 @@ try {
       return ts.slice(1).map((t, i) => t - ts[i]!).sort((a, b) => a - b)[27];
     });
     console.log({ blankFrameP95 });
+    if (!(blankFrameP95! < 20)) throw Error('Renderer frame control exceeds budget');
   }
-  if (!process.argv.includes('--baseline') && (bootstrap !== before || !(stats.frameP95! < 33 && stats.inputP95! < 50 && idleFrameP95! < 20))) throw Error('UI budget exceeded');
+  if (!process.argv.includes('--baseline') && (afterCard !== before || !(stats.frameP95! < 33 && stats.inputP95! < 50 && idleFrameP95! < 20))) throw Error('UI budget exceeded');
 } finally { await browser.close(); server.stop(true); }

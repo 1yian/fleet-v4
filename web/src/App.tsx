@@ -77,8 +77,9 @@ export function App() {
     const res = await api.getChat(mateId, {before});
     if (before !== oldest.current[mateId]) return;
     if (res.messages[0]) oldest.current[mateId] = res.messages[0].id;
+    else if (res.reset) delete oldest.current[mateId];
     setHasEarlier(p => ({...p, [mateId]: res.hasEarlier}));
-    setChatHistory(p => ({...p, [mateId]: [...res.messages, ...(p[mateId] ?? [])]}));
+    setChatHistory(p => ({...p, [mateId]: res.reset ? res.messages : [...res.messages, ...(p[mateId] ?? [])]}));
   }, []);
   useEffect(() => { if (view.kind === "chat") void loadMateChat(view.mateId); }, [view, loadMateChat]);
 
@@ -141,7 +142,7 @@ export function App() {
           if (activeView.current.kind === "card" && activeView.current.cardId === parsed.data.cardId) setRefreshTick(t => t + 1);
           return;
         }
-        if (!/^(config\.|host\.|security\.|initiative\.deleted|dream\.initiatives_updated)/u.test(parsed.type)) return;
+        // Everything not consumed above can invalidate bootstrap-only fields.
         if (parsed.type === "config.updated" && parsed.data["kind"] === "charter") setCharterRevision((v) => v + 1);
         schedule();
       } catch {}

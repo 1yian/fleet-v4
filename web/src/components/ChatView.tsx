@@ -197,11 +197,11 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, star
 
 export { ActivityDrawer };
 
-function WakeNotice({ msg }: { msg: ChatMessage }) {
+function WakeNotice({ msg, enter }: { msg: ChatMessage; enter: string }) {
   const [expanded, setExpanded] = useState(false);
   const lines = msg.text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("Fleet inbox for ")).map((l) => l.replace(/^[-•]\s*/u, ""));
   return (
-    <div className="flex flex-col items-start fleet-msg-enter">
+    <div className={`flex flex-col items-start ${enter}`}>
       <button type="button" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded} className="fleet-press inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:border-[var(--border-subtle)] cursor-pointer">
         <Chevron open={expanded} className="shrink-0" />
         <span className="font-medium text-[var(--text-secondary)] shrink-0">Update</span>
@@ -305,12 +305,14 @@ function groupLegacyDispatches(messages: ChatMessage[]): ChatMessage[] {
 
 const msgCopyText = (m: ChatMessage) => m.text?.trim() ? m.text : (m.turnContent?.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n") ?? "");
 
-export const ChatMessages = memo(function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard, onOpenFleetSetup, onChatUiState }: Pick<Props, "messages"> & { animateFromIndex?: number } & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
+export const ChatMessages = memo(function ChatMessages({ messages, animateAfterId, onOpenCard, onOpenFleetSetup, onChatUiState }: Pick<Props, "messages"> & { animateAfterId?: string } & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
+  const anchor = animateAfterId ? messages.findIndex(msg => msg.id === animateAfterId) : -1;
+  const entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map(msg => msg.id));
   const grouped = groupLegacyDispatches(messages);
   let lastAssistant = -1;
   for (let i = grouped.length - 1; i >= 0; i--) if (grouped[i]?.role === "assistant") { lastAssistant = i; break; }
   return grouped.map((msg, idx) => {
-    return <MessageRow key={msg.id} msg={msg} animate={idx >= animateFromIndex} last={idx === lastAssistant} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} onChatUiState={onChatUiState} />;
+    return <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={idx === lastAssistant} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} onChatUiState={onChatUiState} />;
   });
 });
 
@@ -318,7 +320,7 @@ const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, on
     const enter = animate ? "fleet-msg-enter" : "";
     if (msg.role === "system") {
       return msg.id.startsWith("fleet-wake-") || msg.text.startsWith("Fleet inbox for ")
-        ? <WakeNotice key={msg.id} msg={msg} />
+        ? <WakeNotice key={msg.id} msg={msg} enter={enter} />
         : <div key={msg.id} className={`flex justify-center ${enter}`}><ActivityPill text={msg.text} cardId={msg.cardId} onOpenCard={onOpenCard} /></div>;
     }
     if (msg.role === "user") {
@@ -382,9 +384,17 @@ function ChatComposer({ chat, stopChat, onSubmit }: {
   const p = chat;
   const { draft, setDraft, restoreCursor } = useComposerDraft(`chat:${p.mateId}`);
   const input = draft.text;
+  const textarea = useRef<HTMLTextAreaElement>(null);
   const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => {
+    textarea.current = el;
     restoreCursor(el);
   }, [restoreCursor]);
+  useEffect(() => {
+    const el = textarea.current;
+    if (!el || CSS.supports("field-sizing", "content")) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, [input]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -448,9 +458,9 @@ export function ChatView(p: ChatProps) {
   const pinned = useRef(true);
   const snapped = useRef(false);
   const progScrollUntil = useRef(0);
-  const initialCount = useRef<number | null>(null);
+  const initialTail = useRef<string | undefined>(undefined);
   const isEmpty = p.messages.length === 0 && !busy && p.heldCards.length === 0;
-  if (initialCount.current === null && p.messages.length > 0) initialCount.current = p.messages.length;
+  initialTail.current ??= p.messages.at(-1)?.id;
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
     const el = scrollRef.current;
@@ -565,7 +575,7 @@ export function ChatView(p: ChatProps) {
           >
             <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
               <ActivityTranscript key={p.mateId}>
-              <ChatMessages messages={p.messages} animateFromIndex={initialCount.current ?? 0} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />
+              <ChatMessages messages={p.messages} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />
               {p.heldCards.length > 0 && (
                 <div className="space-y-3 pt-1">
                   {p.heldCards.map((card) => (

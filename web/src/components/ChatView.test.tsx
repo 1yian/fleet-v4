@@ -50,6 +50,13 @@ test("history renders an inline card button with separate diagnostics, retaining
   expect(html.indexOf("Closed c-15")).toBeLessThan(html.indexOf("After action"));
 });
 
+test("prepending a page does not animate old or previously visible rows", () => {
+  const rows = ["older", "first", "tail", "new"].map(id => ({ ...message, id, role: "user" as const, text: id }));
+  const html = renderToStaticMarkup(<ChatMessages messages={rows} animateAfterId="tail" onOpenCard={openCard} />);
+  expect(html.match(/fleet-msg-enter/g)).toHaveLength(1);
+  expect(html.indexOf("fleet-msg-enter")).toBeGreaterThan(html.indexOf(">tail<"));
+});
+
 test("only the unfinished reply tail skips Markdown parsing", () => {
   const text = "**answer**";
   const live = renderToStaticMarkup(<LiveReply busy streamingText={text} streamingThinking="" streamingTools={[]} onOpenCard={openCard} />);
