@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
+import { createPrivateWorktree } from "../src/runner/privateRefs.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 
 export async function verifyPullRebase() {
@@ -12,7 +13,8 @@ export async function verifyPullRebase() {
     const path = join(root, "managed");
     const origin = join(root, "origin");
     const upstream = join(root, "upstream");
-    const worktreePath = join(root, "builder");
+    const worktreePath = join(root, "pr-rebase");
+    const privateRefs = scenario === "behind" && process.platform === "linux" && !!Bun.which("bwrap");
     const branchName = "fleet/pr-rebase";
     const url = "https://github.com/example/fixture/pull/1";
     const oldPath = process.env.PATH;
@@ -32,7 +34,8 @@ export async function verifyPullRebase() {
       git(path, "clone", "--bare", ".", origin);
       fixture.clone(origin, upstream);
       git(path, "remote", "add", "origin", origin);
-      fixture.worktree(path, worktreePath, branchName);
+      if (privateRefs) await createPrivateWorktree(path, worktreePath, branchName, "refs/heads/main");
+      else fixture.worktree(path, worktreePath, branchName);
       commitFile(worktreePath, "shared", shared("builder", "base tail"));
       const original = git(worktreePath, "rev-parse", "HEAD");
       writeFileSync(join(root, "gh"), `#!/bin/sh
@@ -162,7 +165,7 @@ esac
       assert.equal(git(path, "rev-parse", "main"), merged);
       assert.equal(runtime.configStore.getRepo(repo.id)?.lastSync?.state, `integrated origin ${merged}`);
       if (scenario === "behind") assert.equal(git(origin, "show", "main:upstream-only"), "upstream");
-      console.log(`PASS: PR ${scenario} rebased and merged on the same PR with both changes intact.`);
+      console.log(`PASS: PR ${scenario}${privateRefs ? " with private refs" : ""} rebased and merged on the same PR with both changes intact.`);
     } finally {
       Object.assign(runtime, { harness });
       await runtime.stop();

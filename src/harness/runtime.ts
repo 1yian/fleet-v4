@@ -1683,6 +1683,14 @@ export class FleetRuntime {
             return { status: "pending", message: `${landing.message} Branch already contains the fetched base; waiting for GitHub to refresh.` };
           }
           if (after.fingerprint === (verify.fingerprint ?? before.fingerprint)) {
+            if (process.platform === "linux" && !host.sshTarget) {
+              try { await publishPrivateBranch(repo.path, card.worktreePath, card.branchName, after.head); }
+              catch (error) {
+                const reason = this.scrubber.scrubText(String(error));
+                this.cards.hold(card.id, card.mate, { reason, by: "system:landing" });
+                return { status: "failed", message: reason };
+              }
+            }
             const carried = { ...verify, pendingRebase: undefined, verifiedHead: after.head, verdict: verify.verdict && { ...verify.verdict, head: after.head }, landingMessage: landing.message, updatedAt: Date.now() };
             const next = { ...item, head: after.head };
             queue.admit(next, () => {
