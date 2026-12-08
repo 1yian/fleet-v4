@@ -80,8 +80,9 @@ esac
       const ci = join(root, "ci");
       writeFileSync(state, "OPEN\n");
       writeFileSync(ci, "PENDING\n");
+      const hostCommand = `git rev-parse HEAD >> '${root}/checked-heads' && test "$(git rev-parse HEAD)" = "$(git --git-dir='${origin}' rev-parse ${branchName})" && grep -qx upstream shared`;
       const repo = runtime.configStore.upsertRepo({
-        id: "pr-rebase", name: "PR rebase", source: path, path,
+        hostChecks: [{ command: hostCommand }], id: "pr-rebase", name: "PR rebase", source: path, path,
         hostId: runtime.configStore.getLocalHost().id, baseBranch: "main", delivery: "pr", mergeMethod: "squash", mergePolicy: "auto",
         rigor: "standard", review_reviewer_per_round: "same", maxReviewRounds: 3, sandbox: false, cowPaths: [], startupScript: "",
       });
@@ -114,12 +115,12 @@ esac
         const attached = await runtime.executeAxi(mate, ["evidence", card.id, "--kind", "checks", "--command", command, "--result", "pass", "--summary", "Host check exited zero"]);
         assert.equal(attached.exitCode, 0, attached.stdout);
       };
-      const report = async () => {
+      const report = async (needsHost = false) => {
         const claimed = runtime.cards.claimCard(card.id)!;
         const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, convId: claimed.conversationId ?? "pr-builder", epoch: claimed.epoch });
         const head = git(worktreePath, "rev-parse", "HEAD");
         for (const command of commands) assert.equal(git(worktreePath, ...command.split(" ").slice(1)), "");
-        const result = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Committed builder change", "--commit", head, "--checks", commands.map(command => `${command}=pass`).join("; ")]);
+        const result = await runtime.executeAxi(worker, ["report", "--status", "done", "--summary", "Committed builder change", "--commit", head, "--checks", [...commands.map(command => `${command}=pass`), ...(needsHost ? [`${hostCommand}=blocked`] : [])].join("; ")]);
         assert.equal(result.exitCode, 0, result.stdout);
       };
       await report();
@@ -147,6 +148,9 @@ esac
           assert.equal(routed.conversationId, "17");
           assert.equal(routed.worktreePath, worktreePath);
           assert.equal(routed.branchName, branchName);
+          await report(true);
+          assert.match((await merge()).stdout, /Host check failed/u);
+          assert.equal(readFileSync(join(root, "checked-heads"), "utf8").trim(), original);
         } else {
           assert.equal(routed.state, "held");
           assert.equal(routed.holder, "firstmate");
@@ -166,7 +170,7 @@ esac
         writeFileSync(join(worktreePath, "shared"), shared("upstream\nbuilder", "base tail"));
         git(worktreePath, "add", "shared");
         git(worktreePath, "-c", "core.editor=true", "rebase", "--continue");
-        if (scenario === "dirty") await report();
+        if (scenario === "dirty") await report(true);
         else {
           for (const command of commands) {
             assert.match((await merge()).stdout, /Reported commit .* does not match current HEAD/u);
@@ -179,6 +183,10 @@ esac
       const rebased = runtime.cards.get(card.id)?.verify?.pull?.head;
       assert.ok(rebased);
       assert.notEqual(rebased, original);
+      if (scenario === "dirty") {
+        assert.deepEqual(readFileSync(join(root, "checked-heads"), "utf8").trim().split("\n"), [original, rebased]);
+        assert.equal(runtime.cards.listEntries(card.id).filter(e => e.by === "system:landing-rebase").length, 1);
+      }
       if (scenario === "merge-race") assert.ok(runtime.cards.listEntries(card.id).some(e => e.by === "mate:firstmate" && e.meta?.rebasedFrom === original && e.meta.head === rebased));
       assert.equal(git(origin, "rev-parse", `${rebased}^`), advanced);
       if (scenario === "behind") assert.equal(reviewBases.length, 1);
