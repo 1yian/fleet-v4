@@ -37,26 +37,27 @@ export class PullDelivery {
     if (existing && new URL(existing).pathname.split("/").slice(1, 3).join("/").toLowerCase() !== target.toLowerCase()) throw Error("PR does not belong to this origin.");
     const saved = card.verify?.pull;
     const publishedAt = saved?.head === head ? saved.publishedAt : Date.now();
-    const prior = existing ? await this.inspect(existing, publishedAt) : undefined;
+    const prior = existing ? await this.inspect(existing, publishedAt, head) : undefined;
     if (prior && prior.state !== "open") return { url: prior.url, head: prior.head, state: prior.state, ci: prior.ci, publishedAt };
     const ref = `refs/heads/${this.branch}`;
-    const lease = prior && saved?.head === prior.head ? q(`--force-with-lease=${ref}:${prior.head}`) : "";
+    if (prior && saved && prior.head !== saved.head && prior.head !== head) throw Error("PR head changed since Fleet published it.");
+    const lease = prior && saved ? q(`--force-with-lease=${ref}:${prior.head}`) : "";
     await this.run(`test "$(git rev-parse ${q(`refs/heads/${localBranch}`)})" = ${q(head)} && git push ${lease} origin ${q(`${head}:${ref}`)}`, "Cannot push verified worker branch; check origin and branch history.");
     if (existing) {
-      if (prior?.head !== head) await this.run(`${gh} edit ${q(existing)} --body ${q(body)}`, "Cannot update PR evidence.");
+      if (prior?.head !== head || card.verify?.verifiedHead !== head) await this.run(`${gh} edit ${q(existing)} --body ${q(body)}`, "Cannot update PR evidence.");
       return { url: existing, head, publishedAt, state: "open", ci: prior?.head === head ? prior.ci : "pending" };
     }
     const url = await this.run(`${gh} create --base ${q(this.repo.baseBranch)} --head ${q(this.branch)} --title ${q(card.title)} --body ${q(body)}`, "Cannot open GitHub pull request.");
     return { url, head, publishedAt: Date.now(), state: "open", ci: "pending" };
   }
 
-  async inspect(url: string, publishedAt: number): Promise<Snapshot> {
+  async inspect(url: string, publishedAt: number, publishingHead?: string): Promise<Snapshot> {
     if (!/^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d+$/u.test(url)) throw new InvalidPull("Invalid GitHub pull request URL.");
     const p = JSON.parse(await this.run(`gh pr view ${q(url)} --json ${fields}`, "Cannot read GitHub pull request."));
     if (p.baseRefName !== this.repo.baseBranch || p.headRefName !== this.branch || p.isCrossRepository !== false || !["OPEN","CLOSED","MERGED"].includes(p.state)) throw new InvalidPull("Pull request target changed.");
     const checks: Check[] = [];
     const rollup = (p.statusCheckRollup ?? []) as Array<{ state?: string; status?: string; conclusion?: string }>;
-    if (p.state === "OPEN" && rollup.some(check => !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(check.state ?? (check.status === "COMPLETED" ? check.conclusion ?? "" : "")))) {
+    if ((!publishingHead || publishingHead === p.headRefOid) && p.state === "OPEN" && rollup.some(check => !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(check.state ?? (check.status === "COMPLETED" ? check.conclusion ?? "" : "")))) {
       const result = await this.command(`gh pr checks ${q(url)} --required --json name,bucket,link`);
       if (result.ok) checks.push(...JSON.parse(result.stdout) as Check[]);
       else if (!/^no (?:required )?checks reported on the /u.test(result.stderr)) throw Error(result.stderr.trim() || "Cannot read required GitHub checks.");

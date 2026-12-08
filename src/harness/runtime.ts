@@ -50,7 +50,7 @@ import { runProjectCheck } from "../runner/projectCheck.ts";
 import { hostCheckResults, liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { restoreReviewTools, runReviewRound } from "./reviewRound.ts";
-import { formatReportEvidence, latestWorkerReport, REPORT_EFFECTS, reportAdvice, reportWaitError, type WorkerReport } from "../board/reports.ts";
+import { formatReportEvidence, latestWorkerReport, readReport, REPORT_EFFECTS, reportAdvice, reportWaitError, type WorkerReport } from "../board/reports.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { CaptainInbox, waitForMateInput, type BusyMode } from "./captainInbox.ts";
@@ -1424,6 +1424,21 @@ export class FleetRuntime {
         return { status: "failed", message: "Cannot confirm origin base." };
       }
     }
+    const priorPull = card.verify?.pull;
+    if (priorPull?.state === "open" && report?.status === "done" && report.commit && report.commit !== priorPull.head) {
+      const actual = await runOnHost(host, "git rev-parse --verify HEAD", { cwd: card.worktreePath });
+      if (actual.ok && actual.stdout.trim() === report.commit) {
+        try {
+          const published = await this.publishPull(repo, card, card.branchName, report.commit);
+          const live = this.cards.get(cardId);
+          if (this.stopped || live?.epoch !== card.epoch || live.state !== card.state || live.holder !== card.holder) return parkedGate;
+          this.cards.updateExecution(cardId, { verify: { status: "running", reviewRounds: 0, pull: published, updatedAt: Date.now() } });
+          if (published.state === "closed") return this.holdPull(card, "GitHub PR closed without merging.");
+        } catch (error) {
+          return this.holdPull(card, String(error));
+        }
+      }
+    }
     const ver = await runInternalVerification({
       card, repo: this.configStore.executionRepo(repo, host.id), host, report, deltaHead: deltaRange?.candidate, expectedHead, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
@@ -1453,7 +1468,7 @@ export class FleetRuntime {
     if (this.stopped) return parkedGate;
     const cur = this.cards.get(cardId);
     if (!cur || cur.state !== card.state || cur.holder !== card.holder || cur.epoch !== card.epoch) return { status: "failed", message: `Merge interrupted: ${cardId} changed during verification.` };
-    if (process.platform === "linux" && !host.sshTarget && ver.verify.verifiedHead && (ver.readyToMerge || ver.needsCaptainMerge)) {
+    if (repo.delivery !== "pr" && !card.verify?.pull && process.platform === "linux" && !host.sshTarget && ver.verify.verifiedHead && (ver.readyToMerge || ver.needsCaptainMerge)) {
       try { await publishPrivateBranch(this.configStore.executionRepo(repo, host.id).path, card.worktreePath, card.branchName, ver.verify.verifiedHead); }
       catch (error) {
         this.cards.hold(card.id, card.mate, { by: "system:verify", reason: String(error) });
@@ -1511,7 +1526,7 @@ export class FleetRuntime {
       const head = ver.verify.verifiedHead;
       try {
         if (!head || ver.verify.verdict?.head !== head || ver.verify.verdict.code !== "clear" || (rigor === "careful" && !ver.verify.proofAccepted && head !== deltaRange?.candidate)) throw Error("No clear review covers the PR head.");
-        const published = await this.publishPull(repo, card, card.branchName, head);
+        const published = await this.publishPull(repo, cur, card.branchName, head);
         const live = this.cards.get(card.id);
         if (live?.state !== card.state || live.epoch !== card.epoch || live.holder !== card.holder) return { status: "failed", message: "Card changed while publishing its PR." };
         this.cards.updateExecution(card.id, { prUrl: published.url, verify: { ...verify, pull: published } });
@@ -1830,7 +1845,7 @@ export class FleetRuntime {
             return this.parkPull(item, card, rebaseKey, `${landing.message} Branch already contains the fetched base; waiting for GitHub to refresh.`);
           }
           if (after.fingerprint === (verify.fingerprint ?? before.fingerprint)) {
-            if (process.platform === "linux" && !owner.sshTarget) {
+            if (!prDelivery && process.platform === "linux" && !owner.sshTarget) {
               try { await publishPrivateBranch(replica.path, card.worktreePath, card.branchName, after.head); }
               catch (error) {
                 const reason = this.scrubber.scrubText(String(error));
@@ -1868,7 +1883,7 @@ export class FleetRuntime {
       const instruction = `${landing.message} Rebase your branch onto ${onto} in this worktree. Resolve any conflicts preserving both the upstream changes and the task's intent; do not overwrite or push the base branch. Re-run the relevant checks, leave the rebased commits on the card branch with a clean worktree, and use fleet-worker report --status done with the new HEAD and check results so the gate can re-review and land. If you cannot safely resolve the rebase, report blocked with concrete evidence and stop.`;
       const record = () => this.cards.addEntry(card.id, {
         by: LANDING_REBASE, kind: "status", text: instruction,
-        meta: { rebaseTarget: target, candidateFingerprint: verify.fingerprint, mechanical: false },
+        meta: { head: verifiedHead, rebaseTarget: target, candidateFingerprint: verify.fingerprint, mechanical: false },
       });
       if (prDelivery && !resumePullBuilder) {
         record();
@@ -1893,6 +1908,8 @@ export class FleetRuntime {
       const proof = readEvidence(entry);
       return proof?.head === head ? [entry.text, ...proof.files.filter(f => f.mime.startsWith("image/")).map(f => `${fleetUrl}/api/cards/${card.id}/evidence/${f.id}`)] : [];
     })].filter(Boolean).join("\n\n");
+    const owner = this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
+    if (process.platform === "linux" && !owner.sshTarget) await publishPrivateBranch(this.configStore.executionRepo(repo, owner.id).path, card.worktreePath!, branch, head);
     await this.saveManagedBranch(card);
     const pull = new PullDelivery(repo, this.configStore.getHost(repo.cloneHostId ?? repo.hostId), branch);
     return pull.publish(head, card, this.scrubber.scrubText(pullBody(card, reports, fleetUrl)), card.host && card.host !== this.configStore.getHost(repo.cloneHostId ?? repo.hostId).id ? `fleet-managed/${card.id}` : branch);
@@ -2449,17 +2466,25 @@ export class FleetRuntime {
 
       const previousRoute = this.cards.listEntries(card.id).findLast(e => e.by === "system:runner" && e.meta?.tier)?.meta;
       if (previousRoute?.tier !== sel.tier || previousRoute?.model !== `${sel.provider}/${sel.modelId}`) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${sel.provider}/${sel.modelId}`, meta: { tier: sel.tier, provider: sel.provider, model: `${sel.provider}/${sel.modelId}` } });
-      const notes = this.cards.listEntries(card.id, false);
-      const directive = notes.findLast((e) => e.by === LANDING_REBASE || e.by === "system:review-fix" || e.by === "captain");
-      // Lease or shutdown notices must not replace a pending rebase instruction.
-      const rebaseNote = directive?.by === LANDING_REBASE ? directive : undefined;
+      const history = this.cards.listEntries(card.id, false);
+      const head = (await runOnHost(host, "git rev-parse --verify HEAD", { cwd: worktreePath })).stdout.trim();
+      const reportedHead = history.findLastIndex(e => {
+        const report = readReport(e);
+        return report?.status === "done" && report.commit === head;
+      });
+      const notes = history.filter((e, index) => {
+        if (e.by === LANDING_REBASE && !e.meta?.head) return index > reportedHead;
+        return (e.by !== LANDING_REBASE && e.by !== "system:host-check") || e.meta?.head === head;
+      });
+      const directive = notes.findLast(e => e.by === LANDING_REBASE || e.by === "system:review-fix" || e.by === "captain" || (e.by === "system:host-check" && e.meta?.result === "fail"));
+      const assignment = directive?.by === LANDING_REBASE || directive?.by === "system:host-check" ? directive : undefined;
       const hadConversation = Boolean(card.conversationId);
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
       const missingConversation = hadConversation && !conv;
       if (missingConversation) {
         const log = await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath });
         const last = this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:shutdown" || e.kind === "reply");
-        resumeMessage = `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrubber.scrubText(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${last?.text ?? "(none recorded)"}\n${resumeMessage ?? rebaseNote?.text ?? ""}`;
+        resumeMessage = `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrubber.scrubText(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${last?.text ?? "(none recorded)"}\n${resumeMessage ?? assignment?.text ?? ""}`;
       }
       if (!conv) {
         conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, extensions: this.workerExtensions } }, BACKGROUND_CONTEXT);
@@ -2487,7 +2512,7 @@ export class FleetRuntime {
       const workerTools = new Map<string, ChatToolTrace>();
       this.activeTurnTools.set(convKey, workerTools);
       const latestNote = !resumeMessage
-        ? rebaseNote ?? notes.findLast((e) => e.by === "system:review-fix" || (hadConversation && (e.by.startsWith("system:") || e.by === "captain")))
+        ? assignment ?? notes.findLast((e) => e.by === "system:review-fix" || (hadConversation && (e.by.startsWith("system:") || e.by === "captain")))
         : undefined;
       const localPrompt = resumeMessage ?? (latestNote
         ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}Latest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`

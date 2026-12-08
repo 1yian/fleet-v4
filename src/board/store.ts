@@ -807,8 +807,14 @@ export class CardStore {
       if (input.pr) patch.pr_url = input.pr;
       if (effect !== "continue") {
         Object.assign(patch, { state: "held", holder: live.mate, lease_until: null, claim_by: null, snooze_until: null });
-        if (effect === "verify") patch.wait_json = null;
-        else if (live.project) this.mergeQueue.remove(live.project, id);
+        if (effect === "verify") {
+          patch.wait_json = null;
+          const pull = live.verify?.pull;
+          if (pull && input.commit && input.commit !== pull.head) {
+            patch.card_ui_json = null;
+            patch.verify_json = JSON.stringify({ status: "running", reviewRounds: 0, updatedAt: Date.now(), pull: { ...pull, hold: undefined } } satisfies VerifySummary);
+          }
+        } else if (live.project) this.mergeQueue.remove(live.project, id);
         if (opts?.cardUi) patch.card_ui_json = JSON.stringify(CardUiPayloadSchema.parse({ ...opts.cardUi, promptId: randomUUID() }));
       }
       const card = Object.keys(patch).length ? this.patchCard(id, patch)! : live;

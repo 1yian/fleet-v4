@@ -164,6 +164,9 @@ async function verifyHostCheckGate(): Promise<void> {
         if (!text.includes(task)) return;
         const bash = (command: string) => fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" });
         if (round === 0) {
+          if (text.startsWith("Resuming Card") && text.includes(`Latest update (system:host-check): ${hostChecks[1]}: fail`)) {
+            return bash('fleet-worker report --status blocked --summary "Received the current host failure" --needs "Correct the host input"');
+          }
           const confined = SANDBOX ? 'test "$FLEET_WORKER_SANDBOX" = 1 || exit 2; ' : "";
           return bash(`${confined}if ${hostChecks[0]} || ${hostChecks[1]}; then exit 0; fi; printf '%s\\n' ${shellQuote(unavailable)}; exit 1`);
         }
@@ -267,6 +270,7 @@ async function verifyHostCheckGate(): Promise<void> {
       const branchName = `fleet/${card.id}`;
       fixture.worktree(path, worktreePath, branchName);
       runtime.cards.updateExecution(card.id, { branchName, worktreePath });
+      if (!restart) runtime.cards.addEntry(card.id, { by: "system:landing-rebase", kind: "status", text: "Resolve the PR conflict and report the updated head.", meta: { head: baseHead } });
       const run = runtime.runWorkerCard(runtime.cards.claimCard(card.id)!);
       if (restart) {
         await until(() => existsSync(marker) && readFileSync(marker, "utf8").trim().split("\n").length === 3, "Host command did not start before restart");
@@ -285,8 +289,13 @@ async function verifyHostCheckGate(): Promise<void> {
         await run;
         assert(runtime.cards.get(card.id)?.state === "queued" && runtime.cards.get(card.id)?.holder === "worker", `Failed check did not return to builder: ${runtime.cards.listEntries(card.id).map(e => e.text).join("\n")}`);
       }
+      if (!restart) {
+        await runtime.runWorkerCard(runtime.cards.claimCard(card.id)!);
+        const response = runtime.cards.listEntries(card.id).findLast(e => e.kind === "report");
+        assert(response?.text === "Received the current host failure", `Resumed worker did not receive the current check failure: ${response?.text}`);
+      }
       const entries = runtime.cards.listEntries(card.id);
-      const head = entries.map(readReport).findLast(Boolean)?.commit;
+      const head = entries.map(readReport).findLast(r => r?.status === "done")?.commit;
       const results = entries.filter(e => e.by === "system:host-check").map(readEvidence).filter(e => e !== undefined);
       assert(results.length === 2 && results.every(e => e.head === head && typeof e.durationMs === "number"), "Expected timed host evidence for both commands at the reported head");
       const last = results[1]!;
