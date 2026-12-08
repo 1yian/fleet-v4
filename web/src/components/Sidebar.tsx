@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun } from "lucide-react";
-import type { Card, DiagnosticsReport, FleetPulse, Initiative, LaneConfig, RepoConfig } from "../types.ts";
-import { MateTree } from "./MateTree.tsx";
+import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
+import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, StatusDot } from "./ui.tsx";
 
 export type NavView =
   | { kind: "inbox" }
   | { kind: "lane"; laneId: string }
+  | { kind: "project"; projectId: string; mateId: string }
   | { kind: "chat"; mateId: string }
   | { kind: "card"; cardId: string }
   | { kind: "settings"; tab?: SettingsTab; projectId?: string };
@@ -19,6 +20,8 @@ interface Props {
   lanes: LaneConfig[];
   cards: Card[];
   repos: RepoConfig[];
+  hosts: HostConfig[];
+  navigationPrefs: ReturnType<typeof useNavigationPrefs>;
   initiatives: Initiative[];
   diagnostics?: DiagnosticsReport;
   theme: "dark" | "light";
@@ -111,7 +114,7 @@ export function DesktopSidebar({ collapsed, ...props }: Props & { collapsed: boo
 }
 
 export function Sidebar({
-  view, onSelect, pulse, lanes, cards, repos, initiatives, diagnostics, theme, sseConnected,
+  view, onSelect, pulse, lanes, cards, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
   onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
@@ -181,7 +184,7 @@ export function Sidebar({
               />
             </form>
           </Collapsible>
-          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} initiatives={initiatives} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
+          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} {...navigationPrefs} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
         </div>
       </div>
 

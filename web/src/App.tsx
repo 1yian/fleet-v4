@@ -4,6 +4,8 @@ import { api } from "./api.ts";
 import type { BootstrapPayload, CaptainAnswer, ChatMessage, ChatToolTrace, ChatTurnBlock, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { LaneView } from "./components/LaneView.tsx";
+import { ProjectView } from "./components/ProjectView.tsx";
+import { useNavigationPrefs } from "./components/MateTree.tsx";
 import { ChatView } from "./components/ChatView.tsx";
 import { InboxView } from "./components/InboxView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
@@ -35,6 +37,7 @@ export function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("fleet-sidebar-collapsed") === "1");
   const mobileDrawer = usePresence(mobileNavOpen, 210);
+  const navigationPrefs = useNavigationPrefs();
 
   const [chatHistory, setChatHistory] = useState<Record<string, ChatMessage[]>>({});
   const [charters, setCharters] = useState<Record<string, string>>({});
@@ -156,6 +159,10 @@ export function App() {
     selectView({ kind: "lane", laneId: id });
   };
 
+  const toggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), []);
+  const renameInitiative = useCallback(async (id: string, title: string) => { await api.renameInitiative(id, title); await refreshBootstrap(); }, [refreshBootstrap]);
+  const deleteInitiative = useCallback(async (id: string) => { await api.deleteInitiative(id); await refreshBootstrap(); }, [refreshBootstrap]);
+
   if (error && !data) return <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[13px] text-[var(--danger)]">Failed to connect to Fleet: {error}</div>;
   if (!data) return <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-muted)]">Connecting to Fleet...</div>;
 
@@ -163,14 +170,13 @@ export function App() {
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const mateStream = streaming[activeMateId] ?? { busy: false, text: "", thinking: "", tools: [] };
   const sharedSidebarProps = {
-    view, onSelect: selectView, pulse: data.pulse, lanes: data.config.lanes, cards: data.cards, repos: data.config.repos, initiatives: data.initiatives,
+    view, onSelect: selectView, pulse: data.pulse, lanes: data.config.lanes, cards: data.cards, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
     diagnostics: data.diagnostics, theme, sseConnected,
     onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
     onCreateLane: handleCreateLane,
-    onRenameInitiative: async (id: string, title: string) => { await api.renameInitiative(id, title); await refreshBootstrap(); },
-    onDeleteInitiative: async (id: string) => { await api.deleteInitiative(id); await refreshBootstrap(); },
+    onRenameInitiative: renameInitiative,
+    onDeleteInitiative: deleteInitiative,
   };
-  const toggleSidebar = () => setSidebarCollapsed((v) => !v);
   const onOpenFleetSetup = (tab: "projects" | "machines" | "lanes", id?: string) => {
     if (tab === "lanes" && id && data.config.lanes.some((lane) => lane.id === id)) selectView({ kind: "lane", laneId: id });
     else selectView({ kind: "settings", tab, projectId: tab === "projects" ? id : undefined });
@@ -227,6 +233,10 @@ export function App() {
           )}
           {view.kind === "lane" && (
             <LaneView key={view.laneId} id={view.laneId} config={data.config} cards={data.cards} charterRevision={charterRevision} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />
+          )}
+          {view.kind === "project" && (
+            <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets}
+              localHostId={data.diagnostics.server.localHostId} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />
           )}
           {view.kind === "inbox" && (
             <InboxView inbox={data.inbox} snoozed={data.snoozed} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={(cardId) => selectView({ kind: "card", cardId })} />

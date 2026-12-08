@@ -3,10 +3,9 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../api.ts";
 import { isClosed } from "../navigationTree.ts";
-import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import type { Card, FleetConfig } from "../types.ts";
-import type { NavView } from "./Sidebar.tsx";
-import { Button, SettingSection, SidebarOpenButton } from "./ui.tsx";
+import { WorkspaceCards, WorkspaceDetail, type WorkspaceDetailNav } from "./WorkspaceDetail.tsx";
+import { Button, SettingSection } from "./ui.tsx";
 
 export function LaneView({
   id, config, cards, charterRevision, sidebarCollapsed, onToggleSidebar, onSelect,
@@ -15,10 +14,7 @@ export function LaneView({
   config: FleetConfig;
   cards: Card[];
   charterRevision: number;
-  sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void;
-  onSelect: (view: NavView) => void;
-}) {
+} & WorkspaceDetailNav) {
   const lane = config.lanes.find((l) => l.id === id);
   const [charter, setCharter] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -40,15 +36,8 @@ export function LaneView({
   const link = "cursor-pointer text-[var(--brand)] hover:underline text-left";
 
   return (
-    <div className="h-full overflow-y-auto bg-[var(--bg-canvas)]">
-      <header className="h-14 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex justify-between gap-3 items-center">
-        <div className="flex items-center gap-2">
-          <SidebarOpenButton show={sidebarCollapsed} onClick={onToggleSidebar} />
-          <span className="text-[14.5px] font-medium text-[var(--text-secondary)]">Lane configuration</span>
-        </div>
-        <Button size="sm" onClick={() => onSelect({ kind: "chat", mateId: id })}>Open lane chat</Button>
-      </header>
-      <article className="fleet-view-enter mx-auto max-w-3xl p-5 sm:p-8 space-y-7 text-[14px]">
+    <WorkspaceDetail title="Lane configuration" sidebarCollapsed={sidebarCollapsed} onToggleSidebar={onToggleSidebar}
+      action={<Button size="sm" onClick={() => onSelect({ kind: "chat", mateId: id })}>Open lane chat</Button>}>
         <div className="space-y-2">
           <button type="button" className={link} onClick={() => onSelect(parent ? { kind: "lane", laneId: parent.id } : { kind: "chat", mateId: "firstmate" })}>
             Parent: {parent?.name ?? "First Mate"}
@@ -75,7 +64,7 @@ export function LaneView({
             if (!repo) return <p key={repoId} className="p-4 text-[var(--text-muted)]">{repoId} · Not configured</p>;
             return (
               <div className="p-4 space-y-1" key={repoId}>
-                <button type="button" className={link} onClick={() => onSelect({ kind: "settings", tab: "projects", projectId: repo.id })}>{repo.name}</button>
+                <button type="button" className={link} onClick={() => onSelect({ kind: "project", projectId: repo.id, mateId: id })}>{repo.name}</button>
                 <p className="text-[13px] text-[var(--text-secondary)]">
                   Machine: {config.hosts.find((h) => h.id === repo.hostId)?.label ?? (repo.hostId || "local")} · Base: {repo.baseBranch} · Merge: {repo.mergePolicy} · Rigor: {repo.rigor}
                 </p>
@@ -90,18 +79,9 @@ export function LaneView({
           </div>
         </SettingSection>
 
-        <SettingSection title={`Active cards · ${active.length}`}>
-          {active.length === 0 && <p className="p-4 text-[var(--text-muted)]">No active cards.</p>}
-          {active.map((c) => (
-            <button key={c.id} type="button" className="w-full px-4 py-2.5 flex justify-between gap-3 text-left hover:bg-[var(--bg-hover)] cursor-pointer transition-colors" onClick={() => onSelect({ kind: "card", cardId: c.id })}>
-              <span className="text-[var(--text-primary)]">{c.title}</span>
-              <CardStatusLabel card={c} />
-            </button>
-          ))}
-        </SettingSection>
+        <WorkspaceCards title="Active cards" empty="No active cards." cards={active} onSelect={onSelect} />
 
         <p className="text-[12.5px] text-[var(--text-muted)]">Read-only configuration. Ask a mate to manage lanes using fleet_setup or edit the charter in lane chat.</p>
-      </article>
-    </div>
+    </WorkspaceDetail>
   );
 }

@@ -1,24 +1,28 @@
 import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
-import type { Card, Initiative, LaneConfig } from "./types.ts";
+import type { Card, Initiative, LaneConfig, RepoConfig } from "./types.ts";
 
 type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince">;
 
 export interface NavNode {
   key: string;
   title: string;
-  subtitle?: string;
   card?: TreeCard;
   lane?: LaneConfig;
+  project?: { id: string | null; mateId: string; hostId?: string };
   initiative?: Initiative;
   children: NavNode[];
   cardCount: number;
+  closedCount: number;
   status?: CardStatus;
 }
 
 export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
 
-export function navigationTree(lanes: readonly LaneConfig[], cards: readonly TreeCard[], initiatives: readonly Initiative[], showClosed: boolean) {
-  const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], cardCount: 0, ...extra });
+export function navigationTree(
+  lanes: readonly LaneConfig[], cards: readonly TreeCard[], initiatives: readonly Initiative[],
+  repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed: boolean,
+) {
+  const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], cardCount: 0, closedCount: 0, ...extra });
   const root = mk("mate:firstmate", "First Mate");
   const mates = new Map<string, NavNode>([["firstmate", root]]);
   for (const lane of lanes) if (!mates.has(lane.id)) mates.set(lane.id, mk(`mate:${lane.id}`, lane.name, { lane }));
@@ -36,29 +40,62 @@ export function navigationTree(lanes: readonly LaneConfig[], cards: readonly Tre
   }
   for (const [child, parent] of parents) parent.children.push(child);
 
-  const initNodes = new Map<string, NavNode>();
-  for (const init of initiatives) {
-    const node = mk(`initiative:${init.id}`, init.title, { subtitle: init.summary || undefined, initiative: init });
-    initNodes.set(init.id, node);
-    (mates.get(init.mate) ?? root).children.push(node);
-  }
+  const projectsByMate = new Map<NavNode, Map<string | null, NavNode>>();
+  const reposById = new Map(repos.map((repo) => [repo.id, repo]));
+  const initById = new Map(initiatives.map((init, index) => [init.id, { init, index }]));
+  const initByProject = new Map<NavNode, Map<string, NavNode>>();
   const now = Date.now();
   for (const c of cards) {
-    if (!showClosed && isClosed(c)) continue;
-    const node = mk(`card:${c.id}`, c.title, { card: c, status: cardStatus(c, now) });
-    const init = c.initiativeId ? initNodes.get(c.initiativeId) : undefined;
-    (init?.initiative?.mate === c.mate ? init : (mates.get(c.mate) ?? root)).children.push(node);
+    const closed = isClosed(c);
+    if (!showClosed && closed) continue;
+    const mate = mates.get(c.mate) ?? root;
+    let projects = projectsByMate.get(mate);
+    if (!projects) projectsByMate.set(mate, projects = new Map());
+    let group = projects.get(c.project);
+    if (!group) {
+      const repo = c.project === null ? undefined : reposById.get(c.project);
+      const mateId = mate.lane?.id ?? "firstmate";
+      group = mk(`project:${JSON.stringify([mateId, c.project])}`, repo?.name ?? c.project ?? "No project", {
+        project: { id: c.project, mateId, hostId: repo?.hostId },
+      });
+      projects.set(c.project, group);
+    }
+    const leaf = mk(`card:${c.id}`, c.title, { card: c, status: cardStatus(c, now), cardCount: 1, closedCount: Number(closed) });
+    const initiative = c.initiativeId ? initById.get(c.initiativeId)?.init : undefined;
+    if (initiative?.mate === c.mate) {
+      // A cross-project initiative is shown in each bucket with only that bucket's cards.
+      let nodes = initByProject.get(group);
+      if (!nodes) initByProject.set(group, nodes = new Map());
+      let node = nodes.get(initiative.id);
+      if (!node) {
+        node = mk(`${group.key}:initiative:${initiative.id}`, initiative.title, { initiative });
+        nodes.set(initiative.id, node);
+      }
+      node.children.push(leaf);
+    } else {
+      group.children.push(leaf);
+    }
+  }
+  for (const [group, nodes] of initByProject) {
+    const ordered = Array.from(nodes.entries()).sort(([a], [b]) => initById.get(a)!.index - initById.get(b)!.index);
+    group.children = [...ordered.map(([, node]) => node), ...group.children];
+  }
+  for (const [mate, groups] of projectsByMate) {
+    const projects = Array.from(groups.values()).filter((n) => n.project?.id !== null);
+    projects.sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
+    mate.children = mate.children.concat(projects);
+    const unassigned = groups.get(null);
+    if (unassigned) mate.children.push(unassigned);
   }
 
-  const pruneAndCount = (n: NavNode): NavNode | null => {
-    n.children = n.children.map(pruneAndCount).filter((x): x is NavNode => x !== null);
-    if (n.initiative && !n.children.length) return null;
+  const rollup = (n: NavNode) => {
     for (const child of n.children) {
-      n.cardCount += child.cardCount + Number(Boolean(child.card));
+      rollup(child);
+      n.cardCount += child.cardCount;
+      n.closedCount += child.closedCount;
       if (child.status && (!n.status || STATUS_URGENCY[child.status] > STATUS_URGENCY[n.status])) n.status = child.status;
     }
-    return n;
   };
-  pruneAndCount(root);
+  rollup(root);
   return root;
 }
