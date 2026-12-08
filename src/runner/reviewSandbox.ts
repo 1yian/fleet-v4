@@ -13,10 +13,14 @@ export function reviewerProtectedPaths(home: string, fleetHome: string): string[
 /** Construct argv on the runner, never from reviewer-provided paths/options. */
 export function reviewLaunchArgs({ os, copy, gitDir, scratch, protectedPaths }: ReviewLaunch, command: string): string[] {
   if (!protectedPaths.length || ![copy, gitDir, scratch, ...protectedPaths].every(p => p.startsWith("/") && [...p].every(c => c.charCodeAt(0) >= 32))) throw new Error("Invalid review launch paths");
-  const env = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", `HOME=${scratch}`, `TMPDIR=${scratch}`, "GIT_OPTIONAL_LOCKS=0", "/bin/sh", "-c", command];
+  const env = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", `HOME=${scratch}`, `TMPDIR=${scratch}`, "GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "/bin/sh", "-c", command];
   if (os === "Darwin") {
     const sub = (p: string) => `(subpath ${JSON.stringify(p)})`;
     const profile = ["(version 1)", "(allow default)", "(deny network*)",
+      "(deny job-creation)", "(deny appleevent-send)", "(deny file-link)",
+      '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd") (global-name-prefix "com.apple.securityd.") (global-name "com.apple.security.agent"))',
+      '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.coreservices.appleevents") (global-name-prefix "com.apple.lsd."))',
+      '(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))',
       `(deny file-read* ${protectedPaths.map(sub).join(" ")})`,
       "(deny file-write*)", `(allow file-write* ${sub(scratch)} (literal "/dev/null"))`,
       `(deny file-write* ${sub(copy)} ${sub(gitDir)})`].join("\n");
