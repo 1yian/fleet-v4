@@ -2,7 +2,6 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { basename, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
-import { expandHome } from "../config/store.ts";
 
 const root = resolve(import.meta.dirname, "../../prompts/skills");
 const roles = ["firstmate", "lane", "worker", "reviewer"] as const;
@@ -14,17 +13,14 @@ const header = z.object({
 });
 export interface Skill { name: string; description: string; dir: string }
 
-export function skillsFor(role: SkillRole, sources: readonly string[]): Skill[] {
+export function skillsFor(role: SkillRole): Skill[] {
   const dirs = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => join(root, e.name));
-  const seen = new Set<string>();
-  return [...dirs, ...sources.map(expandHome).filter(dir => existsSync(dir))].flatMap(dir => {
+  return dirs.flatMap(dir => {
     const path = join(dir, "SKILL.md");
     const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(readFileSync(path, "utf8"));
     if (!match) throw new Error(`Missing skill header: ${path}`);
     const meta = header.parse(parse(match[1]!));
     if (meta.name !== basename(dir)) throw new Error(`Skill name must match directory: ${path}`);
-    if (seen.has(meta.name)) throw new Error(`Duplicate skill name: ${meta.name}`);
-    seen.add(meta.name);
     return meta.roles.includes(role) ? [{ name: meta.name, description: meta.description, dir: realpathSync(dir) }] : [];
   }).sort((a, b) => a.name.localeCompare(b.name));
 }

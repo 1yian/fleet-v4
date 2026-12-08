@@ -16,6 +16,7 @@ import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
 import { MateTurns } from "../src/harness/turnState.ts";
 import { restoreCheckpointCommit } from "../src/harness/workerWorktree.ts";
 import { readReviewChange } from "../src/runner/reviewChange.ts";
+import { reviewExec } from "../src/runner/reviewSandbox.ts";
 import { validateVerdict } from "../src/runner/reviewVerdict.ts";
 import { landBranchOnBase, rebaseWorktreeOntoBase, runInternalVerification } from "../src/runner/verify.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
@@ -289,12 +290,10 @@ async function run(): Promise<void> {
   console.log(`[1/8] Booting demo repos, Fleet v4 server & Chrome (${LIVE ? "live" : "fast"}${SHOTS ? "+shots" : ""}${SANDBOX ? "" : ", unsandboxed fixtures"})...`);
   const demoRepoReady = setupDemoRepo();
   const reviewRepoReady = setupReviewRepo();
-  const skillDir = join(realpathSync(E2E_ROOT), "principles");
-  mkdirSync(skillDir);
-  writeFileSync(join(skillDir, "SKILL.md"), "---\nname: principles\ndescription: Apply the fixture principle.\n---\nRead decision.md.");
-  writeFileSync(join(skillDir, "decision.md"), "Use observable evidence.\n");
-  const principle = shellQuote(join(skillDir, "decision.md"));
-  const skillCheck = [`grep -Fxq 'Use observable evidence.' ${principle}`, "fleet skill principles decision.md | grep -Fxq 'Use observable evidence.'", ...(SANDBOX ? [`test "$FLEET_WORKER_SANDBOX" = 1 && ! (: >> ${principle})`] : [])].join(" && ");
+  const skillDir = realpathSync(resolve(import.meta.dirname, "../prompts/skills/principles"));
+  const principle = shellQuote(join(skillDir, "prove-it-works.md"));
+  const skillRead = `grep -Fxq '# Prove It Works' ${principle}`;
+  const skillCheck = [skillRead, "fleet skill principles prove-it-works.md | grep -Fxq '# Prove It Works'", ...(SANDBOX ? [`test "$FLEET_WORKER_SANDBOX" = 1 && ! (: >> ${principle})`] : [])].join(" && ");
   const runtime = await createFleetInstance({
     // Fast mode runs discovery against the subprocess's fixture home and PATH.
     fleetHome: E2E_HOME,
@@ -303,11 +302,10 @@ async function run(): Promise<void> {
     wakeCoalesceMs: LIVE ? 3_000 : 5,
     minWakeGapMs: LIVE ? 15_000 : 5,
     beforeStart: (inst) => {
-      inst.configStore.update({ skillSources: [skillDir] });
       if (!LIVE) installFauxE2eProviders(inst.router.models, {
         workerCommit: `${skillCheck} && ${workerCommit}`,
         scenario: (task, _, { systemText: prompt }) => {
-          if (task.includes("Add multiply helper with test")) assert(prompt.includes(`principles: Apply the fixture principle.\n  ${skillDir}/SKILL.md`), "Worker prompt must list the configured principles skill");
+          if (task.includes("Add multiply helper with test")) assert(prompt.includes(`${skillDir}/SKILL.md`), "Worker prompt must list the bundled principles skill");
           return undefined;
         },
       });
@@ -778,7 +776,9 @@ async function run(): Promise<void> {
         submit: async ({ content }: { content: string }) => ({
           wait: async () => {
             const a = rTools.assignments.get("9001")!;
-            assert(JSON.stringify(content).includes(`${skillDir}/SKILL.md`), "Reviewer prompt must list the configured principles skill");
+            assert(JSON.stringify(content).includes(`${skillDir}/SKILL.md`), "Reviewer prompt must list the bundled principles skill");
+            const skillOut = await reviewExec(a.host, a.launch, skillRead);
+            assert(skillOut.ok, `Reviewer sandbox could not read the bundled principle: ${skillOut.stderr}`);
             revTurn++;
             const diffOut = await rTools.execute("9001", ["read", "diff", "feature.ts"]);
             assert(diffOut.exitCode === 0, `fleet-review read diff failed: ${diffOut.stdout}`);
@@ -800,7 +800,6 @@ async function run(): Promise<void> {
         conversation: async () => mockConv,
       };
       const runMockReview = async (change?: Awaited<ReturnType<typeof readReviewChange>>) => runReviewRound({
-        skillSources: runtime.configStore.get().skillSources,
         extensions: [coding], removedTools: (coding.tools ?? []).filter(t => t.name === "write" || t.name === "edit"), attachmentsDir: runtime.configStore.attachmentsDir,
         cards: runtime.cards,
         builder: runtime.cards.get(boundBuilder.id)!,
@@ -848,7 +847,6 @@ async function run(): Promise<void> {
         evidence: "Verified feature.ts output directly.",
       });
       const singleRound = await runReviewRound({
-        skillSources: runtime.configStore.get().skillSources,
         extensions: [coding], removedTools: (coding.tools ?? []).filter(t => t.name === "write" || t.name === "edit"), attachmentsDir: runtime.configStore.attachmentsDir,
         cards: runtime.cards,
         builder: runtime.cards.get(claimedSingle.id)!,

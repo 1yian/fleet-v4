@@ -579,7 +579,6 @@ export class FleetRuntime {
 
   private createAxiBackend(principal: AxiPrincipal): AxiBackend {
     return {
-      skillSources: this.configStore.get().skillSources,
       getPulse: () => this.cards.getPulse(),
       listQueue: project => this.cards.mergeQueue.list(project),
       manageQueue: (mate, project, id, action) => this.manageQueue(project, id, action, mate),
@@ -829,7 +828,7 @@ export class FleetRuntime {
   private bindMate(mateId: string, convKey: string): void {
     const lane = this.configStore.get().lanes.find((l) => l.id === mateId);
     const scope = mateId === "firstmate" ? "global" : mateId;
-    const skills = skillsFor(mateId === "firstmate" ? "firstmate" : "lane", this.configStore.get().skillSources);
+    const skills = skillsFor(mateId === "firstmate" ? "firstmate" : "lane");
     this.conversationMeta.set(convKey, { role: "mate", skills, mateId, parentId: mateId === "firstmate" ? "captain" : (lane?.parentMateId ?? "firstmate"), charter: this.configStore.getCharter(mateId), memorySummary: this.dreaming.getFrozenSummary(convKey, scope) });
     if (!this.convAxiToken.has(convKey)) this.mintAxiToken({ role: "mate", mateId, convId: convKey });
   }
@@ -1428,7 +1427,7 @@ export class FleetRuntime {
         if (typeof previous === "string" && previous !== change.fingerprint) yieldSlot();
       },
       review: async (change) => {
-        const review = () => runReviewRound({ skillSources: this.configStore.get().skillSources, extraProtected: host.sshTarget ? [] : [join(this.configStore.fleetHome, "secrets"), expandHome(this.configStore.get().piAuthPath)], extensions: this.reviewExtensions, removedTools: this.dreamerRemovedTools, attachmentsDir: this.configStore.attachmentsDir, stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
+        const review = () => runReviewRound({ extraProtected: host.sshTarget ? [] : [join(this.configStore.fleetHome, "secrets"), expandHome(this.configStore.get().piAuthPath)], extensions: this.reviewExtensions, removedTools: this.dreamerRemovedTools, attachmentsDir: this.configStore.attachmentsDir, stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, delta: change.head === deltaHead ? deltaRange : undefined, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
         const round = await review();
         // Read already-attached host proof before asking the worker for another run.
         return change.head !== deltaHead && !this.stopped && round.verdict.code === "clear" && !round.proofAccepted && liveHostEvidence(this.cards.listEntries(card.id), change.head) ? review() : round;
@@ -2167,7 +2166,7 @@ export class FleetRuntime {
     for (const card of running) {
       const repo = card.project && this.configStore.getRepo(card.project);
       if (!gateOwners.has(card.id) && repo && card.conversationId && card.worktreePath && card.branchName) {
-        const skills = skillsFor("worker", this.configStore.get().skillSources);
+        const skills = skillsFor("worker");
         const root = remoteSkillsRoot(card.worktreePath);
         this.bindWorker(card, card.conversationId, repo, card.worktreePath, card.branchName, this.configStore.getHost(repo.hostId).sshTarget ? skills.map(s => ({ ...s, dir: join(root, s.name) })) : skills);
       }
@@ -2288,7 +2287,7 @@ export class FleetRuntime {
         await restoreCheckpointCommit(host, worktreePath, branchName).catch(() => false);
       }
 
-      const skills = await provisionSkills(host, worktreePath, skillsFor("worker", this.configStore.get().skillSources));
+      const skills = await provisionSkills(host, worktreePath, skillsFor("worker"));
       const tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
       const sel = await this.router.resolve(tierDec.value === "trivial" ? "quick" : tierDec.value === "hard" ? "deep" : "default", { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
