@@ -5,7 +5,7 @@ import { z } from 'zod';
 const specSchema = z.object({
   when: z.string().min(1), note: z.string().trim().min(1), every: z.string().optional(),
   timezone: z.string().default('UTC'), machine: z.string().optional(), mode: z.enum(['success','changed']).default('success'),
-  do: z.enum(['wake']).default('wake'), repeat: z.boolean().default(false), until: z.string().optional(),
+  do: z.enum(['wake','ask','dispatch']).default('wake'), project:z.string().optional(), body:z.string().optional(), rigor:z.enum(['quick','standard','careful']).optional(), repeat: z.boolean().default(false), until: z.string().optional(),
   maxFires: z.number().int().positive().optional(), link: z.array(z.string()).default([]),
 }).strict();
 export type TriggerSpec = z.infer<typeof specSchema>;
@@ -21,6 +21,7 @@ declare const Temporal:{ ZonedDateTime:{from(s:string):{epochMilliseconds:number
 function due(s:TriggerSpec, now:number, first:boolean):number {
   const value = s.when.slice(s.when.indexOf(':')+1);
   if (s.when.startsWith('check:') && value.trim()) { const step=duration(s.every ?? '1m'); return first ? now : now+step; }
+  if (s.when.startsWith('event:') && /^(card\.(done|closed|canceled|held|failed)|merge\.landed)( (project|holder|mate)=[^\s=]+)*$/u.test(value)) return 0;
   if (s.when.startsWith('every:')) return now+duration(value);
   if (s.when.startsWith('cron:')) { const next=Bun.cron.parse(value,now,{tz:s.timezone}); if(next) return +next; }
   if (s.when.startsWith('at:')) { const at=Temporal.ZonedDateTime.from(`${value}[${s.timezone}]`).epochMilliseconds; if(Number.isFinite(at)) return at; }
@@ -29,7 +30,7 @@ function due(s:TriggerSpec, now:number, first:boolean):number {
 export interface CheckResult { exitCode:number; stdout:string; stderr:string }
 export class TriggerStore {
   private busy = new Set<string>();
-  constructor(private db:Database, private action:(t:Trigger)=>string, private changed:()=>void) {
+  constructor(private db:Database, private action:(t:Trigger,event?:Record<string,unknown>)=>string, private changed:()=>void, private onAdd:(t:Trigger)=>void) {
     db.run(`CREATE TABLE IF NOT EXISTS triggers(id TEXT PRIMARY KEY, owner TEXT NOT NULL, spec TEXT NOT NULL,state TEXT NOT NULL,next INTEGER NOT NULL,expires INTEGER,fires INTEGER DEFAULT 0,errors INTEGER DEFAULT 0,hash TEXT,version INTEGER DEFAULT 0,last INTEGER);
       CREATE TABLE IF NOT EXISTS trigger_log(id TEXT REFERENCES triggers(id) ON DELETE CASCADE, occurrence TEXT, time INTEGER,result TEXT,tail TEXT,PRIMARY KEY(id,occurrence));`);
   }
@@ -40,17 +41,21 @@ export class TriggerStore {
     const spec=specSchema.parse(input); new Intl.DateTimeFormat('en',{timeZone:spec.timezone}); const next=due(spec,now,true);
     for(const card of spec.link) if(!this.db.query('SELECT 1 FROM cards WHERE id=? AND (mate=? OR holder=?)').get(card,owner,owner)) throw Error(`Cannot link ${card}`);
     const id=`t-${randomUUID().slice(0,8)}`;
-    this.db.query("INSERT INTO triggers(id,owner,spec,state,next,expires) VALUES(?,?,?,'active',?,?)").run(id,owner,JSON.stringify(spec),next,spec.until?now+duration(spec.until):null);
-    this.changed(); return this.get(id);
+    if(spec.do==='dispatch' && (!spec.project || !spec.body?.trim())) throw Error('dispatch requires project and body');
+    return this.db.transaction(()=>{
+    this.db.query("INSERT INTO triggers(id,owner,spec,state,next,expires) VALUES(?,?,?,'active',?,?)").run(id,owner,JSON.stringify(spec),spec.when.startsWith('event:')?this.watermark():next,spec.until?now+duration(spec.until):null);
+    const t=this.get(id); this.onAdd(t); this.changed(); return t;
+    })();
   }
+  private watermark() { return (this.db.query('SELECT IFNULL(MAX(seq),0) AS seq FROM events').get() as {seq:number}).seq; }
   manage(id:string,op:string,owner?:string) {
     const t=this.get(id,owner);
     if(op==='show') return {trigger:t,log:this.log(id)};
     if(op==='rm') this.db.query('DELETE FROM triggers WHERE id=?').run(id);
-    else if ((op==='pause' && t.state==='active') || (op==='resume' && t.state==='paused')) this.db.query('UPDATE triggers SET state=?,version=version+1 WHERE id=?').run(op==='pause'?'paused':'active',id);
+    else if ((op==='pause' && t.state==='active') || (op==='resume' && t.state==='paused')) this.db.query('UPDATE triggers SET state=?,next=?,version=version+1 WHERE id=?').run(op==='pause'?'paused':'active',op==='resume' && t.spec.when.startsWith('event:')?this.watermark():t.next,id);
     else throw Error('Invalid trigger transition'); this.changed(); return {id,op};
   }
-  private finish(t:Trigger,now:number,r?:CheckResult,scrub:(s:string)=>string=s=>s) {
+  private finish(t:Trigger,now:number,r?:CheckResult,scrub:(s:string)=>string=s=>s,event?:{seq:number;data:Record<string,unknown>}) {
     this.db.transaction(()=>{
       const row=this.db.query("SELECT 1 FROM triggers WHERE id=? AND version=? AND state='active' AND (expires IS NULL OR expires>?)").get(t.id,t.version,now); if(!row) return;
       const hash=r?.exitCode===0?createHash('sha256').update(r.stdout).digest('hex'):t.hash;
@@ -58,16 +63,30 @@ export class TriggerStore {
       const errors=r && r.exitCode!==0 ? t.errors+1 : 0;
       let state:Trigger['state']=fire && (!t.spec.repeat || t.fires+1 >= (t.spec.maxFires??Infinity) || t.spec.when.startsWith('at:'))?'fired':'active';
       let result:string=errors?`exit ${r?.exitCode}`:'unchanged';
-      if(fire) { try { result=this.db.transaction(()=>this.action(t))(); } catch(e) { result=scrub(String(e)); state='failed'; } }
-      let next=now; if(state==='active') {next=due(t.spec,now,false); if(errors) next+=Math.min(3600000,(next-now)*(2**Math.min(errors,10)-1));}
-      this.db.query('INSERT INTO trigger_log VALUES(?,?,?,?,?)').run(t.id,`due:${t.next}`,now,result,r?scrub([r.stdout,r.stderr].filter(Boolean).join('\n')).slice(-1500):'');
+      if(fire) { try { result=this.db.transaction(()=>this.action(t,event?.data))(); } catch(e) { result=scrub(String(e)); state='failed'; } }
+      let next=now; if(state==='active') {next=event?.seq??due(t.spec,now,false); if(errors) next+=Math.min(3600000,(next-now)*(2**Math.min(errors,10)-1));}
+      this.db.query('INSERT INTO trigger_log VALUES(?,?,?,?,?)').run(t.id,event?`event:${event.seq}`:`due:${t.next}`,now,result,r?scrub([r.stdout,r.stderr].filter(Boolean).join('\n')).slice(-1500):'');
       this.db.query('UPDATE triggers SET state=?,next=?,hash=?,errors=?,version=version+1,fires=fires+?,last=? WHERE id=?').run(state,next,hash,errors,Number(fire && state!=='failed'),fire?now:t.last,t.id);
     })(); this.changed();
   }
+  pollEvents(now=Date.now()) {
+    for(const row of this.db.query("SELECT * FROM triggers WHERE state='active' AND json_extract(spec,'$.when') LIKE 'event:%' AND (expires IS NULL OR expires>?)").all(now) as Row[]) {
+      let t=decode(row); const [type,...filters]=t.spec.when.slice(6).split(' ');
+      const types=type==='card.closed'?['card.done','card.canceled']:[type!];
+      const end=this.watermark();
+      for(const e of this.db.query('SELECT seq,type,payload_json FROM events WHERE seq>? AND seq<=? AND type IN (?,?) ORDER BY seq LIMIT 64').all(t.next,end,types[0]!,types.at(-1)!) as Array<{seq:number;type:string;payload_json:string}>) {
+        const data=JSON.parse(e.payload_json) as {card?:Record<string,unknown>};
+        if(filters.every(f=>{const [k,v]=f.split('=');return data.card?.[k!]===v;})) {
+          this.finish(t,now,undefined,undefined,{seq:e.seq,data:{...data,type:e.type}}); t=this.get(t.id); if(t.state!=='active') break;
+        } else this.db.query('UPDATE triggers SET next=? WHERE id=?').run(e.seq,t.id);
+      }
+    }
+  }
   async tick(check:(s:TriggerSpec)=>Promise<CheckResult>,scrub:(s:string)=>string,clock=Date.now) {
     const now=clock(); if(this.db.query("UPDATE triggers SET state='expired',version=version+1 WHERE state IN ('active','paused') AND expires<=?").run(now).changes) this.changed();
+    this.pollEvents(now);
     const pending:Promise<void>[]=[];
-    for(const t of (this.db.query("SELECT * FROM triggers WHERE state='active' AND next<=? ORDER BY next,id").all(now) as Row[]).map(decode)) {
+    for(const t of (this.db.query("SELECT * FROM triggers WHERE state='active' AND json_extract(spec,'$.when') NOT LIKE 'event:%' AND next<=? ORDER BY next,id").all(now) as Row[]).map(decode)) {
       if(!t.spec.when.startsWith('check:')) {this.finish(t,now); continue;}
       if(this.busy.has(t.id)||this.busy.size>=3) continue;
       this.busy.add(t.id); pending.push(Promise.resolve().then(()=>check(t.spec)).catch(e=>({exitCode:-1,stdout:'',stderr:String(e)})).then(r=>this.finish(t,clock(),r,scrub)).finally(()=>this.busy.delete(t.id)));

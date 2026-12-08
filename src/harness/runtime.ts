@@ -138,6 +138,7 @@ export class FleetRuntime {
   private readonly workerLogByCard = new Map<string, ChatMessage[]>();
   private readonly dreamerAlerts = new Map<string, string[]>();
   private dreamingBusy = false;
+  private stopTriggerEvents?:()=>void;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private stopGrouping?: () => void;
@@ -415,6 +416,11 @@ export class FleetRuntime {
     this.harness.resume();
     this.dreaming.seedScheduleIfNew();
     await diagPromise;
+    let eventsQueued=false;
+    this.stopTriggerEvents=this.bus.subscribe(e=>{
+      if(eventsQueued || !(e.type.startsWith('card.') || e.type==='merge.landed')) return;
+      eventsQueued=true; queueMicrotask(()=>{ eventsQueued=false; if(!this.stopped) this.cards.triggers.pollEvents(); });
+    });
     this.pollTimer = setInterval(() => { void this.tick(); }, this.pollIntervalMs);
   }
 
@@ -543,6 +549,7 @@ export class FleetRuntime {
     if (this.stopped) return;
     this.stopped = true;
     this.stopGrouping?.();
+    this.stopTriggerEvents?.();
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.harness?.close(BACKGROUND_CONTEXT);
@@ -1086,6 +1093,11 @@ export class FleetRuntime {
     const summary = input.reply ? `${action?.label ?? input.actionId ?? "Reply"}: ${input.reply}` : (action?.label ?? input.actionId ?? "Reply");
     this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { promptId: input.promptId, actionId: input.actionId, uiState: input.uiState } });
 
+    if(card.createdBy.startsWith('trigger-review:') && (action?.id==='pause'||action?.id==='keep')) {
+      const id=card.createdBy.slice('trigger-review:'.length);
+      if(action.id==='pause' && this.cards.triggers.list(card.mate).some(t=>t.id===id && t.state==='active')) this.cards.triggers.manage(id,'pause',card.mate);
+      this.cards.closeCard(cardId,summary,'captain'); return this.cards.get(cardId);
+    }
     const resolvedReview = resolveReviewQuestion(this.cards, card, summary);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
     if (resolvedReview) return this.cards.get(cardId);

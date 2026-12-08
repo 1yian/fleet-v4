@@ -70,15 +70,27 @@ export class CardStore {
   readonly triggers: TriggerStore;
   private counter = 0;
 
-  constructor(fleetHome: string, private readonly bus: EventBus) {
+  constructor(fleetHome: string, private readonly bus: EventBus, projectHost:(owner:string,project:string)=>string|null=()=>null, scrub:(s:string)=>string=s=>s) {
     this.dbPath = join(fleetHome, "board", "fleet.db");
     this.db = new Database(this.dbPath, { create: true });
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA foreign_keys = ON");
     this.db.run(SCHEMA_SQL);
-    this.triggers = new TriggerStore(this.db, t => {
-      this.emit("trigger.fired", null, { id: t.id }, { mate:t.owner, note:t.spec.note }); return "wake";
-    }, () => this.bus.publish("trigger.updated", {}));
+    this.triggers = new TriggerStore(this.db, (t,event) => {
+      const body=scrub((t.spec.body??t.spec.note).replace(/\{\{event\.([\w.]+)\}\}/gu,(_,path:string)=>{
+        let v:unknown=event; for(const k of path.split('.')) v=v && typeof v==='object' && Object.hasOwn(v,k)?(v as Row)[k]:undefined;
+        return typeof v==='string'||typeof v==='number'?String(v):'';
+      }));
+      if(t.spec.do!=='wake') return this.create({mate:t.owner,title:t.spec.note,body,rigor:t.spec.rigor,createdBy:'trigger:'+t.id,
+        ...(t.spec.do==='dispatch'?{project:t.spec.project,host:projectHost(t.owner,t.spec.project!)}:{state:'held',holder:'captain',cardUi:{summary:body,actions:[],uiState:{}}})}).id;
+      this.emit("trigger.fired", null, { id: t.id }, { mate:t.owner, note:body }); return "wake";
+    }, () => this.bus.publish("trigger.updated", {}), t=>{
+      if(t.spec.do==='wake') return;
+      if(t.spec.do==='dispatch') projectHost(t.owner,t.spec.project!);
+      const summary=t.owner+' created '+t.id+' ('+t.spec.when+' → '+t.spec.do+'): '+t.spec.note;
+      this.create({mate:t.owner,title:'New automation: '+t.spec.note,body:summary,state:'held',holder:'captain',createdBy:'trigger-review:'+t.id,
+        cardUi:{summary,uiState:{},actions:['Keep','Pause'].map((label,i)=>({id:label.toLowerCase(),label,style:i?'secondary':'primary',isDefault:!i,declines:false,effect:'approve'}))}});
+    });
     const cols = this.db.query("PRAGMA table_info(cards)").all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "initiative_id")) this.db.run("ALTER TABLE cards ADD COLUMN initiative_id TEXT");
     if (!cols.some((c) => c.name === "initiative_source")) this.db.transaction(() => {
@@ -487,9 +499,12 @@ export class CardStore {
     if (patch.rigor !== undefined) cols.rigor = patch.rigor;
     if (patch.verify !== undefined) this.clearWait(id, "verification updated");
     if (patch.verify !== undefined) cols.verify_json = patch.verify ? JSON.stringify(patch.verify) : null;
-    const card = this.patchCard(id, cols)!;
-    this.emit("card.updated", id, { card });
-    return card;
+    return this.db.transaction(()=>{
+      const card = this.patchCard(id, cols)!;
+      this.emit("card.updated", id, { card });
+      if(patch.verify?.status==='merged' || patch.verify?.status==='failed') this.emit(patch.verify.status==='merged'?'merge.landed':'card.failed',id,{card});
+      return card;
+    })();
   }
 
   addAttachment(id: string, attachment: CardAttachment): Card | null {

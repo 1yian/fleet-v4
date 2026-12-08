@@ -29,7 +29,11 @@ export async function createFleetInstance(opts?: {
   const secretStore = new SecretStore(fleetHome);
   const bus = new EventBus();
   const scrubber = new SecretScrubber(secretStore, (e) => bus.publish("security.redacted", { count: e.count, names: e.names }));
-  const cards = new CardStore(fleetHome, bus);
+  const cards = new CardStore(fleetHome, bus,(owner,project)=>{
+    const repo=configStore.getRepo(project), lane=configStore.get().lanes.find(l=>l.id===owner);
+    if(!repo || (owner!=='firstmate' && (!lane || (lane.allowedRepos.length && !lane.allowedRepos.includes(project))))) throw Error('Project unavailable to trigger owner');
+    return repo.hostId||null;
+  },s=>scrubber.scrubText(s));
   const router = new ModelRouter(cfg);
   const decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
