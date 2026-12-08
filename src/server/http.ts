@@ -72,13 +72,47 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
                   controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`));
                 } catch {}
               };
-              send("connected", { ts: Date.now(), pulse: runtime.cards.getPulse() });
-              const unsub = runtime.bus.subscribe((evt) => {
-                send("fleet", {
-                  ...evt,
-                  pulse: runtime.cards.getPulse(),
+              const cardId = url.searchParams.get("cardId");
+              let unsub: () => void;
+              if (cardId) {
+                let canceled = false;
+                let stop: (() => void) | undefined;
+                unsub = () => {
+                  canceled = true;
+                  stop?.();
+                };
+                void runtime
+                  .watchWorkerTrace(cardId, (payload) => {
+                    if (!canceled) send("worker.stream", payload);
+                  })
+                  .then((watch) => {
+                    stop = () => {
+                      void watch.stop();
+                    };
+                    if (canceled) stop();
+                    void watch.closed.then(() => {
+                      if (!canceled) {
+                        cleanup?.();
+                        controller.close();
+                      }
+                    });
+                  })
+                  .catch(() => {
+                    if (!canceled) {
+                      send("worker.error", {});
+                      cleanup?.();
+                      controller.close();
+                    }
+                  });
+              } else {
+                send("connected", { ts: Date.now(), pulse: runtime.cards.getPulse() });
+                unsub = runtime.bus.subscribe((evt) => {
+                  send("fleet", {
+                    ...evt,
+                    pulse: runtime.cards.getPulse(),
+                  });
                 });
-              });
+              }
               const keepalive = setInterval(() => {
                 try {
                   controller.enqueue(encoder.encode(": keepalive\n\n"));
@@ -216,6 +250,20 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           return json({ ok });
         }
 
+        if (method === "GET" && path === "/api/wakes") {
+          const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 40) || 40));
+          return json({ wakes: runtime.cards.listRecentWakes(limit) });
+        }
+
+        const tracePage = /^\/api\/cards\/([^/]+)\/trace$/u.exec(path);
+        if (method === "GET" && tracePage) {
+          const through = Number(url.searchParams.get("through"));
+          if (!Number.isSafeInteger(through) || through < 1) {
+            return json({ error: "Invalid transcript cursor" }, 400);
+          }
+          return json(await runtime.olderWorkerTrace(decodeURIComponent(tracePage[1]!), through));
+        }
+
         const chatGetMatch = /^\/api\/chats\/([^/]+)$/u.exec(path);
         if (method === "GET" && chatGetMatch) {
           const mateId = decodeURIComponent(chatGetMatch[1]!);
@@ -288,27 +336,49 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           return json({ card }, 201);
         }
 
-        const cardDetailMatch = /^\/api\/cards\/([^/]+)$/u.exec(path);
+        const cardDetailMatch = /^\/api\/cards\/([^/]+)(?:\/(summary|diff|worker-logs))?$/u.exec(path);
         if (method === "GET" && cardDetailMatch) {
           const cardId = decodeURIComponent(cardDetailMatch[1]!);
           const card = runtime.cards.get(cardId);
           if (!card) return json({ error: "Card not found" }, 404);
-          const repo = card.project ? runtime.configStore.getRepo(card.project) : undefined;
-          const host = repo ? runtime.configStore.getHost(repo.hostId) : undefined;
-          const diff = card.worktreePath ? getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", host) : null;
-          return json({
+          const section = cardDetailMatch[2];
+          if (section === "worker-logs") return json({ workerLogs: runtime.getWorkerLogs(cardId) });
+          const summary = () => ({
             card,
             entries: runtime.cards.listEntries(cardId, true),
             children: runtime.cards.list({ parentId: cardId }),
-            workerLogs: runtime.getWorkerLogs(cardId),
-            diff,
           });
+          if (section === "summary") return json(summary());
+          const repo = card.project ? runtime.configStore.getRepo(card.project) : undefined;
+          const host = repo ? runtime.configStore.getHost(repo.hostId) : undefined;
+          const diff = card.worktreePath
+            ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", host)
+            : null;
+          if (section === "diff") return json({ diff });
+          return json({ ...summary(), workerLogs: runtime.getWorkerLogs(cardId), diff });
+        }
+
+        const cardReplyMatch = /^\/api\/cards\/([^/]+)\/reply$/u.exec(path);
+        if (method === "POST" && cardReplyMatch) {
+          const cardId = decodeURIComponent(cardReplyMatch[1]!);
+          const card = runtime.cards.get(cardId);
+          if (!card) return json({ error: "Card not found" }, 404);
+          const body = await readJson<{ text?: string }>(req);
+          const text = body.text?.trim();
+          if (!text) return json({ error: "Reply text required" }, 400);
+          const entry = runtime.cards.addEntry(cardId, { by: "captain", kind: "reply", text });
+          return json({ entry, card: runtime.cards.get(cardId) });
         }
 
         const cardResolveMatch = /^\/api\/cards\/([^/]+)\/resolve$/u.exec(path);
         if (method === "POST" && cardResolveMatch) {
           const cardId = decodeURIComponent(cardResolveMatch[1]!);
-          const body = await readJson<{ actionId?: string; reply?: string; uiState?: Record<string, unknown> }>(req);
+          const body = await readJson<{
+            promptId?: string;
+            actionId?: string;
+            reply?: string;
+            uiState?: Record<string, unknown>;
+          }>(req);
           const card = await runtime.resolveCaptainCard(cardId, body);
           if (!card) return json({ error: "Card not found" }, 404);
           return json({ card });
@@ -402,6 +472,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
             id: string;
             name: string;
             description?: string;
+            parentMateId?: string;
             allowedRepos?: string[];
             tier?: string;
             charter?: string;
@@ -422,6 +493,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         }
 
         const charterMatch = /^\/api\/charters\/([^/]+)$/u.exec(path);
+        if (method === "GET" && charterMatch) {
+          const mateId = decodeURIComponent(charterMatch[1]!);
+          if (mateId !== "firstmate" && !runtime.configStore.get().lanes.some((l) => l.id === mateId)) {
+            return json({ error: "Unknown mate" }, 404);
+          }
+          return json({ charter: runtime.configStore.getCharter(mateId) });
+        }
         if (method === "PUT" && charterMatch) {
           const mateId = decodeURIComponent(charterMatch[1]!);
           const body = await readJson<{ content: string }>(req);

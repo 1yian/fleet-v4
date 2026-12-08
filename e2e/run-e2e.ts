@@ -179,7 +179,64 @@ async function run(): Promise<void> {
     await page.screenshot({ path: join(SHOTS_DIR, "02-chat-activity-and-ui.png"), fullPage: false });
     console.log("   PASS: Real First Mate responded crisply with expandable command/thought drawer + Generative UI!");
 
-    console.log("[4/8] Dispatching REAL Worker on Fleet-managed clone (personal checkout stays untouched)...");
+    console.log("[4/8] Testing safety-change execution, fast card summary, nested lanes & live Worker trace...");
+    const safetyCard = runtime.cards.create({
+      mate: "firstmate",
+      title: "Confirm safety change: Demo App",
+      body: "Requested to change merge policy to auto for Demo App.",
+      state: "held",
+      holder: "captain",
+      cardUi: {
+        summary: "Requested to change merge policy to auto for Demo App.",
+        recommendation: "Approve only if this repo genuinely requires auto-merge.",
+        actions: [
+          { id: "approve", label: "Approve change", style: "primary", isDefault: true, declines: false, effect: "approve" },
+          { id: "decline", label: "Keep current policy", style: "secondary", isDefault: false, declines: true, effect: "decline" },
+        ],
+        uiState: {},
+        pendingChange: {
+          kind: "update_repo",
+          repoId: "demo-app",
+          patch: { mergePolicy: "auto" },
+        },
+      },
+    });
+    const safetyPromptId = safetyCard.cardUi?.promptId;
+    await apiJson(`/api/cards/${safetyCard.id}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ promptId: safetyPromptId, actionId: "approve" }),
+    });
+    await apiJson(`/api/cards/${safetyCard.id}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ promptId: safetyPromptId, actionId: "approve" }),
+    });
+    assert(runtime.configStore.getRepo("demo-app")?.mergePolicy === "auto", "Safety approval must apply mergePolicy=auto");
+    const safetyEntries = runtime.cards.listEntries(safetyCard.id, true).filter((e) => e.kind === "decision");
+    assert(safetyEntries.length === 1, `Duplicate resolve should be idempotent, got ${safetyEntries.length} decision entries`);
+    console.log("   PASS: Safety-change approval applied mergePolicy=auto atomically & rejected duplicate click.");
+
+    await apiJson("/api/lanes", {
+      method: "POST",
+      body: JSON.stringify({
+        id: "engineering",
+        name: "Engineering",
+        description: "Core product engineering lane",
+        allowedRepos: ["demo-app"],
+        charter: "# Engineering\n\nShip clean, verified code in **demo-app**.",
+      }),
+    });
+    await apiJson("/api/lanes", {
+      method: "POST",
+      body: JSON.stringify({
+        id: "quality",
+        name: "Quality",
+        parentMateId: "engineering",
+        description: "Verification & release lane",
+        allowedRepos: ["demo-app"],
+        charter: "# Quality\n\nVerify builds before landing.",
+      }),
+    });
+
     const created = await apiJson<{ card: { id: string; title: string } }>("/api/cards", {
       method: "POST",
       body: JSON.stringify({
@@ -190,24 +247,31 @@ async function run(): Promise<void> {
       }),
     });
     const workerCardId = created.card.id;
-    const deadline = Date.now() + 120_000;
+    const t0 = performance.now();
+    await apiJson(`/api/cards/${workerCardId}/summary`);
+    const summaryMs = performance.now() - t0;
+    assert(summaryMs < 50, `Fast card summary should be <50ms, took ${summaryMs.toFixed(2)}ms`);
+    console.log(`   PASS: Card summary endpoint returned in ${summaryMs.toFixed(2)}ms.`);
+
+    const deadline = Date.now() + 180_000;
     let finalCardState = "";
     while (Date.now() < deadline) {
-      const detail = await apiJson<{ card: { state: string } }>(`/api/cards/${workerCardId}`);
+      const detail = await apiJson<{ card: { state: string; holder: string } }>(`/api/cards/${workerCardId}/summary`);
       finalCardState = detail.card.state;
-      if (finalCardState === "held" || finalCardState === "done") break;
+      if (finalCardState === "done" || (finalCardState === "held" && detail.card.holder === "captain")) break;
       await new Promise((r) => setTimeout(r, 2000));
     }
-    console.log(`   Worker finished with state=${finalCardState}`);
+    console.log(`   Worker + Mate wake loop finished with state=${finalCardState}`);
 
     const detailAfter = await apiJson<{
-      card: { state: string; verify: { checks: Array<{ ok: boolean }>; status: string } | null };
+      card: { state: string; conversationId: string | null; verify: { checks: Array<{ ok: boolean }>; status: string } | null };
       entries: Array<{ text: string }>;
-    }>(`/api/cards/${workerCardId}`);
+    }>(`/api/cards/${workerCardId}/summary`);
 
     const prov = detailAfter.entries.find((e) => e.text.includes("Provisioned worktree"));
     assert(prov !== undefined && prov.text.includes("CoW: node_modules"), "Worktree should CoW-seed node_modules from source");
     assert(detailAfter.card.verify !== null && detailAfter.card.verify.checks.every((c) => c.ok), "Verification must pass");
+    assert(detailAfter.card.conversationId !== null, "Worker card should have durable conversationId");
 
     if (finalCardState === "done") {
       const managedMath = readFileSync(join(managedPath, "src", "math.ts"), "utf8");
@@ -218,7 +282,49 @@ async function run(): Promise<void> {
       console.log("   PASS: Worker landed onto Fleet's managed clone while personal checkout stayed 100% untouched!");
     }
 
-    console.log("[5/8] Testing Inbox, silent Not now snooze, and Card Detail view...");
+    console.log("[5/8] Testing durable mate wake-up (without captain typing), Worker Trace view & Lane Tree...");
+    const wakeCard = runtime.cards.create({
+      mate: "firstmate",
+      title: "Verify wake delivery",
+      body: "Confirm First Mate wakes up automatically when a card lands in its court.",
+      state: "running",
+      holder: "worker:wake",
+      createdBy: "firstmate",
+    });
+    runtime.cards.hold(wakeCard.id, "firstmate", {
+      reason: "Worker handed off wake test card. Reply with a brief acknowledgment and close it.",
+      by: "worker:wake",
+    });
+    const wakeDeadline = Date.now() + 90_000;
+    let wakes: Array<{ mate: string; notes: string[] }> = [];
+    while (Date.now() < wakeDeadline) {
+      const wakeRes = await apiJson<{ wakes: Array<{ mate: string; notes: string[] }> }>("/api/wakes");
+      wakes = wakeRes.wakes;
+      if (wakes.some((w) => w.mate === "firstmate" && w.notes.some((n) => n.includes(wakeCard.id)))) break;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    assert(
+      wakes.some((w) => w.mate === "firstmate" && w.notes.some((n) => n.includes(wakeCard.id))),
+      "First Mate MUST automatically wake and record wake_log when a card lands in its court!",
+    );
+    console.log("   PASS: First Mate woke automatically without captain input and recorded wake_log!");
+
+    await page.reload({ waitUntil: "networkidle" });
+    await page.click('label:has-text("Show done")');
+    await page.waitForSelector(`aside button:has-text("Add multiply helper")`);
+    await page.click(`aside button:has-text("Add multiply helper")`);
+    await page.waitForSelector('button:has-text("Worker trace")');
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: join(SHOTS_DIR, "02b-worker-trace.png"), fullPage: false });
+
+    await page.click('aside button:has-text("Engineering")');
+    await page.waitForSelector('text=Lane configuration');
+    await page.waitForSelector('text=Ship clean, verified code');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(SHOTS_DIR, "02c-lane-view.png"), fullPage: false });
+    console.log("   PASS: Hierarchical sidebar tree, Lane config view & live Worker trace verified!");
+
+    console.log("[6/8] Testing Inbox, silent Not now snooze, and Settings tabs...");
     const decisionCard = runtime.cards.create({
       mate: "firstmate",
       title: "Connect p620 for heavy builds",

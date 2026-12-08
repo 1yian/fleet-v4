@@ -34,10 +34,21 @@
   --shadow-composer: 0 2px 12px -4px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.05);
   --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
-  --chat-max-w: 48rem;
+  --chat-max-w: 768px;
+  --chat-type: 16px;
+  --chat-leading: 26px;
+  --chat-radius: 24px;
+  --chat-canvas: var(--bg-surface);
+  --chat-ink: var(--text-primary);
+  --chat-bubble: var(--bg-message-user);
+  --chat-input: var(--bg-surface);
 }
 
 .dark {
+  --chat-canvas: #0e0e0e;
+  --chat-ink: #ededed;
+  --chat-bubble: #2d2d2d;
+  --chat-input: #212121;
   color-scheme: dark;
   --bg-canvas: #09090b;
   --bg-sidebar: #09090b;
@@ -132,10 +143,36 @@ pre,
   animation: pulse-soft 2s ease-in-out infinite;
 }
 
+.fleet-chat {
+  background: var(--chat-canvas);
+  color: var(--chat-ink);
+}
+
+.fleet-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 8px;
+  border-radius: calc(var(--chat-radius) + 4px);
+  border: 1px solid var(--border-subtle);
+  background: var(--chat-input);
+}
+
+.fleet-user-message {
+  background: var(--chat-bubble);
+  border-radius: var(--chat-radius);
+  padding: 10px 16px;
+}
+
+.fleet-user-message,
 .fleet-prose {
-  color: var(--text-primary);
-  font-size: 15.5px;
-  line-height: 1.72;
+  font-family: system-ui, sans-serif;
+  font-size: var(--chat-type);
+  line-height: var(--chat-leading);
+}
+
+.fleet-prose {
+  color: var(--chat-ink);
   overflow-wrap: break-word;
 }
 
@@ -148,7 +185,7 @@ pre,
 }
 
 .fleet-prose p {
-  margin: 0.75em 0;
+  margin: 1em 0;
 }
 
 .fleet-prose h1,
@@ -157,24 +194,25 @@ pre,
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--text-primary);
-  margin: 1.25em 0 0.5em;
+  line-height: 1.35;
+  margin: 24px 0 12px;
 }
 
 .fleet-prose h1 {
-  font-size: 1.35rem;
+  font-size: 1.5em;
 }
 
 .fleet-prose h2 {
-  font-size: 1.15rem;
+  font-size: 1.25em;
 }
 
 .fleet-prose h3 {
-  font-size: 1.02rem;
+  font-size: 1.125em;
 }
 
 .fleet-prose ul,
 .fleet-prose ol {
-  margin: 0.7em 0;
+  margin: 1em 0;
   padding-left: 1.5rem;
 }
 
@@ -187,7 +225,7 @@ pre,
 }
 
 .fleet-prose li {
-  margin: 0.35em 0;
+  margin: 0.25em 0;
 }
 
 .fleet-prose li::marker {
@@ -224,23 +262,41 @@ pre,
   border-collapse: collapse;
   margin: 0;
   font-size: 14px;
+  line-height: 20px;
 }
 
 .fleet-prose th,
 .fleet-prose td {
   border-bottom: 1px solid var(--border-subtle);
-  padding: 0.55rem 0.75rem;
+  padding: 8px 12px;
   text-align: left;
   vertical-align: top;
 }
 
 .fleet-prose th {
-  font-weight: 500;
-  color: var(--text-secondary);
-  white-space: nowrap;
+  font-weight: 600;
 }
 
-.fleet-prose td code,
-.fleet-prose th code {
-  white-space: nowrap;
+.fleet-prose :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.fleet-prose :is(th, td):last-child {
+  padding-right: 0;
+}
+
+.fleet-prose tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.fleet-prose table:has(th:nth-child(4)) :is(th, td) {
+  min-width: 9em;
+}
+
+.fleet-inline-code {
+  background: var(--bg-elevated);
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 0.875em;
+  overflow-wrap: anywhere;
 }

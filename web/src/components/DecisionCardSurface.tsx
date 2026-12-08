@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip, Sparkles } from "lucide-react";
-import type { Card } from "../types.ts";
+import type { CaptainAnswer, Card } from "../types.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 
 interface Props {
   card: Card;
   compact?: boolean;
-  onResolve: (cardId: string, payload: { actionId?: string; reply?: string; uiState?: Record<string, unknown> }) => Promise<void>;
+  onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>;
   onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
@@ -51,7 +51,12 @@ export function DecisionCardSurface({
     if (busy) return;
     setBusy(true);
     try {
-      await onResolve(card.id, { actionId, reply: reply.trim() || undefined, uiState: localUiState });
+      await onResolve(card.id, {
+        promptId: card.cardUi?.promptId,
+        actionId,
+        reply: reply.trim() || undefined,
+        uiState: localUiState,
+      });
       setReply("");
     } finally {
       setBusy(false);
@@ -192,6 +197,7 @@ export function DecisionCardSurface({
                     }`}
                   >
                     {action.label}
+                    {action.effect === "merge" && !action.declines ? " (verify & land)" : ""}
                   </button>
                 ))}
                 {actions.length === 0 && (
@@ -263,7 +269,7 @@ export function DecisionCardSurface({
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (reply.trim()) void handleAction("reply");
+                  if (reply.trim()) void handleAction();
                 }}
                 className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)]"
               >

@@ -1,5 +1,6 @@
 import type {
   BootstrapPayload,
+  CaptainAnswer,
   Card,
   CardEntry,
   ChatMessage,
@@ -62,9 +63,18 @@ export const api = {
       card: Card;
       entries: CardEntry[];
       children: Card[];
-      workerLogs: ChatMessage[];
+    }>(`/api/cards/${encodeURIComponent(cardId)}/summary`),
+  getWorkerLogs: (cardId: string) =>
+    req<{ workerLogs: ChatMessage[] }>(`/api/cards/${encodeURIComponent(cardId)}/worker-logs`),
+  getCardDiff: (cardId: string) =>
+    req<{
       diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null;
-    }>(`/api/cards/${encodeURIComponent(cardId)}`),
+    }>(`/api/cards/${encodeURIComponent(cardId)}/diff`),
+  replyCard: (cardId: string, text: string) =>
+    req<{ entry: CardEntry; card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/reply`, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }),
   createCard: (payload: {
     mate?: string;
     title?: string;
@@ -74,7 +84,7 @@ export const api = {
     branchFrom?: string | null;
     needs?: string[];
   }) => req<{ card: Card }>("/api/cards", { method: "POST", body: JSON.stringify(payload) }),
-  resolveCard: (cardId: string, payload: { actionId?: string; reply?: string; uiState?: Record<string, unknown> }) =>
+  resolveCard: (cardId: string, payload: CaptainAnswer) =>
     req<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/resolve`, {
       method: "POST",
       body: JSON.stringify(payload),
@@ -120,6 +130,7 @@ export const api = {
     req<{ lane: LaneConfig; charter: string }>("/api/lanes", { method: "POST", body: JSON.stringify(lane) }),
   deleteLane: (laneId: string) =>
     req<{ ok: boolean }>(`/api/lanes/${encodeURIComponent(laneId)}`, { method: "DELETE" }),
+  getCharter: (mateId: string) => req<{ charter: string }>(`/api/charters/${encodeURIComponent(mateId)}`),
   saveCharter: (mateId: string, content: string) =>
     req<{ ok: boolean; charter: string }>(`/api/charters/${encodeURIComponent(mateId)}`, {
       method: "PUT",

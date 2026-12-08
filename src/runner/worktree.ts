@@ -437,54 +437,35 @@ export function cleanupWorktree(repoPath: string, worktreePath: string, host?: H
   }
 }
 
-export function getWorktreeDiff(
+export async function getWorktreeDiff(
   worktreePath: string,
   baseBranch = "main",
   host?: HostConfig,
-): {
+): Promise<{
   readonly stat: string;
   readonly diff: string;
   readonly files: readonly string[];
   readonly dirty: boolean;
-} {
-  if (host?.sshTarget) {
-    const wt = shellQuote(worktreePath);
-    const baseQ = shellQuote(baseBranch);
-    const status = runOnHostSync(host, `git -C ${wt} status --porcelain`);
-    const base = runOnHostSync(host, `git -C ${wt} merge-base HEAD ${baseQ}`);
-    const ref = base.ok && base.stdout.trim() ? base.stdout.trim() : "HEAD";
-    const diffRes = runOnHostSync(host, `git -C ${wt} diff ${shellQuote(ref)}`);
-    const statRes = runOnHostSync(host, `git -C ${wt} diff --stat ${shellQuote(ref)}`);
-    const filesRes = runOnHostSync(host, `git -C ${wt} diff --name-only ${shellQuote(ref)}`);
-    const files = filesRes.stdout
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return {
-      stat: statRes.stdout.trim(),
-      diff: diffRes.stdout.slice(0, 60_000),
-      files,
-      dirty: status.stdout.trim().length > 0,
-    };
-  }
-
-  if (!existsSync(worktreePath)) {
+}> {
+  if (!host?.sshTarget && !existsSync(worktreePath)) {
     return { stat: "", diff: "", files: [], dirty: false };
   }
-  const status = runGit(worktreePath, ["status", "--porcelain"]);
-  const base = runGit(worktreePath, ["merge-base", "HEAD", baseBranch]);
-  const ref = base.ok && base.stdout ? base.stdout : "HEAD";
-  const diffRes = runGit(worktreePath, ["diff", ref]);
-  const statRes = runGit(worktreePath, ["diff", "--stat", ref]);
-  const filesRes = runGit(worktreePath, ["diff", "--name-only", ref]);
-  const files = filesRes.stdout
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const git = (args: string) => runOnHost(host, `git -C ${shellQuote(worktreePath)} ${args}`);
+  const base = await git(`merge-base HEAD ${shellQuote(baseBranch)}`);
+  const ref = shellQuote((base.ok && base.stdout.trim()) || "HEAD");
+  const [status, patch, stat, names] = await Promise.all([
+    git("status --porcelain"),
+    git(`diff ${ref}`),
+    git(`diff --stat ${ref}`),
+    git(`diff --name-only ${ref}`),
+  ]);
   return {
-    stat: statRes.stdout,
-    diff: diffRes.stdout.slice(0, 60_000),
-    files,
-    dirty: status.stdout.length > 0,
+    stat: stat.stdout.trim(),
+    diff: (host?.sshTarget ? patch.stdout : patch.stdout.trim()).slice(0, 60_000),
+    files: names.stdout
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    dirty: status.stdout.trim().length > 0,
   };
 }

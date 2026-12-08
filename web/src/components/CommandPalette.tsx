@@ -54,7 +54,7 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
       label: l.name,
       meta: "Lane",
       icon: <Layers className="h-3.5 w-3.5" />,
-      run: () => onSelect({ kind: "chat", mateId: l.id }),
+      run: () => onSelect({ kind: "lane", laneId: l.id }),
     })),
     {
       id: "settings-general",

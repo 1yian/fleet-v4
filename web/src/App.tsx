@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
-import type { BootstrapPayload, ChatMessage, ChatToolTrace, LiveBusEvent, LiveStreamState } from "./types.ts";
+import type {
+  BootstrapPayload,
+  CaptainAnswer,
+  ChatMessage,
+  ChatToolTrace,
+  ChatTurnBlock,
+  LiveBusEvent,
+  LiveStreamState,
+} from "./types.ts";
 import { Sidebar, type NavView } from "./components/Sidebar.tsx";
+import { LaneView } from "./components/LaneView.tsx";
 import { ChatView } from "./components/ChatView.tsx";
 import { InboxView } from "./components/InboxView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
@@ -14,6 +23,7 @@ interface StreamBucket {
   text: string;
   thinking: string;
   tools: ChatToolTrace[];
+  turnContent?: ChatTurnBlock[];
   startedAt?: number;
 }
 
@@ -32,15 +42,20 @@ export function App() {
   const [charters, setCharters] = useState<Record<string, string>>({});
   const [streaming, setStreaming] = useState<Record<string, StreamBucket>>({});
   const [refreshTick, setRefreshTick] = useState(0);
+  const [charterRevision, setCharterRevision] = useState(0);
   const [sseConnected, setSseConnected] = useState(false);
 
+  const snapshotRequest = useRef(0);
   const refreshBootstrap = useCallback(async () => {
+    const request = ++snapshotRequest.current;
     try {
       const b = await api.bootstrap();
+      if (request !== snapshotRequest.current) return;
       setData(b);
       setError(null);
       setRefreshTick((t) => t + 1);
     } catch (err) {
+      if (request !== snapshotRequest.current) return;
       setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
@@ -82,6 +97,22 @@ export function App() {
 
   useEffect(() => {
     const es = new EventSource("/api/events");
+    let timer: number | undefined;
+    let pending = false;
+    let fetching = false;
+    let closed = false;
+    const scheduleRefresh = () => {
+      pending = true;
+      if (closed || fetching || timer !== undefined) return;
+      timer = window.setTimeout(async () => {
+        timer = undefined;
+        pending = false;
+        fetching = true;
+        await refreshBootstrap();
+        fetching = false;
+        if (pending) scheduleRefresh();
+      }, 120);
+    };
     const handleEvent = (evt: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(evt.data) as LiveBusEvent;
@@ -95,6 +126,7 @@ export function App() {
                 text: stream.partialText,
                 thinking: stream.partialThinking ?? "",
                 tools: stream.activeTools ?? [],
+                turnContent: stream.turnContent,
                 startedAt: stream.startedAt,
               },
             }));
@@ -106,18 +138,28 @@ export function App() {
           void loadMateChat(mateId);
           return;
         }
-        void refreshBootstrap();
+        if (parsed.type === "config.updated" && parsed.data["kind"] === "charter") {
+          setCharterRevision((v) => v + 1);
+        }
+        scheduleRefresh();
       } catch {
         return;
       }
     };
-    es.onopen = () => setSseConnected(true);
+    let opened = false;
+    es.onopen = () => {
+      setSseConnected(true);
+      if (opened) scheduleRefresh();
+      opened = true;
+    };
     es.onerror = () => setSseConnected(false);
     es.addEventListener("connected", () => setSseConnected(true));
     es.addEventListener("fleet", handleEvent as EventListener);
     es.onmessage = handleEvent;
     return () => {
       setSseConnected(false);
+      closed = true;
+      window.clearTimeout(timer);
       es.close();
     };
   }, [refreshBootstrap, loadMateChat]);
@@ -146,10 +188,7 @@ export function App() {
     }
   };
 
-  const handleResolveCard = async (
-    cardId: string,
-    payload: { actionId?: string; reply?: string; uiState?: Record<string, unknown> },
-  ) => {
+  const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => {
     await api.resolveCard(cardId, payload);
     await refreshBootstrap();
   };
@@ -171,6 +210,11 @@ export function App() {
     await api.patchCardUiState(cardId, patch);
   };
 
+  const selectView = useCallback((next: NavView) => {
+    setView(next);
+    setMobileNavOpen(false);
+  }, []);
+
   const handleCreateLane = async (name: string) => {
     const id = name
       .toLowerCase()
@@ -179,7 +223,7 @@ export function App() {
     if (!id) return;
     await api.saveLane({ id, name, description: "", allowedRepos: [], tier: "orchestrator" });
     await refreshBootstrap();
-    setView({ kind: "chat", mateId: id });
+    selectView({ kind: "lane", laneId: id });
   };
 
   const handleAskFirstMate = (prompt: string) => {
@@ -208,11 +252,6 @@ export function App() {
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : activeLane?.name ?? activeMateId;
   const mateHeldCards = data.inbox.filter((c) => (activeMateId === "firstmate" ? true : c.mate === activeMateId));
   const mateStream = streaming[activeMateId] ?? { busy: false, text: "", thinking: "", tools: [] };
-
-  const selectView = (next: NavView) => {
-    setView(next);
-    setMobileNavOpen(false);
-  };
 
   const openSettings = (tab?: SettingsTab) => {
     selectView({ kind: "settings", tab: tab ?? "general" });
@@ -256,7 +295,7 @@ export function App() {
         </div>
       </div>
 
-      <div className="hidden md:flex h-full">
+      <div className={`${mobileNavOpen ? "fixed inset-0 z-50 flex" : "hidden"} md:static md:flex h-full`}>
         <Sidebar
           view={view}
           onSelect={selectView}
@@ -267,34 +306,21 @@ export function App() {
           theme={theme}
           sseConnected={sseConnected}
           onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-          onOpenPalette={() => setPaletteOpen(true)}
+          onOpenPalette={() => {
+            setMobileNavOpen(false);
+            setPaletteOpen(true);
+          }}
           onCreateLane={handleCreateLane}
         />
+        {mobileNavOpen && (
+          <button
+            type="button"
+            aria-label="Close navigation"
+            className="flex-1 bg-black/50 backdrop-blur-[1px] md:hidden"
+            onClick={() => setMobileNavOpen(false)}
+          />
+        )}
       </div>
-
-      {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex">
-          <div className="h-full shadow-2xl">
-            <Sidebar
-              view={view}
-              onSelect={selectView}
-              pulse={data.pulse}
-              lanes={data.config.lanes}
-              cards={data.cards}
-              diagnostics={data.diagnostics}
-              theme={theme}
-              sseConnected={sseConnected}
-              onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-              onOpenPalette={() => {
-                setMobileNavOpen(false);
-                setPaletteOpen(true);
-              }}
-              onCreateLane={handleCreateLane}
-            />
-          </div>
-          <div className="flex-1 bg-black/50 backdrop-blur-[1px]" onClick={() => setMobileNavOpen(false)} />
-        </div>
-      )}
 
       <main className="flex-1 min-w-0 min-h-0 h-full overflow-hidden">
         {view.kind === "chat" && (
@@ -305,6 +331,7 @@ export function App() {
             streamingText={mateStream.text}
             streamingThinking={mateStream.thinking}
             streamingTools={mateStream.tools}
+            streamingTurnContent={mateStream.turnContent}
             streamingStartedAt={mateStream.startedAt}
             busy={mateStream.busy}
             heldCards={mateHeldCards}
@@ -331,6 +358,17 @@ export function App() {
           />
         )}
 
+        {view.kind === "lane" && (
+          <LaneView
+            key={view.laneId}
+            id={view.laneId}
+            config={data.config}
+            cards={data.cards}
+            charterRevision={charterRevision}
+            onSelect={selectView}
+          />
+        )}
+
         {view.kind === "inbox" && (
           <InboxView
             inbox={data.inbox}
@@ -345,6 +383,8 @@ export function App() {
 
         {view.kind === "card" && (
           <CardDetailView
+            key={view.cardId}
+            initialCard={data.cards.find((c) => c.id === view.cardId)}
             cardId={view.cardId}
             refreshTick={refreshTick}
             onBack={() => selectView({ kind: "chat", mateId: "firstmate" })}
@@ -360,6 +400,7 @@ export function App() {
         {view.kind === "settings" && (
           <SettingsView
             data={data}
+            projectId={view.projectId}
             initialTab={view.tab ?? "general"}
             theme={theme}
             onToggleTheme={(next) => setTheme(next)}

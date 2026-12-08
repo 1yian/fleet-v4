@@ -19,6 +19,7 @@ export interface LaneConfig {
   id: string;
   name: string;
   description: string;
+  parentMateId?: string;
   allowedRepos: string[];
   tier: string;
 }
@@ -163,7 +164,15 @@ export interface GenerativeUiSpec {
   blocks: Array<Record<string, unknown>>;
 }
 
+export interface CaptainAnswer {
+  promptId?: string;
+  actionId?: string;
+  reply?: string;
+  uiState?: Record<string, unknown>;
+}
+
 export interface CardUiPayload {
+  promptId?: string;
   summary: string;
   recommendation?: string;
   consequences?: string;
@@ -242,6 +251,10 @@ export interface ChatToolTrace {
   durationMs?: number;
 }
 
+export type ChatTurnBlock =
+  | { type: "text"; text: string }
+  | { type: "card"; text: string; cardId: string };
+
 export interface ChatMessage {
   id: string;
   mateId: string;
@@ -254,6 +267,7 @@ export interface ChatMessage {
   tools?: ChatToolTrace[];
   ui?: { spec?: GenerativeUiSpec; html?: string; uiState?: Record<string, unknown> };
   cardId?: string;
+  turnContent?: ChatTurnBlock[];
 }
 
 export interface LiveStreamState {
@@ -262,6 +276,7 @@ export interface LiveStreamState {
   partialText: string;
   partialThinking: string;
   activeTools: ChatToolTrace[];
+  turnContent?: ChatTurnBlock[];
   model?: string;
   startedAt?: number;
 }

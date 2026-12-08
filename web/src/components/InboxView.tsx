@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { CheckCircle2, Clock } from "lucide-react";
-import type { Card } from "../types.ts";
+import type { CaptainAnswer, Card } from "../types.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 
 interface Props {
   inbox: Card[];
   snoozed: Card[];
-  onResolve: (cardId: string, payload: { actionId?: string; reply?: string; uiState?: Record<string, unknown> }) => Promise<void>;
+  onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
   onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
@@ -73,7 +73,7 @@ export function InboxView({
           ) : (
             list.map((card) => (
               <DecisionCardSurface
-                key={card.id}
+                key={card.cardUi?.promptId ?? card.id}
                 card={card}
                 onResolve={onResolve}
                 onSnooze={onSnooze}

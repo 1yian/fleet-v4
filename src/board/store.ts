@@ -14,6 +14,7 @@ import {
   type EntryKind,
   type FleetPulse,
   type VerifySummary,
+  type WakeLogRecord,
 } from "./types.ts";
 
 interface CardRow {
@@ -66,6 +67,13 @@ interface EventRow {
   card_id: string | null;
   payload_json: string;
   created_at: number;
+}
+
+interface HoldOptions {
+  readonly cardUi?: CardUiPayload;
+  readonly reason?: string;
+  readonly by?: string;
+  readonly initiatedBy?: string;
 }
 
 export interface CreateCardInput {
@@ -162,6 +170,30 @@ export class CardStore {
       );
       CREATE INDEX IF NOT EXISTS idx_entries_card ON entries(card_id, created_at);
 
+      CREATE TABLE IF NOT EXISTS mate_inbox (
+        seq INTEGER PRIMARY KEY,
+        mate TEXT NOT NULL,
+        note TEXT NOT NULL,
+        batch INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_mate_inbox ON mate_inbox(mate, seq);
+
+      CREATE TABLE IF NOT EXISTS wake_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        mate TEXT NOT NULL,
+        batch_id INTEGER NOT NULL,
+        notes_json TEXT NOT NULL,
+        delivered_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_wake_log_delivered ON wake_log(delivered_at DESC);
+
+      CREATE TABLE IF NOT EXISTS card_chases (
+        card_id TEXT NOT NULL,
+        mate TEXT NOT NULL,
+        last_chased_at INTEGER NOT NULL,
+        PRIMARY KEY (card_id, mate)
+      );
+
       CREATE TABLE IF NOT EXISTS events (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         type TEXT NOT NULL,
@@ -184,12 +216,164 @@ export class CardStore {
     return `c-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`;
   }
 
-  private emit(type: string, cardId: string | null, payload: Record<string, unknown>): void {
-    const now = Date.now();
-    this.db
+  private emit(
+    type: string,
+    cardId: string | null,
+    payload: Record<string, unknown>,
+    wake?: { readonly mate: string; readonly note: string; readonly coalesceKind?: string },
+  ): void {
+    const { lastInsertRowid } = this.db
       .query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)")
-      .run(type, cardId, JSON.stringify(payload), now);
+      .run(type, cardId, JSON.stringify(payload), Date.now());
+    if (wake && wake.mate !== "captain") {
+      const coalesceType = wake.coalesceKind ?? (type === "card.held" ? "card.held" : null);
+      if (coalesceType && cardId) {
+        this.db
+          .query(
+            `DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL
+             AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq
+               AND type = ? AND card_id = ?)`,
+          )
+          .run(wake.mate, coalesceType, cardId);
+      }
+      this.db
+        .query("INSERT INTO mate_inbox(seq, mate, note) VALUES (?, ?, ?)")
+        .run(lastInsertRowid, wake.mate, wake.note.replaceAll(/\s+/gu, " ").slice(0, 350));
+    }
     this.bus.publish(type, { cardId, ...payload });
+  }
+
+  matesWithPendingWakes(): string[] {
+    return this.db
+      .query<{ mate: string }, []>("SELECT DISTINCT mate FROM mate_inbox")
+      .all()
+      .map((row) => row.mate);
+  }
+
+  nextWakeBatch(mate: string): { readonly id: number; readonly notes: string[] } | null {
+    return this.db.transaction(() => {
+      const first = this.db
+        .query<{ seq: number; batch: number | null }, [string]>(
+          "SELECT seq, batch FROM mate_inbox WHERE mate = ? ORDER BY seq LIMIT 1",
+        )
+        .get(mate);
+      if (!first) return null;
+      const id = first.batch ?? first.seq;
+      if (first.batch === null) {
+        this.db
+          .query(
+            "UPDATE mate_inbox SET batch = ? WHERE seq IN (SELECT seq FROM mate_inbox WHERE mate = ? ORDER BY seq LIMIT 50)",
+          )
+          .run(id, mate);
+      }
+      const rows = this.db
+        .query<{ note: string }, [number]>("SELECT note FROM mate_inbox WHERE batch = ? ORDER BY seq")
+        .all(id);
+      return { id, notes: rows.map((r) => r.note) };
+    })();
+  }
+
+  acknowledgeWakeBatch(mate: string, id: number, notes: readonly string[]): void {
+    this.db.transaction(() => {
+      this.db.query("DELETE FROM mate_inbox WHERE batch = ?").run(id);
+      this.db
+        .query("INSERT INTO wake_log (mate, batch_id, notes_json, delivered_at) VALUES (?, ?, ?, ?)")
+        .run(mate, id, JSON.stringify(notes), Date.now());
+    })();
+  }
+
+  listRecentWakes(limit = 40): WakeLogRecord[] {
+    const rows = this.db
+      .query<{ id: number; mate: string; batch_id: number; notes_json: string; delivered_at: number }, [number]>(
+        "SELECT id, mate, batch_id, notes_json, delivered_at FROM wake_log ORDER BY delivered_at DESC LIMIT ?",
+      )
+      .all(limit);
+    return rows.map((r) => ({
+      id: r.id,
+      mate: r.mate,
+      batchId: r.batch_id,
+      notes: parseJson<string[]>(r.notes_json, []),
+      deliveredAt: r.delivered_at,
+    }));
+  }
+
+  enqueueStaleChases(
+    staleMs: number,
+    stallMultiplier: number,
+    parentOfMate: (mateId: string) => string | null,
+  ): number {
+    const now = Date.now();
+    const cutoff = now - staleMs;
+    const stallCutoff = now - staleMs * stallMultiplier;
+    const rows = this.db
+      .query<{ id: string; title: string; holder: string; state: CardState; updated_at: number }, [number, number]>(
+        `SELECT id, title, holder, state, updated_at FROM cards
+         WHERE state = 'held' AND holder != 'captain'
+           AND (snooze_until IS NULL OR snooze_until <= ?)
+           AND updated_at <= ?`,
+      )
+      .all(now, cutoff);
+
+    let count = 0;
+    this.db.transaction(() => {
+      for (const r of rows) {
+        const prev = this.db
+          .query<{ last_chased_at: number }, [string, string]>(
+            "SELECT last_chased_at FROM card_chases WHERE card_id = ? AND mate = ?",
+          )
+          .get(r.id, r.holder);
+        if (!prev || now - prev.last_chased_at >= staleMs) {
+          const mins = Math.max(1, Math.round((now - r.updated_at) / 60_000));
+          this.db
+            .query(
+              "INSERT INTO card_chases (card_id, mate, last_chased_at) VALUES (?, ?, ?) ON CONFLICT(card_id, mate) DO UPDATE SET last_chased_at = excluded.last_chased_at",
+            )
+            .run(r.id, r.holder, now);
+          this.emit(
+            "card.chased",
+            r.id,
+            { holder: r.holder, ageMs: now - r.updated_at },
+            {
+              mate: r.holder,
+              note: `${r.id} ${r.title} - reminder: held in your court for ${mins}m without action.`,
+              coalesceKind: "card.chased",
+            },
+          );
+          count += 1;
+        }
+
+        if (r.updated_at <= stallCutoff) {
+          const parentMate = parentOfMate(r.holder);
+          if (parentMate && parentMate !== "captain" && parentMate !== r.holder) {
+            const prevParent = this.db
+              .query<{ last_chased_at: number }, [string, string]>(
+                "SELECT last_chased_at FROM card_chases WHERE card_id = ? AND mate = ?",
+              )
+              .get(r.id, parentMate);
+            if (!prevParent || now - prevParent.last_chased_at >= staleMs * stallMultiplier) {
+              const mins = Math.max(1, Math.round((now - r.updated_at) / 60_000));
+              this.db
+                .query(
+                  "INSERT INTO card_chases (card_id, mate, last_chased_at) VALUES (?, ?, ?) ON CONFLICT(card_id, mate) DO UPDATE SET last_chased_at = excluded.last_chased_at",
+                )
+                .run(r.id, parentMate, now);
+              this.emit(
+                "card.stalled_child",
+                r.id,
+                { holder: r.holder, parentMate, ageMs: now - r.updated_at },
+                {
+                  mate: parentMate,
+                  note: `${r.id} ${r.title} - stalled with ${r.holder} for ${mins}m.`,
+                  coalesceKind: "card.stalled_child",
+                },
+              );
+              count += 1;
+            }
+          }
+        }
+      }
+    })();
+    return count;
   }
 
   private mapCard(row: CardRow, rollups?: Map<string, ChildRollup>): Card {
@@ -253,6 +437,10 @@ export class CardStore {
   }
 
   create(input: CreateCardInput): Card {
+    return this.db.transaction(() => this.createInTransaction(input))();
+  }
+
+  private createInTransaction(input: CreateCardInput): Card {
     const now = Date.now();
     const id = input.id ?? this.nextId();
     const needs = [...(input.needs ?? [])];
@@ -262,7 +450,9 @@ export class CardStore {
     });
     const state: CardState = input.state ?? (hasUnmetNeeds ? "waiting" : input.project ? "queued" : "held");
     const holder = input.holder ?? input.mate;
-    const cardUiJson = input.cardUi ? JSON.stringify(CardUiPayloadSchema.parse(input.cardUi)) : null;
+    const cardUiJson = input.cardUi
+      ? JSON.stringify(CardUiPayloadSchema.parse({ ...input.cardUi, promptId: randomUUID() }))
+      : null;
 
     this.db
       .query(
@@ -294,7 +484,14 @@ export class CardStore {
       );
 
     const card = this.get(id)!;
-    this.emit("card.created", id, { card });
+    this.emit(
+      "card.created",
+      id,
+      { card },
+      state === "held" && holder !== card.createdBy
+        ? { mate: holder, note: `${id} ${card.title} - delegated by ${card.createdBy}: ${card.body}` }
+        : undefined,
+    );
     return card;
   }
 
@@ -507,7 +704,23 @@ export class CardStore {
       meta: input.meta ?? null,
       createdAt: now,
     };
-    this.emit("entry.posted", cardId, { entry });
+    const card = this.get(cardId);
+    const shouldWakeOnReply =
+      !input.internal &&
+      input.by === "captain" &&
+      (input.kind === "reply" || input.kind === "answer") &&
+      card !== null &&
+      card.state !== "done" &&
+      card.state !== "canceled" &&
+      card.holder !== "captain";
+    this.emit(
+      "entry.posted",
+      cardId,
+      { entry },
+      shouldWakeOnReply && card
+        ? { mate: card.holder, note: `${card.id} ${card.title} - captain replied: ${input.text}` }
+        : undefined,
+    );
     return entry;
   }
 
@@ -595,12 +808,24 @@ export class CardStore {
     return card;
   }
 
-  hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly reason?: string; readonly by?: string }): Card | null {
+  hold(id: string, holder: string, opts?: HoldOptions): Card | null {
+    return this.db.transaction(() => this.holdInTransaction(id, holder, opts))();
+  }
+
+  private holdInTransaction(id: string, holder: string, opts?: HoldOptions): Card | null {
     const now = Date.now();
     const existing = this.get(id);
     if (!existing) return null;
+    const by = opts?.by ?? "system:board";
+    if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") {
+      this.addEntry(id, {
+        by,
+        kind: "status",
+        text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}`,
+      });
+    }
     const uiJson = opts?.cardUi
-      ? JSON.stringify(CardUiPayloadSchema.parse({ ...existing.cardUi, ...opts.cardUi }))
+      ? JSON.stringify(CardUiPayloadSchema.parse({ ...opts.cardUi, promptId: randomUUID() }))
       : existing.cardUi
         ? JSON.stringify(existing.cardUi)
         : null;
@@ -611,11 +836,19 @@ export class CardStore {
          WHERE id = ?`,
       )
       .run(holder, uiJson, now, id);
+    this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
     if (opts?.reason) {
-      this.addEntry(id, { by: opts.by ?? existing.mate, kind: "escalation", text: opts.reason });
+      this.addEntry(id, { by, kind: "escalation", text: opts.reason });
     }
     const card = this.get(id)!;
-    this.emit("card.held", id, { card, holder });
+    this.emit(
+      "card.held",
+      id,
+      { card, holder },
+      by !== holder && opts?.initiatedBy !== holder
+        ? { mate: holder, note: `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}` }
+        : undefined,
+    );
     return card;
   }
 
@@ -636,11 +869,22 @@ export class CardStore {
   }
 
   unsnooze(id: string): Card | null {
-    const now = Date.now();
-    this.db.query("UPDATE cards SET snooze_until = NULL, updated_at = ? WHERE id = ?").run(now, id);
-    const card = this.get(id);
-    if (card) this.emit("card.unsnoozed", id, { card });
-    return card;
+    return this.db.transaction(() => {
+      const now = Date.now();
+      this.db.query("UPDATE cards SET snooze_until = NULL, updated_at = ? WHERE id = ?").run(now, id);
+      const card = this.get(id);
+      if (card) {
+        this.emit(
+          "card.unsnoozed",
+          id,
+          { card },
+          card.state === "held" && card.holder !== "captain"
+            ? { mate: card.holder, note: `${card.id} ${card.title} - snooze expired; back in your court.` }
+            : undefined,
+        );
+      }
+      return card;
+    })();
   }
 
   resurfaceExpiredSnoozes(): Card[] {
@@ -657,6 +901,10 @@ export class CardStore {
   }
 
   closeCard(id: string, result: string, by = "firstmate"): { readonly card: Card; readonly unlocked: Card[]; readonly wokenParent: Card | null } | null {
+    return this.db.transaction(() => this.closeCardInTransaction(id, result, by))();
+  }
+
+  private closeCardInTransaction(id: string, result: string, by = "firstmate"): { readonly card: Card; readonly unlocked: Card[]; readonly wokenParent: Card | null } | null {
     const existing = this.get(id);
     if (!existing) return null;
     const now = Date.now();
@@ -665,17 +913,22 @@ export class CardStore {
         "UPDATE cards SET state = 'done', result = ?, claim_by = NULL, lease_until = NULL, snooze_until = NULL, updated_at = ? WHERE id = ?",
       )
       .run(result, now, id);
+    this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
     if (result) {
       this.addEntry(id, { by, kind: "status", text: result });
     }
     const card = this.get(id)!;
     this.emit("card.done", id, { card, result });
     const unlocked = this.unlockDependents(id);
-    const wokenParent = this.checkParentCompletion(card.parentId);
+    const wokenParent = existing.state === "done" || existing.state === "canceled" ? null : this.checkParentCompletion(card.parentId);
     return { card, unlocked, wokenParent };
   }
 
   cancelCard(id: string, reason: string, by = "captain"): { readonly card: Card; readonly canceledChildren: Card[]; readonly wokenParent: Card | null } | null {
+    return this.db.transaction(() => this.cancelCardInTransaction(id, reason, by))();
+  }
+
+  private cancelCardInTransaction(id: string, reason: string, by = "captain"): { readonly card: Card; readonly canceledChildren: Card[]; readonly wokenParent: Card | null } | null {
     const existing = this.get(id);
     if (!existing) return null;
     const now = Date.now();
@@ -684,6 +937,7 @@ export class CardStore {
         "UPDATE cards SET state = 'canceled', result = ?, claim_by = NULL, lease_until = NULL, snooze_until = NULL, updated_at = ? WHERE id = ?",
       )
       .run(reason, now, id);
+    this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
     if (reason) {
       this.addEntry(id, { by, kind: "status", text: `Canceled: ${reason}` });
     }
@@ -691,13 +945,13 @@ export class CardStore {
     const children = this.list({ parentId: id });
     for (const child of children) {
       if (child.state !== "done" && child.state !== "canceled") {
-        const res = this.cancelCard(child.id, `Parent card ${id} canceled`, by);
+        const res = this.cancelCardInTransaction(child.id, `Parent card ${id} canceled`, by);
         if (res) canceledChildren.push(res.card);
       }
     }
     const card = this.get(id)!;
     this.emit("card.canceled", id, { card, reason });
-    const wokenParent = this.checkParentCompletion(card.parentId);
+    const wokenParent = existing.state === "done" || existing.state === "canceled" ? null : this.checkParentCompletion(card.parentId);
     return { card, canceledChildren, wokenParent };
   }
 
@@ -723,7 +977,10 @@ export class CardStore {
     if (children.length === 0) return null;
     const allClosed = children.every((c) => c.state === "done" || c.state === "canceled");
     if (!allClosed) return null;
-    this.emit("card.parent_ready", parent.id, { card: parent });
+    this.emit("card.parent_ready", parent.id, { card: parent }, {
+      mate: parent.mate,
+      note: `${parent.id} ${parent.title} - board: all child cards have finished.`,
+    });
     return parent;
   }
 

@@ -106,7 +106,7 @@ export async function runInternalVerification(opts: {
     }
   }
 
-  const diffData = getWorktreeDiff(opts.worktreePath, opts.repo.baseBranch, opts.host);
+  const diffData = await getWorktreeDiff(opts.worktreePath, opts.repo.baseBranch, opts.host);
   let reviewVerdict: VerifySummary["reviewVerdict"] = "skipped";
   let reviewNotes = "";
   let reviewerModelName: string | undefined;

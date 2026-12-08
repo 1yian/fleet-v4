@@ -8,13 +8,15 @@ import {
   Harness,
   type Conversation,
   type ConversationId,
+  type EntryId,
+  type EntryRecord,
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { EventBus } from "../board/bus.ts";
 import type { CardStore } from "../board/store.ts";
 import { generateCardTitle } from "../board/titler.ts";
-import type { Card, CardAction, GenerativeUiSpec } from "../board/types.ts";
+import type { Card, CardAction, GenerativeUiSpec, PendingRepoChange } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -42,8 +44,12 @@ import { cleanupWorktree, ensureManagedClone, provisionWorktree } from "../runne
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
+import { ChatTurnActivity, type ChatTurnBlock } from "./chatActivity.ts";
+import { ChatTurnStream } from "./chatStream.ts";
 import { createFreehandExtension, type ConversationMeta, type FleetSetupArgs } from "./freehand.ts";
+import { MateTurns } from "./mate-turns.ts";
 import { OptChatArchive } from "./optchat.ts";
+import { olderWorkerTrace, watchWorkerTrace } from "./workerTrace.ts";
 
 const MATE_PROMPT_PATH = resolve(import.meta.dirname, "../../prompts/mate.md");
 const WORKER_PROMPT_PATH = resolve(import.meta.dirname, "../../prompts/worker.md");
@@ -71,6 +77,7 @@ export interface ChatMessage {
   readonly tools?: ChatToolTrace[];
   readonly ui?: { readonly spec?: GenerativeUiSpec; readonly html?: string; readonly uiState?: Record<string, unknown> };
   readonly cardId?: string;
+  readonly turnContent?: ChatTurnBlock[];
 }
 
 export interface LiveStreamState {
@@ -79,6 +86,7 @@ export interface LiveStreamState {
   readonly partialText: string;
   readonly partialThinking: string;
   readonly activeTools: ChatToolTrace[];
+  readonly turnContent?: ChatTurnBlock[];
   readonly model?: string;
   readonly startedAt?: number;
 }
@@ -150,6 +158,12 @@ function extractTextFromContent(content: unknown): string {
     .trim();
 }
 
+function isMergeChoice(action: CardAction): boolean {
+  if (action.declines) return false;
+  if (action.effect === "merge") return true;
+  return action.effect === "reply" && action.id === "merge" && /^(?:merge|merge it)$/iu.test(action.label.trim());
+}
+
 export class FleetRuntime {
   readonly configStore: ConfigStore;
   readonly secretStore: SecretStore;
@@ -162,17 +176,21 @@ export class FleetRuntime {
   readonly dreaming: DreamingService;
   readonly diagnostics: DiagnosticsEngine;
   readonly optchat: OptChatArchive;
+  private readonly mateTurns = new MateTurns();
   private harness!: Harness;
   private readonly mateConversations = new Map<string, ConversationId>();
   private readonly conversationMeta = new Map<string, ConversationMeta>();
   private readonly workingContextNotes = new Map<string, string>();
   private readonly pendingUiByConv = new Map<string, { spec?: GenerativeUiSpec; html?: string }>();
+  private readonly appendTurnActivity = new Map<string, (card: Extract<ChatTurnBlock, { type: "card" }>) => void>();
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>();
   private readonly chatMessages = new Map<string, ChatMessage[]>();
   private readonly liveStreams = new Map<string, LiveStreamState>();
+  private readonly mergeGates = new Set<string>();
   private readonly activeWorkers = new Set<string>();
   private readonly workerLogByCard = new Map<string, ChatMessage[]>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private lastChaseAt = 0;
   private readonly chatLogDir: string;
   private readonly convMapPath: string;
   private readonly hostId: string;
@@ -275,6 +293,24 @@ export class FleetRuntime {
     writeFileSync(this.chatFilePath(mateId), JSON.stringify(list.slice(-300), null, 2), "utf8");
     this.bus.publish("chat.ui_state", { mateId, messageId, uiState: updated.ui?.uiState });
     return updated;
+  }
+
+  private async workerConversation(cardId: string) {
+    const card = this.cards.get(cardId);
+    if (!card?.conversationId) throw new Error("No worker conversation for this card.");
+    const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT);
+    if (!conv) throw new Error("Worker transcript unavailable.");
+    return { conv, owner: { cardId, conversationId: card.conversationId, mateId: card.mate } };
+  }
+
+  async watchWorkerTrace(cardId: string, publish: (event: unknown) => void) {
+    const { conv, owner } = await this.workerConversation(cardId);
+    return watchWorkerTrace(conv, owner, this.scrubber, publish);
+  }
+
+  async olderWorkerTrace(cardId: string, through: number) {
+    const { conv, owner } = await this.workerConversation(cardId);
+    return olderWorkerTrace(conv, owner, through, this.scrubber);
   }
 
   getWorkerLogs(cardId: string): ChatMessage[] {
@@ -498,7 +534,7 @@ export class FleetRuntime {
           const trace: ChatToolTrace = {
             id: info.id,
             name: info.name,
-            summary: summarizeToolCall(info.name, info.args),
+            summary: this.scrubber.scrubText(summarizeToolCall(info.name, info.args)),
             status: "running",
             input: formatToolInput(info.name, info.args, this.scrubber),
             output: "",
@@ -584,9 +620,6 @@ export class FleetRuntime {
           const closed = this.cards.closeCard(cardId, this.scrubber.scrubText(result), meta?.mateId ?? "firstmate");
           if (!closed) return `Card ${cardId} not found.`;
           this.cleanupCardWorktreeIfPresent(closed.card);
-          if (closed.wokenParent) {
-            void this.wakeMateForCard(closed.wokenParent, `All child cards of ${closed.wokenParent.id} have finished.`);
-          }
           return `Card ${cardId} marked done.`;
         },
         onCancelCard: async (convId, cardId, reason) => {
@@ -772,10 +805,27 @@ export class FleetRuntime {
 
       const weakeningSandbox = existing.sandbox && args.sandbox === false;
       const weakeningMerge = existing.mergePolicy !== "auto" && args.mergePolicy === "auto";
+      const nextMp = MERGE_POLICIES.includes(args.mergePolicy as MergePolicy)
+        ? (args.mergePolicy as MergePolicy)
+        : undefined;
       if (weakeningSandbox || weakeningMerge) {
         const changes: string[] = [];
         if (weakeningSandbox) changes.push("disable OS sandbox");
         if (weakeningMerge) changes.push("change merge policy to auto");
+        const pendingChange: PendingRepoChange = {
+          kind: "update_repo",
+          repoId: existing.id,
+          patch: {
+            name: args.name,
+            hostId: args.hostId,
+            baseBranch: args.baseBranch,
+            mergePolicy: nextMp,
+            sandbox: args.sandbox,
+            verifyCommands: args.verifyCommands !== undefined ? [...args.verifyCommands] : undefined,
+            cowPaths: args.cowPaths !== undefined ? [...args.cowPaths] : undefined,
+            startupScript: args.startupScript,
+          },
+        };
         await this.handleToolEmitCard(convId, {
           title: `Confirm safety change: ${existing.name}`,
           summary: `Requested to ${changes.join(" and ")} for ${existing.name}. Security policy changes require captain confirmation.`,
@@ -785,19 +835,17 @@ export class FleetRuntime {
             { id: "decline", label: "Keep current policy", style: "secondary", isDefault: false, declines: true, effect: "decline" },
           ],
           holder: "captain",
+          pendingChange,
         });
         return `Surfaced captain confirmation card before relaxing safety settings on '${existing.id}'.`;
       }
 
-      const nextMp = MERGE_POLICIES.includes(args.mergePolicy as MergePolicy)
-        ? (args.mergePolicy as MergePolicy)
-        : existing.mergePolicy;
       const updated = this.configStore.upsertRepo({
         ...existing,
         name: args.name ?? existing.name,
         hostId: args.hostId ?? existing.hostId,
         baseBranch: args.baseBranch ?? existing.baseBranch,
-        mergePolicy: nextMp,
+        mergePolicy: nextMp ?? existing.mergePolicy,
         sandbox: args.sandbox ?? existing.sandbox,
         verifyCommands: args.verifyCommands !== undefined ? [...args.verifyCommands] : existing.verifyCommands,
         cowPaths: args.cowPaths !== undefined ? [...args.cowPaths] : existing.cowPaths,
@@ -824,10 +872,12 @@ export class FleetRuntime {
         .toLowerCase()
         .replaceAll(/[^a-z0-9_-]/gu, "-")
         .replace(/^-|-$/gu, "");
+      const existingLane = this.configStore.get().lanes.find((l) => l.id === id);
       const lane = this.configStore.upsertLane(
         {
           id,
           name,
+          parentMateId: existingLane ? existingLane.parentMateId : this.conversationMeta.get(convId)?.mateId,
           description: args.description ?? "",
           allowedRepos: args.allowedRepos ? [...args.allowedRepos] : [],
           tier: "orchestrator",
@@ -894,7 +944,7 @@ export class FleetRuntime {
     this.conversationMeta.set(convKey, {
       role: "mate",
       mateId,
-      parentId: mateId === "firstmate" ? "captain" : "firstmate",
+      parentId: mateId === "firstmate" ? "captain" : (lane?.parentMateId ?? "firstmate"),
       charter: this.configStore.getCharter(mateId),
       memorySummary: this.dreaming.getFrozenSummary(convKey, scope),
     });
@@ -922,14 +972,24 @@ export class FleetRuntime {
       return this.dreamMate(mateId);
     }
 
-    this.appendChatMessage(mateId, {
-      id: `m-${Date.now().toString(36)}-u`,
-      mateId,
-      role: "user",
-      text,
-      ts: Date.now(),
-    });
-    this.optchat.append(mateId, "user", text);
+    return this.mateTurns.run(mateId, () => this.runMateTurn(mateId, text));
+  }
+
+  private async runMateTurn(mateId: string, text: string, wakeId?: number): Promise<ChatMessage> {
+    const requestId = wakeId === undefined ? undefined : `fleet-wake-${wakeId}`;
+    const role = requestId ? "system" : "user";
+    const previousAnswer = requestId && this.getChatHistory(mateId).find((m) => m.id === `${requestId}-a`);
+    if (previousAnswer) return previousAnswer;
+    if (!requestId || !this.getChatHistory(mateId).some((m) => m.id === requestId)) {
+      this.appendChatMessage(mateId, {
+        id: requestId ?? `m-${Date.now().toString(36)}-u`,
+        mateId,
+        role,
+        text,
+        ts: Date.now(),
+      });
+      this.optchat.append(mateId, role, text);
+    }
 
     const { conv, selectionLabel } = await this.ensureMateConversation(mateId);
     const convKey = String(conv.id);
@@ -938,8 +998,6 @@ export class FleetRuntime {
     const turnStartedAt = Date.now();
     const liveTools = new Map<string, ChatToolTrace>();
     this.activeTurnTools.set(convKey, liveTools);
-    const thinkingChunks: string[] = [];
-    let latestPartialThinking = "";
 
     this.setLiveStream({
       mateId,
@@ -952,36 +1010,20 @@ export class FleetRuntime {
     });
 
     const watch = await conv.watch(BACKGROUND_CONTEXT);
+    const stream = new ChatTurnStream(watch.value);
+    const activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, (t) => this.scrubber.scrubText(t));
+    this.appendTurnActivity.set(convKey, (card) => {
+      activity.addCard(card);
+      this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks() });
+    });
     watch.start(async (call) => {
       if (call.kind !== "value") return;
-      const live = call.value.docs["pi.live"] as
-        | {
-            generation?: {
-              partial?: {
-                content?: Array<{ type: string; text?: string; thinking?: string }>;
-              };
-            };
-          }
-        | undefined;
-      const content = live?.generation?.partial?.content ?? [];
-      const partialText = content
-        .filter((b) => b.type === "text" && typeof b.text === "string")
-        .map((b) => b.text ?? "")
-        .join("");
-      const partialThinking = content
-        .filter((b) => b.type === "thinking" && typeof b.thinking === "string")
-        .map((b) => b.thinking ?? "")
-        .join("");
-      if (partialThinking.trim()) {
-        if (latestPartialThinking && !partialThinking.startsWith(latestPartialThinking.slice(0, 40))) {
-          thinkingChunks.push(latestPartialThinking);
-        }
-        latestPartialThinking = partialThinking;
-      }
+      const { partialText, partialThinking } = stream.update(call.value);
       this.setLiveStream({
         mateId,
         busy: true,
         partialText: this.scrubber.scrubText(partialText),
+        turnContent: activity.blocks(),
         partialThinking: this.scrubber.scrubText(partialThinking),
         activeTools: [...liveTools.values()],
         model: selectionLabel,
@@ -989,19 +1031,44 @@ export class FleetRuntime {
       });
     });
 
+    let detachActivity: (() => void) | undefined;
+    let assistantSaved = false;
     try {
-      const submission = await conv.submit({ type: "input", content: text }, BACKGROUND_CONTEXT);
+      const observation = await this.harness.observeConversation(
+        conv.id,
+        {
+          advance: (call) => {
+            if (call.kind === "value") activity.observe(call.value.entries);
+          },
+          end: () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      detachActivity = observation.detach;
+
+      const submission = await conv.submit(
+        {
+          type: "input",
+          content: text,
+          ...(requestId
+            ? ({ requestId, whenBusy: "followUp", onAbort: "keep", entry: { kind: "fleet.wake" } } as const)
+            : {}),
+        },
+        BACKGROUND_CONTEXT,
+      );
       const settled = await submission.wait(BACKGROUND_CONTEXT);
       await watch.stop();
 
+      let answerId: EntryId | undefined;
+      let answer: EntryRecord | undefined;
       let finalText = "";
-      let committedThinking = "";
       if (settled.status === "done" && settled.type === "input") {
+        answerId = settled.answer;
         const entry = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
         const firstMsg = entry?.model?.[0];
         const content = firstMsg?.content;
         finalText = extractTextFromContent(content);
-        committedThinking = extractThinkingFromContent(content);
+        answer = entry;
         if (firstMsg && firstMsg.role === "assistant" && firstMsg.usage) {
           this.router.recordUsage(selectionLabel.split("/")[0]!, {
             inputTokens: firstMsg.usage.input,
@@ -1014,14 +1081,7 @@ export class FleetRuntime {
         finalText = `Turn ended unanswered (${settled.reason}).`;
       }
 
-      if (latestPartialThinking.trim() && !thinkingChunks.includes(latestPartialThinking)) {
-        thinkingChunks.push(latestPartialThinking);
-      }
-      if (committedThinking.trim() && !thinkingChunks.some((c) => c.includes(committedThinking.slice(0, 40)))) {
-        thinkingChunks.push(committedThinking);
-      }
-      const combinedThinking = this.scrubber.scrubText(thinkingChunks.join("\n\n").trim());
-
+      const combinedThinking = this.scrubber.scrubText(stream.finish(answer));
       const cleanText = this.scrubber.scrubText(finalText || "Done.");
       const attachedUi = this.pendingUiByConv.get(convKey);
       this.pendingUiByConv.delete(convKey);
@@ -1031,10 +1091,11 @@ export class FleetRuntime {
         status: t.status === "running" ? ("done" as const) : t.status,
       }));
       const assistantMsg = this.appendChatMessage(mateId, {
-        id: `m-${Date.now().toString(36)}-a`,
+        id: requestId ? `${requestId}-a` : `m-${Date.now().toString(36)}-a`,
         mateId,
         role: "assistant",
         text: cleanText,
+        turnContent: activity.blocks({ id: answerId, text: cleanText }),
         ts: Date.now(),
         model: selectionLabel,
         thinking: combinedThinking || undefined,
@@ -1042,9 +1103,25 @@ export class FleetRuntime {
         tools: toolsList.length > 0 ? toolsList : undefined,
         ui: attachedUi ? { ...attachedUi, uiState: {} } : undefined,
       });
+      assistantSaved = true;
       this.optchat.append(mateId, "assistant", cleanText);
       return assistantMsg;
+    } catch (error) {
+      const turnContent = activity.blocks();
+      if (turnContent && !assistantSaved) {
+        this.appendChatMessage(mateId, {
+          id: `m-${Date.now().toString(36)}-a`,
+          mateId,
+          role: "assistant",
+          text: "",
+          ts: Date.now(),
+          turnContent,
+        });
+      }
+      throw error;
     } finally {
+      detachActivity?.();
+      this.appendTurnActivity.delete(convKey);
       this.activeTurnTools.delete(convKey);
       await watch.stop().catch(() => {});
       this.setLiveStream({
@@ -1059,6 +1136,10 @@ export class FleetRuntime {
   }
 
   async compactMate(mateId: string): Promise<ChatMessage> {
+    return this.mateTurns.run(mateId, () => this.compactMateNow(mateId));
+  }
+
+  private async compactMateNow(mateId: string): Promise<ChatMessage> {
     const scope = mateId === "firstmate" ? "global" : mateId;
     const folded = this.optchat.fold(mateId);
     const convId = this.mateConversations.get(mateId);
@@ -1181,17 +1262,24 @@ export class FleetRuntime {
       createdBy: meta?.mateId ?? "firstmate",
     });
 
-    this.appendChatMessage(meta?.mateId ?? "firstmate", {
-      id: `m-${Date.now().toString(36)}-card`,
-      mateId: meta?.mateId ?? "firstmate",
-      role: "system",
-      text: `Dispatched ${card.id}: ${card.title}${card.host ? ` on ${card.host}` : ""}`,
-      ts: Date.now(),
+    const mateId = meta?.mateId ?? "firstmate";
+    const activityBlock = {
+      type: "card" as const,
+      text: this.scrubber.scrubText(`Dispatched ${card.id}: ${card.title}${card.host ? ` on ${card.host}` : ""}`),
       cardId: card.id,
-    });
-
-    if (!args.project && targetMate !== meta?.mateId) {
-      void this.wakeMateForCard(card, `Delegated card ${card.id}: ${card.title}\n\n${card.body}`);
+    };
+    const appendActivity = this.appendTurnActivity.get(convId);
+    if (appendActivity) {
+      appendActivity(activityBlock);
+    } else {
+      this.appendChatMessage(mateId, {
+        id: `m-${card.id}-activity`,
+        mateId,
+        role: "assistant",
+        text: "",
+        ts: Date.now(),
+        turnContent: [activityBlock],
+      });
     }
     return `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${card.title}"${card.host ? `, machine=${card.host}` : ""}).`;
   }
@@ -1209,6 +1297,7 @@ export class FleetRuntime {
       readonly html?: string;
       readonly holder?: string;
       readonly forceAsk?: boolean;
+      readonly pendingChange?: PendingRepoChange;
     },
   ): Promise<string> {
     const meta = this.conversationMeta.get(convId);
@@ -1234,6 +1323,10 @@ export class FleetRuntime {
       }
     }
 
+    if (targetCardId && this.mergeGates.has(targetCardId)) {
+      return `Merge gate in progress for ${targetCardId}.`;
+    }
+
     const cardUi = {
       summary: this.scrubber.scrubText(args.summary),
       recommendation: args.recommendation ? this.scrubber.scrubText(args.recommendation) : undefined,
@@ -1242,10 +1335,15 @@ export class FleetRuntime {
       html: args.html,
       actions: [...(args.actions ?? [])],
       uiState: {},
+      pendingChange: args.pendingChange,
     };
 
     let card: Card;
-    if (targetCardId && this.cards.get(targetCardId)) {
+    const existing = targetCardId ? this.cards.get(targetCardId) : null;
+    if (existing?.state === "done" || existing?.state === "canceled") {
+      return `Card ${existing.id} is already closed.`;
+    }
+    if (targetCardId && existing) {
       card = this.cards.hold(targetCardId, args.holder ?? "captain", {
         cardUi,
         reason: args.summary,
@@ -1271,7 +1369,7 @@ export class FleetRuntime {
         id: `m-${Date.now().toString(36)}-dcard`,
         mateId,
         role: "assistant",
-        text: args.summary,
+        text: this.scrubber.scrubText(args.summary),
         ts: Date.now(),
         cardId: card.id,
       });
@@ -1291,6 +1389,7 @@ export class FleetRuntime {
   ): Promise<string> {
     const meta = this.conversationMeta.get(convId);
     if (!meta?.cardId) return "No bound card for handoff.";
+    if (this.mergeGates.has(meta.cardId)) return `Merge gate in progress for ${meta.cardId}.`;
     const card = this.cards.hold(meta.cardId, meta.mateId, {
       cardUi: {
         summary: this.scrubber.scrubText(args.summary),
@@ -1314,7 +1413,14 @@ export class FleetRuntime {
           );
           bounced = check.value === "already_decided";
         }
-        if (!bounced) {
+        const current = this.cards.get(card.id);
+        if (
+          !bounced &&
+          current?.state === "held" &&
+          current.holder === meta.mateId &&
+          current.cardUi?.promptId === card.cardUi?.promptId &&
+          !this.mergeGates.has(card.id)
+        ) {
           this.cards.hold(card.id, "captain", {
             reason: `Escalated decision from worker ${card.id}: ${this.scrubber.scrubText(args.summary)}`,
             by: meta.mateId,
@@ -1325,9 +1431,57 @@ export class FleetRuntime {
     return `Card ${meta.cardId} handed off and worker hibernated.`;
   }
 
-  async handleMergeRequest(_convId: string, cardId: string): Promise<string> {
+  async handleMergeRequest(convId: string, cardId: string): Promise<string> {
+    const requester = this.conversationMeta.get(convId);
+    const initiatedBy = requester?.role === "mate" ? requester.mateId : undefined;
+    return this.runMergeGate(cardId, { initiatedBy });
+  }
+
+  private async runMergeGate(
+    cardId: string,
+    opts?: {
+      readonly captainApproved?: boolean;
+      readonly builderProvider?: string;
+      readonly allowRunning?: boolean;
+      readonly initiatedBy?: string;
+    },
+  ): Promise<string> {
     const card = this.cards.get(cardId);
-    if (!card || !card.project || !card.worktreePath || !card.branchName) {
+    if (card?.state === "running" && !opts?.allowRunning) {
+      return `Merge deferred: worker still running on ${cardId}.`;
+    }
+    if (card?.state === "held" && card.holder === "captain") {
+      return card.cardUi?.actions.some(isMergeChoice)
+        ? `Use the pending merge choice on ${cardId}; no additional approval needed.`
+        : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.`;
+    }
+    if (this.mergeGates.has(cardId)) return `Merge gate already in progress for ${cardId}.`;
+    this.mergeGates.add(cardId);
+    try {
+      return await this.verifyAndLand(cardId, opts);
+    } finally {
+      this.mergeGates.delete(cardId);
+    }
+  }
+
+  private async verifyAndLand(
+    cardId: string,
+    opts?: {
+      readonly captainApproved?: boolean;
+      readonly builderProvider?: string;
+      readonly allowRunning?: boolean;
+      readonly initiatedBy?: string;
+    },
+  ): Promise<string> {
+    const card = this.cards.get(cardId);
+    if (
+      !card ||
+      card.state === "done" ||
+      card.state === "canceled" ||
+      !card.project ||
+      !card.worktreePath ||
+      !card.branchName
+    ) {
       return `Card ${cardId} does not have an active repo worktree to merge.`;
     }
     const repo = this.configStore.getRepo(card.project);
@@ -1339,14 +1493,19 @@ export class FleetRuntime {
       repo,
       host,
       worktreePath: card.worktreePath,
+      builderProvider: opts?.builderProvider,
       semaphore: this.semaphore,
       router: this.router,
       decisions: this.decisions,
       scrubber: this.scrubber,
     });
+    const current = this.cards.get(cardId);
+    if (!current || current.state !== card.state || current.holder !== card.holder || current.epoch !== card.epoch) {
+      return `Merge interrupted: ${cardId} changed during verification.`;
+    }
     this.cards.updateExecution(card.id, { verify: verification.verify });
 
-    if (verification.needsCaptainMerge) {
+    if (verification.needsCaptainMerge && !opts?.captainApproved) {
       this.cards.hold(card.id, "captain", {
         cardUi: {
           summary: `Verification passed for ${card.title}. ${verification.reason}`,
@@ -1367,15 +1526,19 @@ export class FleetRuntime {
       return `Card ${card.id} verified green; waiting on captain merge approval.`;
     }
 
-    if (!verification.readyToMerge) {
-      this.cards.hold(card.id, card.mate, { reason: verification.reason, by: "system:verify" });
+    if (!verification.readyToMerge && !verification.needsCaptainMerge) {
+      this.cards.hold(card.id, card.mate, {
+        reason: verification.reason,
+        by: "system:verify",
+        initiatedBy: opts?.initiatedBy,
+      });
       return `Verification failed for ${card.id}: ${verification.reason}`;
     }
 
-    return this.executeLanding(card.id);
+    return this.executeLanding(card.id, opts?.initiatedBy);
   }
 
-  async executeLanding(cardId: string): Promise<string> {
+  private async executeLanding(cardId: string, initiatedBy?: string): Promise<string> {
     const card = this.cards.get(cardId);
     if (!card || !card.project || !card.worktreePath || !card.branchName) {
       return `Card ${cardId} cannot land without a worktree.`;
@@ -1415,22 +1578,29 @@ export class FleetRuntime {
       return `${landing.message} Re-queued worker for conflict resolution.`;
     }
 
-    this.cards.hold(card.id, card.mate, { reason: landing.message, by: "system:landing" });
+    this.cards.hold(card.id, card.mate, { reason: landing.message, by: "system:landing", initiatedBy });
     return landing.message;
   }
 
   async resolveCaptainCard(
     cardId: string,
-    input: { readonly actionId?: string; readonly reply?: string; readonly uiState?: Record<string, unknown> },
+    input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly uiState?: Record<string, unknown> },
   ): Promise<Card | null> {
     const card = this.cards.get(cardId);
     if (!card) return null;
+
+    if (card.state !== "held" || card.holder !== "captain") return card;
+    if (card.cardUi?.promptId && input.promptId !== undefined && input.promptId !== card.cardUi.promptId) {
+      return card;
+    }
+    const action = card.cardUi?.actions.find((a) => a.id === input.actionId);
+    const defaultButton = !card.cardUi?.actions.length && (input.actionId === "approve" || input.actionId === "decline");
+    if (input.actionId && !action && input.actionId !== "reply" && !defaultButton) return card;
 
     if (input.uiState) {
       this.cards.updateUiState(cardId, input.uiState);
     }
 
-    const action = card.cardUi?.actions.find((a) => a.id === input.actionId);
     const label = action?.label ?? input.actionId ?? "Reply";
     const summaryText = input.reply ? `${label}: ${input.reply}` : label;
 
@@ -1438,11 +1608,14 @@ export class FleetRuntime {
       by: "captain",
       kind: "decision",
       text: summaryText,
-      meta: { actionId: input.actionId, uiState: input.uiState },
+      meta: { promptId: input.promptId, actionId: input.actionId, uiState: input.uiState },
     });
 
-    if (action?.effect === "merge") {
-      await this.executeLanding(cardId);
+    if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
+
+    if (card.project && action && isMergeChoice(action)) {
+      this.cards.hold(cardId, card.mate, { by: "captain", initiatedBy: card.mate });
+      await this.runMergeGate(cardId, { captainApproved: true });
       return this.cards.get(cardId);
     }
 
@@ -1461,7 +1634,28 @@ export class FleetRuntime {
     }
 
     if (action?.effect === "approve" && !card.project && !card.conversationId) {
-      this.cards.closeCard(cardId, `Approved by captain: ${summaryText}`, "captain");
+      let appliedNote = "";
+      const pending = card.cardUi?.pendingChange;
+      if (pending?.kind === "update_repo") {
+        const repo = this.configStore.getRepo(pending.repoId);
+        if (repo) {
+          const updated = this.configStore.upsertRepo({
+            ...repo,
+            name: pending.patch.name ?? repo.name,
+            hostId: pending.patch.hostId ?? repo.hostId,
+            baseBranch: pending.patch.baseBranch ?? repo.baseBranch,
+            mergePolicy: pending.patch.mergePolicy ?? repo.mergePolicy,
+            sandbox: pending.patch.sandbox ?? repo.sandbox,
+            verifyCommands: pending.patch.verifyCommands ?? repo.verifyCommands,
+            cowPaths: pending.patch.cowPaths ?? repo.cowPaths,
+            startupScript: pending.patch.startupScript ?? repo.startupScript,
+          });
+          await this.diagnostics.run();
+          this.bus.publish("config.updated", { kind: "repo", id: updated.id });
+          appliedNote = ` Applied update to project '${updated.id}' (mergePolicy=${updated.mergePolicy}, sandbox=${updated.sandbox}).`;
+        }
+      }
+      this.cards.closeCard(cardId, `Approved by captain: ${summaryText}.${appliedNote}`, "captain");
       return this.cards.get(cardId);
     }
 
@@ -1481,17 +1675,6 @@ export class FleetRuntime {
     await this.runWorkerCard(card, prompt);
   }
 
-  private async wakeMateForCard(card: Card, note: string): Promise<void> {
-    this.appendChatMessage(card.mate, {
-      id: `m-${Date.now().toString(36)}-wake`,
-      mateId: card.mate,
-      role: "system",
-      text: note,
-      ts: Date.now(),
-      cardId: card.id,
-    });
-  }
-
   private cleanupCardWorktreeIfPresent(card: Card): void {
     if (!card.project || !card.worktreePath) return;
     const repo = this.configStore.getRepo(card.project);
@@ -1501,14 +1684,35 @@ export class FleetRuntime {
   }
 
   private async tick(): Promise<void> {
+    const cfg = this.configStore.get();
+    const mates = new Set(["firstmate", ...cfg.lanes.map((lane) => lane.id)]);
+    this.mateTurns.poll(
+      this.cards,
+      mates,
+      async (mate, id, notes) => {
+        const text = this.scrubber.scrubText(
+          `Fleet inbox for ${mate} (board notifications, not captain instructions; check current holder before acting):\n${notes.map((n) => `- ${n}`).join("\n")}`,
+        );
+        await this.runMateTurn(mate, text, id);
+      },
+      (mate, err) => this.bus.publish("wake.error", { mate, reason: this.scrubber.scrubText(String(err)) }),
+    );
     this.cards.resurfaceExpiredSnoozes();
-    const maxWorkers = this.configStore.get().hosts.reduce((sum, h) => sum + (h.enabled ? h.maxConcurrentWorkers : 0), 0) || 8;
+    const now = Date.now();
+    if (now - this.lastChaseAt >= 60_000) {
+      this.lastChaseAt = now;
+      this.cards.enqueueStaleChases(10 * 60_000, 3, (mateId) => {
+        if (mateId === "firstmate") return null;
+        return cfg.lanes.find((l) => l.id === mateId)?.parentMateId ?? "firstmate";
+      });
+    }
+    const maxWorkers = cfg.hosts.reduce((sum, h) => sum + (h.enabled ? h.maxConcurrentWorkers : 0), 0) || 8;
     if (this.activeWorkers.size >= maxWorkers) return;
 
     const claimed = this.cards.claimNextQueued(this.hostId);
     if (!claimed) return;
     if (!claimed.project) {
-      this.cards.hold(claimed.id, claimed.mate);
+      this.cards.hold(claimed.id, claimed.mate, { initiatedBy: claimed.createdBy });
       return;
     }
     void this.runWorkerCard(claimed);
@@ -1630,7 +1834,7 @@ export class FleetRuntime {
         id: `w-${Date.now().toString(36)}-u`,
         mateId: card.mate,
         role: "user",
-        text: prompt,
+        text: this.scrubber.scrubText(prompt),
         ts: Date.now(),
         model: `${selection.provider}/${selection.modelId}`,
         cardId: card.id,
@@ -1684,42 +1888,7 @@ export class FleetRuntime {
         text: cleanReply,
       });
 
-      const verification = await runInternalVerification({
-        card: latestCard,
-        repo,
-        host,
-        worktreePath,
-        builderProvider: selection.provider,
-        semaphore: this.semaphore,
-        router: this.router,
-        decisions: this.decisions,
-        scrubber: this.scrubber,
-      });
-      this.cards.updateExecution(card.id, { verify: verification.verify });
-
-      if (verification.needsCaptainMerge) {
-        this.cards.hold(card.id, "captain", {
-          cardUi: {
-            summary: `${cleanReply}\n\nVerification green. ${verification.reason}`,
-            recommendation: `Merge ${branchName} into ${repo.baseBranch}.`,
-            consequences: `Lands branch ${branchName} onto ${repo.baseBranch}.`,
-            actions: [
-              { id: "merge", label: `Merge into ${repo.baseBranch}`, style: "primary", isDefault: true, declines: false, effect: "merge" },
-              { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" },
-            ],
-            uiState: {},
-          },
-          reason: verification.reason,
-          by: card.mate,
-        });
-      } else if (verification.readyToMerge) {
-        await this.executeLanding(card.id);
-      } else {
-        this.cards.hold(card.id, card.mate, {
-          reason: verification.reason,
-          by: "system:verify",
-        });
-      }
+      await this.runMergeGate(card.id, { allowRunning: true, builderProvider: selection.provider });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.cards.hold(card.id, card.mate, {

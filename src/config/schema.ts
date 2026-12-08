@@ -23,6 +23,7 @@ export const LaneConfigSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/u),
   name: z.string().min(1),
   description: z.string().default(""),
+  parentMateId: z.string().min(1).optional(),
   allowedRepos: z.array(z.string().min(1)).default([]),
   tier: z.string().default("orchestrator"),
 });

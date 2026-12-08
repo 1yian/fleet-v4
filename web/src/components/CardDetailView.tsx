@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, CheckCircle2, FileCode2, GitBranch, GitMerge, Server, Terminal, XCircle } from "lucide-react";
-import type { Card, CardEntry, ChatMessage } from "../types.ts";
+import { ArrowLeft, CheckCircle2, CornerDownLeft, FileCode2, GitBranch, GitMerge, Server, Terminal, XCircle } from "lucide-react";
+import type { CaptainAnswer, Card, CardEntry, ChatMessage } from "../types.ts";
 import { api } from "../api.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
+import { WorkerTrace } from "./WorkerTrace.tsx";
 import { Badge, Button, StatusDot } from "./ui.tsx";
 
 interface Props {
   cardId: string;
+  initialCard?: Card;
   refreshTick: number;
   onBack: () => void;
-  onResolve: (cardId: string, payload: { actionId?: string; reply?: string; uiState?: Record<string, unknown> }) => Promise<void>;
+  onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
   onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
@@ -20,6 +22,7 @@ interface Props {
 
 export function CardDetailView({
   cardId,
+  initialCard,
   refreshTick,
   onBack,
   onResolve,
@@ -29,11 +32,15 @@ export function CardDetailView({
   onOpenCard,
   onRefresh,
 }: Props) {
-  const [card, setCard] = useState<Card | null>(null);
+  const initiallyCaptainHeld = initialCard?.state === "held" && initialCard?.holder === "captain";
+  const [tab, setTab] = useState<"trace" | "summary">(initiallyCaptainHeld ? "summary" : "trace");
+  const [card, setCard] = useState<Card | null>(initialCard ?? null);
   const [entries, setEntries] = useState<CardEntry[]>([]);
   const [children, setChildren] = useState<Card[]>([]);
   const [workerLogs, setWorkerLogs] = useState<ChatMessage[]>([]);
   const [diff, setDiff] = useState<{ stat: string; diff: string; files: string[]; dirty: boolean } | null>(null);
+  const [diffState, setDiffState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [replyText, setReplyText] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -46,8 +53,12 @@ export function CardDetailView({
         setCard(res.card);
         setEntries(res.entries);
         setChildren(res.children);
-        setWorkerLogs(res.workerLogs);
-        setDiff(res.diff);
+        void api
+          .getWorkerLogs(cardId)
+          .then((logs) => {
+            if (active) setWorkerLogs(logs.workerLogs);
+          })
+          .catch(() => {});
       })
       .catch(() => {});
     return () => {
@@ -63,7 +74,28 @@ export function CardDetailView({
     );
   }
 
+  const hasWorker = Boolean(card.project || card.conversationId);
   const isCaptainHeld = card.state === "held" && card.holder === "captain";
+  const isOpenMateCard = card.state !== "done" && card.state !== "canceled" && !isCaptainHeld;
+
+  const handleReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = replyText.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.replyCard(card.id, trimmed);
+      setReplyText("");
+      setCard(res.card);
+      setEntries((prev) => [...prev, res.entry]);
+      await onRefresh();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleMerge = async () => {
     setBusy(true);
@@ -115,7 +147,7 @@ export function CardDetailView({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {card.project && card.branchName && card.state !== "done" && card.state !== "canceled" && (
+          {!isCaptainHeld && card.project && card.branchName && card.state !== "done" && card.state !== "canceled" && (
             <Button variant="primary" size="xs" disabled={busy} onClick={() => void handleMerge()}>
               <GitMerge className="h-3.5 w-3.5" />
               Verify & Land
@@ -130,40 +162,62 @@ export function CardDetailView({
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
-        <div className="mx-auto max-w-[820px] space-y-5">
-          {feedback && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[12.5px] text-[var(--text-secondary)]">
-              {feedback}
+      {feedback && (
+        <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--text-secondary)]">
+          {feedback}
+        </div>
+      )}
+
+      {hasWorker && (
+        <nav aria-label="Card views" className="flex items-center gap-2 px-5 py-2 border-b border-[var(--border-hairline)]">
+          <Button size="xs" variant={tab === "trace" ? "primary" : "ghost"} onClick={() => setTab("trace")}>
+            Worker trace
+          </Button>
+          <Button size="xs" variant={tab === "summary" ? "primary" : "ghost"} onClick={() => setTab("summary")}>
+            Summary{isCaptainHeld ? " · Decision" : ""}
+          </Button>
+          <span className="ml-auto text-[12px] text-[var(--text-muted)]">Read-only trace</span>
+        </nav>
+      )}
+
+      {hasWorker && tab === "trace" ? (
+        card.conversationId ? (
+          <WorkerTrace key={card.conversationId} cardId={card.id} conversationId={card.conversationId} />
+        ) : (
+          <p className="p-6 text-[14px] text-[var(--text-muted)]">
+            No worker conversation yet. See Summary for card status.
+          </p>
+        )
+      ) : (
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
+          <div className="mx-auto max-w-[820px] space-y-5">
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
+              {card.project && <Badge tone="neutral">{card.project}</Badge>}
+              {card.host && (
+                <Badge tone="neutral">
+                  <Server className="h-3 w-3" />
+                  {card.host}
+                </Badge>
+              )}
+              {card.branchName && (
+                <Badge tone="neutral" className="font-mono">
+                  <GitBranch className="h-3 w-3" />
+                  {card.branchName}
+                </Badge>
+              )}
+              <span>Owner: {card.mate}</span>
             </div>
-          )}
 
-          <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
-            {card.project && <Badge tone="neutral">{card.project}</Badge>}
-            {card.host && (
-              <Badge tone="neutral">
-                <Server className="h-3 w-3" />
-                {card.host}
-              </Badge>
+            {isCaptainHeld && (
+              <DecisionCardSurface
+                key={card.cardUi?.promptId ?? card.id}
+                card={card}
+                onResolve={onResolve}
+                onSnooze={onSnooze}
+                onUnsnooze={onUnsnooze}
+                onUiStateChange={onUiStateChange}
+              />
             )}
-            {card.branchName && (
-              <Badge tone="neutral" className="font-mono">
-                <GitBranch className="h-3 w-3" />
-                {card.branchName}
-              </Badge>
-            )}
-            <span>Owner: {card.mate}</span>
-          </div>
-
-          {isCaptainHeld && (
-            <DecisionCardSurface
-              card={card}
-              onResolve={onResolve}
-              onSnooze={onSnooze}
-              onUnsnooze={onUnsnooze}
-              onUiStateChange={onUiStateChange}
-            />
-          )}
 
           <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2">
             <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">Brief</div>
@@ -230,6 +284,28 @@ export function CardDetailView({
                 )}
               </div>
             </section>
+          )}
+
+          {card.worktreePath && (
+            <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+              <Button
+                size="xs"
+                disabled={diffState === "loading"}
+                onClick={async () => {
+                  setDiffState("loading");
+                  try {
+                    setDiff((await api.getCardDiff(cardId)).diff);
+                    setDiffState("ready");
+                  } catch {
+                    setDiffState("error");
+                  }
+                }}
+              >
+                {diffState === "loading" ? "Loading diff..." : diffState === "ready" ? "Refresh diff" : "Load diff"}
+              </Button>
+              {diffState === "ready" && !diff?.diff.trim() && "No tracked changes"}
+              {diffState === "error" && "Could not load diff. Try again."}
+            </div>
           )}
 
           {diff && diff.diff.trim().length > 0 && (
@@ -324,8 +400,27 @@ export function CardDetailView({
               </div>
             </section>
           )}
+
+          {isOpenMateCard && (
+            <form
+              onSubmit={handleReply}
+              className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]"
+            >
+              <input
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                placeholder={`Reply on ${card.id} (wakes ${card.holder})...`}
+                className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              />
+              <Button type="submit" size="xs" disabled={busy || !replyText.trim()}>
+                Reply
+                <CornerDownLeft className="h-3.5 w-3.5" />
+              </Button>
+            </form>
+          )}
         </div>
       </div>
+      )}
     </div>
   );
 }

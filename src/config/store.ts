@@ -220,6 +220,15 @@ export class ConfigStore {
   upsertLane(lane: LaneConfig, charterText?: string): LaneConfig {
     const idx = this.current.lanes.findIndex((l) => l.id === lane.id);
     const lanes = [...this.current.lanes];
+    const seen = new Set([lane.id]);
+    if (lane.id === "firstmate") throw new Error("First Mate is not a lane");
+    for (let parent = lane.parentMateId; parent && parent !== "firstmate"; ) {
+      if (seen.has(parent)) throw new Error("Lane hierarchy cannot contain a cycle");
+      seen.add(parent);
+      const ancestor = lanes.find((l) => l.id === parent);
+      if (!ancestor) throw new Error(`Unknown parent mate: ${parent}`);
+      parent = ancestor.parentMateId;
+    }
     if (idx >= 0) lanes[idx] = lane;
     else lanes.push(lane);
     this.update({ lanes });
@@ -238,7 +247,7 @@ export class ConfigStore {
   deleteLane(laneId: string): boolean {
     const next = this.current.lanes.filter((l) => l.id !== laneId);
     if (next.length === this.current.lanes.length) return false;
-    this.update({ lanes: next });
+    this.update({ lanes: next.map((l) => (l.parentMateId === laneId ? { ...l, parentMateId: "firstmate" } : l)) });
     return true;
   }
 

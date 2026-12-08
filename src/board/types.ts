@@ -44,7 +44,24 @@ export const GenerativeUiSpecSchema = z.object({
 });
 export type GenerativeUiSpec = z.infer<typeof GenerativeUiSpecSchema>;
 
+export const PendingRepoChangeSchema = z.object({
+  kind: z.literal("update_repo"),
+  repoId: z.string().min(1),
+  patch: z.object({
+    name: z.string().optional(),
+    hostId: z.string().optional(),
+    baseBranch: z.string().optional(),
+    mergePolicy: z.enum(["auto", "ask_on_breaking", "ask_always"]).optional(),
+    sandbox: z.boolean().optional(),
+    verifyCommands: z.array(z.string()).optional(),
+    cowPaths: z.array(z.string()).optional(),
+    startupScript: z.string().optional(),
+  }),
+});
+export type PendingRepoChange = z.infer<typeof PendingRepoChangeSchema>;
+
 export const CardUiPayloadSchema = z.object({
+  promptId: z.string().optional(),
   summary: z.string().optional(),
   recommendation: z.string().optional(),
   consequences: z.string().optional(),
@@ -52,8 +69,17 @@ export const CardUiPayloadSchema = z.object({
   html: z.string().optional(),
   actions: z.array(CardActionSchema).default([]),
   uiState: z.record(z.string(), z.unknown()).default({}),
+  pendingChange: PendingRepoChangeSchema.optional(),
 });
 export type CardUiPayload = z.infer<typeof CardUiPayloadSchema>;
+
+export interface WakeLogRecord {
+  readonly id: number;
+  readonly mate: string;
+  readonly batchId: number;
+  readonly notes: readonly string[];
+  readonly deliveredAt: number;
+}
 
 export interface VerifySummary {
   readonly status: "idle" | "running" | "passed" | "failed" | "landing" | "merged";

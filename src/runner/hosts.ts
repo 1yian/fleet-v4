@@ -119,7 +119,7 @@ function buildRemoteShellScript(command: string, opts?: { readonly cwd?: string;
 }
 
 export async function runOnHost(
-  host: HostConfig,
+  host: HostConfig | undefined,
   command: string,
   opts?: {
     readonly cwd?: string;
@@ -130,7 +130,7 @@ export async function runOnHost(
   const started = Date.now();
   const timeoutMs = opts?.timeoutMs ?? 60_000;
 
-  if (!host.sshTarget) {
+  if (!host?.sshTarget) {
     const cwd = opts?.cwd ? expandHome(opts.cwd) : process.cwd();
     const proc = Bun.spawn(["/bin/sh", "-c", command], {
       cwd,

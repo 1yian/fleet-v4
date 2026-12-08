@@ -13,7 +13,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import type { Card, ChatMessage, ChatToolTrace, DiagnosticsReport } from "../types.ts";
+import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Button, StatusDot, Textarea } from "./ui.tsx";
@@ -25,6 +25,7 @@ interface Props {
   streamingText: string;
   streamingThinking: string;
   streamingTools: ChatToolTrace[];
+  streamingTurnContent?: ChatTurnBlock[];
   streamingStartedAt?: number;
   busy: boolean;
   heldCards: Card[];
@@ -36,7 +37,7 @@ interface Props {
   onSend: (text: string) => Promise<void>;
   onSaveCharter: (content: string) => Promise<void>;
   onChatUiState: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
-  onResolveCard: (cardId: string, payload: { actionId?: string; reply?: string; uiState?: Record<string, unknown> }) => Promise<void>;
+  onResolveCard: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnoozeCard: (cardId: string) => Promise<void>;
   onCardUiState: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
@@ -90,15 +91,12 @@ function MarkdownProse({ text }: { text: string }) {
           code({ className, children, ...props }) {
             const match = /language-([\w-]+)/u.exec(className || "");
             const raw = String(children).replace(/\n$/u, "");
-            const isBlock = Boolean(match) || raw.includes("\n");
+            const isBlock = Boolean(match) || String(children).endsWith("\n");
             if (isBlock) {
               return <CodeBlock language={match?.[1]} code={raw} />;
             }
             return (
-              <code
-                className="rounded-md bg-[var(--bg-elevated)] border border-[var(--border-hairline)] px-1.5 py-0.5 font-mono text-[13.5px] text-[var(--text-primary)]"
-                {...props}
-              >
+              <code className="fleet-inline-code" {...props}>
                 {children}
               </code>
             );
@@ -130,6 +128,7 @@ function MarkdownProse({ text }: { text: string }) {
 
 function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
   const [expanded, setExpanded] = useState(false);
+  const [fullOutput, setFullOutput] = useState(false);
   const isBash = tool.name === "bash";
   const hasDetails = Boolean(tool.input || tool.output);
 
@@ -186,8 +185,17 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
                 Output
               </div>
               <pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
-                {tool.output}
+                {fullOutput || tool.output.length <= 1600 ? tool.output : `${tool.output.slice(0, 1600)}...`}
               </pre>
+              {tool.output.length > 1600 && (
+                <button
+                  type="button"
+                  className="mt-1 text-xs underline text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
+                  onClick={() => setFullOutput((v) => !v)}
+                >
+                  {fullOutput ? "Show less" : "Show full output"}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -220,8 +228,14 @@ function ActivityDrawer({
     else if (hasThinking) labelParts.push("Thinking");
     else labelParts.push("Working");
   } else {
-    if (hasThinking) labelParts.push(`Thought for ${formatDuration(durationMs)}`);
-    if (hasTools) labelParts.push(`${toolList.length} ${toolList.length === 1 ? "step" : "steps"}`);
+    if (hasThinking) labelParts.push(durationMs ? `Thought for ${formatDuration(durationMs)}` : "Thinking");
+    if (hasTools) {
+      if (toolList.length === 1 && toolList[0]?.summary) {
+        labelParts.push(toolList[0].summary);
+      } else {
+        labelParts.push(`${toolList.length} ${toolList.length === 1 ? "step" : "steps"}`);
+      }
+    }
   }
 
   return (
@@ -229,14 +243,15 @@ function ActivityDrawer({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-[13.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+        aria-expanded={open}
+        className="inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-[13.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
       >
         {live ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)] shrink-0" />
         ) : (
           <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-90" : ""}`} />
         )}
-        <span className="truncate max-w-[460px]">{labelParts.join(" · ") || "Details"}</span>
+        <span className="truncate max-w-full">{labelParts.join(" · ") || "Details"}</span>
         {live && <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-90" : ""}`} />}
       </button>
 
@@ -265,6 +280,166 @@ function ActivityDrawer({
   );
 }
 
+function WakeNotice({ msg }: { msg: ChatMessage }) {
+  const [expanded, setExpanded] = useState(false);
+  const lines = msg.text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("Fleet inbox for "));
+  const cleanLines = lines.map((l) => l.replace(/^[-•]\s*/u, ""));
+  const headline = cleanLines[0] ?? msg.text;
+  const more = cleanLines.length > 1 ? ` (+${cleanLines.length - 1} more)` : "";
+  return (
+    <div className="flex flex-col items-start">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:border-[var(--border-subtle)] transition-colors cursor-pointer"
+      >
+        <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? "rotate-90" : ""}`} />
+        <span className="font-medium text-[var(--text-secondary)] shrink-0">Update</span>
+        <span className="truncate">{headline}{more}</span>
+      </button>
+      {expanded && (
+        <div className="mt-1.5 ml-1 pl-3 border-l border-[var(--border-subtle)] space-y-1 text-[12.5px] text-[var(--text-secondary)]">
+          {cleanLines.map((line, i) => (
+            <div key={i} className="break-words">{line}</div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ActivityPill({ text, cardId, onOpenCard }: { text: string; cardId?: string; onOpenCard?: Props["onOpenCard"] }) {
+  return (
+    <button
+      type="button"
+      disabled={!cardId || !onOpenCard}
+      onClick={() => cardId && onOpenCard?.(cardId)}
+      className="inline-flex max-w-full items-center gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1 text-left text-[12px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:border-[var(--border-subtle)] transition-colors disabled:cursor-default cursor-pointer"
+    >
+      <span className="break-words">{text}</span>
+    </button>
+  );
+}
+
+function TurnContent({ blocks, onOpenCard }: { blocks: ChatTurnBlock[]; onOpenCard?: Props["onOpenCard"] }) {
+  return (
+    <div className="space-y-3">
+      {blocks.map((block, index) =>
+        block.type === "card" ? (
+          <div key={block.cardId} className="flex">
+            <ActivityPill text={block.text} cardId={block.cardId} onOpenCard={onOpenCard} />
+          </div>
+        ) : (
+          <MarkdownProse key={index} text={block.text} />
+        ),
+      )}
+    </div>
+  );
+}
+
+function groupLegacyDispatches(messages: ChatMessage[]): ChatMessage[] {
+  const grouped: ChatMessage[] = [];
+  let pending: ChatTurnBlock[] = [];
+  let first: ChatMessage | undefined;
+  for (const msg of messages) {
+    if (msg.role === "system" && msg.id.endsWith("-card") && msg.cardId && msg.text.startsWith(`Dispatched ${msg.cardId}: `)) {
+      first ??= msg;
+      pending.push({ type: "card", text: msg.text, cardId: msg.cardId });
+    } else if (first && msg.role === "assistant") {
+      grouped.push({ ...msg, turnContent: [...pending, ...(msg.turnContent ?? [{ type: "text", text: msg.text }])] });
+      first = undefined;
+      pending = [];
+    } else {
+      if (first) grouped.push({ ...first, role: "assistant", turnContent: pending });
+      first = undefined;
+      pending = [];
+      grouped.push(msg);
+    }
+  }
+  if (first) grouped.push({ ...first, role: "assistant", turnContent: pending });
+  return grouped;
+}
+
+export function ChatMessages({
+  messages,
+  onOpenCard,
+  onChatUiState,
+}: Pick<Props, "messages"> & Partial<Pick<Props, "onOpenCard" | "onChatUiState">>) {
+  return groupLegacyDispatches(messages).map((msg) => {
+    if (msg.role === "system") {
+      if (msg.id.startsWith("fleet-wake-") || msg.text.startsWith("Fleet inbox for ")) {
+        return <WakeNotice key={msg.id} msg={msg} />;
+      }
+      return (
+        <div key={msg.id} className="flex justify-center">
+          <ActivityPill text={msg.text} cardId={msg.cardId} onOpenCard={onOpenCard} />
+        </div>
+      );
+    }
+
+    if (msg.role === "user") {
+      return (
+        <div key={msg.id} className="flex justify-end">
+          <div className="fleet-user-message max-w-[88%] sm:max-w-[70%] whitespace-pre-wrap break-words">
+            {msg.text}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div key={msg.id} className="space-y-3">
+        <div>
+          <ActivityDrawer thinking={msg.thinking} tools={msg.tools} durationMs={msg.durationMs} />
+          {msg.turnContent ? (
+            <TurnContent blocks={msg.turnContent} onOpenCard={onOpenCard} />
+          ) : (
+            msg.text && <MarkdownProse text={msg.text} />
+          )}
+        </div>
+        {(msg.ui?.spec || msg.ui?.html) && (
+          <GenerativeUI
+            spec={msg.ui.spec}
+            html={msg.ui.html}
+            uiState={msg.ui.uiState}
+            onStateChange={(patch) => void onChatUiState?.(msg.id, patch)}
+          />
+        )}
+      </div>
+    );
+  });
+}
+
+export function LiveReply({
+  busy,
+  streamingText,
+  streamingThinking,
+  streamingTools,
+  streamingTurnContent,
+  streamingStartedAt,
+  onOpenCard,
+}: Pick<Props, "busy" | "streamingText" | "streamingThinking" | "streamingTools" | "streamingTurnContent" | "streamingStartedAt"> &
+  Partial<Pick<Props, "onOpenCard">>) {
+  return (
+    busy && (
+      <div className="space-y-2.5">
+        <ActivityDrawer
+          thinking={streamingThinking}
+          tools={streamingTools}
+          durationMs={streamingStartedAt ? Date.now() - streamingStartedAt : undefined}
+          live
+        />
+        {streamingTurnContent && <TurnContent blocks={streamingTurnContent} onOpenCard={onOpenCard} />}
+        {streamingText && <MarkdownProse text={streamingText} />}
+      </div>
+    )
+  );
+}
+
 export function ChatView({
   mateId,
   mateName,
@@ -272,6 +447,7 @@ export function ChatView({
   streamingText,
   streamingThinking,
   streamingTools,
+  streamingTurnContent,
   streamingStartedAt,
   busy,
   heldCards,
@@ -305,7 +481,7 @@ export function ChatView({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, streamingText, streamingTools.length, heldCards.length]);
+  }, [messages.length, streamingText, streamingTools.length, streamingTurnContent?.length, heldCards.length]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -337,7 +513,7 @@ export function ChatView({
   const actionableIssues = (diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
 
   return (
-    <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
+    <div className="fleet-chat flex flex-col h-full min-w-0">
       <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <h1 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
@@ -421,7 +597,7 @@ export function ChatView({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-5 sm:px-7 flex flex-col">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col">
         {messages.length === 0 && !busy && heldCards.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center space-y-3 pb-14">
             <h2 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[var(--text-primary)]">
@@ -447,89 +623,44 @@ export function ChatView({
             )}
           </div>
         ) : (
-          <div className="mx-auto w-full max-w-[var(--chat-max-w)] py-7 sm:py-9 space-y-7">
+          <div className="mx-auto w-full max-w-[var(--chat-max-w)] py-7 sm:py-9 space-y-9">
+            <ChatMessages messages={messages} onOpenCard={onOpenCard} onChatUiState={onChatUiState} />
 
-          {messages.map((msg) => {
-            if (msg.role === "system") {
-              return (
-                <div key={msg.id} className="flex justify-center">
-                  <button
-                    type="button"
-                    disabled={!msg.cardId}
-                    onClick={() => msg.cardId && onOpenCard(msg.cardId)}
-                    className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:border-[var(--border-subtle)] transition-colors disabled:cursor-default cursor-pointer"
-                  >
-                    <span>{msg.text}</span>
-                  </button>
-                </div>
-              );
-            }
-
-            if (msg.role === "user") {
-              return (
-                <div key={msg.id} className="flex justify-end">
-                  <div className="max-w-[85%] sm:max-w-[78%] rounded-2xl bg-[var(--bg-message-user)] border border-[var(--border-hairline)] px-4.5 py-3 text-[15.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
-                    {msg.text}
-                  </div>
-                </div>
-              );
-            }
-
-            return (
-              <div key={msg.id} className="space-y-3">
-                <div>
-                  <ActivityDrawer thinking={msg.thinking} tools={msg.tools} durationMs={msg.durationMs} />
-                  {msg.text && <MarkdownProse text={msg.text} />}
-                </div>
-                {(msg.ui?.spec || msg.ui?.html) && (
-                  <GenerativeUI
-                    spec={msg.ui.spec}
-                    html={msg.ui.html}
-                    uiState={msg.ui.uiState}
-                    onStateChange={(patch) => void onChatUiState(msg.id, patch)}
+            {heldCards.length > 0 && (
+              <div className="space-y-3 pt-1">
+                {heldCards.map((card) => (
+                  <DecisionCardSurface
+                    key={card.cardUi?.promptId ?? card.id}
+                    card={card}
+                    onResolve={onResolveCard}
+                    onSnooze={onSnoozeCard}
+                    onUnsnooze={onUnsnoozeCard}
+                    onUiStateChange={onCardUiState}
+                    onOpenCard={onOpenCard}
                   />
-                )}
+                ))}
               </div>
-            );
-          })}
+            )}
 
-          {heldCards.length > 0 && (
-            <div className="space-y-3 pt-1">
-              {heldCards.map((card) => (
-                <DecisionCardSurface
-                  key={card.id}
-                  card={card}
-                  onResolve={onResolveCard}
-                  onSnooze={onSnoozeCard}
-                  onUnsnooze={onUnsnoozeCard}
-                  onUiStateChange={onCardUiState}
-                  onOpenCard={onOpenCard}
-                />
-              ))}
-            </div>
-          )}
+            <LiveReply
+              busy={busy}
+              streamingText={streamingText}
+              streamingThinking={streamingThinking}
+              streamingTools={streamingTools}
+              streamingTurnContent={streamingTurnContent}
+              streamingStartedAt={streamingStartedAt}
+              onOpenCard={onOpenCard}
+            />
 
-          {busy && (
-            <div className="space-y-2.5">
-              <ActivityDrawer
-                thinking={streamingThinking}
-                tools={streamingTools}
-                durationMs={streamingStartedAt ? Date.now() - streamingStartedAt : undefined}
-                live
-              />
-              {streamingText && <MarkdownProse text={streamingText} />}
-            </div>
-          )}
-
-          <div ref={endRef} />
+            <div ref={endRef} />
           </div>
         )}
       </div>
 
-      <div className="shrink-0 px-5 sm:px-7 pb-5 pt-2">
+      <div className="shrink-0 px-5 sm:px-7 pb-6 pt-2">
         <form
           onSubmit={handleSubmit}
-          className="mx-auto max-w-[var(--chat-max-w)] rounded-[22px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--border-strong)] transition-colors"
+          className="fleet-composer mx-auto max-w-[var(--chat-max-w)] focus-within:border-[var(--border-strong)] transition-colors"
           style={{ boxShadow: "var(--shadow-composer)" }}
         >
           <textarea
@@ -544,16 +675,18 @@ export function ChatView({
             }}
             rows={1}
             placeholder={`Message ${mateName}...`}
-            className="w-full resize-none bg-transparent px-4.5 pt-4 pb-2.5 text-[15.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]"
+            className="flex-1 min-w-0 resize-none bg-transparent px-2 py-1 text-[length:var(--chat-type)] leading-[var(--chat-leading)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]"
           />
-          <div className="flex items-center justify-between px-3.5 pb-3 pt-1">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => onOpenSettings("projects")}
+              title={`${projectCount} projects · ${machineCount} machines - project settings`}
+              aria-label="Open project settings"
               className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[13px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>
+              <span className="hidden lg:inline">
                 {projectCount} {projectCount === 1 ? "project" : "projects"} · {machineCount}{" "}
                 {machineCount === 1 ? "machine" : "machines"}
               </span>

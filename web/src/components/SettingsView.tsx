@@ -30,6 +30,7 @@ export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "model
 interface Props {
   data: BootstrapPayload;
   initialTab?: SettingsTab;
+  projectId?: string;
   theme: "dark" | "light";
   onToggleTheme: (next: "dark" | "light") => void;
   onRefresh: () => Promise<void>;
@@ -44,7 +45,15 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }>
   { id: "models", label: "Models & Safety", icon: Cpu },
 ];
 
-export function SettingsView({ data, initialTab = "general", theme, onToggleTheme, onRefresh, onAskFirstMate }: Props) {
+export function SettingsView({
+  data,
+  initialTab = "general",
+  projectId,
+  theme,
+  onToggleTheme,
+  onRefresh,
+  onAskFirstMate,
+}: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
 
   useEffect(() => {
@@ -91,7 +100,7 @@ export function SettingsView({ data, initialTab = "general", theme, onToggleThem
                 onAskFirstMate={onAskFirstMate}
               />
             )}
-            {tab === "projects" && <ProjectsSection data={data} onRefresh={onRefresh} />}
+            {tab === "projects" && <ProjectsSection key={projectId ?? "default"} data={data} projectId={projectId} onRefresh={onRefresh} />}
             {tab === "machines" && <MachinesSection data={data} onRefresh={onRefresh} />}
             {tab === "lanes" && <LanesMemorySection data={data} onRefresh={onRefresh} />}
             {tab === "models" && <ModelsSafetySection data={data} />}
@@ -213,22 +222,31 @@ function GeneralSection({
   );
 }
 
-function ProjectsSection({ data, onRefresh }: { data: BootstrapPayload; onRefresh: () => Promise<void> }) {
+function ProjectsSection({
+  data,
+  projectId,
+  onRefresh,
+}: {
+  data: BootstrapPayload;
+  projectId?: string;
+  onRefresh: () => Promise<void>;
+}) {
   const repos = data.config.repos;
   const hosts = data.config.hosts;
   const localHostId = data.diagnostics.server.localHostId;
 
-  const [selectedId, setSelectedId] = useState<string>(repos[0]?.id ?? "__new__");
-  const [sourceInput, setSourceInput] = useState(repos[0]?.source || repos[0]?.path || "");
-  const [nameInput, setNameInput] = useState(repos[0]?.name ?? "");
-  const [idInput, setIdInput] = useState(repos[0]?.id ?? "");
-  const [hostId, setHostId] = useState(repos[0]?.hostId || localHostId);
-  const [baseBranch, setBaseBranch] = useState(repos[0]?.baseBranch ?? "main");
-  const [mergePolicy, setMergePolicy] = useState<MergePolicy>(repos[0]?.mergePolicy ?? "ask_on_breaking");
-  const [sandbox, setSandbox] = useState(repos[0]?.sandbox ?? true);
-  const [verifyText, setVerifyText] = useState((repos[0]?.verifyCommands ?? []).join("\n"));
-  const [cowText, setCowText] = useState((repos[0]?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "));
-  const [startupScript, setStartupScript] = useState(repos[0]?.startupScript ?? "");
+  const initialRepo = repos.find((r) => r.id === projectId) ?? repos[0];
+  const [selectedId, setSelectedId] = useState<string>(initialRepo?.id ?? "__new__");
+  const [sourceInput, setSourceInput] = useState(initialRepo?.source || initialRepo?.path || "");
+  const [nameInput, setNameInput] = useState(initialRepo?.name ?? "");
+  const [idInput, setIdInput] = useState(initialRepo?.id ?? "");
+  const [hostId, setHostId] = useState(initialRepo?.hostId || localHostId);
+  const [baseBranch, setBaseBranch] = useState(initialRepo?.baseBranch ?? "main");
+  const [mergePolicy, setMergePolicy] = useState<MergePolicy>(initialRepo?.mergePolicy ?? "ask_on_breaking");
+  const [sandbox, setSandbox] = useState(initialRepo?.sandbox ?? true);
+  const [verifyText, setVerifyText] = useState((initialRepo?.verifyCommands ?? []).join("\n"));
+  const [cowText, setCowText] = useState((initialRepo?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "));
+  const [startupScript, setStartupScript] = useState(initialRepo?.startupScript ?? "");
   const [saving, setSaving] = useState(false);
   const [cloning, setCloning] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -238,7 +256,7 @@ function ProjectsSection({ data, onRefresh }: { data: BootstrapPayload; onRefres
   const [testing, setTesting] = useState(false);
   const [secretName, setSecretName] = useState("");
   const [secretValue, setSecretValue] = useState("");
-  const [secretScope, setSecretScope] = useState(repos[0]?.id ?? "global");
+  const [secretScope, setSecretScope] = useState(initialRepo?.id ?? "global");
 
   const selectRepo = (repo: RepoConfig | null) => {
     setTestOutput(null);
