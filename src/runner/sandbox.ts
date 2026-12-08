@@ -141,7 +141,7 @@ export function createWorkerExecutionEnv(spec: SandboxSpec, extraEnv?: Record<st
           }
           if (os === "linux") {
             const home = homedir();
-            const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/dev/shm", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", spec.worktreePath, spec.worktreePath];
+            const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/dev/shm", "--proc", "/proc", "--tmpfs", "/tmp", "--setenv", "TMPDIR", "/tmp", "--bind", spec.worktreePath, spec.worktreePath];
             if (existsSync(attachmentRoot)) args.push("--ro-bind", attachmentRoot, attachmentRoot);
             // A file bind mount cannot allow lock creation or atomic replacement.
             // Do not mount the entire common dir writable to enable packed-refs.
