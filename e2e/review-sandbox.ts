@@ -15,11 +15,13 @@ const repo = `${root}/builder`;
 try {
   const head = await run(`set -eu; git init -q ${q(repo)}; cd ${q(repo)}; echo evidence >file; git add file; git -c user.name=test -c user.email=test@local commit -qm initial; git rev-parse HEAD`);
   const copy = await prepareReviewCopy(host, repo, head);
-  const launch = await prepareReviewLaunch(host, copy);
+  const credential = `${root}/mock credential`;
+  await run(`echo fixture > ${q(credential)}`);
+  const launch = await prepareReviewLaunch(host, copy, [credential]);
   try {
-    const res = await reviewExec(host, launch, `set -eu; test "$(cat file)" = evidence; test "$(git rev-parse HEAD)" = ${q(head)}; echo ok > "$TMPDIR/out"; if touch forbidden || git update-ref refs/heads/forbidden HEAD; then exit 1; fi`);
+    const res = await reviewExec(host, launch, `set -eu; test "$(cat file)" = evidence; test "$(git rev-parse HEAD)" = ${q(head)}; echo ok > "$TMPDIR/out"; if cat ${q(credential)} >/dev/null || touch forbidden || git update-ref refs/heads/forbidden HEAD; then exit 1; fi`);
     if (!res.ok) throw new Error(res.stderr);
     await run(`test ! -e ${q(`${copy}/forbidden`)} && ! git -C ${q(repo)} show-ref --verify --quiet refs/heads/forbidden`);
-    console.log(`PASS ${launch.os}: read file and detached HEAD, wrote scratch, denied checkout and git-ref writes.`);
+    console.log(`PASS ${launch.os}: read file and detached HEAD, wrote scratch, denied credential read and checkout/git-ref writes.`);
   } finally { await run(`rm -rf -- ${q(launch.scratch)}`); }
 } finally { await run(`rm -rf -- ${q(root)}`); }

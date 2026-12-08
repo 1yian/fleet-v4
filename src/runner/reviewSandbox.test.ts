@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
-import { reviewLaunchArgs } from "./reviewSandbox.ts";
+import { reviewLaunchArgs, reviewerProtectedPaths } from "./reviewSandbox.ts";
 
-const paths = { copy: "/work/review", gitDir: "/repo/.git", scratch: "/private/tmp/reviewer" };
+const paths = { protectedPaths: reviewerProtectedPaths("/Users/test", "/custom fleet"), copy: "/work/review", gitDir: "/repo/.git", scratch: "/private/tmp/reviewer" };
 test("Seatbelt denies checkout and common-dir writes; only scratch is writable", () => {
   const [bin, , profile] = reviewLaunchArgs({ ...paths, os: "Darwin" }, "pwd");
   expect(bin).toBe("/usr/bin/sandbox-exec");
-  expect(profile).toContain('(deny file-write*)\n(allow file-write* (subpath "/private/tmp/reviewer")');
+  expect(profile).toContain('(deny file-write*)\n(allow file-write* (subpath "/private/tmp/reviewer") (literal "/dev/null"))');
+  expect(profile).toContain('(deny network*)');
+  expect(profile).not.toContain('(deny file-read-data)');
+  const readRule = profile?.split('\n').find(line => line.startsWith('(deny file-read* '));
+  for (const path of ['/Users/test/.fleet-v4/secrets', '/custom fleet/secrets', '/Users/test/.ssh', '/Users/test/.pi/agent/auth.json', '/Users/test/Library/Keychains', '/Library/Keychains']) {
+    expect(readRule).toContain(`(subpath ${JSON.stringify(path)})`);
+  }
   expect(profile).toEndWith('(deny file-write* (subpath "/work/review") (subpath "/repo/.git"))');
 });
 test("bubblewrap exposes both repository mounts read-only and binds only private scratch writable", () => {
@@ -13,5 +19,9 @@ test("bubblewrap exposes both repository mounts read-only and binds only private
   const mounts = (flag: string) => argv.flatMap((v, i) => v === flag ? [argv.slice(i+1, i+3)] : []);
   expect(mounts("--bind")).toEqual([[paths.scratch, paths.scratch]]);
   expect(mounts("--ro-bind")).toEqual([[paths.copy, paths.copy], [paths.gitDir, paths.gitDir]]);
+  expect(argv).toContain('--unshare-all');
+  expect(argv).not.toContain('--share-net');
+  expect(mounts('--ro-bind-try').map(([source]) => source)).toEqual(['/usr', '/bin', '/lib', '/lib64', '/etc/ld.so.cache']);
+  expect(() => reviewLaunchArgs({ ...paths, copy: '/Users/test', os: 'Linux' }, 'pwd')).toThrow('overlaps review mount');
   expect(() => reviewLaunchArgs({ ...paths, os: "unknown" }, "pwd")).toThrow();
 });
