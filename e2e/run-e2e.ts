@@ -770,8 +770,13 @@ async function run(): Promise<void> {
     await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
 
     await repoAndWorkerPromise;
-    await page.clickText("label", "Show done");
-    await page.clickText("aside button", "Add multiply helper");
+    const demoProject = 'aside nav li:has(> div > button[title^="Demo App ·"])';
+    const projectButtons = `${demoProject} button`;
+    const closedState = await page.waitFor<string>(`[...document.querySelectorAll(${JSON.stringify(projectButtons)})]
+      .find((button) => button.textContent.startsWith("Closed · "))?.getAttribute("aria-expanded")`, "Demo App Closed section");
+    assert(closedState === "false", "Demo App history should start collapsed");
+    await page.clickText(projectButtons, /^Closed · /);
+    await page.clickText(projectButtons, "Add multiply helper");
     await page.waitForText("Worker trace");
     await page.screenshot(join(SHOTS_DIR, "02b-worker-trace.png"));
 

@@ -1,12 +1,13 @@
 import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
 import type { Card, Initiative, LaneConfig, RepoConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "verify">;
+type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "verify">;
 
 export interface Prerequisite {
   id: string;
   title: string;
   exists: boolean;
+  satisfied?: true;
   problem?: "canceled" | "failed";
 }
 
@@ -17,6 +18,7 @@ export interface NavNode {
   lane?: LaneConfig;
   project?: { id: string | null; mateId: string; hostId?: string };
   initiative?: Initiative;
+  closedSection?: true;
   children: NavNode[];
   cardCount: number;
   closedCount: number;
@@ -28,14 +30,13 @@ export interface NavNode {
 
 export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
 
-const rowRank = (n: NavNode) => n.closedCount ? 3 : n.status === "running" ? 0 : n.status === "captain" ? 1 : 2;
+const rowRank = (n: NavNode) => n.status === "running" ? 0 : n.status === "captain" ? 1 : 2;
 const compareCards = (a: NavNode, b: NavNode) => rowRank(a) - rowRank(b) || a.card!.createdAt - b.card!.createdAt || a.key.localeCompare(b.key);
 
 // Sort sibling rows. An initiative stays together and acts as a single unit in
 // its project; dependencies that cross that boundary are still explicit badges.
 function orderRows(rows: NavNode[]): NavNode[] {
   const owner = new Map<string, NavNode>();
-  const byId = new Map<string, NavNode>();
   const members = (row: NavNode) => row.card ? [row] : row.children;
   const best = new Map<NavNode, NavNode>();
   const outgoing = new Map<NavNode, Set<NavNode>>();
@@ -46,7 +47,6 @@ function orderRows(rows: NavNode[]): NavNode[] {
     incoming.set(row, 0);
     for (const leaf of members(row)) {
       owner.set(leaf.card!.id, row);
-      byId.set(leaf.card!.id, leaf);
       const current = best.get(row);
       if (!current || compareCards(leaf, current) < 0) best.set(row, leaf);
     }
@@ -56,15 +56,17 @@ function orderRows(rows: NavNode[]): NavNode[] {
     for (const leaf of members(row)) {
       for (const id of leaf.card!.needs) {
         const parent = owner.get(id);
-        if (!parent || (parent === row && !row.card) || (!leaf.closedCount && byId.get(id)?.closedCount)) continue;
+        if (!parent || (parent === row && !row.card)) continue;
         const edges = outgoing.get(parent)!;
         if (edges.has(row)) continue;
         edges.add(row);
         incoming.set(row, incoming.get(row)! + 1);
       }
     }
-    const need = row.prerequisites?.[0];
-    if (row.status !== "waiting" || row.prerequisites?.length !== 1 || !need || need.problem) continue;
+    if (row.status !== "waiting") continue;
+    const pending = row.prerequisites?.filter((need) => !need.satisfied);
+    const need = pending?.[0];
+    if (pending?.length !== 1 || !need || need.problem) continue;
     const parent = owner.get(need.id);
     if (!parent?.card || parent === row) continue;
     const children = chainChildren.get(parent) ?? [];
@@ -97,7 +99,7 @@ function orderRows(rows: NavNode[]): NavNode[] {
 
 export function navigationTree(
   lanes: readonly LaneConfig[], cards: readonly TreeCard[], initiatives: readonly Initiative[],
-  repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed: boolean,
+  repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[],
 ) {
   const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], cardCount: 0, closedCount: 0, ...extra });
   const root = mk("mate:firstmate", "First Mate");
@@ -121,11 +123,11 @@ export function navigationTree(
   const reposById = new Map(repos.map((repo) => [repo.id, repo]));
   const initById = new Map(initiatives.map((init) => [init.id, init]));
   const initByProject = new Map<NavNode, Map<string, NavNode>>();
+  const closedByProject = new Map<NavNode, NavNode>();
   const cardsById = new Map(cards.map((card) => [card.id, card]));
   const now = Date.now();
   for (const c of cards) {
     const closed = isClosed(c);
-    if (!showClosed && closed) continue;
     const mate = mates.get(c.mate) ?? root;
     let projects = projectsByMate.get(mate);
     if (!projects) projectsByMate.set(mate, projects = new Map());
@@ -138,13 +140,23 @@ export function navigationTree(
       });
       projects.set(c.project, group);
     }
-    const prerequisites = closed ? [] : [...new Set(c.needs)].flatMap((id): Prerequisite[] => {
+    const prerequisites = closed ? [] : [...new Set(c.needs)].map((id): Prerequisite => {
       const need = cardsById.get(id);
-      if (need?.state === "done") return [];
       const problem = need?.state === "canceled" ? "canceled" : need?.state === "held" && need.verify?.status === "failed" ? "failed" : undefined;
-      return [{ id, title: need?.title ?? id, exists: !!need, problem }];
+      if (need?.state === "done") return { id, title: need.title, exists: true, satisfied: true };
+      return { id, title: need?.title ?? id, exists: !!need, problem };
     });
     const leaf = mk(`card:${c.id}`, c.title, { card: c, status: cardStatus(c, now), cardCount: 1, closedCount: Number(closed), prerequisites });
+    if (closed) {
+      // Keep history flat, even for cards that belong to an initiative.
+      let section = closedByProject.get(group);
+      if (!section) {
+        section = mk(`${group.key}:closed`, "Closed", { closedSection: true });
+        closedByProject.set(group, section);
+      }
+      section.children.push(leaf);
+      continue;
+    }
     const initiative = c.initiativeId ? initById.get(c.initiativeId) : undefined;
     if (initiative?.mate === c.mate) {
       // A cross-project initiative is shown in each bucket with only that bucket's cards.
@@ -163,7 +175,14 @@ export function navigationTree(
   }
   for (const nodes of initByProject.values()) for (const node of nodes.values()) node.children = orderRows(node.children);
   for (const [mate, groups] of projectsByMate) {
-    for (const group of groups.values()) group.children = orderRows(group.children);
+    for (const group of groups.values()) {
+      group.children = orderRows(group.children);
+      const section = closedByProject.get(group);
+      if (section) {
+        section.children.sort((a, b) => b.card!.updatedAt - a.card!.updatedAt || a.key.localeCompare(b.key));
+        group.children.push(section);
+      }
+    }
     const projects = Array.from(groups.values()).filter((n) => n.project?.id !== null);
     projects.sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
     mate.children = mate.children.concat(projects);

@@ -1,13 +1,14 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Hourglass, Layers, MessageSquare, Pencil, X } from "lucide-react";
 import type { Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
-import { navigationTree, type NavNode } from "../navigationTree.ts";
+import { isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { Collapsible } from "./ui.tsx";
 
 const STORAGE_KEY = "fleet-navigation-v1";
+const CLOSED_PAGE_SIZE = 10;
 export function useNavigationPrefs() {
   const [prefs, setPrefs] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") ?? {}; } catch { return {}; }
@@ -46,6 +47,7 @@ function RunningElapsed({ since }: { since: number }) {
 }
 
 function isExpanded(n: NavNode, prefs: Record<string, boolean>) {
+  if (n.closedSection) return prefs[n.key] === true;
   return (prefs[n.key] ?? (n.initiative ? prefs[`initiative:${n.initiative.id}`] : undefined)) !== false;
 }
 
@@ -88,8 +90,11 @@ export const MateTree = memo(function MateTree({
   const [editTitle, setEditTitle] = useState("");
   const [hoveredCard, setHoveredCard] = useState<string | null>(null);
   const [focusedCard, setFocusedCard] = useState<string | null>(null);
-  const showClosed = prefs.closed === true;
-  const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed), [lanes, cards, initiatives, repos, showClosed]);
+  const [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
+  const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos), [lanes, cards, initiatives, repos]);
+  const shownChildren = useCallback((n: NavNode) => n.closedSection
+    ? n.children.slice(0, closedLimits[n.key] ?? CLOSED_PAGE_SIZE)
+    : n.children, [closedLimits]);
   const projectHosts = useMemo(() => new Map(repos.map(({ id, hostId }) => [id, hostId || localHostId])), [repos, localHostId]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const hasRunning = useMemo(() => cards.some((card) => card.state === "running"), [cards]);
@@ -97,11 +102,11 @@ export const MateTree = memo(function MateTree({
     const visible = new Map<string, NavNode>();
     const visit = (n: NavNode) => {
       if (n.card) visible.set(n.card.id, n);
-      else if (isExpanded(n, prefs)) n.children.forEach(visit);
+      else if (isExpanded(n, prefs)) shownChildren(n).forEach(visit);
     };
     visit(root);
     return visible;
-  }, [root, prefs]);
+  }, [root, prefs, shownChildren]);
   const spotlight = (hoveredCard && visibleCards.has(hoveredCard) ? hoveredCard : focusedCard);
   const related = new Set<string>();
   if (spotlight && visibleCards.has(spotlight)) {
@@ -110,12 +115,25 @@ export const MateTree = memo(function MateTree({
     related.delete(spotlight);
   }
 
-  const renderChildren = (n: NavNode, expanded: boolean) =>
-    n.children.length > 0 && (
+  const renderChildren = (n: NavNode, expanded: boolean) => {
+    const children = shownChildren(n);
+    if (!children.length) return null;
+    return (
       <Collapsible open={expanded}>
-        <ul inert={!expanded} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">{n.children.map(row)}</ul>
+        <ul inert={!expanded} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
+          {children.map(row)}
+          {children.length < n.children.length && (
+            <li>
+              <button type="button" onClick={() => setClosedLimits((prev) => ({ ...prev, [n.key]: (prev[n.key] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))}
+                className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">
+                Show older…
+              </button>
+            </li>
+          )}
+        </ul>
       </Collapsible>
     );
+  };
 
   const toggleBtn = (n: NavNode, expanded: boolean, prefix = "") => (
     <button
@@ -135,13 +153,29 @@ export const MateTree = memo(function MateTree({
     const { card, lane, project, initiative } = n;
     const expanded = isExpanded(n, prefs);
 
+    if (n.closedSection) {
+      return (
+        <li key={n.key}>
+          <button type="button" aria-expanded={expanded} onClick={() => save(n.key, !expanded)}
+            className="flex w-full items-center gap-1.5 rounded-lg px-1 py-1.5 text-left text-[12.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">
+            <ChevronRight size={14} aria-hidden className={`shrink-0 transition-transform duration-200 ${expanded ? "rotate-90" : ""}`} />
+            <span>Closed · {n.closedCount}</span>
+          </button>
+          {renderChildren(n, expanded)}
+        </li>
+      );
+    }
+
     if (card) {
+      const closed = isClosed(card);
       const active = view.kind === "card" && view.cardId === card.id;
       const status = n.status!;
       const needs = n.prerequisites ?? [];
-      const blocked = needs.some((need) => need.problem);
-      const waiting = needs.length && card.state === "waiting"
-        ? `${blocked ? "Blocked by" : "Starts after"} ${(blocked ? needs.filter((need) => need.problem) : needs).map((need) => need.title).join(", ")}` : null;
+      const pending = needs.filter((need) => !need.satisfied);
+      const blocked = pending.filter((need) => need.problem);
+      const waiting = pending.length && card.state === "waiting"
+        ? `${blocked.length ? "Blocked by" : "Starts after"} ${(blocked.length ? blocked : pending).map((need) => need.title).join(", ")}` : null;
+      const badgeNeeds = n.railFrom ? needs.filter((need) => need.satisfied) : needs;
       const location = card.host && card.host !== (card.project ? projectHosts.get(card.project) : undefined) ? hostLabel(card.host) : null;
       const runningSince = status === "running" ? card.runningSince : null;
       const highlighted = related.has(card.id);
@@ -154,7 +188,7 @@ export const MateTree = memo(function MateTree({
           onMouseLeave={() => setHoveredCard(null)}
           onFocus={() => setFocusedCard(card.id)}
           onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocusedCard(null); }}
-          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"} ${highlighted ? "bg-[var(--bg-hover)] ring-1 ring-inset ring-[var(--border-strong)]" : ""} ${dimmed ? "opacity-50" : ""}`}
+          className={`relative flex flex-col rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : closed ? "text-[var(--text-muted)] hover:text-[var(--text-secondary)]" : "text-[var(--text-secondary)]"} ${highlighted ? "bg-[var(--bg-hover)] ring-1 ring-inset ring-[var(--border-strong)]" : ""} ${dimmed ? "opacity-50" : ""}`}
         >
           {n.railFrom && <span aria-hidden data-dependency-rail="from" className="pointer-events-none absolute left-[10.5px] top-0 h-[9px] w-px bg-[var(--border-strong)]" />}
           {n.railTo && <span aria-hidden data-dependency-rail="to" className="pointer-events-none absolute left-[10.5px] top-[21px] -bottom-0.5 w-px bg-[var(--border-strong)]" />}
@@ -177,7 +211,7 @@ export const MateTree = memo(function MateTree({
               )}
             </span>
           </button>
-          {!!needs.length && !n.railFrom && <RelatedBadge needs={needs} onSelect={onSelect} />}
+          {!!badgeNeeds.length && <RelatedBadge needs={badgeNeeds} onSelect={onSelect} />}
         </li>
       );
     }
@@ -278,12 +312,6 @@ export const MateTree = memo(function MateTree({
   return (
     <nav aria-label="Mate, project, initiative, and card hierarchy">
       <RunningClock active={hasRunning}><ul className="space-y-0.5">{row(root)}</ul></RunningClock>
-      <div className="mt-3 px-2.5 flex items-center">
-        <label className="flex gap-2 items-center text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition-colors cursor-pointer select-none">
-          <input type="checkbox" checked={showClosed} onChange={(e) => save("closed", e.target.checked)} className="accent-[var(--brand)] cursor-pointer" />
-          Show done &amp; canceled
-        </label>
-      </div>
     </nav>
   );
 });
