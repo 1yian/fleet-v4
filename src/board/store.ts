@@ -771,9 +771,8 @@ export class CardStore {
       const reviewerHold = holder === "reviewer" && by === "system:review" &&
         (existing.kindSource === "host:review" || (existing.createdBy === "system:review" && existing.branchFrom !== null));
       const pipelineHold = ownerReturn || reviewerHold;
-      // A pipeline transition must never emit a captain decision. Chase still
-      // uses the normal immediate-parent route, not the hand-back exception.
-      if (holder === "captain" || !pipelineHold) {
+      const pullApproval = by === "system:landing" && holder === "captain" && existing.holder === "merge-queue" && existing.verify?.pull?.hold?.kind === "approval";
+      if (!pullApproval && (holder === "captain" || !pipelineHold)) {
         this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
       }
       if (existing.state !== "held" && holder !== existing.mate && !reviewerHold) throw new Error("Hold with the card's mate first.");

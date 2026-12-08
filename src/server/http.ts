@@ -279,7 +279,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         return json(await runtime.addOrCloneRepo({
           id: typeof b["id"] === "string" ? b["id"] : undefined, name: typeof b["name"] === "string" ? b["name"] : undefined, source,
           hostId: typeof b["hostId"] === "string" ? b["hostId"] : undefined, baseBranch: typeof b["baseBranch"] === "string" ? b["baseBranch"] : undefined,
-          delivery: RepoConfigSchema.shape.delivery.parse(b.delivery), mergeMethod: RepoConfigSchema.shape.mergeMethod.parse(b.mergeMethod),
+          delivery: RepoConfigSchema.shape.delivery.parse(b.delivery), mergeMethod: RepoConfigSchema.shape.mergeMethod.parse(b.mergeMethod), prCiTimeoutMs: RepoConfigSchema.shape.prCiTimeoutMs.parse(b.prCiTimeoutMs),
           publishToOrigin: b["publishToOrigin"] === true, mergePolicy: mp, rigor, review_reviewer_per_round: reviewCadence, sandbox: typeof b["sandbox"] === "boolean" ? b["sandbox"] : true,
           cowPaths: Array.isArray(b["cowPaths"]) ? (b["cowPaths"] as string[]) : undefined,
           startupScript: typeof b["startupScript"] === "string" ? b["startupScript"] : "", maxReviewRounds: typeof b["maxReviewRounds"] === "number" ? b["maxReviewRounds"] : 2,

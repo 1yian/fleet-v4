@@ -8,17 +8,22 @@ export function pullBody(card: Card, evidence: string, fleetUrl: string): string
 }
 
 type Published = NonNullable<VerifySummary["pull"]>;
-type Snapshot = Omit<Published, "publishedAt"> & { failed: string[]; blocked?: string; rebase?: string; calculating: boolean };
+type Check = { name: string; bucket: "pass" | "fail" | "pending" | "skipping" | "cancel"; link: string };
+type Snapshot = Pick<Published, "url" | "head" | "state" | "ci"> & { failed: Check[]; approval?: string; rebase?: string; calculating: boolean; key: string };
 export class InvalidPull extends Error {}
 const CI_REGISTRATION_GRACE_MS = 120_000;
-const fields = "baseRefName,headRefName,headRefOid,isCrossRepository,state,statusCheckRollup,mergeable,mergeStateStatus,reviewDecision";
+const fields = "baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository,state,statusCheckRollup,mergeable,mergeStateStatus,reviewDecision";
 export class PullDelivery {
   constructor(private repo: RepoConfig, private host: HostConfig | undefined, private branch: string) {
     if (!branch.startsWith("fleet/") || branch === repo.baseBranch) throw Error("Unsafe delivery branch.");
   }
 
+  private command(command: string) {
+    return runOnHost(this.host, command, { cwd: this.repo.path, env: { GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" } });
+  }
+
   private async run(command: string, problem: string) {
-    const r = await runOnHost(this.host, command, { cwd: this.repo.path, env: { GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" } });
+    const r = await this.command(command);
     if (!r.ok) throw Error(problem);
     return r.stdout.trim();
   }
@@ -28,7 +33,6 @@ export class PullDelivery {
     await this.run("gh auth status >/dev/null 2>&1", "Authenticate gh on the project machine.");
     const target = await this.run('gh repo view "$(git remote get-url origin)" --json nameWithOwner --jq .nameWithOwner', "Cannot identify GitHub origin.");
     const gh = `gh pr --repo ${q(target)}`;
-    // Recover a create whose response was lost; never replace a closed PR.
     const existing = card.verify?.pull?.url || await this.run(`${gh} list --state all --head ${q(this.branch)} --base ${q(this.repo.baseBranch)} --json url,isCrossRepository --jq ${q('map(select(.isCrossRepository == false))[0].url // empty')}`, "Cannot look up pull request.");
     if (existing && new URL(existing).pathname.split("/").slice(1, 3).join("/").toLowerCase() !== target.toLowerCase()) throw Error("PR does not belong to this origin.");
     const saved = card.verify?.pull;
@@ -36,8 +40,6 @@ export class PullDelivery {
     const prior = existing ? await this.inspect(existing, publishedAt) : undefined;
     if (prior && prior.state !== "open") return { url: prior.url, head: prior.head, state: prior.state, ci: prior.ci, publishedAt };
     const ref = `refs/heads/${this.branch}`;
-    // Only replace a non-fast-forward head that Fleet itself published. The
-    // lease also detects an edit racing this snapshot.
     const lease = prior && saved?.head === prior.head ? q(`--force-with-lease=${ref}:${prior.head}`) : "";
     await this.run(`test "$(git rev-parse ${q(ref)})" = ${q(head)} && git push ${lease} origin ${q(`${head}:${ref}`)}`, "Cannot push verified worker branch; check origin and branch history.");
     if (existing) {
@@ -52,27 +54,30 @@ export class PullDelivery {
     if (!/^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d+$/u.test(url)) throw new InvalidPull("Invalid GitHub pull request URL.");
     const p = JSON.parse(await this.run(`gh pr view ${q(url)} --json ${fields}`, "Cannot read GitHub pull request."));
     if (p.baseRefName !== this.repo.baseBranch || p.headRefName !== this.branch || p.isCrossRepository !== false || !["OPEN","CLOSED","MERGED"].includes(p.state)) throw new InvalidPull("Pull request target changed.");
-    const failed: string[] = [];
-    let pending = p.statusCheckRollup.length === 0 && Date.now() - publishedAt < CI_REGISTRATION_GRACE_MS;
-    for (const check of p.statusCheckRollup) {
-      const result = check.state || (check.status === "COMPLETED" ? check.conclusion : "PENDING");
-      if (["FAILURE","ERROR","TIMED_OUT","CANCELLED","ACTION_REQUIRED","STARTUP_FAILURE","STALE"].includes(result)) failed.push(check.name || check.context || "CI check");
-      else if (!["SUCCESS","NEUTRAL","SKIPPED"].includes(result)) pending = true;
+    const checks: Check[] = [];
+    const rollup = (p.statusCheckRollup ?? []) as Array<{ state?: string; status?: string; conclusion?: string }>;
+    if (p.state === "OPEN" && rollup.some(check => !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(check.state ?? (check.status === "COMPLETED" ? check.conclusion ?? "" : "")))) {
+      const result = await this.command(`gh pr checks ${q(url)} --required --json name,bucket,link`);
+      if (result.ok) checks.push(...JSON.parse(result.stdout) as Check[]);
+      else if (!/^no (?:required )?checks reported on the /u.test(result.stderr)) throw Error(result.stderr.trim() || "Cannot read required GitHub checks.");
     }
-    const rebase = p.mergeable === "CONFLICTING" || p.mergeStateStatus === "DIRTY"
+    const failed = checks.filter(check => check.bucket === "fail" || check.bucket === "cancel");
+    const pending = checks.some(check => check.bucket === "pending") ||
+      (rollup.length === 0 && p.mergeStateStatus !== "BLOCKED" && Date.now() - publishedAt < CI_REGISTRATION_GRACE_MS);
+    const rebase = p.mergeable === "CONFLICTING" || ["CONFLICTING", "DIRTY"].includes(p.mergeStateStatus)
       ? `GitHub PR conflicts with ${this.repo.baseBranch}.`
       : p.mergeStateStatus === "BEHIND" ? `GitHub PR is behind ${this.repo.baseBranch}.` : undefined;
-    const blocked = !rebase && p.mergeStateStatus === "BLOCKED"
-      ? p.reviewDecision === "CHANGES_REQUESTED" ? "GitHub review changes requested"
-        : p.reviewDecision === "REVIEW_REQUIRED" ? "required GitHub approval" : "GitHub merge requirements"
-      : undefined;
+    const approval = p.reviewDecision === "REVIEW_REQUIRED" ? "This PR needs your approval on GitHub."
+      : p.reviewDecision === "CHANGES_REQUESTED" ? "GitHub requested changes. This PR needs your approval after the changes are addressed." : undefined;
     const calculating = p.mergeable === "UNKNOWN" || p.mergeStateStatus === "UNKNOWN";
-    return { url, state: p.state.toLowerCase(), head: p.headRefOid, failed, blocked, rebase, calculating, ci: failed.length ? "failed" : pending ? "pending" : "passed" };
+    const ci = failed.length ? "failed" : pending ? "pending" : "passed";
+    const key = JSON.stringify([rebase ? p.baseRefOid : null, p.mergeable, p.mergeStateStatus, p.reviewDecision, ci, checks.map(c => `${c.name}:${c.bucket}`).sort()]);
+    return { url, state: p.state.toLowerCase(), head: p.headRefOid, failed, approval, rebase, calculating, ci, key };
   }
 
-  async merge(url: string, head: string) {
-    // No --admin or --auto. GitHub is authoritative for required checks and reviews.
-    await this.run(`gh pr merge ${q(url)} --${this.repo.mergeMethod} --match-head-commit ${q(head)}`, "GitHub did not merge the verified PR head.");
+  async merge(url: string, head: string): Promise<string | null> {
+    const result = await this.command(`gh pr merge ${q(url)} --${this.repo.mergeMethod} --match-head-commit ${q(head)}`);
+    return result.ok ? null : (result.stderr.trim() || result.stdout.trim() || `gh pr merge exited with status ${result.exitCode}.`);
   }
 
   async deleteBranch(head: string) {

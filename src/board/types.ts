@@ -110,7 +110,15 @@ export interface WakeLogRecord {
 }
 
 export interface VerifySummary {
-  readonly pull?: { url: string; head: string; publishedAt: number; waitingForApproval?: boolean; state: "open" | "merged" | "closed"; ci: "pending" | "failed" | "passed" };
+  readonly pull?: {
+    url: string;
+    head: string;
+    publishedAt: number;
+    state: "open" | "merged" | "closed";
+    ci: "pending" | "failed" | "passed";
+    pendingSince?: number;
+    hold?: { kind: "approval" | "blocked" | "pending"; key: string; approval: string | null };
+  };
   readonly verifiedHead?: string;
   readonly fingerprint?: string;
   readonly pendingRebase?: { before: { head: string; base: string; fingerprint: string }; candidate: string; target: string };

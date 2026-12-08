@@ -14,6 +14,7 @@ export const RepoConfigSchema = z.object({
   baseBranch: z.string().min(1).default("main"),
   delivery: z.enum(["direct", "pr"]).default("direct"),
   mergeMethod: z.enum(["squash", "merge", "rebase"]).default("squash"),
+  prCiTimeoutMs: z.number().int().positive().optional(),
   mergePolicy: z.enum(MERGE_POLICIES).default("ask_on_breaking"),
   sandbox: z.boolean().default(true),
   cowPaths: z.array(z.string().min(1)).default(["node_modules", ".venv", "target"]),

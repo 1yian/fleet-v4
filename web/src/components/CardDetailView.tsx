@@ -10,6 +10,7 @@ import { useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { queueStatus } from "../queueStatus.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
+import { MarkdownProse } from "./ChatView.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { WorkerTrace } from "./WorkerTrace.tsx";
 import { Badge, Button, SegmentedControl, SidebarOpenButton } from "./ui.tsx";
@@ -177,7 +178,7 @@ export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, ini
 
             {!isCaptainHeld && (card.cardUi?.spec || card.cardUi?.html) && <GenerativeUI spec={card.cardUi.spec} html={card.cardUi.html} uiState={card.cardUi.uiState} onStateChange={(p) => void onUiStateChange(card.id, p)} />}
 
-            {card.prUrl && <a href={card.verify?.pull?.url ?? card.prUrl} target="_blank" rel="noreferrer">GitHub PR {card.verify?.pull?.state} · CI {card.verify?.pull?.ci ?? "pending"}{card.verify?.pull?.waitingForApproval && " · blocked by GitHub merge requirements"}</a>}
+            {card.prUrl && <a href={card.verify?.pull?.url ?? card.prUrl} target="_blank" rel="noreferrer">GitHub PR {card.verify?.pull?.state} · CI {card.verify?.pull?.ci ?? "pending"}</a>}
             {card.verify && (
               <Box title="Verification" right={<Badge tone={card.verify.status === "failed" ? "danger" : card.verify.status === "running" ? "warn" : "ok"}>{card.verify.status}{card.verify.breakingVerdict ? ` · ${card.verify.breakingVerdict}` : ""}</Badge>}>
                 <div className="p-4 space-y-2.5">
@@ -209,7 +210,7 @@ export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, ini
                       ))}
                     </ul>
                   )}
-                  {card.verify.landingMessage && <div className="text-[12.5px] text-[var(--ok)]">{card.verify.landingMessage}</div>}
+                  {card.verify.landingMessage && <div className={`text-[12.5px] whitespace-pre-wrap ${card.verify.status === "merged" ? "text-[var(--ok)]" : "text-[var(--text-secondary)]"}`}>{card.verify.pull?.ci === "failed" ? <MarkdownProse text={card.verify.landingMessage} /> : card.verify.landingMessage}</div>}
                 </div>
               </Box>
             )}
