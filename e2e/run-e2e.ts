@@ -950,6 +950,7 @@ async function run(): Promise<void> {
     await page.waitForText("Health & Readiness");
     await page.screenshot(join(SHOTS_DIR, "04-settings-general.png"));
 
+    const workerCardId = await repoAndWorkerPromise;
     await page.clickText("nav button", "Projects");
     await page.clickText("main button", "Demo App");
     await page.waitForText("DEMO_API_TOKEN");
@@ -976,7 +977,6 @@ async function run(): Promise<void> {
     await page.waitForText("Connected model accounts");
     await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
 
-    const workerCardId = await repoAndWorkerPromise;
     const history = (project: string) => Array.from({ length: 11 }, (_, i) => runtime.cards.create({
       mate: "firstmate", project, title: `${project} closed ${i}`, body: "Sidebar history fixture", state: i % 2 ? "canceled" : "done",
     }));
