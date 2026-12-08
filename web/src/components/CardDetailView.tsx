@@ -92,7 +92,7 @@ export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, 
 
   if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">Loading {cardId}...</div>;
 
-  const hasWorker = Boolean(card.project || card.conversationId);
+  const hasWorker = Boolean(card.conversationId || (card.project && card.kindSource !== "mate:emit" && card.createdBy !== "system:review-question"));
   const isCaptainHeld = card.state === "held" && card.holder === "captain";
   const isOpen = card.state !== "done" && card.state !== "canceled";
   const mateInitiatives = initiatives.filter((i) => i.mate === card.mate);

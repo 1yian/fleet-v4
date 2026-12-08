@@ -50,7 +50,7 @@ export interface AxiBackend {
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
   readonly routeHold: (id: string, mate: string, command: "return" | "escalate", summary?: string) => Card;
-  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly reviewFindingId?: string }) => Promise<ActionReply>;
+  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly reviewFindingId?: string }) => Promise<ActionReply>;
   readonly settleReview: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, findingId: string, declined: boolean, answer: string) => ActionReply;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
@@ -680,6 +680,8 @@ async function runMateAxi(
       summary: { type: "string", required: true, desc: "Concise summary for the captain" },
       card: { type: "string", desc: "Existing card id to update" },
       "review-finding": { type: "string", desc: "One pending review finding ID on the builder's --card" },
+      project: { type: "string", desc: "Project id for the decision (inferred if omitted)" },
+      initiative: { type: "string", desc: "Initiative id for a standalone decision" },
       recommendation: { type: "string", desc: "Recommended option" },
       consequences: { type: "string", desc: "Impact or risk" },
       actions: { type: "string", desc: "JSON array of 2-3 choices [{id,label,style,isDefault,declines,effect}]" },
@@ -699,6 +701,8 @@ async function runMateAxi(
     if (!specParsed.ok) return specParsed.res;
     const reply = await backend.emitCard(principal, {
       cardId: p.parsed.flags["card"] as string | undefined,
+      project: p.parsed.flags["project"] as string | undefined,
+      initiativeId: p.parsed.flags["initiative"] as string | undefined,
       title: p.parsed.flags["title"] as string,
       summary: p.parsed.flags["summary"] as string,
       recommendation: p.parsed.flags["recommendation"] as string | undefined,

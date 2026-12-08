@@ -18,6 +18,7 @@ import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChan
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
+import { decisionProject, mentionedInitiative, referencedCards } from "../board/decisionProject.ts";
 import { InitiativeGrouping } from "../memory/initiativeGrouping.ts";
 import type { DreamingService } from "../memory/dreaming.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
@@ -136,6 +137,7 @@ export class FleetRuntime {
   private operatorToken = "";
   private readonly mateConversations = new Map<string, ConversationId>();
   private readonly conversationMeta = new Map<string, ConversationMeta>();
+  private readonly recentMateCards = new Map<string, string[]>();
   private readonly pendingUiByConv = new Map<string, { spec?: GenerativeUiSpec; html?: string }>();
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>();
   private readonly chatMessages = new Map<string, ChatMessage[]>();
@@ -474,11 +476,16 @@ export class FleetRuntime {
         return { exitCode: 1, stdout: `${encodeToon({ error: "Worker token expired for this card epoch." })}\n` };
       }
     }
-    const res = await runAxi(principal, this.createAxiBackend(), args);
+    const res = await runAxi(principal, this.createAxiBackend(principal), args);
     return { exitCode: res.exitCode, stdout: this.scrubber.scrubText(res.stdout) };
   }
 
-  private createAxiBackend(): AxiBackend {
+  private touchMateCard(mateId: string, card: Card): void {
+    if (!card.project || card.kindSource === "mate:emit") return;
+    this.recentMateCards.set(mateId, [card.id, ...(this.recentMateCards.get(mateId) ?? []).filter(id => id !== card.id)].slice(0, 20));
+  }
+
+  private createAxiBackend(principal: AxiPrincipal): AxiBackend {
     return {
       getPulse: () => this.cards.getPulse(),
       listQueue: project => this.cards.mergeQueue.list(project),
@@ -486,6 +493,7 @@ export class FleetRuntime {
       getCardDetail: (cardId) => {
         const card = this.cards.get(cardId);
         if (!card) return null;
+        if (principal.role === "mate") this.touchMateCard(principal.mateId, card);
         const init = card.initiativeId ? this.cards.getInitiative(card.initiativeId) : null;
         return {
           card,
@@ -507,7 +515,7 @@ export class FleetRuntime {
         };
       },
       trigger:(owner,op,id,input)=>op==="add"?{trigger:this.cards.triggers.add(owner,input)}:op==="ls"?{triggers:this.cards.triggers.list(owner)}:this.cards.triggers.manage(id,op,owner),
-      dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }),
+      dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }, p.mateId),
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
       setWait: (id, mate, input) => this.cards.setWait(id, mate, input),
       addNeeds: (cardId, needs) => {
@@ -536,6 +544,7 @@ export class FleetRuntime {
       closeCard: (p, cardId, result) => {
         const existing = this.cards.get(cardId);
         if (!existing) return { status: "not_found", message: `Card ${cardId} not found.` };
+        this.touchMateCard(p.mateId, existing);
         if (existing.state === "done") return { status: "already_done", message: `Card ${cardId} already done (no-op).` };
         const closed = this.cards.closeCard(cardId, this.scrubber.scrubText(result), p.mateId);
         if (!closed) return { status: "not_found", message: `Card ${cardId} not found.` };
@@ -545,6 +554,7 @@ export class FleetRuntime {
       cancelCard: (p, cardId, reason, cancelExclusiveNeeds) => {
         const existing = this.cards.get(cardId);
         if (!existing) return { status: "not_found", message: `Card ${cardId} not found.` };
+        this.touchMateCard(p.mateId, existing);
         if (existing.state === "canceled") return { status: "already_canceled", message: `Card ${cardId} already canceled (no-op).` };
         const res = this.cards.cancelCard(cardId, this.scrubber.scrubText(reason), p.mateId, { cancelExclusiveNeeds });
         if (!res) return { status: "not_found", message: `Card ${cardId} not found.` };
@@ -552,7 +562,11 @@ export class FleetRuntime {
         const notes = [res.canceledDeps.length ? `${res.canceledDeps.length} exclusive prerequisite(s) canceled` : "", res.impactedDependents.length ? `${res.impactedDependents.length} waiting dependent(s) woken for review` : ""].filter(Boolean);
         return { status: "canceled", reason: this.scrubber.scrubText(reason), message: `Card ${cardId} canceled${notes.length ? ` (${notes.join("; ")})` : ""}.` };
       },
-      requestMerge: (p, cardId) => this.runMergeGate(cardId, { initiatedBy: p.mateId }),
+      requestMerge: (p, cardId) => {
+        const card = this.cards.get(cardId);
+        if (card) this.touchMateCard(p.mateId, card);
+        return this.runMergeGate(cardId, { initiatedBy: p.mateId });
+      },
       runSetup: (p, args) => this.handleToolSetup(p.convId ?? "", args, p.mateId),
       attachUi: (p, payload) => {
         const cleanSpec = payload.spec ? (JSON.parse(this.scrubber.scrubText(JSON.stringify(payload.spec))) as GenerativeUiSpec) : undefined;
@@ -637,7 +651,7 @@ export class FleetRuntime {
           title: `Confirm safety change: ${existing.name}`, summary: `Requested to ${weakenings.join(" and ")} for ${existing.name}. Security policy changes require captain confirmation.`,
           recommendation: "Approve only if this repo genuinely requires relaxed boundaries.",
           actions: [{ id: "approve", label: "Approve change", style: "primary", isDefault: true, declines: false, effect: "approve" }, { id: "decline", label: "Keep current policy", style: "secondary", isDefault: false, declines: true, effect: "decline" }],
-          pendingChange: { kind: "update_repo", repoId: existing.id, patch },
+          project: existing.id, pendingChange: { kind: "update_repo", repoId: existing.id, patch },
         }, fallbackMateId);
         return { status: decision.status === "surfaced" ? "pending" : "failed", id: existing.id, ...(decision.card ? { card: decision.card } : {}), message: decision.status === "surfaced" ? fallbackMateId === "firstmate" ? `Requested captain confirmation before relaxing safety settings on '${existing.id}'.` : `Run fleet escalate ${decision.card} to pass this safety change to your parent mate for captain confirmation.` : decision.message };
       }
@@ -931,22 +945,24 @@ export class FleetRuntime {
     });
   }
 
-  private async handleToolDispatch(convId: string, args: { readonly rigor?: Card["rigor"];  readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }): Promise<ActionReply> {
+  private async handleToolDispatch(convId: string, args: { readonly rigor?: Card["rigor"];  readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }, fallbackMateId: string): Promise<ActionReply> {
     const meta = this.conversationMeta.get(convId);
-    const targetMate = args.mate ?? meta?.mateId ?? "firstmate";
+    const mateId = meta?.mateId ?? fallbackMateId;
+    const targetMate = args.mate ?? mateId;
     if (args.project) {
       if (!this.configStore.getRepo(args.project)) return { status: "failed", message: `Unknown project '${args.project}'. Configured projects: ${this.configStore.get().repos.map((r) => r.id).join(", ") || "(none)"}. Use fleet_setup(action="add_repo", source=...) first.` };
       const lane = this.configStore.get().lanes.find((l) => l.id === targetMate);
       if (lane?.allowedRepos.length && !lane.allowedRepos.includes(args.project)) return { status: "failed", message: `Blocked: lane '${targetMate}' is not allowed to dispatch to project '${args.project}'.` };
     }
-    const card = await this.dispatchCard({ rigor: args.rigor, mate: targetMate, title: args.title, body: args.body, project: args.project ?? null, branchFrom: args.branchFrom ?? null, needs: args.needs ?? [], createdBy: meta?.mateId ?? "firstmate" });
+    const card = await this.dispatchCard({ rigor: args.rigor, mate: targetMate, title: args.title, body: args.body, project: args.project ?? null, branchFrom: args.branchFrom ?? null, needs: args.needs ?? [], createdBy: mateId });
+    this.touchMateCard(mateId, card);
     const title = this.scrubber.scrubText(card.title);
     return { status: "dispatched", card: card.id, title, host: card.host, rigor: card.rigor ?? (card.project ? this.configStore.getRepo(card.project)?.rigor : undefined) ?? "standard", message: `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${title}"${card.host ? `, machine=${card.host}` : ""}).` };
   }
 
-  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange; readonly reviewFindingId?: string }, mateId: string): Promise<ActionReply> {
+  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange; readonly reviewFindingId?: string }, mateId: string): Promise<ActionReply> {
     const meta = this.conversationMeta.get(convId);
-    const targetCardId = args.cardId ?? meta?.cardId;
+    const targetCardId = args.pendingChange ? undefined : (args.cardId ?? meta?.cardId);
     const holder = args.pendingChange && mateId !== "firstmate" ? mateId : "captain";
     if (holder === "captain" && mateId !== "firstmate") return { status: "failed", message: "Only First Mate emits to the captain. Use fleet escalate <card>." };
     const draft = targetCardId ? this.cards.get(targetCardId) : null;
@@ -982,12 +998,36 @@ export class FleetRuntime {
       actions: [...(choices ?? [])], uiState: {}, pendingChange: args.pendingChange ?? existing?.cardUi?.pendingChange, reviewQuestion,
     };
     if (existing?.state === "done" || existing?.state === "canceled") return { status: "failed", message: `Card ${existing.id} is already closed.` };
+    if (args.project !== undefined && !this.configStore.getRepo(args.project)) return { status: "failed", message: `Unknown project '${args.project}'.` };
+    if (args.project && existing?.project && existing.project !== args.project) return { status: "failed", message: `Card ${existing.id} already belongs to project '${existing.project}'.` };
+    if (args.initiativeId !== undefined && (existing || this.cards.getInitiative(args.initiativeId)?.mate !== mateId)) {
+      return { status: "failed", message: existing ? "Use fleet initiative to change an existing card's initiative." : `Initiative ${args.initiativeId} not found for ${mateId}.` };
+    }
+    const text = `${args.title}\n${args.summary}`;
+    const related = referencedCards(text).filter(id => id !== targetCardId).flatMap(id => this.cards.get(id) ?? []);
+    const initiatives = this.cards.listInitiatives(mateId);
+    const linkedInitiatives = new Set(related.map(c => c.initiativeId).filter(Boolean));
+    const initiativeId = args.initiativeId ?? (existing ? existing.initiativeId :
+      (mentionedInitiative(text, initiatives) ?? (linkedInitiatives.size === 1 ? [...linkedInitiatives][0] : null)));
+    const initiative = initiatives.find(i => i.id === initiativeId);
+    const project = args.project ?? existing?.project ?? decisionProject({
+      text, projects: this.configStore.get().repos, related, initiative,
+      parent: existing?.branchFrom ? this.cards.get(existing.branchFrom) : null,
+      initiativeCards: initiative ? this.cards.list({ mate: mateId, initiativeId: initiative.id }) : [],
+      recent: (this.recentMateCards.get(mateId) ?? []).flatMap(id => this.cards.get(id) ?? []),
+    });
     let card: Card;
-    if (targetCardId && existing) {
-      this.cards.hold(targetCardId, holder, { cardUi, reason: args.summary, by: mateId });
-      card = this.cards.updateTitle(targetCardId, args.title.slice(0, 36), args.summary.slice(0, 100))!;
+    if (existing) {
+      if (project && !existing.project) this.cards.assignCardProject(existing.id, project);
+      this.cards.hold(existing.id, holder, { cardUi, reason: args.summary, by: mateId });
+      card = this.cards.updateTitle(existing.id, args.title.slice(0, 36), args.summary.slice(0, 100))!;
+      this.touchMateCard(mateId, card);
     } else {
-      card = this.cards.create({ mate: mateId, title: args.title.slice(0, 36), searchDescription: args.summary.slice(0, 100), body: this.scrubber.scrubText(args.summary), state: "held", holder, cardUi, createdBy: mateId });
+      card = this.cards.create({
+        mate: mateId, title: args.title.slice(0, 36), searchDescription: args.summary.slice(0, 100), body: cardUi.summary,
+        state: "held", holder, cardUi, createdBy: mateId, project, kindSource: "mate:emit",
+        initiativeId: initiative?.id, initiativeSource: args.initiativeId ? "manual" : "auto",
+      });
     }
     if (meta?.role === "mate") this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-dcard`, mateId, role: "assistant", text: this.scrubber.scrubText(args.summary), ts: Date.now(), cardId: card.id });
     const title = this.scrubber.scrubText(args.title);
@@ -1321,13 +1361,15 @@ export class FleetRuntime {
     const resolvedReview = resolveLegacyReviewQuestion(this.cards, card, summary);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
     if (resolvedReview) return this.cards.get(cardId);
-    if (card.project && action?.id === "review-carefully") {
+    const pending = card.cardUi?.pendingChange;
+    const standalone = card.kindSource === "mate:emit" || !!pending || (!card.project && !card.conversationId);
+    if (!standalone && card.project && action?.id === "review-carefully") {
       this.cards.updateExecution(cardId, { rigor: "careful" });
       this.cards.hold(cardId, card.mate, { by: "captain", initiatedBy: card.mate });
       await this.runMergeGate(cardId);
       return this.cards.get(cardId);
     }
-    if (card.project && action && isMergeChoice(action)) {
+    if (!standalone && card.project && action && isMergeChoice(action)) {
       this.cards.hold(cardId, card.mate, { by: "captain", initiatedBy: card.mate });
       await this.runMergeGate(cardId, { captainApproved: true });
       return this.cards.get(cardId);
@@ -1342,13 +1384,12 @@ export class FleetRuntime {
     };
 
     if (action?.effect === "decline" || action?.declines) {
-      if (!card.project && !card.conversationId) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain");
+      if (standalone) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain");
       else resumeOrHold(`Captain declined: ${summary}`);
       return this.cards.get(cardId);
     }
-    if (action?.effect === "approve" && !card.project && !card.conversationId) {
+    if (action?.effect === "approve" && standalone) {
       let note = "";
-      const pending = card.cardUi?.pendingChange;
       if (pending?.kind === "update_repo") {
         const repo = this.configStore.getRepo(pending.repoId);
         if (repo) {

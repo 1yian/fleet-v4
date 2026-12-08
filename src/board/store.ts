@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { EventBus } from "./bus.ts";
+import { decisionProject, mentionsTaskTitle, referencedCards } from "./decisionProject.ts";
 import {
   CardUiPayloadSchema,
   type BoardEvent, type Card, type CardAttachment, type CardState, type CardUiPayload,
@@ -528,6 +529,38 @@ export class CardStore {
       else if (c.state === "held" && c.holder === "captain") { if (c.snoozeUntil !== null && c.snoozeUntil > now) p.snoozed++; else p.needsYou++; }
     }
     return p;
+  }
+
+  /** Project attribution does not change the card's execution state or recency. */
+  assignCardProject(id: string, project: string): Card | null {
+    const changed = this.db.query(`UPDATE cards SET project = ?, kind_source = CASE
+      WHEN conversation_id IS NULL AND worktree_path IS NULL AND host IS NULL AND created_by NOT IN ('system:review', 'system:review-question')
+      THEN COALESCE(kind_source, 'mate:emit') ELSE kind_source END WHERE id = ? AND project IS NULL`).run(project, id).changes;
+    const card = this.get(id);
+    if (changed && card) this.emit("card.updated", id, { card });
+    return card;
+  }
+
+  backfillDecisionProjects(projects: readonly { readonly id: string; readonly name: string }[]): void {
+    const cards = this.list();
+    const byId = new Map(cards.map(card => [card.id, card]));
+    const tasks = cards.filter(c => c.project && !c.cardUi && !c.kindSource);
+    const update = this.db.query("UPDATE cards SET project = ?, kind_source = COALESCE(kind_source, ?) WHERE id = ? AND project IS NULL");
+    this.db.transaction(() => {
+      for (const card of cards) {
+        if (card.project || card.kindSource === "mate:emit" || card.state === "queued" || card.state === "running" || card.state === "waiting") continue;
+        const review = card.createdBy === "system:review-question" || card.createdBy === "system:review";
+        if (!review && !card.cardUi) continue;
+        const parent = card.branchFrom ? byId.get(card.branchFrom) : null;
+        const text = [card.title, card.body, card.cardUi?.summary].join("\n");
+        const related = referencedCards(text).flatMap(id => byId.get(id) ?? []);
+        // Legacy summaries sometimes name the task instead of including its ID.
+        if (!related.some(c => c.project)) related.push(...tasks.filter(c =>
+          c.mate === card.mate && c.createdAt <= card.createdAt && mentionsTaskTitle(text, c.title)));
+        const project = card.cardUi?.pendingChange?.repoId ?? decisionProject({ projects, parent, related, text });
+        if (project) update.run(project, !review && !card.conversationId && !card.worktreePath && !card.host ? "mate:emit" : null, card.id);
+      }
+    })();
   }
 
   updateTitle(id: string, title: string, searchDescription: string): Card | null {

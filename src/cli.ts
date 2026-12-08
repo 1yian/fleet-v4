@@ -36,6 +36,7 @@ export async function createFleetInstance(opts?: {
     if(!repo || (owner!=='firstmate' && (!lane || (lane.allowedRepos.length && !lane.allowedRepos.includes(project))))) throw Error('Project unavailable to trigger owner');
     return repo.hostId||null;
   },s=>scrubber.scrubText(s), mate => configStore.get().lanes.find(lane => lane.id === mate)?.parentMateId ?? "firstmate");
+  cards.backfillDecisionProjects(cfg.repos);
   const router = new ModelRouter(cfg);
   const decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });

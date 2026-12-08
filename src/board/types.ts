@@ -140,7 +140,7 @@ export interface Card {
   readonly runningSince: number | null;
   readonly result: string;
   readonly createdBy: string;
-  readonly kindSource: "host:review" | null;
+  readonly kindSource: "host:review" | "mate:emit" | null;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly entryCount: number;
