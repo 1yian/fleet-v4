@@ -418,7 +418,7 @@ function ModelsSafetySection({ data }: { data: BootstrapPayload }) {
       <SettingSection title="Connected model accounts" description="Automatic failover pool shared across Mates and Workers.">
         {data.accounts.map((acc) => (
           <SettingRow key={acc.id} label={acc.id} description={`${acc.family} · ${acc.authType} · ${acc.requests} req · ${(acc.inputTokens + acc.outputTokens).toLocaleString()} tokens`}>
-            <Badge tone={acc.healthy ? "ok" : "warn"}>{acc.healthy ? "Healthy" : "Cooldown"}</Badge>
+            <Badge tone={acc.healthy ? "ok" : "warn"}>{acc.status}</Badge>
           </SettingRow>
         ))}
       </SettingSection>

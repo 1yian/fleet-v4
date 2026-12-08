@@ -33,6 +33,7 @@ export function CommandPalette({ open, onClose, lanes, cards, theme, onSelect, o
     { id: "s-projects", label: "Settings: Projects & Secrets", meta: "Settings", icon: <FolderGit2 className={ic} />, run: () => onSelect({ kind: "settings", tab: "projects" }) },
     { id: "s-machines", label: "Settings: Machines (SSH & Tailscale)", meta: "Settings", icon: <Server className={ic} />, run: () => onSelect({ kind: "settings", tab: "machines" }) },
     { id: "s-lanes", label: "Settings: Lanes & Memory", meta: "Settings", icon: <Layers className={ic} />, run: () => onSelect({ kind: "settings", tab: "lanes" }) },
+    { id: "s-accounts", label: "Settings: Accounts", meta: "Settings", icon: <Cpu className={ic} />, run: () => onSelect({ kind: "settings", tab: "accounts" }) },
     { id: "s-models", label: "Settings: Models & Safety", meta: "Settings", icon: <Cpu className={ic} />, run: () => onSelect({ kind: "settings", tab: "models" }) },
     { id: "theme", label: theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode", meta: "Appearance", icon: theme === "dark" ? <Sun className={ic} /> : <Moon className={ic} />, run: onToggleTheme },
     ...cards.slice(0, 30).map((c) => {
