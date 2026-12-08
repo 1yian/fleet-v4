@@ -117,8 +117,8 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
   }
 }
 
-type GateOptions = { captainApproved?: boolean; approvedHead?: string; allowRunning?: boolean; initiatedBy?: string };
-type GateCheckpoint = Pick<Card, "epoch" | "state" | "holder"> & { options: GateOptions };
+type GateOptions = { captainApproved?: boolean; approvedHead?: string; initiatedBy?: string };
+type GateCheckpoint = Pick<Card, "epoch" | "state" | "holder"> & { options: GateOptions; settlingWorker?: boolean };
 const parkedGate = { status: "pending", message: "Merge gate parked for daemon restart." } as const;
 
 export const MATE_COMPACT_TOKENS = 256_000;
@@ -1211,6 +1211,17 @@ export class FleetRuntime {
     const owners = new Set(pending.keys());
     restoreReviewTools(this.cards, this.reviewTools, owners);
     for (const [id, cp] of pending) {
+      if (cp.settlingWorker) {
+        const card = this.cards.get(id)!;
+        this.trackWorkerRun(card, (async () => {
+          if (card.conversationId) {
+            const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT);
+            await conv?.abort(BACKGROUND_CONTEXT, { background: true });
+          }
+          await this.checkpointWorkerFiles(card);
+        })());
+        continue;
+      }
       void this.runMergeGate(id, cp.options, true).catch(err => {
         const c = this.cards.get(id);
         if (!this.stopped && c?.epoch === cp.epoch && c.state === cp.state && c.holder === cp.holder) this.cards.hold(id, c.mate, { by: "system:verify", reason: this.scrubber.scrubText(String(err)) });
@@ -1221,12 +1232,19 @@ export class FleetRuntime {
 
   private async runMergeGate(cardId: string, opts: GateOptions = {}, recovering = false): Promise<ActionReply> {
     const card = this.cards.get(cardId);
+    if (card?.state === "done") {
+      return { status: card.verify?.status === "merged" ? "merged" : "ok", message: `Card ${cardId} already ${card.verify?.status === "merged" ? "landed" : "closed"} (no-op).` };
+    }
     if (card?.holder === "merge-queue") return { status:"pending",message:"Waiting in merge queue." };
     if (card?.state === "queued" && card.holder === "worker") return { status: "pending", message: `Builder work queued for ${cardId}; the merge gate will retry after verification.` };
-    if ((card?.state === "running" || this.activeWorkers.has(cardId)) && !opts?.allowRunning) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
+    if (card?.state === "running" || this.activeWorkers.has(cardId)) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
     if (card?.wait?.workerReportId && card.wait.until > Date.now()) return { status: "pending", message: `Merge deferred: ${cardId} is waiting until ${new Date(card.wait.until).toISOString()}.` };
     if (card?.state === "held" && card.holder === "captain") {
       return { status: "pending", message: card.cardUi?.actions.some(isMergeChoice) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
+    }
+    if (card?.state === "held" && !opts.captainApproved && card.verify?.status === "passed" && card.cardUi?.actions.some(isMergeChoice) &&
+        !this.cards.gateCheckpoint<GateCheckpoint>(cardId, "merge")?.settlingWorker) {
+      return { status: "pending", message: `Use the pending merge choice on ${cardId}; captain approval is required.` };
     }
     if (card?.state === "held" && card.verify?.awaitingReviewAnswers) return { status: "pending", message: `Waiting for ${card.holder} to handle review questions on ${card.id}.` };
     if (card?.state === "held" && card.holder !== card.mate) return { status: "pending", message: `Merge deferred: resolve the escalated hold with ${card.holder} first.` };
@@ -1858,8 +1876,44 @@ export class FleetRuntime {
     if (this.stopped) return Promise.resolve();
     const active = this.activeWorkers.get(card.id);
     if (active) return active;
-    const run = this.driveWorker(card, resumeMessage, pendingId).finally(() => this.activeWorkers.delete(card.id));
-    this.activeWorkers.set(card.id, run);
+    return this.trackWorkerRun(card, this.driveWorker(card, resumeMessage, pendingId));
+  }
+
+  private trackWorkerRun(card: Card, worker: Promise<void>): Promise<void> {
+    const { id, epoch } = card;
+    const run = (async () => {
+      try { await worker; }
+      finally {
+        this.activeWorkers.delete(id);
+        if (this.deferredCleanup.delete(id)) {
+          const live = this.cards.get(id);
+          if (live && (live.state === "done" || live.state === "canceled")) {
+            try { this.removeCardWorktree(live); }
+            catch (err) { this.reportCheckpointFailure(card, err); }
+          }
+        }
+      }
+      if (this.stopped) return;
+      const cp = this.cards.gateCheckpoint<GateCheckpoint>(id, "merge");
+      if (!cp?.settlingWorker || cp.epoch !== epoch) return;
+      const live = this.cards.get(id);
+      if (live?.epoch !== epoch || live.state !== "held" || live.holder !== live.mate) {
+        this.cards.checkpointGate(id, "merge", null);
+        return;
+      }
+      if (!live.worktreePath || !live.branchName || !live.project || !this.configStore.getRepo(live.project)) {
+        throw new Error(`No active repo worktree for ${id}.`);
+      }
+      await this.runMergeGate(id);
+    })().catch(err => {
+      if (this.stopped) return;
+      const live = this.cards.get(id);
+      if (live?.epoch === epoch && live.state === "held" && live.holder === live.mate) {
+        this.cards.checkpointGate(id, "merge", null);
+        this.cards.hold(id, live.mate, { by: "system:verify", failed: true, reason: this.scrubber.scrubText(String(err)) });
+      }
+    });
+    this.activeWorkers.set(id, run);
     return run;
   }
 
@@ -1998,20 +2052,7 @@ export class FleetRuntime {
         const cleanReply = this.scrubber.scrubText(replyText);
         this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrubber.scrubText(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
         workerTools.clear();
-        if (!stillRunning()) {
-          const live = this.cards.get(card.id);
-          if (!this.stopped && live?.epoch === card.epoch && live.state === "held" && live.holder === card.mate) {
-            const status = latestWorkerReport(this.cards.listEntries(card.id), card.epoch)?.report.status;
-            if (status === "done" || status === "merged") {
-              stopMonitor();
-              const current = this.cards.get(card.id);
-              if (!this.stopped && current?.epoch === card.epoch && current.state === "held" && current.holder === card.mate) {
-                await this.runMergeGate(card.id, { allowRunning: true });
-              }
-            }
-          }
-          return;
-        }
+        if (!stillRunning()) return;
         if (cleanReply) this.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: cleanReply });
         const decision = workerSettlement(settled, nudges, transientRetries);
         const message = this.scrubber.scrubText(decision.message);
@@ -2047,13 +2088,7 @@ export class FleetRuntime {
       }
     } finally {
       stopMonitor?.();
-      try {
-        await checkpointFiles();
-        const live = this.cards.get(card.id);
-        if (this.deferredCleanup.has(card.id) && live && (live.state === "done" || live.state === "canceled")) this.removeCardWorktree(live);
-      } catch (err) {
-        this.reportCheckpointFailure(card, err);
-      } finally { this.deferredCleanup.delete(card.id); }
+      await checkpointFiles().catch(err => this.reportCheckpointFailure(card, err));
       if (workerConvKey) {
         this.activeTurnTools.delete(workerConvKey);
         this.revokeConvAxiToken(workerConvKey);

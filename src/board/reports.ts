@@ -32,7 +32,7 @@ export const REPORT_EFFECTS = {
   done: "verify", merged: "verify",
 } as const satisfies Record<ReportStatus, "continue" | "wait" | "hold" | "verify">;
 
-const wakingStatuses: ReadonlySet<RecordedReport["status"]> = new Set(["done", "blocked", "needs-decision", "failed", "stopped", "paused-expired"]);
+const wakingStatuses: ReadonlySet<RecordedReport["status"]> = new Set(["blocked", "needs-decision", "failed", "stopped", "paused-expired"]);
 export const reportWakesMate = (status: RecordedReport["status"]) => wakingStatuses.has(status);
 
 export function reportWaitError(report: WorkerReport, now = Date.now()): string | undefined {
