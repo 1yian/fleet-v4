@@ -141,7 +141,7 @@ export function ActivityTranscript({ children }: { children: React.ReactNode }) 
   return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>;
 }
 
-function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, startedAt, live }: { thinking?: string; thinkingActive?: boolean; tools?: ChatToolTrace[]; durationMs?: number; startedAt?: number; live?: boolean }) {
+function ActivityDrawer({ thinking, thinkingActive, tools = [], hiddenSummaries, durationMs, startedAt, live }: { thinking?: string; thinkingActive?: boolean; tools?: ChatToolTrace[]; hiddenSummaries?: ReadonlySet<string>; durationMs?: number; startedAt?: number; live?: boolean }) {
   const choices = useContext(ActivityChoices);
   const [open, setOpen] = useState(() => startedAt !== undefined && !!choices?.has(startedAt));
   const toggle = () => {
@@ -167,9 +167,12 @@ function ActivityDrawer({ thinking, thinkingActive, tools = [], durationMs, star
   if (!hasThinking && !hasTools && !live) return null;
 
   const active = tools.find((t) => t.status === "running");
+  const activeLabel = active && (hiddenSummaries?.has(active.id) ? "Working" : active.summary || active.name);
+  const singleTool = tools.length === 1 ? tools[0] : undefined;
+  const toolLabel = singleTool && !hiddenSummaries?.has(singleTool.id) ? singleTool.summary : undefined;
   const parts = live
-    ? [active ? active.summary || active.name : thinkingActive || hasThinking ? "Thinking" : "Working", ...(elapsed >= 1000 ? [fmtDur(elapsed)] : [])]
-    : [...(hasThinking ? [durationMs ? `Thought for ${fmtDur(durationMs)}` : "Thinking"] : []), ...(hasTools ? [tools.length === 1 && tools[0]?.summary ? tools[0].summary : `${tools.length} ${tools.length === 1 ? "step" : "steps"}`] : [])];
+    ? [activeLabel || (thinkingActive || hasThinking ? "Thinking" : "Working"), ...(elapsed >= 1000 ? [fmtDur(elapsed)] : [])]
+    : [...(hasThinking ? [durationMs ? `Thought for ${fmtDur(durationMs)}` : "Thinking"] : []), ...(hasTools ? [toolLabel || `${tools.length} ${tools.length === 1 ? "step" : "steps"}`] : [])];
   if (hasThinking && !hasTools) parts.push(thinking!.trim().split(/(?<=[.!?])\s|\n/)[0] || "");
   const label = parts.join(" · ") || "Details";
 
@@ -228,14 +231,18 @@ type FleetTool = { tool: ChatToolTrace; actions: FleetAction[] };
 function splitTools(tools: ChatToolTrace[] = []) {
   const fleet: FleetTool[] = [];
   const other: ChatToolTrace[] = [];
+  const hiddenSummaries = new Set<string>();
   for (const tool of tools) {
-    const { actions, hasOtherCommands } = fleetToolActions(tool);
+    const { actions, hasOtherCommands, hasHiddenFleetCalls } = fleetToolActions(tool, "mate");
     if (actions.length) fleet.push({ tool, actions });
-    // The mixed shell step still has non-Fleet activity; its full transcript
-    // is available here and via the action chip's separate details control.
-    if (!actions.length || hasOtherCommands) other.push(actions.length ? { ...tool, summary: "Shell steps" } : tool);
+    // Keep the full shell step in activity when it includes anything not
+    // represented by a setup chip, without exposing Fleet calls in the label.
+    if (!actions.length || hasOtherCommands || hasHiddenFleetCalls) {
+      other.push(tool);
+      if (actions.length || hasHiddenFleetCalls) hiddenSummaries.add(tool.id);
+    }
   }
-  return { fleet, other };
+  return { fleet, other, hiddenSummaries };
 }
 
 export function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTool & FleetNav) {
@@ -267,7 +274,6 @@ export function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: 
 function TurnContent({ blocks = [], fleet, nav, text, live }: { blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean }) {
   const refs = new Set(blocks.flatMap((b) => b.type === "tools" ? [b.callId] : []));
   const anchor = (t: ChatToolTrace) => t.parentCallId ?? t.id;
-  const dispatches = new Set(fleet.flatMap(({ actions }) => actions.filter((a) => a.text.startsWith("Dispatched ")).map((a) => a.cardId)));
   const chips = (tools: FleetTool[]) => tools.map((f) => <FleetToolChips key={f.tool.id} {...f} {...nav} />);
   const chipBlock = (callId: string) => {
     const tools = fleet.filter(({ tool }) => anchor(tool) === callId);
@@ -278,33 +284,11 @@ function TurnContent({ blocks = [], fleet, nav, text, live }: { blocks?: ChatTur
       {chips(fleet.filter(({ tool }) => !refs.has(anchor(tool))))}
       {blocks.map((b, i) => b.type === "tools"
         ? chipBlock(b.callId)
-        : b.type === "card"
-          ? dispatches.has(b.cardId) ? null : <div key={b.cardId} className="flex"><ActivityPill text={b.text} cardId={b.cardId} onOpenCard={nav.onOpenCard} /></div>
-          : <MarkdownProse key={i} text={b.text} />)}
+        // Legacy card blocks were dispatch pills, not captain decision cards.
+        : b.type === "text" ? <MarkdownProse key={i} text={b.text} /> : null)}
       {text && <MarkdownProse text={text} streaming={live} />}
     </div>
   );
-}
-
-function groupLegacyDispatches(messages: ChatMessage[]): ChatMessage[] {
-  const out: ChatMessage[] = [];
-  let pending: ChatTurnBlock[] = [];
-  let first: ChatMessage | undefined;
-  for (const msg of messages) {
-    if (msg.role === "system" && msg.id.endsWith("-card") && msg.cardId && msg.text.startsWith(`Dispatched ${msg.cardId}: `)) {
-      first ??= msg;
-      pending.push({ type: "card", text: msg.text, cardId: msg.cardId });
-    } else if (first && msg.role === "assistant") {
-      out.push({ ...msg, turnContent: [...pending, ...(msg.turnContent ?? [{ type: "text", text: msg.text }])] });
-      first = undefined; pending = [];
-    } else {
-      if (first) out.push({ ...first, role: "assistant", turnContent: pending });
-      first = undefined; pending = [];
-      out.push(msg);
-    }
-  }
-  if (first) out.push({ ...first, role: "assistant", turnContent: pending });
-  return out;
 }
 
 const msgCopyText = (m: ChatMessage) => m.text?.trim() ? m.text : (m.turnContent?.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n") ?? "");
@@ -312,10 +296,9 @@ const msgCopyText = (m: ChatMessage) => m.text?.trim() ? m.text : (m.turnContent
 export const ChatMessages = memo(function ChatMessages({ messages, animateAfterId, onOpenCard, onOpenFleetSetup, onChatUiState }: Pick<Props, "messages"> & { animateAfterId?: string } & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
   const anchor = animateAfterId ? messages.findIndex(msg => msg.id === animateAfterId) : -1;
   const entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map(msg => msg.id));
-  const grouped = groupLegacyDispatches(messages);
   let lastAssistant = -1;
-  for (let i = grouped.length - 1; i >= 0; i--) if (grouped[i]?.role === "assistant") { lastAssistant = i; break; }
-  return grouped.map((msg, idx) => {
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "assistant") { lastAssistant = i; break; }
+  return messages.map((msg, idx) => {
     return <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={idx === lastAssistant} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} onChatUiState={onChatUiState} />;
   });
 });
@@ -323,6 +306,7 @@ export const ChatMessages = memo(function ChatMessages({ messages, animateAfterI
 const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState }: {msg: ChatMessage; animate: boolean; last: boolean} & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
     const enter = animate ? "fleet-msg-enter" : "";
     if (msg.role === "system") {
+      if (msg.id.endsWith("-card") && msg.cardId && msg.text.startsWith(`Dispatched ${msg.cardId}: `)) return null;
       return msg.id.startsWith("fleet-wake-") || msg.text.startsWith("Fleet inbox for ")
         ? <WakeNotice key={msg.id} msg={msg} enter={enter} />
         : <div key={msg.id} className={`flex justify-center ${enter}`}><ActivityPill text={msg.text} cardId={msg.cardId} onOpenCard={onOpenCard} /></div>;
@@ -341,11 +325,12 @@ const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, on
     }
     const copy = msgCopyText(msg);
     const time = fmtTime(msg.ts);
-    const { fleet, other } = splitTools(msg.tools);
+    if (!copy && !msg.tools?.length && !msg.thinking && !msg.ui && msg.turnContent?.length && msg.turnContent.every((b) => b.type === "card")) return null;
+    const { fleet, other, hiddenSummaries } = splitTools(msg.tools);
     return (
       <div key={msg.id} className={`group space-y-3 ${enter}`}>
         <div>
-          <ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} durationMs={msg.durationMs} />
+          <ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} />
           <TurnContent fleet={fleet} blocks={msg.turnContent} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} />
         </div>
         {(msg.ui?.spec || msg.ui?.html) && <GenerativeUI spec={msg.ui.spec} html={msg.ui.html} uiState={msg.ui.uiState} onStateChange={(p) => void onChatUiState?.(msg.id, p)} />}
@@ -360,10 +345,10 @@ const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, on
 });
 
 export function LiveReply({ busy, streamingText, streamingThinking, streamingThinkingActive, streamingTools, streamingTurnContent, streamingStartedAt, onOpenCard, onOpenFleetSetup }: Pick<Props, "busy" | "streamingText" | "streamingThinking" | "streamingThinkingActive" | "streamingTools" | "streamingTurnContent" | "streamingStartedAt"> & FleetNav) {
-  const { fleet, other } = splitTools(streamingTools);
+  const { fleet, other, hiddenSummaries } = splitTools(streamingTools);
   return busy ? (
     <div className="space-y-2.5 fleet-msg-enter">
-      <ActivityDrawer thinking={streamingThinking} thinkingActive={streamingThinkingActive} tools={other} startedAt={streamingStartedAt} key={streamingStartedAt} live />
+      <ActivityDrawer thinking={streamingThinking} thinkingActive={streamingThinkingActive} tools={other} hiddenSummaries={hiddenSummaries} startedAt={streamingStartedAt} key={streamingStartedAt} live />
       <TurnContent fleet={fleet} blocks={streamingTurnContent} nav={{ onOpenCard, onOpenFleetSetup }} text={streamingText} live />
     </div>
   ) : null;

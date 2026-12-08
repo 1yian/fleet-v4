@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ChatMessage, ChatToolTrace } from "../types.ts";
+import type { Card, ChatMessage, ChatToolTrace } from "../types.ts";
+import { transcript } from "../workerTranscript.ts";
 import { ChatMessages, composerAction, LiveReply } from "./ChatView.tsx";
+import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
+import { TraceStep } from "./TraceStep.tsx";
 import { joinToolResults } from "./WorkerTrace.tsx";
 
 test.each([
@@ -40,27 +43,40 @@ test("steering status and Remove are only shown until placement", () => {
 
 const cards: ChatToolTrace = { ...close, id: "call-cards", input: "fleet cards", summary: "$ fleet cards", output: "cards: 0 open cards" };
 
-test("read-only Fleet calls stay in activity without chips in live and saved mate chat", () => {
-  const blocks = [{ type: "tools" as const, callId: cards.id }];
-  const history = renderToStaticMarkup(<ChatMessages messages={[{ ...message, tools: [cards], turnContent: blocks }]} />);
-  const live = renderToStaticMarkup(<LiveReply busy streamingText="" streamingThinking="" streamingThinkingActive={false} streamingTools={[{ ...cards, status: "running" }]} streamingTurnContent={blocks} />);
+test.each([cards, close])("$input is drawer-only in live and saved mate chat", (tool) => {
+  const blocks = [{ type: "tools" as const, callId: tool.id }];
+  const history = renderToStaticMarkup(<ChatMessages messages={[{ ...message, tools: [tool], turnContent: blocks }]} onOpenCard={openCard} />);
+  const live = renderToStaticMarkup(<LiveReply busy streamingText="" streamingThinking="" streamingTools={[{ ...tool, status: "running" }]} streamingTurnContent={blocks} onOpenCard={openCard} />);
+  expect(history).toMatch(/>1 step<.*?aria-hidden="true".*?\$ fleet /s);
+  expect(live).toContain(">Working<");
+  expect(live).not.toContain(tool.input);
   for (const html of [history, live]) {
-    expect(html).toContain("$ fleet cards");
     expect(html).not.toContain('aria-label="Fleet command details"');
-    expect(html).not.toContain("no result");
+    expect(html).not.toContain("Closed c-15");
+    expect(html).not.toContain("Running Fleet ");
   }
 });
 
-test("history renders an inline card button with separate diagnostics, retaining non-Fleet steps", () => {
-  const html = renderToStaticMarkup(<ChatMessages messages={[{ ...message, turnContent: [
-    { type: "text", text: "Before action" }, { type: "tools", callId: close.id }, { type: "text", text: "After action" },
-  ] }]} onOpenCard={openCard} />);
-  expect(html).toContain("Closed c-15: Passed</span></button>");
-  expect(html).toContain('aria-label="Fleet command details"');
-  expect(html).not.toContain("$ fleet close");
-  expect(html).toContain("$ git status");
-  expect(html.indexOf("Before action")).toBeLessThan(html.indexOf("Closed c-15"));
-  expect(html.indexOf("Closed c-15")).toBeLessThan(html.indexOf("After action"));
+test("only setup gets an inline chip in mixed commands, with full activity preserved", () => {
+  const setup = {
+    ...close, id: "script/1", parentCallId: "script", input: `${close.input}; fleet setup update-repo --id cleo`,
+    output: `${close.output}\nstatus: ok\naction: update_repo\nid: cleo`,
+  };
+  const tools = [setup, shell];
+  const blocks = [
+    { type: "text", text: "Before action" }, { type: "tools", callId: "script" }, { type: "text", text: "After action" },
+  ] as const;
+  const openSetup = () => {};
+  const history = renderToStaticMarkup(<ChatMessages messages={[{ ...message, tools, turnContent: [...blocks] }]} onOpenFleetSetup={openSetup} />);
+  const live = renderToStaticMarkup(<LiveReply busy streamingText="" streamingThinking="" streamingTools={tools} streamingTurnContent={[...blocks]} onOpenFleetSetup={openSetup} />);
+  for (const html of [history, live]) {
+    expect(html).toContain("Updated project cleo</span></button>");
+    expect(html.match(/aria-label="Fleet command details"/gu)).toHaveLength(1);
+    expect(html).not.toContain("Closed c-15");
+    expect(html.indexOf("Before action")).toBeLessThan(html.indexOf("Updated project cleo"));
+    expect(html.indexOf("Updated project cleo")).toBeLessThan(html.indexOf("After action"));
+  }
+  expect(history).toMatch(/>2 steps<.*?aria-hidden="true".*?\$ fleet close.*?\$ git status/s);
 });
 
 test("prepending a page does not animate old or previously visible rows", () => {
@@ -78,18 +94,33 @@ test("only the unfinished reply tail skips Markdown parsing", () => {
   expect(settled).toContain("<strong>answer</strong>");
 });
 
-test("live merge chip stays visible while thinking is folded before any answer text", () => {
-  const merge: ChatToolTrace = { ...close, id: "script/1", parentCallId: "script", status: "running", input: "fleet merge c-4", output: "" };
-  const html = renderToStaticMarkup(<LiveReply busy streamingText="" streamingThinking="Planning" streamingThinkingActive streamingTools={[merge]} streamingTurnContent={[{ type: "tools", callId: "script" }]} onOpenCard={openCard} />);
-  expect(html).toMatch(/aria-expanded="false"[^>]*>[\s\S]*?Thinking/i);
-  expect(html).toContain("Merging c-4…</span></button>");
-  expect(html).not.toContain("$ fleet merge");
+test("hides both legacy forms of dispatch pill in saved mate chat", () => {
+  const legacy: ChatMessage = { ...message, id: "old-card", role: "system", cardId: "c-11", text: "Dispatched c-11: Legacy" };
+  const html = renderToStaticMarkup(<ChatMessages messages={[legacy, { ...message, tools: [], turnContent: [
+    { type: "card", cardId: "c-12", text: "Dispatched c-12: Task" }, { type: "text", text: "The worker is starting" },
+  ] }]} onOpenCard={openCard} />);
+  expect(html).not.toContain("Dispatched");
+  expect(html).toContain("The worker is starting");
 });
 
-test("legacy dispatch pill is not duplicated by its native AXI chip", () => {
-  const dispatch: ChatToolTrace = { ...close, input: "fleet dispatch --body task", output: 'status: dispatched\nmessage: "Created card c-12 (running, holder=worker, title=\\"Task\\")."' };
-  const html = renderToStaticMarkup(<ChatMessages messages={[{ ...message, tools: [dispatch], turnContent: [{ type: "card", cardId: "c-12", text: "Dispatched c-12: Task" }] }]} onOpenCard={openCard} />);
-  expect(html.match(/Dispatched c-12: Task/gu)).toHaveLength(1);
+test("the captain decision card renders independently of the suppressed emit chip", () => {
+  const card: Card = {
+    id: "c-16", mate: "firstmate", title: "Choose a release date", body: "Which date works?", state: "held", holder: "captain",
+    initiativeId: null, initiativeSource: "auto", branchFrom: null, searchDescription: "", project: null, host: null, needs: [],
+    conversationId: null, worktreePath: null, branchName: null, prUrl: null, directResume: false, cardUi: null,
+    attachments: [], verify: null, wait: null, snoozeUntil: null, epoch: 0, attempts: 0, leaseUntil: null,
+    runningSince: null, result: "", createdBy: "firstmate", kindSource: "mate:emit", createdAt: 1, updatedAt: 1, entryCount: 0,
+  };
+  const emit = { ...close, input: "fleet emit --title 'Choose a release date'", output: `status: surfaced\ncard: ${card.id}` };
+  const noop = async () => {};
+  const html = renderToStaticMarkup(<>
+    <ChatMessages messages={[{ ...message, tools: [emit] }]} />
+    <DecisionCardSurface card={card} onResolve={noop} onSnooze={noop} onUiStateChange={noop} onOpenCard={openCard} />
+  </>);
+  expect(html).toMatch(/<h3[^>]*>Choose a release date<\/h3>/);
+  expect(html).toContain("Which date works?");
+  expect(html).not.toContain("Asked captain:");
+  expect(html).not.toContain('aria-label="Fleet command details"');
 });
 
 test("worker trace keeps one nested shell chip from live call to persisted codemode result", () => {
@@ -99,11 +130,13 @@ test("worker trace keeps one nested shell chip from live call to persisted codem
   const read = { ...cards, id: "script/2", parentCallId: "script" };
   const resultRow = { ...callRow, id: "result", ts: 20, tools: [{ ...parent, status: "done" as const }, child, read] };
   for (const rows of [joinToolResults([callRow], [child, read]), joinToolResults([callRow, resultRow], [])]) {
-    const html = renderToStaticMarkup(<ChatMessages messages={rows} onOpenCard={openCard} />);
+    const steps = transcript(rows).flatMap((b) => b.type === "tools" ? b.steps : []);
+    const html = renderToStaticMarkup(<>{steps.map((step) => <TraceStep key={step.tool.id} step={step} onOpenCard={openCard} />)}</>);
     expect(rows).toHaveLength(1);
+    expect(steps.map((step) => step.tool.id)).toEqual([parent.id, child.id, read.id]);
     expect(html.match(/Closed c-15: Passed/gu)).toHaveLength(1);
     expect(html).toContain("Closed c-15: Passed</span></button>");
     expect(html.match(/aria-label="Fleet command details"/gu)).toHaveLength(1);
-    expect(html).toContain("$ fleet cards");
+    expect(html).toContain("<code class=\"text-[12px]\">fleet cards</code>");
   }
 });

@@ -3,7 +3,7 @@ import { encode } from "@toon-format/toon";
 import { fleetToolActions } from "./chatActions.ts";
 import { runAxi, type AxiBackend } from "./engine.ts";
 
-const run = (input: string, output = "", status: "running" | "done" | "error" = "done") => fleetToolActions({ name: "bash", input, output, status });
+const run = (input: string, output = "", status: "running" | "done" | "error" = "done", surface: "worker" | "mate" = "worker") => fleetToolActions({ name: "bash", input, output, status }, surface);
 const reply = (...results: Record<string, unknown>[]) => results.map((r) => encode(r)).join("\n");
 
 describe("Fleet shell chips", () => {
@@ -57,7 +57,10 @@ describe("Fleet shell chips", () => {
     ["remove-lane --id infra", "infra", "Removed lane infra", "lanes"],
     ["update-charter --id infra --charter 'New charter'", "infra", "Updated charter for infra", "lanes"],
   ])("formats and links setup %s", (input, id, text, settings) => {
-    expect(run(`fleet setup ${input}`, reply({ status: "ok", ...(id ? { id } : {}), action: input.split(" ")[0]?.replaceAll("-", "_") })).actions[0]).toMatchObject({ text, targetId: id, settings });
+    const output = reply({ status: "ok", id, action: input.split(" ")[0]?.replaceAll("-", "_") });
+    for (const surface of ["worker", "mate"] as const) {
+      expect(run(`fleet setup ${input}`, output, "done", surface).actions[0]).toMatchObject({ text, targetId: id, settings });
+    }
   });
 
   test.each([
@@ -68,9 +71,41 @@ describe("Fleet shell chips", () => {
     "fleet wait", "fleet wait ls", "fleet wait c-15", "fleet setup scan-repos", "fleet setup scan-machines",
     "fleet-worker", "fleet-worker card --full", "fleet-dreamer status",
   ])("keeps %s out of the transcript, including while running or on error", (input) => {
-    expect(run(input, "", "running").actions).toEqual([]);
-    expect(run(input, "status: ok").actions).toEqual([]);
-    expect(run(input, "error: unavailable", "error").actions).toEqual([]);
+    for (const surface of ["worker", "mate"] as const) {
+      expect(run(input, "", "running", surface).actions).toEqual([]);
+      expect(run(input, "status: ok", "done", surface).actions).toEqual([]);
+      expect(run(input, "error: unavailable", "error", surface).actions).toEqual([]);
+    }
+  });
+
+  test.each([
+    ["fleet dispatch --title Task", { status: "dispatched", card: "c-1" }],
+    ["fleet close c-1", { status: "done", card: "c-1" }],
+    ["fleet cancel c-1", { status: "canceled", card: "c-1" }],
+    ["fleet merge c-1", { status: "merged", card: "c-1" }],
+    ["fleet decide --title Choose", { status: "surfaced", card: "c-1" }],
+    ["fleet needs c-1 --add c-2", { status: "updated", card: "c-1", needs: ["c-2"] }],
+    ["fleet wait c-1 --on Later", { card: "c-1", wait: { reason: "Later" } }],
+    ["fleet escalate c-1", { status: "escalated", card: "c-1" }],
+    ["fleet return c-1", { status: "returned", card: "c-1" }],
+    ["fleet review c-1 --finding f-1 --fix", { status: "updated", card: "c-1" }],
+    ["fleet ui c-1 --html '<p>Evidence</p>'", { status: "attached", card: "c-1" }],
+    ["fleet trigger pause t-1", { id: "t-1", op: "pause" }],
+    ["fleet initiative c-1 --name Example", { card: "c-1", initiative: "Example" }],
+    ["fleet-worker handoff --summary Blocked", { status: "handed_off", card: "c-1" }],
+    ["fleet-dreamer alert --summary Notice", { status: "ok" }],
+  ] as const)("keeps %s out of mate chips but preserves worker actions", (input, output) => {
+    expect(run(input, "", "running", "mate")).toMatchObject({ actions: [], hasHiddenFleetCalls: true });
+    expect(run(input, reply(output), "done", "mate").actions).toEqual([]);
+    expect(run(input, "error: unavailable", "error", "mate").actions).toEqual([]);
+    expect(run(input, reply(output)).actions).toHaveLength(1);
+  });
+
+  test("pairs setup with its own reply after suppressed commands in mate chat", () => {
+    const result = run("fleet cards; fleet close c-1; fleet setup update-repo --id cleo", reply(
+      { cards: "0 open cards" }, { error: "No such card" }, { status: "ok", action: "update_repo", id: "cleo" },
+    ), "done", "mate");
+    expect(result).toMatchObject({ actions: [{ text: "Updated project cleo", settings: "projects", targetId: "cleo" }], hasHiddenFleetCalls: true });
   });
 
   test("consumes read-only results without hiding subsequent actions in a shell chain", () => {

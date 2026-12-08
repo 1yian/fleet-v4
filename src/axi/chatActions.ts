@@ -133,10 +133,12 @@ function invocation(words: string[]): Invocation | undefined {
 
 export const hasFleetInvocation = (input: string) => shellCommands(input).some(({ words }) => invocation(words) !== undefined);
 
+const updatesConfig = (call: Invocation) => !call.help && call.command === "setup" && Object.hasOwn(setup, call.sub);
+
 function hasEffect(call: Invocation) {
   if (call.help) return false;
   switch (call.command) {
-    case "setup": return Object.hasOwn(setup, call.sub);
+    case "setup": return updatesConfig(call);
     case "trigger": return triggerChanges.has(call.sub);
     case "review": return call.has("fix") || call.has("decline");
     case "wait": return call.has("on") || call.flag("clear")?.toLowerCase() === "true";
@@ -303,10 +305,12 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
   return { ...base, text, tone };
 }
 
-export function fleetToolActions(tool: { name: string; input: string; output: string; status: "running" | "done" | "error" }) {
+export function fleetToolActions(tool: { name: string; input: string; output: string; status: "running" | "done" | "error" }, surface: "worker" | "mate" = "worker") {
   const parsed = tool.name === "bash" ? shellCommands(tool.input).map(({ words, followsAnd }) => ({ call: invocation(words), followsAnd })) : [];
+  const showChip = surface === "mate" ? updatesConfig : hasEffect;
   const hasOtherCommands = parsed.some(({ call }) => !call);
-  if (!parsed.some(({ call }) => call && hasEffect(call))) return { actions: [], hasOtherCommands };
+  const hasHiddenFleetCalls = parsed.some(({ call }) => call && !showChip(call));
+  if (!parsed.some(({ call }) => call && showChip(call))) return { actions: [], hasOtherCommands, hasHiddenFleetCalls };
   const results = replies(tool.output);
   let next = 0;
   const annotated = parsed.map(({ call, followsAnd }) => {
@@ -324,9 +328,9 @@ export function fleetToolActions(tool: { name: string; input: string; output: st
     if (unresolved >= 0 && annotated[unresolved]?.call) failed = unresolved;
   }
   const actions = annotated.flatMap(({ call, matched }, index) => {
-    if (!call || !hasEffect(call)) return [];
+    if (!call || !showChip(call)) return [];
     const state = matched ? "done" : index === failed ? "error" : tool.status === "running" ? "running" : "unknown";
     return [describe(call, matched ?? {}, state, index === failed ? tool.output : "")];
   });
-  return { actions, hasOtherCommands };
+  return { actions, hasOtherCommands, hasHiddenFleetCalls };
 }

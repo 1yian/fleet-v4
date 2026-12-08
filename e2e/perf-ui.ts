@@ -60,7 +60,7 @@ try {
   await page.getByRole('button', {name: /^Reading fixture trace/, expanded: false}).click();
   await page.getByText('Counting fixture samples', {exact: true}).waitFor();
   await page.getByRole('heading', {name: 'Fixture analysis'}).waitFor();
-  await page.getByText('Merging c-4…', {exact: true}).waitFor();
+  await page.getByText('$ fleet merge c-4', {exact: true}).waitFor();
   await page.locator('textarea').last().focus();
   const initial = await page.evaluate(() => {
     const frames: number[] = [], input: number[] = [];
