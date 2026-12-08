@@ -14,7 +14,7 @@ import { encode as encodeToon } from "@toon-format/toon";
 import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput } from "../axi/engine.ts";
 import type { EventBus } from "../board/bus.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
-import { visualError } from "../board/visualCatalog.ts";
+import { checkVisualRefs, visualError } from "../board/visualCatalog.ts";
 import { turnTranscript } from "./turnState.ts";
 import type { Card, CardAction, CardUiPayload, GenerativeUiSpec, PendingRepoChange, Rigor } from "../board/types.ts";
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
@@ -582,6 +582,11 @@ export class FleetRuntime {
       attachUi: (p, payload) => {
         const cleanSpec = payload.spec ? (JSON.parse(this.scrubber.scrubText(JSON.stringify(payload.spec))) as GenerativeUiSpec) : undefined;
         const cleanHtml = payload.html ? this.scrubber.scrubText(payload.html) : undefined;
+        const cardRef = (id:string) => p.role === 'worker' && id !== p.cardId ? null : this.cards.get(id);
+        if (cleanSpec) checkVisualRefs(cleanSpec.blocks, {
+          entity: (kind,id) => kind === 'card' ? !!cardRef(id) : this.configStore.get().repos.some(r => r.id === id && (p.role !== 'worker' || cardRef(p.cardId)?.project === id)),
+          attachment: (id,att,image) => !!cardRef(id)?.attachments.some(a => a.id === att && (!image || /^image\/(png|jpeg|webp)$/.test(a.mimeType))),
+        });
         if (p.role === "worker") {
           this.cards.updateCardUi(p.cardId, { spec: cleanSpec, html: cleanHtml });
           return `Visual attached to card ${p.cardId}.`;

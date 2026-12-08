@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { VisualAccess } from './components/FleetBlock.tsx';
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
 import type { BootstrapPayload, CaptainAnswer, ChatMessage, LiveBusEvent, LiveStreamState } from "./types.ts";
@@ -220,6 +221,7 @@ export function App() {
 
   return (
     <BoardCardStatus.Provider value={boardCardStatus(data.cards, new Set(data.config.lanes.map((lane) => lane.id)), data.reviewProgress)}>
+    <VisualAccess.Provider value={{ cards: data.cards, projects: data.config.repos, open: (kind,id) => kind === 'card' ? openCard(id) : selectView({kind:'project',projectId:id,mateId:activeMateId}) }}>
     <div className="h-screen w-screen overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
       <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
@@ -299,6 +301,7 @@ export function App() {
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} lanes={data.config.lanes} cards={data.cards} theme={theme} onSelect={selectView} onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />
     </div>
+    </VisualAccess.Provider>
     </BoardCardStatus.Provider>
   );
 }
