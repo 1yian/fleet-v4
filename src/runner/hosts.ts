@@ -21,6 +21,7 @@ import { FLEET_WORKER_SHIM } from "../axi/shims.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { reviewExec, type ReviewLaunch } from "./reviewSandbox.ts";
 import { expandHome } from "../config/store.ts";
+import type { Skill } from "../axi/skills.ts";
 import { roleShimsDir } from "./sandbox.ts";
 
 export interface HostCommandResult { readonly signalCode?: NodeJS.Signals | number | null; readonly ok: boolean; readonly exitCode: number; readonly stdout: string; readonly stderr: string; readonly durationMs: number; }
@@ -162,6 +163,27 @@ export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
     tools: { git: kv["GIT"] || null, bun: kv["BUN"] || null, node: kv["NODE"] || null, gh: kv["GH"] || null, sandboxTool: kv["SANDBOX"] || null },
     fleetHomeExists: kv["FLEET_HOME"] === "1", shimsInstalled: kv["SHIMS"] === "1", probedAt: Date.now(),
   };
+}
+
+export function remoteSkillsRoot(worktree: string) {
+  return posix.resolve(worktree, "../../skills");
+}
+
+export async function provisionSkills(host: HostConfig, worktree: string, skills: Skill[]) {
+  const target = host.sshTarget;
+  if (!target || !skills.length) return skills;
+  const root = remoteSkillsRoot(worktree);
+  const ready = await runOnHost(host, `mkdir -p ${shellQuote(root)}`);
+  if (!ready.ok) throw Error(`Cannot provision skills: ${ready.stderr}`);
+  return Promise.all(skills.map(async skill => {
+    const dir = posix.join(root, skill.name);
+    const proc = Bun.spawn(["rsync", "-rlc", "--safe-links", "--delete", "-e", ["ssh", ...SSH_ARGS].join(" "), "--", skill.dir + "/", target + ":" + shellQuote(dir + "/")], { env: { ...process.env, RSYNC_OLD_ARGS: "1" }, stdout: "ignore", stderr: "pipe", timeout: 60000 });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    if (code) throw Error(`Cannot sync skill ${skill.name}: ${stderr.trim()}`);
+    const protect = await runOnHost(host, `find ${shellQuote(dir)} -type f -exec chmod a-w {} +`);
+    if (!protect.ok) throw Error(`Cannot protect skill ${skill.name}: ${protect.stderr.trim()}`);
+    return { ...skill, dir };
+  }));
 }
 
 export async function bootstrapRemoteHost(host: HostConfig): Promise<HostProbeResult> {
@@ -329,13 +351,20 @@ export async function remoteAttachmentRefs(host: HostConfig, prompt: string) {
   });
 }
 
-export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig; readonly worktreePath: string; readonly baseBranch: string; readonly extraEnv?: Record<string, string>; readonly review?: ReviewLaunch }): ExecutionEnv {
+export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig; readonly worktreePath: string; readonly baseBranch: string; readonly extraEnv?: Record<string, string>; readonly skillsRoot?: string; readonly review?: ReviewLaunch }): ExecutionEnv {
   const shimsDirExpr = `${resolveRemotePathExpr(opts.host.fleetHome || "~/.fleet-v4")}/shims`;
   const hostId = `ssh:${opts.host.id}`;
   const resolveRemote = (p: string): string => posix.resolve(opts.worktreePath, p);
-  const run = (cmd: string, options?: Parameters<typeof runOnHost>[2]) => opts.review
-    ? reviewExec(opts.host, opts.review, cmd)
-    : runOnHost(opts.host, cmd, options);
+  const run = (cmd: string, options?: Parameters<typeof runOnHost>[2]) => {
+    if (opts.review) return reviewExec(opts.host, opts.review, cmd);
+    const root = opts.skillsRoot;
+    if (root) {
+      const profile = `(version 1)(allow default)(deny file-write* (subpath ${JSON.stringify(root)}))`;
+      const shell = `/bin/sh -c ${shellQuote(cmd)}`;
+      cmd = `if [ "$(uname -s)" = Darwin ]; then exec /usr/bin/sandbox-exec -p ${shellQuote(profile)} ${shell}; else exec bwrap --bind / / --dev-bind /dev /dev --ro-bind ${shellQuote(root)} ${shellQuote(root)} ${shell}; fi`;
+    }
+    return runOnHost(opts.host, cmd, options);
+  };
   const remoteFileInfo = async (p: string): Promise<Result<FileInfo, FileError>> => {
     const abs = resolveRemote(p);
     const q = shellQuote(abs);

@@ -36,6 +36,7 @@ export interface SandboxSpec {
   readonly worktreePath: string;
   readonly gitCommonDir: string | null;
   readonly mainRepoPath: string | null;
+  readonly skillDirs?: readonly string[];
   readonly otherRepoPaths?: readonly string[];
   readonly fleetHome: string;
   readonly workspacesRoot: string;
@@ -89,6 +90,7 @@ export function buildMacSeatbeltProfile(spec: SandboxSpec): string {
     ...denyWrite.map((p) => `(deny file-write* (subpath "${escapeSeatbelt(p)}"))`),
     ...allowWrite.map((p) => `(allow file-write* (subpath "${escapeSeatbelt(p)}"))`),
     ...git.files.map((p) => `(allow file-write* (literal "${escapeSeatbelt(p)}"))`),
+    ...(spec.skillDirs ?? []).map(p => `(deny file-write* (subpath "${escapeSeatbelt(p)}"))`),
     ...denyRead.map((p) => `(deny file-read* (subpath "${escapeSeatbelt(p)}"))`),
   ].join("\n");
 }
@@ -142,6 +144,7 @@ export function createWorkerExecutionEnv(spec: SandboxSpec, extraEnv?: Record<st
             // Do not mount the entire common dir writable to enable packed-refs.
             for (const p of workerGitWritePaths(spec).dirs) args.push("--bind", p, p);
             for (const c of [join(home, ".cache"), join(home, ".bun"), join(home, ".cargo")]) if (existsSync(c)) args.push("--bind", c, c);
+            for (const dir of spec.skillDirs ?? []) args.push("--ro-bind", dir, dir);
             for (const s of [join(spec.fleetHome, "secrets"), join(home, ".fleet-secrets"), join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg")]) {
               if (existsSync(s)) args.push("--tmpfs", s);
             }

@@ -243,6 +243,12 @@ async function run(): Promise<void> {
   console.log(`[1/8] Booting demo repos, Fleet v4 server & Chrome (${LIVE ? "live" : "fast"}${SHOTS ? "+shots" : ""}${SANDBOX ? "" : ", unsandboxed fixtures"})...`);
   const demoRepoReady = setupDemoRepo();
   const reviewRepoReady = setupReviewRepo();
+  const skillDir = join(realpathSync(E2E_ROOT), "principles");
+  mkdirSync(skillDir);
+  writeFileSync(join(skillDir, "SKILL.md"), "---\nname: principles\ndescription: Apply the fixture principle.\n---\nRead decision.md.");
+  writeFileSync(join(skillDir, "decision.md"), "Use observable evidence.\n");
+  const principle = shellQuote(join(skillDir, "decision.md"));
+  const skillCheck = [`grep -Fxq 'Use observable evidence.' ${principle}`, "fleet skill principles decision.md | grep -Fxq 'Use observable evidence.'", ...(SANDBOX ? [`test "$FLEET_WORKER_SANDBOX" = 1 && ! (: >> ${principle})`] : [])].join(" && ");
   const runtime = await createFleetInstance({
     // Fast mode runs discovery against the subprocess's fixture home and PATH.
     fleetHome: E2E_HOME,
@@ -251,7 +257,14 @@ async function run(): Promise<void> {
     wakeCoalesceMs: LIVE ? 3_000 : 5,
     minWakeGapMs: LIVE ? 15_000 : 5,
     beforeStart: (inst) => {
-      if (!LIVE) installFauxE2eProviders(inst.router.models, { workerCommit });
+      inst.configStore.update({ skillSources: [skillDir] });
+      if (!LIVE) installFauxE2eProviders(inst.router.models, {
+        workerCommit: `${skillCheck} && ${workerCommit}`,
+        scenario: (task, _, prompt) => {
+          if (task.includes("Add multiply helper with test")) assert(prompt.includes(`principles: Apply the fixture principle.\n  ${skillDir}/SKILL.md`), "Worker prompt must list the configured principles skill");
+          return undefined;
+        },
+      });
     },
   });
   const server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0 });
@@ -716,9 +729,10 @@ async function run(): Promise<void> {
         configure: async ({ maxTurns }: { maxTurns: number | null }) => {
           assert(maxTurns === null, "Reused review conversations should not retain a turn cap");
         },
-        submit: async () => ({
+        submit: async ({ content }: { content: string }) => ({
           wait: async () => {
             const a = rTools.assignments.get("9001")!;
+            assert(JSON.stringify(content).includes(`${skillDir}/SKILL.md`), "Reviewer prompt must list the configured principles skill");
             revTurn++;
             const diffOut = await rTools.execute("9001", ["read", "diff", "feature.ts"]);
             assert(diffOut.exitCode === 0, `fleet-review read diff failed: ${diffOut.stdout}`);
@@ -740,6 +754,7 @@ async function run(): Promise<void> {
         conversation: async () => mockConv,
       };
       const runMockReview = async (change?: Awaited<ReturnType<typeof readReviewChange>>) => runReviewRound({
+        skillSources: runtime.configStore.get().skillSources,
         extensions: [coding], removedTools: (coding.tools ?? []).filter(t => t.name === "write" || t.name === "edit"), attachmentsDir: runtime.configStore.attachmentsDir,
         cards: runtime.cards,
         builder: runtime.cards.get(boundBuilder.id)!,
@@ -787,6 +802,7 @@ async function run(): Promise<void> {
         evidence: "Verified feature.ts output directly.",
       });
       const singleRound = await runReviewRound({
+        skillSources: runtime.configStore.get().skillSources,
         extensions: [coding], removedTools: (coding.tools ?? []).filter(t => t.name === "write" || t.name === "edit"), attachmentsDir: runtime.configStore.attachmentsDir,
         cards: runtime.cards,
         builder: runtime.cards.get(claimedSingle.id)!,

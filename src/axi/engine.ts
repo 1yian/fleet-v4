@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { encode as encodeToon } from "@toon-format/toon";
 import { EVIDENCE_KINDS, readEvidence, type Card, type CardAction, type Entry, type Evidence, type FleetPulse, type GenerativeUiSpec } from "../board/types.ts";
 import { CHECK_RESULTS, formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema, reportWaitError, type WorkerReport } from "../board/reports.ts";
-import { mateSkills, skillListing } from "./skills.ts";
+import { readSkill, skillsFor } from "./skills.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 
 import { visualError } from "../board/visualCatalog.ts";
@@ -54,6 +54,7 @@ export interface AxiEvidenceInput {
 export type ActionReply = Record<string, unknown> & { readonly status: string; readonly message: string };
 
 export interface AxiBackend {
+  readonly skillSources: readonly string[];
   readonly trigger:(owner:string,op:string,id:string,flags:Record<string,unknown>)=>Record<string,unknown>;
   readonly getPulse: () => FleetPulse;
   readonly listQueue: (project?: string) => import("../board/mergeQueue.ts").MergeItem[];
@@ -356,6 +357,7 @@ async function runWorkerAxi(
     `usage: ${bin} [command] [flags]`,
     "description: Interact with your assigned task card",
     "commands:",
+    "  skill [name [file]]  List skills or read skill files",
     "  card      View your assigned card and history (default)",
     "  report    Record progress, a tracked wait, or a handoff",
     "  handoff   Alias for report --status done or needs-decision",
@@ -585,7 +587,7 @@ async function runMateAxi(
     "  models             Show routing and health (read-only)",
     "  accounts           List model accounts (read-only)",
     "  status             Inspect live Fleet health, machines, projects, and issues",
-    "  skill [name]       List available skills or read a procedure",
+    "  skill [name [file]]  List available skills or read a procedure",
     "  setup <action>     Configure machines, projects, lanes, or charters",
     "  ui                 Attach Generative UI to this turn (or print schema with --guide)",
     "examples:",
@@ -917,14 +919,6 @@ async function runMateAxi(
     return ok({ status: "attached", message: msg });
   }
 
-  if (cmd === "skill") {
-    const help = `usage: ${bin} skill [name]`;
-    if (rest.length > 1) return usageErr("expected at most one skill name", help);
-    if (rest[0] === "--help" || rest[0] === "-h") return ok(help);
-    if (!rest.length) return ok(skillListing(principal.mateId) || "No skills available.");
-    const skill = mateSkills(principal.mateId).find(s => s.name === rest[0]);
-    return skill ? ok(skill.body) : cmdErr("Skill not available.");
-  }
   if (cmd === "setup") {
     const setupHelp = [
       `usage: ${bin} setup <action> [flags]`,
@@ -1024,6 +1018,16 @@ async function runMateAxi(
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
+  if (args[0] === "skill" && principal.role !== "dreamer") {
+    const help = "usage: fleet skill [name [file]]";
+    if (args.length > 3) return usageErr("too many arguments", help);
+    if (args[1] === "--help" || args[1] === "-h") return ok(help);
+    const skills = skillsFor(principal.role === "worker" ? "worker" : principal.mateId === "firstmate" ? "firstmate" : "lane", backend.skillSources);
+    if (!args[1]) return ok(skills.map(s => `${s.name}: ${s.description}`).join("\n") || "No skills available.");
+    const skill = skills.find(s => s.name === args[1]);
+    const body = skill && readSkill(skill, args[2]);
+    return body === undefined ? cmdErr("Skill or file not available.") : ok(body);
+  }
   if (args[0] === "evidence" && principal.role !== "mate") return cmdErr("Only mates and the captain can attach host evidence.");
   if (principal.role === "worker") return runWorkerAxi(principal, backend, args);
   if (principal.role === "dreamer") return runDreamerAxi(principal, backend, args);
