@@ -37,6 +37,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createHistoryExtension, createPiBaseExtension, createWebFetchExtension, type ConversationMeta } from "./fleetExtension.ts";
+import { liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { reviewSummary } from "../runner/reviewVerdict.ts";
 import { latestBuilderReport, restoreReviewTools, runReviewRound } from "./reviewRound.ts";
@@ -323,7 +324,7 @@ export class FleetRuntime {
     const tokenPath = join(secretsDir, "axi.token");
     writeFileSync(tokenPath, this.operatorToken, { mode: 0o600 });
     chmodSync(tokenPath, 0o600);
-    this.axiTokens.set(this.operatorToken, { role: "mate", mateId: "firstmate" });
+    this.axiTokens.set(this.operatorToken, { role: "mate", mateId: "firstmate", captain: true });
 
     const diagPromise = this.diagnostics.run();
     const [storage, images] = await Promise.all([
@@ -562,6 +563,12 @@ export class FleetRuntime {
         for (const c of [res.card, ...res.canceledDeps]) this.cleanupCardWorktreeIfPresent(c);
         const notes = [res.canceledDeps.length ? `${res.canceledDeps.length} exclusive prerequisite(s) canceled` : "", res.impactedDependents.length ? `${res.impactedDependents.length} waiting dependent(s) woken for review` : ""].filter(Boolean);
         return { status: "canceled", reason: this.scrubber.scrubText(reason), message: `Card ${cardId} canceled${notes.length ? ` (${notes.join("; ")})` : ""}.` };
+      },
+      recordEvidence: async (p, cardId, args) => {
+        const card = this.cards.get(cardId);
+        const repo = card?.project ? this.configStore.getRepo(card.project) : undefined;
+        if (!repo || !card?.worktreePath || card.state === "done" || card.state === "canceled") return { status: "failed", message: `Card ${cardId} does not have an active repo worktree.` };
+        return recordHostEvidence({ cards: this.cards, dir: this.configStore.evidenceDir, cardId: card.id, worktree: card.worktreePath, worktreeHost: this.configStore.getHost(repo.hostId), by: p.captain ? "captain" : `mate:${p.mateId}`, args, scrub: (s) => this.scrubber.scrubText(s) });
       },
       requestMerge: (p, cardId) => {
         const card = this.cards.get(cardId);
@@ -1156,7 +1163,13 @@ export class FleetRuntime {
     const ver = await runInternalVerification({
       card, repo, host, evidence, worktreePath: card.worktreePath,
       rebaseTarget: typeof rebaseTarget === "string" ? rebaseTarget : undefined,
-      review: (change) => runReviewRound({ stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s) }),
+      hostEvidence: (head) => liveHostEvidence(this.cards.listEntries(card.id), head)?.entry.text,
+      review: async (change) => {
+        const review = () => runReviewRound({ stopped: () => this.stopped, cards: this.cards, harness: this.harness, router: this.router, tools: this.reviewTools, builder: card, change, host, fresh: repo.review_reviewer_per_round === "fresh", maxRounds: repo.maxReviewRounds, scrub: (s) => this.scrubber.scrubText(s), evidenceDir: this.configStore.evidenceDir });
+        const round = await review();
+        // Read already-attached host proof before asking the worker for another run.
+        return !this.stopped && round.verdict.code === "clear" && !round.proofAccepted && liveHostEvidence(this.cards.listEntries(card.id), change.head) ? review() : round;
+      },
       decisions: this.decisions, scrubber: this.scrubber,
     });
     if (this.stopped) return parkedGate;
@@ -1167,7 +1180,7 @@ export class FleetRuntime {
     if (ver.needsProof) {
       const head = ver.needsProof;
       if (!this.cards.listEntries(card.id).some((e) => e.by === "system:review-fix" && e.meta?.["proofHead"] === head)) {
-        this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: `Code review passed. Exercise the change live once at ${head}. Report what you ran, expected, and observed; begin the final report exactly with LIVE PROOF ${head}: . Do not change the commit. If blocked, hand off.`, meta: { proofHead: head } });
+        this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: `Code review passed. Exercise the change live once at ${head}. Report what you ran, expected, and observed; begin the final report exactly with LIVE PROOF ${head}: . Do not change the commit. If blocked, hand off so your mate can attach host proof.`, meta: { proofHead: head } });
         this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
         return { status: "pending", message: ver.reason };
       } else {

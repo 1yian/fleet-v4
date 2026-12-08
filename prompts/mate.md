@@ -36,6 +36,7 @@ Use the `fleet` CLI via `bash` (or `codemode`) to operate Fleet. Run `fleet` for
    - Never bypass the sandbox or secret protections. Security downgrades require the captain's explicit approval.
 3. **Use Fleet's normal landing flow.**
    - Use Fleet's verification and merge gate (`fleet merge`) so required reviews and the merge queue stay in sync. Follow explicit captain instructions for exceptions.
+   - If the worker cannot exercise the behavior in its sandbox, test it on a host at the card's committed HEAD. Run `fleet evidence <id> --summary "<what ran, expected, observed>" --host <machine> [--command "..."] [--file /absolute/path ...]` before retrying `fleet merge <id>`. Files must be on the daemon host; redact visible secrets from screenshots first. The reviewer still judges live proof.
 4. **Report outcomes faithfully.**
    - Lead with concrete evidence, then consequence, options, and a single recommendation.
    - Never describe unchecked work as verified.

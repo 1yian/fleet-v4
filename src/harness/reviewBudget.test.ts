@@ -18,6 +18,12 @@ test("accepted proof on the assigned head or an identical rebased patch survives
   await expect(review([clear], "rebased", "advanced", "different")).rejects.toThrow("review requested");
 });
 
+test("accepted host proof does not carry to a different head even for an identical patch", async () => {
+  const clear = { ...round("clear"), proofAuthor: "mate:firstmate", proofEntryId: "proof-entry" };
+  expect(await review([clear], "old", "main", "old patch")).toEqual(clear);
+  expect(await review([clear], "rebased", "main", "old patch")).toMatchObject({ proofAccepted: false, verdict: { code: "clear", head: "rebased" } });
+});
+
 test("budget counts consecutive code findings, not lifetime rounds, proof reads or base deltas", async () => {
   const findings = [round("findings"), round("findings", "fix")];
   await expect(review(findings, "fix2", "main", "new patch")).rejects.toThrow("Reached max review rounds (2)");

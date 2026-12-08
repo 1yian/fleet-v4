@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { encode as encodeToon } from "@toon-format/toon";
-import type { Card, CardAction, Entry, FleetPulse, GenerativeUiSpec } from "../board/types.ts";
+import { EVIDENCE_KINDS, readEvidence, type Card, type CardAction, type Entry, type Evidence, type FleetPulse, type GenerativeUiSpec } from "../board/types.ts";
 import { mateSkills, skillListing } from "./skills.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 
@@ -11,7 +11,7 @@ const ENTRY_PREVIEW_CHARS = 600;
 const DEFAULT_ENTRIES_LIMIT = 10;
 
 export type AxiPrincipal =
-  | { readonly role: "mate"; readonly mateId: string; readonly convId?: string }
+  | { readonly role: "mate"; readonly mateId: string; readonly convId?: string; readonly captain?: true }
   | { readonly role: "worker"; readonly cardId: string; readonly mateId: string; readonly convId: string; readonly epoch: number }
   | { readonly role: "dreamer"; readonly convId: string };
 
@@ -37,6 +37,14 @@ export interface AxiSetupInput {
   readonly maxConcurrentWorkers?: number;
 }
 
+export interface AxiEvidenceInput {
+  readonly kind: Evidence["kind"];
+  readonly summary: string;
+  readonly files: readonly string[];
+  readonly command?: string;
+  readonly host?: string;
+}
+
 export type ActionReply = Record<string, unknown> & { readonly status: string; readonly message: string };
 
 export interface AxiBackend {
@@ -56,6 +64,7 @@ export interface AxiBackend {
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly requestMerge: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string) => Promise<ActionReply>;
+  readonly recordEvidence: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, args: AxiEvidenceInput) => Promise<ActionReply>;
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
   readonly setWait: (cardId: string, mate: string, input: { reason: string; until?: number; trigger?: string } | null) => Card;
   readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => string;
@@ -69,7 +78,7 @@ export interface AxiResult {
 }
 
 interface FlagSpec {
-  readonly type: "string" | "boolean" | "number" | "list";
+  readonly type: "string" | "boolean" | "number" | "list" | "repeat";
   readonly required?: boolean;
   readonly desc: string;
 }
@@ -104,7 +113,7 @@ function formatCommandHelp(usage: string, desc: string, flags: FlagMap, examples
     lines.push("flags:");
     for (const [name, spec] of entries) {
       const req = spec.required ? " (required)" : "";
-      const kind = spec.type === "boolean" ? "" : spec.type === "list" ? " <val> (repeatable or csv)" : ` <${spec.type}>`;
+      const kind = spec.type === "boolean" ? "" : spec.type === "list" ? " <val> (repeatable or csv)" : spec.type === "repeat" ? " <val> (repeatable)" : ` <${spec.type}>`;
       lines.push(`  --${name}${kind}${req}  ${spec.desc}`);
     }
   }
@@ -156,9 +165,9 @@ function parseArgs(
         const n = Number(val);
         if (!Number.isFinite(n)) return { ok: false, res: usageErr(`--${name} must be a number`, helpText) };
         flags[name] = n;
-      } else if (def.type === "list") {
+      } else if (def.type === "list" || def.type === "repeat") {
         const prev = (flags[name] as string[] | undefined) ?? [];
-        const parts = val.split(",").map((s) => s.trim()).filter(Boolean);
+        const parts = def.type === "repeat" ? [val] : val.split(",").map((s) => s.trim()).filter(Boolean);
         flags[name] = [...prev, ...parts];
       } else {
         flags[name] = val;
@@ -235,7 +244,8 @@ function renderCardDetailOutput(
   const formattedEntries = shownEntries.map((e) => {
     const t = truncateText(e.text, ENTRY_PREVIEW_CHARS, full);
     if (t.truncated) truncated = true;
-    return { by: e.by, kind: e.kind, text: t.text };
+    const evidence = readEvidence(e);
+    return { by: e.by, kind: e.kind, text: t.text, ...(evidence ? { evidence: { ...evidence, files: evidence.files.map((file) => ({ ...file, url: `/api/cards/${card.id}/evidence/${file.id}` })) } } : {}) };
   });
   const out: Record<string, unknown> = {
     card: {
@@ -518,6 +528,7 @@ async function runMateAxi(
     "  escalate           Pass a held card to your parent mate",
     "  emit               Surface a decision or proof card to the captain",
     "  review <id>        Settle a pending review question without asking the captain",
+    "  evidence <id>      Attach host verification evidence at the card's current head",
     "  merge <id>         Run verification and merge gate for a card branch",
     "  close <id>         Mark a finished card done",
     "  cancel <id>        Cancel an obsolete card",
@@ -586,6 +597,28 @@ async function runMateAxi(
     if (args.length > 2 || (args[1] && !["list", "status"].includes(args[1]))) return usageErr("Read-only command", help);
     return ok({ accounts: await backend.getAccounts() });
   }
+  if (cmd === "evidence") {
+    const flags: FlagMap = {
+      summary: { type: "string", required: true, desc: "What you tested, expected, and observed" },
+      file: { type: "repeat", desc: "Absolute daemon-local path to UTF-8 text or a pre-redacted PNG/JPEG" },
+      command: { type: "string", desc: "Command that produced the evidence (recorded, not executed)" },
+      host: { type: "string", desc: "Machine where the proof ran (defaults to the Fleet daemon host)" },
+      kind: { type: "string", desc: "live-proof (default), checks, or screenshots" },
+    };
+    const help = formatCommandHelp(`${bin} evidence <id> --summary "..." [flags]`, "Attach evidence at the card's current commit; retry with fleet merge <id>", flags, []);
+    const p = parseArgs(rest, flags, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const [id] = p.parsed.positionals;
+    const f = p.parsed.flags;
+    const summary = (f["summary"] as string).trim();
+    if (!id || p.parsed.positionals.length !== 1 || !summary) return usageErr("A card id and nonempty --summary are required", help);
+    const kind = EVIDENCE_KINDS.find((k) => k === (f["kind"] ?? "live-proof"));
+    if (!kind) return usageErr("Invalid evidence kind", help);
+    const reply = await backend.recordEvidence(principal, id, { kind, summary, files: (f["file"] as string[] | undefined) ?? [], command: f["command"] as string | undefined, host: f["host"] as string | undefined });
+    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply);
+  }
+
   if (cmd === "dispatch") {
     const flags: FlagMap = {
       body: { type: "string", required: true, desc: "Task specification for the worker or lane" },
@@ -917,10 +950,11 @@ async function runMateAxi(
     return ok({ ...reply, action });
   }
 
-  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, wait, needs, escalate, return, emit, review, merge, close, cancel, status, skill, setup, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, wait, needs, escalate, return, emit, review, evidence, merge, close, cancel, status, skill, setup, ui)`, topHelp);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
+  if (args[0] === "evidence" && principal.role !== "mate") return cmdErr("Only mates and the captain can attach host evidence.");
   if (principal.role === "worker") return runWorkerAxi(principal, backend, args);
   if (principal.role === "dreamer") return runDreamerAxi(principal, backend, args);
   return runMateAxi(principal, backend, args);

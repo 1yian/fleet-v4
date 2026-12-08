@@ -3,8 +3,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { InputSubmissionDraft } from "@earendil-works/pi-durable";
+import { readEvidence } from "../board/types.ts";
 import { createFleetInstance } from "../cli.ts";
 import { RepoConfigSchema } from "../config/schema.ts";
+import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { readReviewChange } from "../runner/reviewChange.ts";
 import { routeFindings } from "./reviewHandoff.ts";
 import type { VerifySummary } from "../board/types.ts";
@@ -325,6 +328,119 @@ test("standard fleet merge accepts a worker handoff as verification evidence", a
     runtime?.cards.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+function fixtureReviewer(runtime: Awaited<ReturnType<typeof createFleetInstance>>, assignedHead: () => string, verdict: (round: number) => "clear" | "blocked" = () => "clear") {
+  const tools = new ReviewWorkerTools((s) => s);
+  const prompts: InputSubmissionDraft["content"][] = [];
+  const conv = {
+    id: 42,
+    configure: async () => {},
+    submit: async ({ content }: InputSubmissionDraft) => {
+      prompts.push(content);
+      return { wait: async () => {
+        const result = await tools.execute("42", ["verdict", JSON.stringify({ head: assignedHead(), code: verdict(prompts.length), risk: "low", note: "Fixture verdict", findings: [] })]);
+        expect(result.exitCode).toBe(0);
+        return { status: "done" };
+      } };
+    },
+  };
+  Object.assign(runtime, { reviewTools: tools, harness: { createConversation: async () => conv, conversation: async () => conv } });
+  spyOn(runtime.router, "resolveReviewer").mockResolvedValue({ provider: "test", modelId: "reviewer", thinkingLevel: "low", tier: "default", family: "other" });
+  return prompts;
+}
+
+async function evidenceFixture(run: (f: {
+  root: string; worktreePath: string; cardId: string; head: string;
+  runtime: Awaited<ReturnType<typeof createFleetInstance>>; worker: string; mate: string;
+}) => Promise<void>) {
+  const root = mkdtempSync(join(tmpdir(), "fleet-host-evidence-"));
+  let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
+  try {
+    const { path, worktreePath, baseBranch, branchName, base } = fixture(root);
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    runtime = await createFleetInstance({ fleetHome: root, startScheduler: false });
+    const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, mergePolicy: "ask_always", rigor: "careful" });
+    runtime.configStore.upsertRepo(repo);
+    const card = runtime.cards.create({ mate: "firstmate", title: "Builder task", body: "Add change.txt", project: repo.id });
+    runtime.cards.updateExecution(card.id, { branchName, worktreePath });
+    const claimed = runtime.cards.claimCard(card.id)!;
+    const worker = runtime.mintAxiToken({ role: "worker", mateId: card.mate, cardId: card.id, convId: "worker-test", epoch: claimed.epoch });
+    const mate = runtime.mintAxiToken({ role: "mate", mateId: card.mate });
+    await run({ root, worktreePath, head, cardId: card.id, runtime, worker, mate });
+    expect(git(path, "rev-parse", baseBranch)).toBe(base);
+  } finally {
+    runtime?.cards.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("same-head host evidence is attributed, scrubbed, and reviewed before the merge gate clears", async () => {
+  await evidenceFixture(async ({ root, runtime, worker, mate, cardId, head }) => {
+    const prompts = fixtureReviewer(runtime, () => head);
+    const sample = "sample-secret-fixture-value";
+    runtime.secretStore.set("fixture", "FIXTURE", sample);
+    const log = join(root, `${sample},run.log`);
+    const screenshot = join(root, "run.png");
+    writeFileSync(log, `PASS: change.txt read live. Hidden value: ${sample}`);
+    // 1px PNG with a tEXt comment containing the sample secret.
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAI3RFWHRjb21tZW50AHNhbXBsZS1zZWNyZXQtZml4dHVyZS12YWx1ZXULU8MAAAAMSURBVHicY/jPwAAAAwEBAMn+ku8AAAAASUVORK5CYII=", "base64");
+    expect(png.includes(sample)).toBe(true);
+    writeFileSync(screenshot, png);
+    const args = ["evidence", cardId, "--summary", `Host E2E passed: opened change.txt. ${sample}`, "--file", log, "--file", screenshot, "--host", "p620", "--command", `test-live ${sample}`];
+
+    expect(await runtime.executeAxi(worker, args)).toMatchObject({ exitCode: 1, stdout: expect.stringContaining("Only mates and the captain") });
+    expect(runtime.cards.listEntries(cardId).filter((e) => e.kind === "evidence")).toEqual([]);
+    expect(await runtime.executeAxi(mate, args)).toMatchObject({ exitCode: 0, stdout: expect.stringContaining(head) });
+    const entry = runtime.cards.listEntries(cardId).find((e) => e.kind === "evidence")!;
+    const evidence = readEvidence(entry)!;
+    expect(entry.by).toBe("mate:firstmate");
+    expect(evidence).toMatchObject({ kind: "live-proof", head, host: "p620", command: "test-live [REDACTED:FIXTURE]" });
+    expect(evidence.files.map(({ name, mime }) => [name, mime])).toEqual([["[REDACTED:FIXTURE],run.log", "text/plain"], ["run.png", "image/png"]]);
+    expect(JSON.stringify(entry)).not.toContain(sample);
+    for (const file of evidence.files) expect(readFileSync(join(runtime.configStore.evidenceDir, cardId, file.id)).includes(sample)).toBe(false);
+    const cardView = (await runtime.executeAxi(mate, ["card", cardId])).stdout;
+    expect(cardView).toContain("live-proof");
+    expect(cardView).toContain("mate:firstmate");
+    expect(cardView).toContain(head);
+
+    runtime.cards.hold(cardId, "firstmate");
+    const merge = await runtime.executeAxi(mate, ["merge", cardId]);
+    expect(merge.stdout).toContain("firstmate notified to request captain approval");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContainEqual(expect.objectContaining({ type: "text", text: expect.stringContaining("Live proof attributed to mate:firstmate") }));
+    expect(prompts[1]).toContainEqual(expect.objectContaining({ type: "text", text: expect.stringContaining("PASS: change.txt read live.") }));
+    expect(prompts[1]).toContainEqual(expect.objectContaining({ type: "image", mimeType: "image/png" }));
+    expect(runtime.cards.get(cardId)?.verify).toMatchObject({ status: "passed", verifiedHead: head, proofAccepted: true });
+  });
+});
+
+test("stale live proof and same-head checks do not satisfy the live proof gate", async () => {
+  await evidenceFixture(async ({ worktreePath, runtime, worker, mate, cardId, head }) => {
+    expect((await runtime.executeAxi(mate, ["evidence", cardId, "--summary", "Host proof at old head"])).exitCode).toBe(0);
+    git(worktreePath, "commit", "--allow-empty", "-m", "Move HEAD without changing the patch");
+    const newHead = git(worktreePath, "rev-parse", "HEAD");
+    expect(newHead).not.toBe(head);
+    const prompts = fixtureReviewer(runtime, () => newHead, (round) => round === 2 ? "blocked" : "clear");
+    expect((await runtime.executeAxi(mate, ["evidence", cardId, "--summary", "Tests passed", "--kind", "checks"])).exitCode).toBe(0);
+    expect((await runtime.executeAxi(worker, ["handoff", "--summary", "Checks passed; cannot run live proof in sandbox."])).exitCode).toBe(0);
+    const merge = await runtime.executeAxi(mate, ["merge", cardId]);
+    expect(merge.stdout).toContain("Awaiting live proof");
+    expect(prompts).toHaveLength(1);
+    expect(runtime.cards.get(cardId)?.verify).toMatchObject({ status: "running", verifiedHead: newHead, proofAccepted: false });
+
+    runtime.cards.hold(cardId, "firstmate");
+    expect((await runtime.executeAxi(mate, ["evidence", cardId, "--summary", "Ran an incomplete live check"])).exitCode).toBe(0);
+    expect((await runtime.executeAxi(mate, ["merge", cardId])).stdout).toContain("Review blocked");
+    expect(runtime.cards.get(cardId)?.verify?.status).toBe("failed");
+    expect((await runtime.executeAxi(mate, ["merge", cardId])).stdout).toContain("Review blocked");
+    expect(prompts).toHaveLength(2);
+
+    expect((await runtime.executeAxi(mate, ["evidence", cardId, "--summary", "Confirmed change.txt contents in a live run"])).exitCode).toBe(0);
+    expect((await runtime.executeAxi(mate, ["merge", cardId])).stdout).toContain("firstmate notified to request captain approval");
+    expect(prompts).toHaveLength(3);
+    expect(runtime.cards.get(cardId)?.verify).toMatchObject({ status: "passed", verifiedHead: newHead, proofAccepted: true });
+  });
 });
 
 test("declined builder releases its slot; unsafe upstream wakes once and can retry with unrelated edits", async () => {

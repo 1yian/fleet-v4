@@ -1,5 +1,6 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, Server, Terminal, XCircle } from "lucide-react";
+import { readEvidence } from "../../../src/board/types.ts";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
@@ -243,15 +244,27 @@ export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, 
             {entries.length > 0 && (
               <Box title="Timeline">
                 <div className="divide-y divide-[var(--border-hairline)]">
-                  {entries.map((e) => (
-                    <div key={e.id} className="px-4 py-2.5 space-y-1">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                        <span><span className="font-medium text-[var(--text-secondary)]">{e.by}</span> · {e.kind}</span>
-                        <span>{new Date(e.createdAt).toLocaleTimeString()}</span>
+                  {entries.map((e) => {
+                    const evidence = readEvidence(e);
+                    return (
+                      <div key={e.id} className="px-4 py-2.5 space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                          <span><span className="font-medium text-[var(--text-secondary)]">{e.by}</span> · {evidence?.kind ?? e.kind}</span>
+                          <span>{new Date(e.createdAt).toLocaleTimeString()}</span>
+                        </div>
+                        <div className="text-[12.5px] text-[var(--text-primary)] whitespace-pre-wrap">{e.text}</div>
+                        {evidence && (
+                          <div className="text-[11px] text-[var(--text-muted)] wrap-anywhere">
+                            <div>{evidence.host} · <code>{evidence.head}</code></div>
+                            {evidence.command && <pre className="whitespace-pre-wrap">{evidence.command}</pre>}
+                            {evidence.files.map((file) => (
+                              <a key={file.id} className="mr-3 underline" download={file.name} href={`/api/cards/${card.id}/evidence/${file.id}`}>{file.name}</a>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-[12.5px] text-[var(--text-primary)] whitespace-pre-wrap">{e.text}</div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </Box>
             )}

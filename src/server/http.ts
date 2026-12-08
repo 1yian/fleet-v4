@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
+import { readEvidence } from "../board/types.ts";
 import { HostConfigSchema, LaneConfigSchema, MERGE_POLICIES, RepoConfigSchema, type MergePolicy } from "../config/schema.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
@@ -190,6 +191,15 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const repo = card.project ? runtime.configStore.getRepo(card.project) : undefined;
       const diff = card.worktreePath ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", repo ? runtime.configStore.getHost(repo.hostId) : undefined) : null;
       return m[2] === "diff" ? json({ diff }) : json({ ...sum(), workerLogs: runtime.getWorkerLogs(id), diff });
+    }],
+    ["GET", /^\/api\/cards\/(c-[0-9a-z-]+)\/evidence\/([0-9a-f-]+)$/u, ({ m }) => {
+      const cardId = dec(m);
+      const id = dec(m, 2);
+      const file = runtime.cards.listEntries(cardId, false).flatMap((entry) => readEvidence(entry)?.files ?? []).find((f) => f.id === id);
+      if (!file) return notFound("Evidence file not found");
+      const path = join(runtime.configStore.evidenceDir, cardId, file.id);
+      if (!existsSync(path)) return notFound("Evidence file not found");
+      return new Response(Bun.file(path), { headers: { "Content-Type": file.mime, "Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff" } });
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/reply$/u, async ({ req, m }) => {
       const id = dec(m);

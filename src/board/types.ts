@@ -10,9 +10,30 @@ export const ENTRY_KINDS = [
   "escalation",
   "answer",
   "verify",
+  "evidence",
   "system",
 ] as const;
 export type EntryKind = (typeof ENTRY_KINDS)[number];
+
+export const EVIDENCE_KINDS = ["live-proof", "checks", "screenshots"] as const;
+export const EvidenceSchema = z.object({
+  kind: z.enum(EVIDENCE_KINDS),
+  head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+  host: z.string(),
+  command: z.string().optional(),
+  files: z.array(z.object({
+    id: z.string().uuid(),
+    name: z.string(),
+    mime: z.enum(["text/plain", "image/png", "image/jpeg"]),
+  })),
+});
+export type Evidence = z.infer<typeof EvidenceSchema>;
+
+export function readEvidence(entry: Entry): Evidence | undefined {
+  if (entry.kind !== "evidence" || !(entry.by === "captain" || entry.by.startsWith("mate:"))) return undefined;
+  const parsed = EvidenceSchema.safeParse(entry.meta);
+  return parsed.success ? parsed.data : undefined;
+}
 
 export const CardActionSchema = z.object({
   id: z.string().min(1),

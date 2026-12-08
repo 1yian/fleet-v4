@@ -24,6 +24,7 @@ export class ConfigStore {
   readonly chartersDir: string;
   readonly memoryDir: string;
   readonly attachmentsDir: string;
+  readonly evidenceDir: string;
   readonly reposDir: string;
   readonly workspacesDir: string;
   readonly shimsDir: string;
@@ -36,6 +37,7 @@ export class ConfigStore {
     this.chartersDir = join(this.fleetHome, "charters");
     this.memoryDir = join(this.fleetHome, "memory");
     this.attachmentsDir = join(this.fleetHome, "board", "attachments");
+    this.evidenceDir = join(this.fleetHome, "board", "evidence");
     this.reposDir = join(this.fleetHome, "repos");
     this.workspacesDir = join(this.fleetHome, "workspaces");
     this.shimsDir = join(this.fleetHome, "shims");

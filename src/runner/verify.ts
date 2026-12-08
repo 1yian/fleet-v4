@@ -47,7 +47,7 @@ async function withRepoLandingLock<T>(repoId: string, fn: () => Promise<T>): Pro
 }
 
 export type ReviewChange = Awaited<ReturnType<typeof readReviewChange>>;
-export type ReviewRound = { proofAccepted?: boolean; verdict: ReviewVerdict; model: string; round: number; base: string; fingerprint: string };
+export type ReviewRound = { proofAccepted?: boolean; proofAuthor?: string; proofEntryId?: string; verdict: ReviewVerdict; model: string; round: number; base: string; fingerprint: string };
 
 export async function runInternalVerification(opts: {
   readonly card: Card;
@@ -56,6 +56,7 @@ export async function runInternalVerification(opts: {
   readonly worktreePath: string;
   readonly evidence?: string;
   readonly rebaseTarget?: string;
+  readonly hostEvidence?: (head: string) => string | undefined;
   readonly review: (change: ReviewChange) => Promise<ReviewRound>;
   readonly decisions: DecisionLayer;
   readonly scrubber: SecretScrubber;
@@ -79,7 +80,8 @@ export async function runInternalVerification(opts: {
     };
   }
   const rigor = opts.card.rigor ?? opts.repo.rigor;
-  if (rigor !== "quick" && !opts.evidence?.trim()) return failure("Builder must report verification evidence before landing.");
+  const evidence = opts.evidence?.trim() || opts.hostEvidence?.(diffData.head);
+  if (rigor !== "quick" && !evidence) return failure("Verification evidence is required: report builder checks or attach same-head host live proof.");
   let review: Partial<VerifySummary> = { reviewRounds: 0, reviewVerdict: "skipped" };
   if (rigor === "careful") {
     let round: ReviewRound;
@@ -113,7 +115,7 @@ export async function runInternalVerification(opts: {
   let breakingVerdict: VerifySummary["breakingVerdict"];
   let needsCaptainMerge = opts.repo.mergePolicy === "ask_always";
   if (opts.repo.mergePolicy === "ask_on_breaking") {
-    const gate = await opts.decisions.screenBreakingChange(`${JSON.stringify(diffData.files)}\n\n${diffData.diff.slice(0, 4000)}`, review.reviewNotes ?? opts.evidence ?? "");
+    const gate = await opts.decisions.screenBreakingChange(`${JSON.stringify(diffData.files)}\n\n${diffData.diff.slice(0, 4000)}`, review.reviewNotes ?? evidence ?? "");
     breakingVerdict = gate.value;
     needsCaptainMerge = gate.value !== "non_breaking";
   }

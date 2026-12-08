@@ -19,6 +19,20 @@ bun run src/cli.ts status
 bun run src/cli.ts lock --slots 2 -- <heavy command>
 ```
 
+## Attach host evidence
+
+When a worker cannot run a live check in its sandbox, a mate or the captain can run it at the card's committed HEAD and attach the result:
+
+```bash
+fleet evidence c-42 --summary "Opened the settings page; saved the change and confirmed it persisted." \
+  --command 'bun run e2e' --host maverick --file /tmp/e2e.log --kind live-proof
+fleet merge c-42
+```
+
+`live-proof` is the default kind; `checks` and `screenshots` are recorded but do not satisfy the live-proof step. The reviewer still decides whether the submitted proof covers the behavior. Fleet shows the author, host, exact commit, and attachments in the card timeline and in `fleet card <id> --full`.
+
+`--file` can be repeated up to four times for UTF-8 text, PNG, or JPEG (8 MiB per input). Use absolute paths on the Fleet daemon machine; transfer remote artifacts first. `--host` labels where you ran the proof; it does not select a file source. Fleet scrubs known secrets from text and removes image metadata. Redact anything sensitive visible in a screenshot before attaching it.
+
 ## Merge queue
 
 Fleet queues approved card commits in approval order per project. Inspect the order with `fleet queue [project]` or in the project view. The head keeps its place while its builder rebases and the usual review, proof and approval steps run again. A different project can land independently. Queue order and approved commits survive a daemon restart.

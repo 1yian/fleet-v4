@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import type { ConversationId, Harness } from "@earendil-works/pi-durable";
+import type { ConversationId, Harness, InputSubmissionDraft } from "@earendil-works/pi-durable";
 import type { CardStore } from "../board/store.ts";
 import type { Card, Entry } from "../board/types.ts";
 import type { HostConfig } from "../config/schema.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import type { ReviewChange, ReviewRound } from "../runner/verify.ts";
+import { liveHostEvidence } from "./hostEvidence.ts";
 import type { ReviewAssignment, ReviewWorkerTools } from "./reviewWorker.ts";
 
 export function latestBuilderReport(entries: readonly Entry[], builderId: string): Entry | undefined {
@@ -14,7 +16,12 @@ export function latestBuilderReport(entries: readonly Entry[], builderId: string
   return entries.findLast((e) => e.by === `worker:${builderId}` && (e.kind === "reply" || e.kind === "escalation"));
 }
 
-function extractLiveProof(entries: ReturnType<CardStore["listEntries"]>, builderId: string, head: string): string | undefined {
+function extractLiveProof(entries: ReturnType<CardStore["listEntries"]>, builderId: string, head: string) {
+  const host = liveHostEvidence(entries, head);
+  if (host) {
+    const { entry, evidence } = host;
+    return { id: entry.id, author: entry.by, host: evidence, text: `${entry.text}\nHost: ${evidence.host}${evidence.command ? `\nCommand: ${evidence.command}` : ""}` };
+  }
   const re = new RegExp(`^(?:[#>*_\\s])*LIVE PROOF ${head}:\\s*(.*)$`, "im");
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i]!;
@@ -23,7 +30,7 @@ function extractLiveProof(entries: ReturnType<CardStore["listEntries"]>, builder
     if (match) {
       const idx = match.index + match[0].length - (match[1]?.length ?? 0);
       const body = e.text.trim().slice(idx).trim();
-      if (body) return body;
+      if (body) return { id: e.id, author: e.by, host: undefined, text: body };
     }
   }
   return undefined;
@@ -43,7 +50,7 @@ export function findingsStreak(history: readonly ReviewRound[]): number {
 }
 
 interface ReviewCheckpoint {
-  conversation: string; requestId: string; model: string; prompt: string;
+  conversation: string; requestId: string; model: string; prompt: InputSubmissionDraft["content"];
   proofHash?: string; assignment: ReviewAssignment;
 }
 
@@ -63,7 +70,7 @@ export function restoreReviewTools(cards: CardStore, tools: ReviewWorkerTools, b
   }
 }
 
-export async function runReviewRound(opts: { stopped?: () => boolean; cards: CardStore; harness: Harness; router: ModelRouter; tools: ReviewWorkerTools; builder: Card; change: ReviewChange; host: HostConfig; fresh: boolean; maxRounds: number; scrub: (s: string) => string }) {
+export async function runReviewRound(opts: { stopped?: () => boolean; cards: CardStore; harness: Harness; router: ModelRouter; tools: ReviewWorkerTools; builder: Card; change: ReviewChange; host: HostConfig; fresh: boolean; maxRounds: number; scrub: (s: string) => string; evidenceDir?: string }) {
   const { cards, builder, change } = opts;
   const entries = cards.listEntries(builder.id);
   const history = entries.filter((e) => e.by === "system:review" && e.kind === "verify").map((e) => e.meta?.["round"] as ReviewRound | undefined).filter((r): r is ReviewRound => !!r);
@@ -72,12 +79,14 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
   const lastRoundIndex = entries.findLastIndex((e) => e.by === "system:review" && e.kind === "verify" && !!e.meta?.["round"]);
   const reconsider = previous?.verdict.code === "findings" && previous.verdict.head === change.head &&
     entries.slice(lastRoundIndex + 1).some((e) => e.meta?.["head"] === change.head && Array.isArray(e.meta?.["reviewIds"]));
-  const proof = previous?.verdict.code === "clear" && previous.verdict.head === change.head && !previous.proofAccepted ? extractLiveProof(entries, builder.id, change.head) : undefined;
+  const candidate = previous?.verdict.head === change.head && !previous.proofAccepted ? extractLiveProof(entries, builder.id, change.head) : undefined;
+  const proof = previous?.verdict.code === "clear" || (candidate?.host && previous?.proofEntryId && previous.proofEntryId !== candidate.id) ? candidate : undefined;
   if (!proof && previous?.verdict.code === "clear" && previous.verdict.head === change.head) return previous;
   if (!proof && previous?.fingerprint === change.fingerprint) {
     if (previous.verdict.head === change.head && !reconsider) return previous;
     if (previous.verdict.code === "clear") {
-      const carried = { ...previous, verdict: { ...previous.verdict, head: change.head }, base: change.base };
+      // Identical diffs may reuse code review, but host proof is tied to the tested commit.
+      const carried = { ...previous, proofAccepted: !previous.proofAuthor && previous.proofAccepted, proofAuthor: undefined, proofEntryId: undefined, verdict: { ...previous.verdict, head: change.head }, base: change.base };
       cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: `Identical change: carried clear verdict from ${previous.verdict.head} to ${change.head}.`, meta: { round: carried } });
       return carried;
     }
@@ -94,7 +103,7 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
     kindSource: "host:review", state: "held", holder: "reviewer",
   });
   const checkpoint = cards.gateCheckpoint<ReviewCheckpoint>(builder.id, "review");
-  const proofHash = proof ? createHash("sha256").update(proof).digest("hex") : undefined;
+  const proofHash = proof ? createHash("sha256").update(proof.host ? JSON.stringify(proof) : proof.text).digest("hex") : undefined;
   const parked = checkpoint?.assignment.head === change.head && checkpoint.assignment.base === change.base && checkpoint.proofHash === proofHash ? checkpoint : undefined;
   if (checkpoint && !parked) opts.tools.assignments.delete(checkpoint.conversation);
   let assignment: ReviewAssignment = { worktree: builder.worktreePath!, host: opts.host, base: change.base, head: change.head, previous: !proof && !reconsider ? previous?.verdict.head : undefined, previousBase: previous?.base };
@@ -127,7 +136,7 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
         ? [
             `Independent live-proof review of ${builder.title}. Assigned head: ${change.head}. Base: ${change.base}.`,
             `Goal: ${builder.body}`,
-            `Code review already passed at ${change.head}. Evaluate only the builder's live proof below. Submit a clear verdict if the proof exercises the requested behavior at this head; submit blocked or findings if the proof is missing, simulated, or inadequate.\n\nLive proof:\n${proof}`,
+            `Code review already passed at ${change.head}. Evaluate only the submitted live proof below. Submit a clear verdict if the proof exercises the requested behavior at this head; submit blocked or findings if the proof is missing, simulated, or inadequate.\n\nLive proof attributed to ${proof.author}:\n${proof.text}`,
             `Use fleet_review with ["verdict", "<JSON>"] for head ${change.head} when done.`,
           ]
         : [
@@ -140,7 +149,21 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
             `Captain instructions and review history:\n${entries.filter((e) => e.id !== report?.id && (!e.internal || e.by === "captain")).map((e) => `${e.by}: ${e.text}`).join("\n")}`,
             "Respect all previous captain decisions. Submit a verdict with stable finding IDs, file and line; do not ask answered questions again.",
           ];
-      const prompt = opts.scrub(promptParts.join("\n\n"));
+      let prompt: InputSubmissionDraft["content"] = opts.scrub(promptParts.join("\n\n"));
+      if (proof?.host?.files.length && opts.evidenceDir) {
+        const blocks: Exclude<InputSubmissionDraft["content"], string> = [{ type: "text", text: prompt }];
+        for (const file of proof.host.files) {
+          const artifact = Bun.file(join(opts.evidenceDir, builder.id, file.id));
+          if (!await artifact.exists()) {
+            blocks.push({ type: "text", text: `Evidence file unavailable: ${file.name}` });
+          } else if (file.mime === "text/plain") {
+            blocks.push({ type: "text", text: opts.scrub(`Evidence file: ${file.name} (first 12000 bytes)\n${await artifact.slice(0, 12000).text()}`) });
+          } else {
+            blocks.push({ type: "text", text: `Evidence screenshot: ${file.name}` }, { type: "image", mimeType: file.mime, data: Buffer.from(await artifact.arrayBuffer()).toString("base64") });
+          }
+        }
+        prompt = blocks;
+      }
       cp = { conversation: key, requestId: crypto.randomUUID(), assignment, prompt, model, proofHash };
       cards.checkpointGate(builder.id, "review", cp);
       cards.addEntry(child.id, { by: "system:review", kind: "status", text: `Assigned ${change.head} to ${model} at ${tier}; builder model ${builderModel?.["model"] ?? "unknown"}.` });
@@ -150,8 +173,8 @@ export async function runReviewRound(opts: { stopped?: () => boolean; cards: Car
     const settled = await Promise.race([run.wait(ctx), new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new Error("Review timed out.")); if (!opts.stopped?.()) void conv.abort(ctx).catch(() => {}); }, 300_000); })]);
     if (opts.stopped?.()) throw new Error("Review parked for restart.");
     if (settled.status !== "done" || !assignment.verdict) throw new Error("Review turn ended without a completed typed verdict.");
-    const round: ReviewRound = { proofAccepted: Boolean(proof && assignment.verdict.code === "clear"), verdict: assignment.verdict, model, base: change.base, fingerprint: change.fingerprint, round: proof ? (previous?.round ?? 1) : (previous?.round ?? 0) + 1 };
-    const message = `Review ${round.verdict.code} at ${change.head}: ${JSON.stringify(round.verdict)}`;
+    const round: ReviewRound = { proofAccepted: Boolean(proof && assignment.verdict.code === "clear"), proofAuthor: proof?.host ? proof.author : undefined, proofEntryId: proof?.id, verdict: assignment.verdict, model, base: change.base, fingerprint: change.fingerprint, round: proof ? (previous?.round ?? 1) : (previous?.round ?? 0) + 1 };
+    const message = `Review ${round.verdict.code} at ${change.head}${proof ? ` (live proof by ${proof.author})` : ""}: ${JSON.stringify(round.verdict)}`;
     cards.addEntry(builder.id, { by: "system:review", kind: "verify", text: message, meta: { round } });
     if (round.proofAccepted) cards.closeCard(child.id, message, "system:review");
     else cards.hold(child.id, "reviewer", { by: "system:review", reason: message });
