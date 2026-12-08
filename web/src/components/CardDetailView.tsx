@@ -67,7 +67,7 @@ function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply
       }}
       className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]"
     >
-      <ReplyField composer={composer} placeholder={`Reply on ${card.id} (wakes ${card.holder})...`}/>
+      <ReplyField composer={composer} placeholder={card.kindSource === "host:review" ? "Guide the reviewer…" : `Reply on ${card.id} (wakes ${card.holder})...`}/>
       <Button type="submit" size="xs" disabled={busy || !!draft.uploading || (!trimmed && !draft.files?.length)}>Reply <CornerDownLeft className="h-3.5 w-3.5" /></Button>
     </form>
   );
