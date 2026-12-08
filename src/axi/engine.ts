@@ -357,7 +357,7 @@ async function runWorkerAxi(
     "description: Interact with your assigned task card",
     "commands:",
     "  card      View your assigned card and history (default)",
-    "  report    Record progress, a tracked wait, or a handoff",
+    "  report    Record progress, a tracked wait, or a handoff. Use done with --checks for host-only verification.",
     "  handoff   Alias for report --status done or needs-decision",
     "  ui        Attach visual evidence to your card (or print schema with --guide)",
     "examples:",
@@ -379,7 +379,7 @@ async function runWorkerAxi(
       ...view,
       help: [
         ...existingHelp,
-        `Run \`${bin} report --status blocked --summary "<what happened>" --needs "<next action>"\` if blocked`,
+        `Use \`${bin} report --status blocked --summary "<what happened>" --needs "<next action>"\` if implementation cannot proceed. Host-only verification belongs in \`report --status done --checks\`.`,
         `Run \`${bin} ui --guide\` before attaching structured visual evidence`,
       ],
     });
@@ -405,8 +405,8 @@ async function runWorkerAxi(
       status: { type: "string", required: !alias, desc: alias ? "done or needs-decision (inferred from decision flags if omitted)" : REPORT_STATUSES.join(", ") },
       summary: { type: "string", required: true, desc: "What happened, in one or two sentences" },
       evidence: { type: "string", desc: "Observed verification or live proof, separate from the summary" },
-      commit: { type: "string", desc: "Full verified commit SHA" },
-      checks: { type: "string", desc: `List one command per check, separated by semicolons or newlines. Use command=result (${CHECK_RESULTS.join(", ")}); a bare command is blocked. Example: "bun test=pass; bun run e2e"` },
+      commit: { type: "string", desc: "Full SHA of the delivered commit" },
+      checks: { type: "string", desc: `List one exact command per check, separated by semicolons or newlines. Use command=result (${CHECK_RESULTS.join(", ")}). List host-only checks as not-runnable-in-sandbox or blocked (a bare command also means blocked), not fail. Example: "bun run lint=pass; bun run e2e=not-runnable-in-sandbox"` },
       needs: { type: "string", desc: "What you need next" },
       pr: { type: "string", desc: "Full GitHub pull request URL" },
       "reply-to": { type: "string", desc: "Entry ID you are responding to" },
@@ -417,8 +417,8 @@ async function runWorkerAxi(
         html: { type: "string", desc: "Sandboxed HTML/SVG visual evidence" },
       } as const : { until: { type: "string" as const, desc: "ISO 8601 timestamp with timezone, required only for paused (within 24 hours)" } }),
     };
-    const help = formatCommandHelp(`${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report", flags, [
-      `${bin} ${cmd}${alias ? "" : " --status done"} --summary "Implemented the fix" --checks "bun test=pass"`,
+    const help = formatCommandHelp(`${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report. If only verification needs the host, build and commit the change, run all checks you can, and report done with host-only commands in --checks. Use blocked or needs-decision to stop early only when implementation cannot proceed.", flags, [
+      `${bin} ${cmd}${alias ? "" : " --status done"} --summary "Implemented the fix; E2E needs the host" --commit <sha> --checks "bun run lint=pass; bun run e2e=not-runnable-in-sandbox"`,
     ]);
     const p = parseArgs(rest, flags, help);
     if (!p.ok) return p.res;
