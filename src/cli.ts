@@ -57,6 +57,40 @@ export async function createFleetInstance(opts?: {
   return runtime;
 }
 
+export async function serveFleet(fleetHome: string, host: string, port: number, options: { beforeStart?: (runtime: FleetRuntime) => void; restartGraceMs?: number } = {}) {
+  const releaseLock = acquireInstanceLock(fleetHome, { host, port });
+  let runtime: FleetRuntime | null = null;
+  try {
+    runtime = await createFleetInstance({ fleetHome, startScheduler: false, beforeStart: options.beforeStart });
+    let server: ReturnType<typeof startFleetHttpServer> | undefined;
+    let closing = false;
+    const shutdown = async (waitForMate: boolean) => {
+      if (closing) return;
+      closing = true;
+      if (waitForMate) await runtime?.stopAtQuietPoint(options.restartGraceMs);
+      else await runtime?.stop();
+      server?.stop();
+      runtime?.cards.close();
+      releaseLock();
+      process.exit(0);
+    };
+    process.on("SIGINT", () => void shutdown(false));
+    process.on("SIGTERM", () => void shutdown(true));
+    process.on("exit", () => releaseLock());
+    const instance = runtime;
+    await instance.start(() => {
+      server = startFleetHttpServer(instance, { host, port });
+      console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${fleetHome})`);
+    });
+    return;
+  } catch (err) {
+    await runtime?.stop().catch(() => {});
+    runtime?.cards.close();
+    releaseLock();
+    throw err;
+  }
+}
+
 const flagVal = (args: string[], flag: string): string | undefined => {
   const idx = args.indexOf(flag);
   return idx >= 0 ? args[idx + 1] : undefined;
@@ -182,36 +216,7 @@ async function main(): Promise<void> {
     const cfg = new ConfigStore(fleetHome).get();
     const port = Number(flagVal(args, "--port") ?? cfg.port);
     const host = flagVal(args, "--host") ?? cfg.host;
-    const releaseLock = acquireInstanceLock(fleetHome, { host, port });
-    let runtime: FleetRuntime | null = null;
-    try {
-      runtime = await createFleetInstance({ fleetHome, startScheduler: false });
-      let server: ReturnType<typeof startFleetHttpServer> | undefined;
-      let closing = false;
-      const shutdown = async () => {
-        if (closing) return;
-        closing = true;
-        server?.stop();
-        await runtime?.stop();
-        runtime?.cards.close();
-        releaseLock();
-        process.exit(0);
-      };
-      process.on("SIGINT", () => void shutdown());
-      process.on("SIGTERM", () => void shutdown());
-      process.on("exit", () => releaseLock());
-      const instance = runtime;
-      await instance.start(() => {
-        server = startFleetHttpServer(instance, { host, port });
-        console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${fleetHome})`);
-      });
-      return;
-    } catch (err) {
-      await runtime?.stop().catch(() => {});
-      runtime?.cards.close();
-      releaseLock();
-      throw err;
-    }
+    return serveFleet(fleetHome, host, port);
   }
 
   const runtime = await createFleetInstance({ startScheduler: false });

@@ -70,8 +70,8 @@ function renderUnit(platform: NodeJS.Platform, opts: { readonly fleetHome: strin
   const pathEnv = [...new Set([dirname(process.execPath), ...(process.env.PATH ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin").split(":")])].filter(Boolean).join(":");
   const log = logPath(opts.fleetHome);
   return platform === "darwin"
-    ? `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n  <key>Label</key><string>${DAEMON_LABEL}</string>\n  <key>WorkingDirectory</key><string>${xml(repoDir)}</string>\n  <key>ProgramArguments</key><array>${args.map((a) => `<string>${xml(a)}</string>`).join("")}</array>\n  <key>EnvironmentVariables</key><dict><key>FLEET_HOME</key><string>${xml(opts.fleetHome)}</string><key>HOME</key><string>${xml(homedir())}</string><key>PATH</key><string>${xml(pathEnv)}</string></dict>\n  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer>\n  <key>StandardOutPath</key><string>${xml(log)}</string><key>StandardErrorPath</key><string>${xml(log)}</string>\n</dict></plist>\n`
-    : `[Unit]\nDescription=Fleet v4 Local Agent Harness & Web App\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=${repoDir}\nEnvironment=${sdq(`FLEET_HOME=${opts.fleetHome}`)}\nEnvironment=${sdq(`HOME=${homedir()}`)}\nEnvironment=${sdq(`PATH=${pathEnv}`)}\nExecStart=${args.map(sdq).join(" ")}\nRestart=always\nRestartSec=5\nStandardOutput=append:${log}\nStandardError=append:${log}\n\n[Install]\nWantedBy=default.target\n`;
+    ? `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n  <key>Label</key><string>${DAEMON_LABEL}</string>\n  <key>WorkingDirectory</key><string>${xml(repoDir)}</string>\n  <key>ProgramArguments</key><array>${args.map((a) => `<string>${xml(a)}</string>`).join("")}</array>\n  <key>EnvironmentVariables</key><dict><key>FLEET_HOME</key><string>${xml(opts.fleetHome)}</string><key>HOME</key><string>${xml(homedir())}</string><key>PATH</key><string>${xml(pathEnv)}</string></dict>\n  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ExitTimeOut</key><integer>660</integer><key>ThrottleInterval</key><integer>5</integer>\n  <key>StandardOutPath</key><string>${xml(log)}</string><key>StandardErrorPath</key><string>${xml(log)}</string>\n</dict></plist>\n`
+    : `[Unit]\nDescription=Fleet v4 Local Agent Harness & Web App\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=${repoDir}\nEnvironment=${sdq(`FLEET_HOME=${opts.fleetHome}`)}\nEnvironment=${sdq(`HOME=${homedir()}`)}\nEnvironment=${sdq(`PATH=${pathEnv}`)}\nExecStart=${args.map(sdq).join(" ")}\nTimeoutStopSec=660\nRestart=always\nRestartSec=5\nStandardOutput=append:${log}\nStandardError=append:${log}\n\n[Install]\nWantedBy=default.target\n`;
 }
 
 function parseUnitHostPort(unitPath: string): { host: string | null; port: number | null } {
@@ -159,7 +159,19 @@ export async function startDaemon(fleetHome: string, restart = false): Promise<D
   return getDaemonStatus(fleetHome);
 }
 
-export const restartDaemon = (fh: string) => startDaemon(fh, true);
+export async function restartDaemon(fleetHome: string): Promise<DaemonStatus> {
+  const lock = readInstanceLock(fleetHome);
+  const status = await getDaemonStatus(fleetHome);
+  if (!lock || !status.loaded || status.pid !== lock.pid || !status.running) return startDaemon(fleetHome, true);
+  process.kill(lock.pid, "SIGTERM");
+  await waitUntil(660_000, 250, () => {
+    const next = readInstanceLock(fleetHome);
+    return !!next && next.pid !== lock.pid && probeHealth(next.host, next.port);
+  });
+  const next = await getDaemonStatus(fleetHome);
+  if (next.pid === lock.pid) throw new Error("Fleet did not restart before the shutdown deadline");
+  return next;
+}
 
 export async function stopDaemon(fleetHome: string): Promise<DaemonStatus> {
   if (process.platform === "darwin") run(["launchctl", "bootout", `${domain()}/${DAEMON_LABEL}`]);
