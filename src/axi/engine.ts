@@ -36,18 +36,20 @@ export interface AxiSetupInput {
   readonly maxConcurrentWorkers?: number;
 }
 
+export type ActionReply = Record<string, unknown> & { readonly status: string; readonly message: string };
+
 export interface AxiBackend {
   readonly getPulse: () => FleetPulse;
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
   readonly getCardDetail: (cardId: string) => { readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
   readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
-  readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly rigor?: Card["rigor"]; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<string>;
-  readonly addNeeds: (cardId: string, needs: readonly string[]) => string;
-  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean }) => Promise<string>;
-  readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string };
-  readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string };
-  readonly requestMerge: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string) => Promise<string>;
-  readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<string>;
+  readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly rigor?: Card["rigor"]; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<ActionReply>;
+  readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
+  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean }) => Promise<ActionReply>;
+  readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
+  readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
+  readonly requestMerge: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string) => Promise<ActionReply>;
+  readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
   readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => string;
   readonly workerHandoff: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, args: { readonly summary: string; readonly recommendation?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }) => Promise<string>;
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
@@ -569,7 +571,7 @@ async function runMateAxi(
     if (p.parsed.help) return ok(help);
     const rigor = p.parsed.flags["rigor"];
     if (rigor !== undefined && rigor !== "standard" && rigor !== "quick" && rigor !== "careful") return usageErr("Invalid rigor", help);
-    const msg = await backend.dispatchCard(principal, {
+    const reply = await backend.dispatchCard(principal, {
       body: p.parsed.flags["body"] as string,
       title: p.parsed.flags["title"] as string | undefined,
       rigor,
@@ -578,8 +580,8 @@ async function runMateAxi(
       branchFrom: p.parsed.flags["branch-from"] as string | undefined,
       needs: p.parsed.flags["needs"] as string[] | undefined,
     });
-    if (msg.startsWith("Unknown project") || msg.startsWith("Blocked:")) return cmdErr(msg, `Run \`${bin} status\` to list configured projects`);
-    return ok({ status: "dispatched", message: msg });
+    if (reply.status === "failed") return cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`);
+    return ok(reply);
   }
 
   if (cmd === "needs") {
@@ -590,9 +592,8 @@ async function runMateAxi(
     if (p.parsed.help) return ok(help);
     const id = p.parsed.positionals[0];
     if (!id) return usageErr("card id is required", help);
-    const msg = backend.addNeeds(id, p.parsed.flags["add"] as string[]);
-    if (msg.startsWith("Failed")) return cmdErr(msg);
-    return ok({ status: "updated", card: id, message: msg });
+    const reply = backend.addNeeds(id, p.parsed.flags["add"] as string[]);
+    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply);
   }
 
   if (cmd === "emit" || cmd === "decide") {
@@ -617,7 +618,7 @@ async function runMateAxi(
     if (!actionsParsed.ok) return actionsParsed.res;
     const specParsed = parseJsonArg<GenerativeUiSpec>(p.parsed.flags["spec"] as string | undefined, "spec", help);
     if (!specParsed.ok) return specParsed.res;
-    const msg = await backend.emitCard(principal, {
+    const reply = await backend.emitCard(principal, {
       cardId: p.parsed.flags["card"] as string | undefined,
       title: p.parsed.flags["title"] as string,
       summary: p.parsed.flags["summary"] as string,
@@ -628,7 +629,7 @@ async function runMateAxi(
       html: p.parsed.flags["html"] as string | undefined,
       forceAsk: Boolean(p.parsed.flags["force-ask"]),
     });
-    return ok({ status: "ok", message: msg });
+    return ok(reply);
   }
 
   if (cmd === "merge") {
@@ -638,8 +639,7 @@ async function runMateAxi(
     if (p.parsed.help) return ok(help);
     const id = p.parsed.positionals[0];
     if (!id) return usageErr("card id is required", help);
-    const msg = await backend.requestMerge(principal, id);
-    return ok({ status: "ok", card: id, message: msg });
+    return ok({ ...await backend.requestMerge(principal, id), card: id });
   }
 
   if (cmd === "close") {
@@ -652,7 +652,7 @@ async function runMateAxi(
     if (!id) return usageErr("card id is required", help);
     const r = backend.closeCard(principal, id, p.parsed.flags["result"] as string);
     if (r.status === "not_found") return cmdErr(r.message, `Run \`${bin} cards --all\` to list cards`);
-    return ok({ status: r.status, card: id, message: r.message });
+    return ok({ ...r, card: id });
   }
 
   if (cmd === "cancel") {
@@ -668,7 +668,7 @@ async function runMateAxi(
     if (!id) return usageErr("card id is required", help);
     const r = backend.cancelCard(principal, id, p.parsed.flags["reason"] as string, Boolean(p.parsed.flags["cancel-exclusive-needs"]));
     if (r.status === "not_found") return cmdErr(r.message, `Run \`${bin} cards --all\` to list cards`);
-    return ok({ status: r.status, card: id, message: r.message });
+    return ok({ ...r, card: id });
   }
 
   if (cmd === "status") {
@@ -782,7 +782,7 @@ async function runMateAxi(
     if (!p.ok) return p.res;
     if (p.parsed.help) return ok(help);
     const f = p.parsed.flags;
-    const raw = await backend.runSetup(principal, {
+    const reply = await backend.runSetup(principal, {
       action,
       id: f["id"] as string | undefined,
       name: f["name"] as string | undefined,
@@ -802,12 +802,7 @@ async function runMateAxi(
       searchPath: f["search-path"] as string | undefined,
       maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined,
     });
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      return ok(parsed);
-    } catch {
-      return ok({ status: "ok", message: raw });
-    }
+    return ok({ ...reply, action });
   }
 
   return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, needs, emit, merge, close, cancel, status, skill, setup, ui)`, topHelp);

@@ -1,10 +1,13 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, type ConversationView, type EntryId, type EntryRecord, type LiveState } from "@earendil-works/pi-durable";
 import type { CardStore } from "../board/store.ts";
+import { hasFleetInvocation } from "../axi/chatActions.ts";
+import type { ChatToolTrace } from "./runtime.ts";
 
 export type ChatTurnBlock =
   | { readonly type: "text"; readonly text: string }
-  | { readonly type: "card"; readonly text: string; readonly cardId: string };
+  | { readonly type: "card"; readonly text: string; readonly cardId: string }
+  | { readonly type: "tools"; readonly callId: string };
 
 const thinkingFrom = (m?: AssistantMessage) =>
   m?.content.flatMap((b) => (b.type === "thinking" && b.thinking ? [b.thinking] : [])).join("\n\n") ?? "";
@@ -70,8 +73,6 @@ export class ChatTurnStream {
 export class ChatTurnActivity {
   private latestEntry: EntryId | undefined;
   private readonly rounds = new Map<EntryId, ChatTurnBlock[]>();
-  private readonly unplaced: Array<Extract<ChatTurnBlock, { type: "card" }>> = [];
-  private hasActivity = false;
 
   constructor(lastEntry: EntryId | undefined, private readonly clean: (text: string) => string) {
     this.latestEntry = lastEntry;
@@ -83,19 +84,19 @@ export class ChatTurnActivity {
       this.latestEntry = entry.id;
       const msg = entry.model?.[0];
       if (msg?.role !== "assistant" || !msg.content.some((b) => b.type === "toolCall")) continue;
-      const text = this.clean(msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim());
-      this.rounds.set(entry.id, text ? [{ type: "text", text }] : []);
+      const blocks: ChatTurnBlock[] = [];
+      for (const b of msg.content) {
+        if (b.type === "text" && b.text.trim()) blocks.push({ type: "text", text: this.clean(b.text) });
+        if (b.type === "toolCall" && (b.name === "bash" || b.name === "codemode")) blocks.push({ type: "tools", callId: b.id });
+      }
+      this.rounds.set(entry.id, blocks);
     }
   }
 
-  addCard(card: Extract<ChatTurnBlock, { type: "card" }>): void {
-    this.hasActivity = true;
-    ([...this.rounds.values()].at(-1) ?? this.unplaced).push(card);
-  }
-
-  blocks(answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
-    if (!this.hasActivity) return undefined;
-    const out: ChatTurnBlock[] = [...this.unplaced, ...[...this.rounds.values()].flat()];
+  blocks(tools: ChatToolTrace[], answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
+    const active = new Set(tools.filter((tool) => tool.name === "bash" && hasFleetInvocation(tool.input)).map((tool) => tool.parentCallId ?? tool.id));
+    if (!active.size) return undefined;
+    const out = [...this.rounds.values()].flat().filter((b) => b.type !== "tools" || active.has(b.callId));
     if (answer?.text && (answer.id === undefined || !this.rounds.has(answer.id))) out.push({ type: "text", text: answer.text });
     return out;
   }

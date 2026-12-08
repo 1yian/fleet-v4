@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { ArrowDown } from "lucide-react";
 import type { ChatMessage, ChatToolTrace, LiveStreamState } from "../types.ts";
 import { ChatMessages, LiveReply } from "./ChatView.tsx";
@@ -7,23 +7,36 @@ import { Button } from "./ui.tsx";
 type Page = { cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null };
 type Update = Page & { reset: boolean; stream: LiveStreamState };
 
-function joinToolResults(rows: ChatMessage[], activeTools: ChatToolTrace[]) {
+export function joinToolResults(rows: ChatMessage[], activeTools: ChatToolTrace[]) {
   const results = new Map<string, ChatToolTrace>();
   for (const row of rows) for (const t of row.tools ?? []) if (t.status !== "running") results.set(t.id, t);
   const paired = new Set<string>();
+  const nested = new Map<string, ChatToolTrace>();
+  for (const t of [...activeTools, ...results.values()]) if (t.parentCallId) nested.set(t.id, t);
+  const byParent = new Map<string, ChatToolTrace[]>();
+  for (const t of nested.values()) {
+    const id = t.parentCallId!;
+    const children = byParent.get(id) ?? [];
+    children.push(t);
+    byParent.set(id, children);
+  }
   return rows.flatMap((row) => {
     const tools = row.tools?.flatMap((call) => {
       if (call.status !== "running") return paired.has(call.id) ? [] : [call];
       const res = results.get(call.id);
-      if (!res) return [{ ...call, output: activeTools.find((t) => t.id === call.id)?.output ?? call.output }];
+      const children = byParent.get(call.id) ?? [];
+      for (const child of children) paired.add(child.id);
+      if (!res) return [{ ...call, output: activeTools.find((t) => t.id === call.id)?.output ?? call.output }, ...children];
       paired.add(call.id);
-      return [{ ...call, status: res.status, output: res.output, durationMs: Math.max(0, res.startedAt - call.startedAt) }];
+      return [{ ...call, status: res.status, output: res.output, durationMs: Math.max(0, res.startedAt - call.startedAt) }, ...children];
     });
     return row.tools?.length && !tools?.length && !row.text && !row.thinking ? [] : [{ ...row, tools }];
   });
 }
 
-export function WorkerTrace({ cardId, conversationId }: { cardId: string; conversationId: string }) {
+type Navigation = Pick<ComponentProps<typeof ChatMessages>, "onOpenCard" | "onOpenFleetSetup">;
+
+export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string; conversationId: string } & Navigation) {
   const [rows, setRows] = useState<ChatMessage[]>([]);
   const [stream, setStream] = useState<LiveStreamState>();
   const [earlier, setEarlier] = useState<number | null>(null);
@@ -60,6 +73,8 @@ export function WorkerTrace({ cardId, conversationId }: { cardId: string; conver
 
   const messages = useMemo(() => joinToolResults(rows, stream?.activeTools ?? []), [rows, stream?.activeTools]);
 
+  const placedTools = new Set(messages.flatMap((row) => row.tools?.map((t) => t.id) ?? []));
+
   async function loadEarlier() {
     const rev = revision.current;
     following.current = false;
@@ -92,14 +107,15 @@ export function WorkerTrace({ cardId, conversationId }: { cardId: string; conver
       >
         <div className="fleet-view-enter mx-auto max-w-[var(--chat-max-w)] py-7 space-y-8">
           {earlier !== null && <Button size="xs" disabled={loading} onClick={() => void loadEarlier()}>{loading ? "Loading..." : "Load earlier activity"}</Button>}
-          <ChatMessages messages={messages} />
+          <ChatMessages messages={messages} {...nav} />
           {stream && (
             <LiveReply
               busy={stream.busy}
               streamingText={stream.partialText}
               streamingThinking={stream.partialThinking}
               streamingThinkingActive={stream.thinkingActive}
-              streamingTools={stream.activeTools}
+              streamingTools={stream.activeTools.filter((t) => !placedTools.has(t.id))}
+              {...nav}
               streamingStartedAt={stream.startedAt}
             />
           )}

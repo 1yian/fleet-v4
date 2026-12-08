@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-durable";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
+import { hasFleetInvocation } from "../axi/chatActions.ts";
 import { generationSnapshot } from "./turnState.ts";
 import type { ChatMessage, ChatToolTrace, LiveStreamState } from "./runtime.ts";
 
@@ -23,14 +24,16 @@ function row(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): ChatMe
   const text = typeof msg.content === "string" ? msg.content : msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
   const base = { id: String(entry.id), mateId: owner.mateId, ts: msg.timestamp };
   if (msg.role === "toolResult") {
-    return [{ ...base, role: "assistant", text: "", tools: [{ id: msg.toolCallId, name: clean(msg.toolName), summary: clean(msg.toolName), input: "", output: clean(text), status: msg.isError ? "error" : "done", startedAt: msg.timestamp }] }];
+    const nested = (msg.details as { fleetTools?: ChatToolTrace[] } | undefined)?.fleetTools ?? [];
+    return [{ ...base, role: "assistant", text: "", tools: [{ id: msg.toolCallId, name: clean(msg.toolName), summary: clean(msg.toolName), input: "", output: clean(text), status: msg.isError ? "error" : "done", startedAt: msg.timestamp }, ...nested.map((t) => ({ ...t, input: clean(t.input), output: clean(t.output) }))] }];
   }
   if (msg.role === "user") return [{ ...base, role: "user", text: clean(text) }];
-  const tools: ChatToolTrace[] = msg.content.flatMap((b) =>
-    b.type !== "toolCall"
-      ? []
-      : [{ id: b.id, name: clean(b.name), summary: clean(summarizeTool(b.name, b.arguments)), input: clean(b.name === "bash" && typeof b.arguments.command === "string" ? b.arguments.command : JSON.stringify(b.arguments, null, 2)), output: "", status: "running", startedAt: msg.timestamp }],
-  );
+  const tools = msg.content.flatMap((b): ChatToolTrace[] => {
+    if (b.type !== "toolCall") return [];
+    const shell = b.name === "bash" && typeof b.arguments.command === "string" ? clean(b.arguments.command) : undefined;
+    return [{ id: b.id, name: clean(b.name), summary: clean(summarizeTool(b.name, shell === undefined ? b.arguments : { command: shell })),
+      input: shell ?? clean(JSON.stringify(b.arguments, null, 2)), output: "", status: "running", startedAt: msg.timestamp }];
+  });
   return [{ ...base, role: "assistant", text: clean(text), tools, thinking: clean(msg.content.flatMap((b) => (b.type === "thinking" ? [b.thinking] : [])).join("\n\n")) }];
 }
 
@@ -54,9 +57,16 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
         mateId: owner.mateId, busy: Boolean(live?.run || live?.generation),
         partialText: scrubber.scrubText(snapshot.partialText), partialThinking: scrubber.scrubText(snapshot.partialThinking),
         thinkingActive: snapshot.thinkingActive,
-        activeTools: (live?.tools ?? [])
-          .filter((s) => s.status !== "done")
-          .map((s) => ({ id: s.callId, name: scrubber.scrubText(s.name), summary: scrubber.scrubText(s.name), status: "running", startedAt: 0, input: "", output: scrubber.scrubText(s.output ?? "") })),
+        activeTools: [
+          ...(live?.tools ?? []).filter((s) => s.status !== "done").map((s) => ({ id: s.callId, name: scrubber.scrubText(s.name), summary: scrubber.scrubText(s.name), status: "running" as const, startedAt: 0, input: "", output: scrubber.scrubText(s.output ?? "") })),
+          ...(live?.nestedTools ?? []).flatMap((s): ChatToolTrace[] => {
+            if (s.name !== "bash" || typeof s.arguments.command !== "string") return [];
+            const input = scrubber.scrubText(s.arguments.command);
+            if (!hasFleetInvocation(input)) return [];
+            return [{ id: s.callId, parentCallId: s.parentCallId, name: "bash", summary: "Shell command", input,
+              output: scrubber.scrubText(s.output || s.summary?.error || ""), status: s.status === "done" ? s.summary?.isError ? "error" : "done" : "running", startedAt: 0 }];
+          }),
+        ],
       },
     });
   };

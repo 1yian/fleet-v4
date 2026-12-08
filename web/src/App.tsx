@@ -168,6 +168,10 @@ export function App() {
     onDeleteInitiative: async (id: string) => { await api.deleteInitiative(id); await refreshBootstrap(); },
   };
   const toggleSidebar = () => setSidebarCollapsed((v) => !v);
+  const onOpenFleetSetup = (tab: "projects" | "machines" | "lanes", id?: string) => {
+    if (tab === "lanes" && id && data.config.lanes.some((lane) => lane.id === id)) selectView({ kind: "lane", laneId: id });
+    else selectView({ kind: "settings", tab, projectId: tab === "projects" ? id : undefined });
+  };
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
@@ -215,7 +219,7 @@ export function App() {
               onChatUiState={async (messageId, patch) => { await api.patchChatUiState(activeMateId, messageId, patch); }}
               onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard}
               onCardUiState={handleCardUiState} onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
-              onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenInbox={() => selectView({ kind: "inbox" })}
+              onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenInbox={() => selectView({ kind: "inbox" })} onOpenFleetSetup={onOpenFleetSetup}
             />
           )}
           {view.kind === "lane" && (
@@ -229,7 +233,7 @@ export function App() {
               key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives}
               cardId={view.cardId} refreshTick={refreshTick} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
               onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
-              onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap}
+              onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup}
             />
           )}
           {view.kind === "settings" && (

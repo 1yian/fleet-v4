@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, Server, Terminal, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
@@ -14,7 +14,9 @@ interface Props {
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
   onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
-  onOpenCard: (cardId: string) => void; onRefresh: () => Promise<void>;
+  onOpenCard: (cardId: string) => void;
+  onOpenFleetSetup: ComponentProps<typeof WorkerTrace>["onOpenFleetSetup"];
+  onRefresh: () => Promise<void>;
 }
 
 const Box = ({ title, right, children }: { title: ReactNode; right?: ReactNode; children: ReactNode }) => (
@@ -45,7 +47,7 @@ const DepList = ({ title, cards, onOpenCard }: { title: string; cards: Card[]; o
   </div>
 );
 
-export function CardDetailView({ cardId, initialCard, initiatives = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onRefresh }: Props) {
+export function CardDetailView({ cardId, initialCard, initiatives = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const [tab, setTab] = useState<"trace" | "summary">(
     !initialCard?.conversationId || (initialCard.state === "held" && initialCard.holder === "captain") ? "summary" : "trace",
   );
@@ -112,7 +114,7 @@ export function CardDetailView({ cardId, initialCard, initiatives = [], refreshT
       )}
 
       {hasWorker && tab === "trace" ? (
-        card.conversationId ? <WorkerTrace key={card.conversationId} cardId={card.id} conversationId={card.conversationId} /> : <p className="p-6 text-[14px] text-[var(--text-muted)]">No worker conversation yet. See Summary for card status.</p>
+        card.conversationId ? <WorkerTrace key={card.conversationId} cardId={card.id} conversationId={card.conversationId} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} /> : <p className="p-6 text-[14px] text-[var(--text-muted)]">No worker conversation yet. See Summary for card status.</p>
       ) : (
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
           <div className="fleet-view-enter mx-auto max-w-[820px] space-y-5">

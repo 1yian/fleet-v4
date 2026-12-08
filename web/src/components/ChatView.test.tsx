@@ -1,0 +1,52 @@
+import { expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ChatMessage, ChatToolTrace } from "../types.ts";
+import { ChatMessages, LiveReply } from "./ChatView.tsx";
+import { joinToolResults } from "./WorkerTrace.tsx";
+
+const close: ChatToolTrace = {
+  id: "call-close", name: "bash", status: "done", startedAt: 1,
+  summary: '$ fleet close c-15 --result "Passed"', input: 'fleet close c-15 --result "Passed"',
+  output: "status: done\ncard: c-15\nresult: Passed",
+};
+const shell = { ...close, id: "call-git", summary: "$ git status", input: "git status", output: "Clean" };
+const message: ChatMessage = { id: "msg", role: "assistant", mateId: "firstmate", text: "All done", ts: 10, tools: [close, shell] };
+const openCard = (_id: string) => {};
+
+test("history renders an inline card button with separate diagnostics, retaining non-Fleet steps", () => {
+  const html = renderToStaticMarkup(<ChatMessages messages={[{ ...message, turnContent: [
+    { type: "text", text: "Before action" }, { type: "tools", callId: close.id }, { type: "text", text: "After action" },
+  ] }]} onOpenCard={openCard} />);
+  expect(html).toContain("Closed c-15: Passed</span></button>");
+  expect(html).toContain('aria-label="Fleet command details"');
+  expect(html).not.toContain("$ fleet close");
+  expect(html).toContain("$ git status");
+  expect(html.indexOf("Before action")).toBeLessThan(html.indexOf("Closed c-15"));
+  expect(html.indexOf("Closed c-15")).toBeLessThan(html.indexOf("After action"));
+});
+
+test("live merge inside codemode renders at the parent call slot", () => {
+  const merge: ChatToolTrace = { ...close, id: "script/1", parentCallId: "script", status: "running", input: "fleet merge c-4", output: "" };
+  const html = renderToStaticMarkup(<LiveReply busy streamingText="Working on it" streamingThinking="" streamingTools={[merge]} streamingTurnContent={[{ type: "tools", callId: "script" }]} onOpenCard={openCard} />);
+  expect(html).toContain("Merging c-4…</span></button>");
+  expect(html).not.toContain("$ fleet merge");
+});
+
+test("legacy dispatch pill is not duplicated by its native AXI chip", () => {
+  const dispatch: ChatToolTrace = { ...close, input: "fleet dispatch --body task", output: 'status: dispatched\nmessage: "Created card c-12 (running, holder=worker, title=\\"Task\\")."' };
+  const html = renderToStaticMarkup(<ChatMessages messages={[{ ...message, tools: [dispatch], turnContent: [{ type: "card", cardId: "c-12", text: "Dispatched c-12: Task" }] }]} onOpenCard={openCard} />);
+  expect(html.match(/Dispatched c-12: Task/gu)).toHaveLength(1);
+});
+
+test("worker trace keeps one nested shell chip from live call to persisted codemode result", () => {
+  const parent = { ...close, id: "script", name: "codemode", summary: "Run codemode", input: "", output: "", status: "running" as const };
+  const child = { ...close, id: "script/1", parentCallId: "script" };
+  const callRow = { ...message, text: "", tools: [parent] };
+  const resultRow = { ...callRow, id: "result", ts: 20, tools: [{ ...parent, status: "done" as const }, child] };
+  for (const rows of [joinToolResults([callRow], [child]), joinToolResults([callRow, resultRow], [])]) {
+    const html = renderToStaticMarkup(<ChatMessages messages={rows} onOpenCard={openCard} />);
+    expect(rows).toHaveLength(1);
+    expect(html.match(/Closed c-15: Passed/gu)).toHaveLength(1);
+    expect(html).toContain("Closed c-15: Passed</span></button>");
+  }
+});

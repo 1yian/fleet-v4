@@ -5,6 +5,8 @@ import { defineExtension, defineTool, GenerationTask, hook, section, ToolTask, t
 import { skillPrompt } from "../axi/skills.ts";
 import { detectBlockedMergeCommand } from "../runner/sandbox.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
+import { hasFleetInvocation } from "../axi/chatActions.ts";
+import type { ChatToolTrace } from "./runtime.ts";
 import type { OptChatArchive } from "./optchat.ts";
 
 const PI_PREAMBLE =
@@ -69,7 +71,7 @@ export interface ConversationMeta {
 export interface FleetHarnessCallbacks {
   readonly getMeta: (id: string) => ConversationMeta | undefined;
   readonly getEcosystemSnapshot: () => string;
-  readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown> }) => void;
+  readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly parentCallId?: string }) => void;
   readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => void;
   readonly consumeTerminateTurn?: (id: string) => boolean;
 }
@@ -97,6 +99,8 @@ export function createPiBaseExtension(opts: {
   readonly dreamerPrompt: string;
 }): Extension {
   const { fleetHome, scrubber, callbacks } = opts;
+  type NestedTrace = Pick<ChatToolTrace, "id" | "name" | "input" | "output" | "summary" | "startedAt" | "status"> & { parentCallId: string };
+  const workerNestedFleet = new Map<string, Map<string, NestedTrace>>();
   const secretDirs = [resolve(fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
 
   const sections = [
@@ -136,7 +140,7 @@ export function createPiBaseExtension(opts: {
         beforeTool: (call, api) => {
           const k = String(api.conversationId);
           const meta = callbacks.getMeta(k);
-          callbacks.onToolStart?.(k, { id: call.id, name: call.name, args: call.arguments });
+          callbacks.onToolStart?.(k, { id: call.id, name: call.name, args: call.arguments, parentCallId: call.parent?.callId });
           if (meta?.role === "dreamer" && (call.name === "write" || call.name === "edit")) {
             return { block: "Blocked: read-only session cannot edit or write files." };
           }
@@ -168,12 +172,29 @@ export function createPiBaseExtension(opts: {
             if (res.redacted > 0) { changed = true; return { ...b, text: res.text }; }
             return b;
           });
-          callbacks.onToolEnd?.(k, { id: call.id, name: call.name, output: parts.join("\n").slice(0, 8000), isError: Boolean(result.isError) });
+          const diagnostics = result.diagnostics?.filter((d) => d.severity === "error").map((d) => `[error] ${scrubber.scrubText(d.message)}`).join("\n");
+          const output = parts.join("\n").slice(0, 8000) || (diagnostics ? `<harness>\n${diagnostics}\n</harness>` : "");
+          callbacks.onToolEnd?.(k, { id: call.id, name: call.name, output, isError: Boolean(result.isError) });
+          // Nested tools have no transcript entry of their own. Keep the scrubbed
+          // Fleet calls in the worker codemode result so history can render them.
+          const key = (id: string) => `${k}:${id}`;
+          if (callbacks.getMeta(k)?.role === "worker" && call.parent && call.name === "bash" && typeof call.arguments.command === "string") {
+            const input = scrubber.scrubText(call.arguments.command);
+            if (hasFleetInvocation(input)) {
+              const parentKey = key(call.parent.callId);
+              const traces = workerNestedFleet.get(parentKey) ?? new Map<string, NestedTrace>();
+              traces.set(call.id, { id: call.id, name: "bash", summary: "Shell command", input, output, status: result.isError ? "error" : "done", startedAt: Date.now(), parentCallId: call.parent.callId });
+              workerNestedFleet.set(parentKey, traces);
+            }
+          }
+          const nested = workerNestedFleet.get(key(call.id));
+          workerNestedFleet.delete(key(call.id));
           const terminate = callbacks.consumeTerminateTurn?.(k) ?? false;
-          if (!changed && !terminate) return undefined;
+          if (!changed && !terminate && !nested) return undefined;
           return {
             ...result,
             ...(changed ? { output: nextOutput } : {}),
+            ...(nested ? { details: { ...(result.details && typeof result.details === "object" && !Array.isArray(result.details) ? result.details : {}), fleetTools: [...nested.values()] } } : {}),
             ...(terminate ? { control: { ...result.control, terminate: true } } : {}),
           };
         },

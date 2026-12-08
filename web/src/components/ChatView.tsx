@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileText, Loader2, SlidersHorizontal, Terminal, Wrench, X } from "lucide-react";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
+import { fleetToolActions, type FleetAction } from "../../../src/axi/chatActions.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Button, Collapsible, ShimmerText, SidebarOpenButton, StatusDot, Textarea } from "./ui.tsx";
@@ -21,6 +22,7 @@ interface Props {
   onOpenCard: (cardId: string) => void;
   onOpenSettings: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
   onOpenInbox: () => void;
+  onOpenFleetSetup: (tab: NonNullable<FleetAction["settings"]>, id?: string) => void;
 }
 
 const fmtDur = (ms?: number) => (!ms || ms < 100 ? "<0.1s" : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
@@ -78,9 +80,32 @@ function MarkdownProse({ text, streaming = false }: { text: string; streaming?: 
   );
 }
 
+function ToolDetails({ tool }: { tool: ChatToolTrace }) {
+  const [full, setFull] = useState(false);
+  const isBash = tool.name === "bash";
+  return (
+    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] p-3 space-y-2.5">
+      {tool.input && (
+        <div>
+          <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">{isBash ? "Command" : "Input"}</div>
+          <pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words max-h-52 overflow-y-auto">{tool.input}</pre>
+        </div>
+      )}
+      {tool.output && (
+        <div>
+          <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">Output</div>
+          <pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
+            {full || tool.output.length <= 1600 ? tool.output : `${tool.output.slice(0, 1600)}...`}
+          </pre>
+          {tool.output.length > 1600 && <button type="button" className="mt-1.5 text-xs underline text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer" onClick={() => setFull((v) => !v)}>{full ? "Show less" : "Show full output"}</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
   const [expanded, setExpanded] = useState(false);
-  const [full, setFull] = useState(false);
   const isBash = tool.name === "bash";
   const hasDetails = Boolean(tool.input || tool.output);
   return (
@@ -98,23 +123,7 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
       </button>
       {hasDetails && (
         <Collapsible open={expanded}>
-          <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] p-3 space-y-2.5">
-            {tool.input && (
-              <div>
-                <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">{isBash ? "Command" : "Input"}</div>
-                <pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words max-h-52 overflow-y-auto">{tool.input}</pre>
-              </div>
-            )}
-            {tool.output && (
-              <div>
-                <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">Output</div>
-                <pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
-                  {full || tool.output.length <= 1600 ? tool.output : `${tool.output.slice(0, 1600)}...`}
-                </pre>
-                {tool.output.length > 1600 && <button type="button" className="mt-1.5 text-xs underline text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer" onClick={() => setFull((v) => !v)}>{full ? "Show less" : "Show full output"}</button>}
-              </div>
-            )}
-          </div>
+          <ToolDetails tool={tool} />
         </Collapsible>
       )}
     </div>
@@ -193,11 +202,65 @@ const ActivityPill = ({ text, cardId, onOpenCard }: { text: string; cardId?: str
   </button>
 );
 
-const TurnContent = ({ blocks, onOpenCard }: { blocks: ChatTurnBlock[]; onOpenCard?: Props["onOpenCard"] }) => (
-  <div className="space-y-3">
-    {blocks.map((b, i) => b.type === "card" ? <div key={b.cardId} className="flex"><ActivityPill text={b.text} cardId={b.cardId} onOpenCard={onOpenCard} /></div> : <MarkdownProse key={i} text={b.text} />)}
-  </div>
-);
+type FleetNav = Partial<Pick<Props, "onOpenCard" | "onOpenFleetSetup">>;
+type FleetTool = { tool: ChatToolTrace; actions: FleetAction[] };
+
+function splitTools(tools: ChatToolTrace[] = []) {
+  const fleet: FleetTool[] = [];
+  const other: ChatToolTrace[] = [];
+  for (const tool of tools) {
+    const { actions, hasOtherCommands } = fleetToolActions(tool);
+    if (actions.length) fleet.push({ tool, actions });
+    // The mixed shell step still has non-Fleet activity; its full transcript
+    // is available here and via the action chip's separate details control.
+    if (!actions.length || hasOtherCommands) other.push(actions.length ? { ...tool, summary: "Shell steps" } : tool);
+  }
+  return { fleet, other };
+}
+
+function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTool & FleetNav) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="my-2.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {actions.map((a, i) => {
+          const id = a.cardId, settings = a.settings;
+          const navigate = id && onOpenCard ? () => onOpenCard(id) : settings && onOpenFleetSetup ? () => onOpenFleetSetup(settings, a.targetId) : undefined;
+          const tone = a.tone === "error" ? "border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]" : a.tone === "quiet" ? "border-[var(--border-hairline)] text-[var(--text-muted)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]";
+          const style = `inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-left text-[12.5px] ${tone}`;
+          const label = <>{a.tone === "running" && <StatusDot tone="brand" pulse />}<span className="break-words min-w-0">{a.text}</span></>;
+          return navigate ? <button key={i} type="button" className={`fleet-press cursor-pointer hover:bg-[var(--bg-hover)] ${style}`} onClick={navigate}>{label}</button> : <span key={i} className={style}>{label}</span>;
+        })}
+        <button type="button" className="fleet-press shrink-0 rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer" aria-expanded={open} aria-label="Fleet command details" title="Fleet command details" onClick={() => setOpen(!open)}>
+          <Chevron open={open} />
+        </button>
+      </div>
+      <Collapsible open={open}>
+        <div className="mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)]">
+          <ToolDetails tool={tool} />
+        </div>
+      </Collapsible>
+    </div>
+  );
+}
+
+function TurnContent({ blocks = [], fleet, nav, text, live }: { blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean }) {
+  const refs = new Set(blocks.flatMap((b) => b.type === "tools" ? [b.callId] : []));
+  const anchor = (t: ChatToolTrace) => t.parentCallId ?? t.id;
+  const dispatches = new Set(fleet.flatMap(({ actions }) => actions.filter((a) => a.text.startsWith("Dispatched ")).map((a) => a.cardId)));
+  const chips = (tools: FleetTool[]) => tools.map((f) => <FleetToolChips key={f.tool.id} {...f} {...nav} />);
+  return (
+    <div className="space-y-3">
+      {chips(fleet.filter(({ tool }) => !refs.has(anchor(tool))))}
+      {blocks.map((b, i) => b.type === "tools"
+        ? <div key={b.callId}>{chips(fleet.filter(({ tool }) => anchor(tool) === b.callId))}</div>
+        : b.type === "card"
+          ? dispatches.has(b.cardId) ? null : <div key={b.cardId} className="flex"><ActivityPill text={b.text} cardId={b.cardId} onOpenCard={nav.onOpenCard} /></div>
+          : <MarkdownProse key={i} text={b.text} />)}
+      {text && <MarkdownProse text={text} streaming={live} />}
+    </div>
+  );
+}
 
 function groupLegacyDispatches(messages: ChatMessage[]): ChatMessage[] {
   const out: ChatMessage[] = [];
@@ -222,7 +285,7 @@ function groupLegacyDispatches(messages: ChatMessage[]): ChatMessage[] {
 
 const msgCopyText = (m: ChatMessage) => m.text?.trim() ? m.text : (m.turnContent?.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n") ?? "");
 
-export function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard, onChatUiState }: Pick<Props, "messages"> & { animateFromIndex?: number } & Partial<Pick<Props, "onOpenCard" | "onChatUiState">>) {
+export function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard, onOpenFleetSetup, onChatUiState }: Pick<Props, "messages"> & { animateFromIndex?: number } & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
   const grouped = groupLegacyDispatches(messages);
   let lastAssistant = -1;
   for (let i = grouped.length - 1; i >= 0; i--) if (grouped[i]?.role === "assistant") { lastAssistant = i; break; }
@@ -243,11 +306,12 @@ export function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard
     }
     const copy = msgCopyText(msg);
     const time = fmtTime(msg.ts);
+    const { fleet, other } = splitTools(msg.tools);
     return (
       <div key={msg.id} className={`group space-y-3 ${enter}`}>
         <div>
-          <ActivityDrawer thinking={msg.thinking} tools={msg.tools} durationMs={msg.durationMs} />
-          {msg.turnContent ? <TurnContent blocks={msg.turnContent} onOpenCard={onOpenCard} /> : msg.text && <MarkdownProse text={msg.text} />}
+          <ActivityDrawer thinking={msg.thinking} tools={other} durationMs={msg.durationMs} />
+          <TurnContent fleet={fleet} blocks={msg.turnContent} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} />
         </div>
         {(msg.ui?.spec || msg.ui?.html) && <GenerativeUI spec={msg.ui.spec} html={msg.ui.html} uiState={msg.ui.uiState} onStateChange={(p) => void onChatUiState?.(msg.id, p)} />}
         {copy && (
@@ -261,12 +325,12 @@ export function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard
   });
 }
 
-export function LiveReply({ busy, streamingText, streamingThinking, streamingThinkingActive, streamingTools, streamingTurnContent, streamingStartedAt, onOpenCard }: Pick<Props, "busy" | "streamingText" | "streamingThinking" | "streamingThinkingActive" | "streamingTools" | "streamingTurnContent" | "streamingStartedAt"> & Partial<Pick<Props, "onOpenCard">>) {
+export function LiveReply({ busy, streamingText, streamingThinking, streamingThinkingActive, streamingTools, streamingTurnContent, streamingStartedAt, onOpenCard, onOpenFleetSetup }: Pick<Props, "busy" | "streamingText" | "streamingThinking" | "streamingThinkingActive" | "streamingTools" | "streamingTurnContent" | "streamingStartedAt"> & FleetNav) {
+  const { fleet, other } = splitTools(streamingTools);
   return busy ? (
     <div className="space-y-2.5 fleet-msg-enter">
-      <ActivityDrawer thinking={streamingThinking} thinkingActive={streamingThinkingActive} tools={streamingTools} startedAt={streamingStartedAt} hasAnswerText={Boolean(streamingText?.trim())} live />
-      {streamingTurnContent && <TurnContent blocks={streamingTurnContent} onOpenCard={onOpenCard} />}
-      {streamingText && <MarkdownProse text={streamingText} streaming />}
+      <ActivityDrawer thinking={streamingThinking} thinkingActive={streamingThinkingActive} tools={other} startedAt={streamingStartedAt} hasAnswerText={Boolean(streamingText?.trim())} live />
+      <TurnContent fleet={fleet} blocks={streamingTurnContent} nav={{ onOpenCard, onOpenFleetSetup }} text={streamingText} live />
     </div>
   ) : null;
 }
@@ -431,7 +495,7 @@ export function ChatView(p: Props) {
             className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col"
           >
             <div className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
-              <ChatMessages messages={p.messages} animateFromIndex={initialCount.current ?? 0} onOpenCard={p.onOpenCard} onChatUiState={p.onChatUiState} />
+              <ChatMessages messages={p.messages} animateFromIndex={initialCount.current ?? 0} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />
               {p.heldCards.length > 0 && (
                 <div className="space-y-3 pt-1">
                   {p.heldCards.map((card) => (
@@ -439,7 +503,7 @@ export function ChatView(p: Props) {
                   ))}
                 </div>
               )}
-              <LiveReply busy={p.busy} streamingText={p.streamingText} streamingThinking={p.streamingThinking} streamingThinkingActive={p.streamingThinkingActive} streamingTools={p.streamingTools} streamingTurnContent={p.streamingTurnContent} streamingStartedAt={p.streamingStartedAt} onOpenCard={p.onOpenCard} />
+              <LiveReply busy={p.busy} streamingText={p.streamingText} streamingThinking={p.streamingThinking} streamingThinkingActive={p.streamingThinkingActive} streamingTools={p.streamingTools} streamingTurnContent={p.streamingTurnContent} streamingStartedAt={p.streamingStartedAt} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
               <div className="h-1" />
             </div>
           </div>
