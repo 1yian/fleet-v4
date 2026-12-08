@@ -158,35 +158,41 @@ export function WorkerTrace({ cardId, conversationId, ...nav }: { cardId: string
             </Button>
           )}
           <ActivityTranscript key={conversationId}>
-          {blocks.map((b) =>
-            b.type === "tools" ? (
-              b.steps.length === 1 ? (
-                <TraceStep key={b.id} step={b.steps[0]!} {...nav} />
+            {blocks.map((b) =>
+              b.type === "tools" ? (
+                b.steps.length === 1 ? (
+                  <TraceStep key={b.id} step={b.steps[0]!} {...nav} />
+                ) : (
+                  <details key={b.id} className="text-[13px] text-[var(--text-secondary)]">
+                    <summary
+                      className="cursor-pointer leading-[30px] px-2 rounded hover:bg-[var(--bg-hover)]"
+                      title={new Date(b.steps[0]!.tool.startedAt).toLocaleString()}
+                    >
+                      {groupTitle(b.steps, b.group === "edit")}
+                    </summary>
+                    <div className="ml-3 border-l border-[var(--border-subtle)] pl-2">
+                      {b.steps.map((s) => (
+                        <TraceStep key={s.tool.id} step={s} {...nav} />
+                      ))}
+                    </div>
+                  </details>
+                )
+              ) : b.type === "thinking" ? (
+                <ActivityDrawer key={b.id} startedAt={b.ts} thinking={b.text} durationMs={b.duration} />
               ) : (
-                <details key={b.id} className="text-[13px] text-[var(--text-secondary)]">
-                  <summary
-                    className="cursor-pointer leading-[30px] px-2 rounded hover:bg-[var(--bg-hover)]"
-                    title={new Date(b.steps[0]!.tool.startedAt).toLocaleString()}
-                  >
-                    {groupTitle(b.steps, b.group === "edit")}
-                  </summary>
-                  <div className="ml-3 border-l border-[var(--border-subtle)] pl-2">
-                    {b.steps.map((s) => (
-                      <TraceStep key={s.tool.id} step={s} {...nav} />
-                    ))}
-                  </div>
-                </details>
-              )
-            ) : b.type === "thinking" ? (
-              <ActivityDrawer key={b.id} startedAt={b.ts} thinking={b.text} durationMs={b.duration} />
-            ) : (
-              <section key={b.id} className="py-2" title={new Date(b.ts).toLocaleString()}>
-                {b.user && <small className="text-[var(--text-muted)]">Instructions</small>}
-                <MarkdownProse text={b.text} />
-              </section>
-            ),
-          )}
-          {stream?.partialThinking && <ActivityDrawer startedAt={stream.startedAt} thinking={stream.partialThinking} durationMs={stream.startedAt ? now-stream.startedAt : undefined} />}
+                <section key={b.id} className="py-2" title={new Date(b.ts).toLocaleString()}>
+                  {b.user && <small className="text-[var(--text-muted)]">Instructions</small>}
+                  <MarkdownProse text={b.text} />
+                </section>
+              ),
+            )}
+            {stream?.partialThinking && (
+              <ActivityDrawer
+                startedAt={stream.startedAt}
+                thinking={stream.partialThinking}
+                durationMs={stream.startedAt ? now - stream.startedAt : undefined}
+              />
+            )}
           </ActivityTranscript>
           {stream?.partialText && <MarkdownProse text={stream.partialText} streaming />}
           {stream?.busy && (

@@ -2,23 +2,25 @@
 // Run with `bun e2e/worker-trace-preview.ts <png path>`; no Fleet server required.
 import { chromium } from "playwright";
 import { createServer } from "vite";
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import recorded from "./fixtures/worker-stream.json";
 // Shift the recording's clock so the live indicator has a stable age on replay.
 const shift = Date.now() - 45000 - recorded[0]!.ts;
 const messages = recorded.map((m) => ({ ...m, ts: m.ts + shift, tools: m.tools?.map((t) => ({ ...t, startedAt: t.startedAt + shift })) }));
-const before = process.argv.includes('--before');
+const before = process.argv.includes("--before");
 const server = await createServer({
   configFile: resolve("web/vite.config.ts"),
   plugins: [
     {
-      name: "fixture", enforce:'pre',
+      name: "fixture",
+      enforce: "pre",
       resolveId(id) {
         if (id === "/fixture.js") return "\0fixture";
       },
       load(id) {
-        if (before && id.endsWith('/components/WorkerTrace.tsx')) return execFileSync('git',['show','331be9e:web/src/components/WorkerTrace.tsx'],{encoding:'utf8'});
+        if (before && id.endsWith("/components/WorkerTrace.tsx"))
+          return execFileSync("git", ["show", "331be9e:web/src/components/WorkerTrace.tsx"], { encoding: "utf8" });
         if (id === "\0fixture")
           return `import React from 'react';import {createRoot} from 'react-dom/client';import {WorkerTrace} from '/src/components/WorkerTrace.tsx';createRoot(root).render(React.createElement(WorkerTrace,{cardId:'fixture',conversationId:'fixture'}));`;
       },
@@ -74,11 +76,11 @@ try {
   const path = process.argv[2] || "e2e/screenshots/worker-trace-after.png";
   await page.screenshot({ path });
   if (!before) {
-  await page.getByText("Explored 4 files, 1 search",{exact:true}).click();
-  await page.getByText("2 hits · exit 0",{exact:false}).first().waitFor();
-  await page.locator("summary").filter({hasText:"Edited prompts/skills"}).click();
-  await page.getByText("+Inspect the assigned worktree.", {exact:true}).waitFor();
-  await page.screenshot({path:path.replace(/\.png$/, "-expanded.png")});
+    await page.getByText("Explored 4 files, 1 search", { exact: true }).click();
+    await page.getByText("2 hits · exit 0", { exact: false }).first().waitFor();
+    await page.locator("summary").filter({ hasText: "Edited prompts/skills" }).click();
+    await page.getByText("+Inspect the assigned worktree.", { exact: true }).waitFor();
+    await page.screenshot({ path: path.replace(/\.png$/, "-expanded.png") });
   }
 } finally {
   await browser.close();
