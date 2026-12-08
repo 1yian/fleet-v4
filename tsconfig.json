@@ -14,5 +14,5 @@
     "esModuleInterop": true,
     "types": ["bun", "node"]
   },
-  "include": ["src/**/*.ts", "web/src/**/*.ts", "web/src/**/*.tsx", "e2e/**/*.ts"]
+  "include": ["src/**/*.ts", "web/src/**/*.ts", "web/src/**/*.tsx", "e2e/**/*.ts", "eval/**/*.ts", "eval/**/*.tsx"]
 }
