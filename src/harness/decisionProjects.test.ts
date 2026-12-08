@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ let runtime: Awaited<ReturnType<typeof createFleetInstance>>;
 const mate = "firstmate";
 const fleet = "fleet-v4";
 const other = "cleo";
-const open = () => createFleetInstance({ fleetHome: home, startScheduler: false });
+const open = () => createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: false });
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), "fleet-decision-projects-"));
@@ -38,6 +39,7 @@ const emit = async (title: string, summary: string, ...args: string[]) => surfac
 
 test("emit accepts an explicit project, inherits a referenced card, and never moves an existing builder", async () => {
   const builder = task("Visual replies");
+  runtime.cards.hold(builder.id, mate);
   expect(await emit("Milestone proof", "Ready", "--project", other)).toMatchObject({ project: other, state: "held", holder: "captain", kindSource: "mate:emit" });
   expect(await emit("Visual replies: build plan", `Plan for ${builder.id}`)).toMatchObject({ project: fleet, kindSource: "mate:emit" });
   expect(await emit("Milestone proof", "Ready", "--card", builder.id)).toMatchObject({ id: builder.id, project: fleet, kindSource: null });
@@ -69,20 +71,24 @@ test("project safety decisions stay standalone and apply only after approval", a
   expect((await runtime.resolveCaptainCard(declined.id, { actionId: "decline" }))?.state).toBe("canceled");
   expect(runtime.configStore.getRepo(fleet)?.mergePolicy).toBe("ask_on_breaking");
   const approved = surfaced((await run(change)).stdout);
-  // The post-approval diagnostics refresh is unrelated to applying the patch.
-  runtime.diagnostics.run = async () => ({} as Awaited<ReturnType<typeof runtime.diagnostics.run>>);
   expect((await runtime.resolveCaptainCard(approved.id, { actionId: "approve" }))?.state).toBe("done");
   expect(runtime.configStore.getRepo(fleet)?.mergePolicy).toBe("auto");
 });
 
-test("new review questions inherit the builder project", () => {
+test("new review questions surface on the original builder with its project", async () => {
   const builder = task("Add sidebar grouping");
   const routed = routeFindings(runtime.cards, builder, {
     status: "failed", reviewRounds: 1, updatedAt: 0,
     verdict: { head: "a".repeat(40), code: "findings", risk: "low", note: "One choice", findings: [{ id: "f1", file: "ui.ts", line: 1, severity: "warning", text: "Leave old labels?", action: "ask-user" }] },
   });
   expect(routed).toBe(true);
-  expect(runtime.cards.listInbox()[0]).toMatchObject({ branchFrom: builder.id, project: fleet, createdBy: "system:review-question" });
+  expect(runtime.cards.listInbox()).toEqual([]);
+  const question = await emit("Sidebar review", "Leave the old labels?", "--card", builder.id, "--review-finding", "f1", "--recommendation", "Keep as built", "--actions", JSON.stringify([
+    { id: "keep", label: "Keep as built", effect: "decline", isDefault: true },
+    { id: "change", label: "Change labels", effect: "reply" },
+  ]));
+  expect(question).toMatchObject({ id: builder.id, project: fleet, holder: "captain", cardUi: { reviewQuestion: { findingId: "f1" } } });
+  expect(runtime.cards.list()).toHaveLength(1);
 });
 
 test("startup backfills clearly attributed legacy decisions and the sidebar keeps global cards separate", async () => {
@@ -93,13 +99,18 @@ test("startup backfills clearly attributed legacy decisions and the sidebar keep
   const named = legacy("How should landed Fleet changes go live?", "Choose a release policy", { state: "done" });
   const linked = legacy("Sidebar question", `See ${builder.id}.`);
   const byTaskTitle = legacy("Visual replies: build plan", "Choose a layout");
-  const review = legacy("Review questions", "Please decide", { branchFrom: builder.id, createdBy: "system:review-question" });
+  const review = legacy("Review questions", "Please decide", { branchFrom: builder.id });
   const safety = legacy("Confirm safety change: old project name", "Requested a change", { cardUi: { actions: [], uiState: {}, pendingChange: { kind: "update_repo", repoId: fleet, patch: { sandbox: false } } } });
   const titled = legacy("Confirm safety change: Fleet v4", "Requested a change");
   const global = legacy("Machines and accounts", "Choose the default machine and model account");
   const ambiguous = legacy("Where should this live?", "Compare Fleet v4 and Cleo");
   const plainTask = runtime.cards.create({ mate, title: "Compare notes for Fleet v4", body: "Write a summary" });
+  const dbPath = runtime.cards.dbPath;
   runtime.cards.close();
+  // Current routing no longer lets the system create captain-held review children.
+  const db = new Database(dbPath);
+  db.run("UPDATE cards SET created_by = 'system:review-question' WHERE id = ?", [review.id]);
+  db.close();
   runtime = await open();
 
   for (const card of [named, linked, byTaskTitle, review, safety, titled]) {

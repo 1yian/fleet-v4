@@ -979,6 +979,13 @@ export class FleetRuntime {
     if (targetCardId && this.mergeGates.has(targetCardId)) return { status: "failed", message: `Merge gate in progress for ${targetCardId}.` };
 
     const existing = targetCardId ? this.cards.get(targetCardId) : null;
+    if (targetCardId && !existing) return { status: "failed", message: `Card ${targetCardId} not found.` };
+    if (existing?.state === "done" || existing?.state === "canceled") return { status: "failed", message: `Card ${existing.id} is already closed.` };
+    if (args.project !== undefined && !this.configStore.getRepo(args.project)) return { status: "failed", message: `Unknown project '${args.project}'.` };
+    if (args.project && existing?.project && existing.project !== args.project) return { status: "failed", message: `Card ${existing.id} already belongs to project '${existing.project}'.` };
+    if (args.initiativeId !== undefined && (existing || this.cards.getInitiative(args.initiativeId)?.mate !== mateId)) {
+      return { status: "failed", message: existing ? "Use fleet initiative to change an existing card's initiative." : `Initiative ${args.initiativeId} not found for ${mateId}.` };
+    }
     if (targetCardId && (!existing || (holder === "captain" && (existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain"))))) return { status: "failed", message: "The card must be escalated to First Mate before emitting." };
     const findingId = args.reviewFindingId;
     let reviewQuestion: CardUiPayload["reviewQuestion"];
@@ -997,12 +1004,6 @@ export class FleetRuntime {
       consequences: args.consequences ? this.scrubber.scrubText(args.consequences) : undefined, spec: args.spec, html: args.html,
       actions: [...(choices ?? [])], uiState: {}, pendingChange: args.pendingChange ?? existing?.cardUi?.pendingChange, reviewQuestion,
     };
-    if (existing?.state === "done" || existing?.state === "canceled") return { status: "failed", message: `Card ${existing.id} is already closed.` };
-    if (args.project !== undefined && !this.configStore.getRepo(args.project)) return { status: "failed", message: `Unknown project '${args.project}'.` };
-    if (args.project && existing?.project && existing.project !== args.project) return { status: "failed", message: `Card ${existing.id} already belongs to project '${existing.project}'.` };
-    if (args.initiativeId !== undefined && (existing || this.cards.getInitiative(args.initiativeId)?.mate !== mateId)) {
-      return { status: "failed", message: existing ? "Use fleet initiative to change an existing card's initiative." : `Initiative ${args.initiativeId} not found for ${mateId}.` };
-    }
     const text = `${args.title}\n${args.summary}`;
     const related = referencedCards(text).filter(id => id !== targetCardId).flatMap(id => this.cards.get(id) ?? []);
     const initiatives = this.cards.listInitiatives(mateId);

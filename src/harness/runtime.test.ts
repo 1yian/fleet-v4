@@ -65,7 +65,7 @@ test.each(["firstmate", "delivery"])('%s requests captain confirmation before re
     expect(reply.exitCode).toBe(0);
     expect(reply.stdout).toContain("status: pending");
     const card = runtime.cards.list()[0]!;
-    expect(card.holder).toBe(mateId === "firstmate" ? "captain" : mateId);
+    expect(card).toMatchObject({ project: "app", holder: mateId === "firstmate" ? "captain" : mateId });
     expect(reply.stdout).toContain(mateId === "firstmate" ? "Requested captain confirmation" : `fleet escalate ${card.id}`);
     expect(card.cardUi?.pendingChange?.patch.mergePolicy).toBe("auto");
     expect(runtime.configStore.getRepo("app")?.mergePolicy).toBe("ask_always");
