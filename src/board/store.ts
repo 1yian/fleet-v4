@@ -1,3 +1,4 @@
+import { TriggerStore } from "./triggers.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -54,7 +55,9 @@ const CHASE_ELIGIBLE = `c.state = 'held' AND c.holder != 'captain' AND c.claim_b
   AND c.kind_source IS NOT 'host:review' AND c.created_by != 'system:review-question'
   AND NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done')
   AND NOT EXISTS (SELECT 1 FROM cards q WHERE q.branch_from = c.id AND q.state = 'held' AND q.holder = 'captain')
-  AND (c.snooze_until IS NULL OR c.snooze_until <= ?)`;
+  AND (c.snooze_until IS NULL OR c.snooze_until <= ?)
+  AND NOT EXISTS (SELECT 1 FROM triggers t, json_each(t.spec, '$.link') link
+    WHERE link.value = c.id AND t.state = 'active' AND t.fires = 0 AND (t.expires IS NULL OR t.expires > ?))`;
 const CARD_SELECT = "SELECT c.*, (SELECT COUNT(*) FROM entries e WHERE e.card_id = c.id) AS entry_count FROM cards c";
 const parseJson = <T>(raw: unknown, fb: T): T => {
   if (typeof raw !== "string" || !raw) return fb;
@@ -64,6 +67,7 @@ const parseJson = <T>(raw: unknown, fb: T): T => {
 export class CardStore {
   readonly dbPath: string;
   private readonly db: Database;
+  readonly triggers: TriggerStore;
   private counter = 0;
 
   constructor(fleetHome: string, private readonly bus: EventBus) {
@@ -72,6 +76,9 @@ export class CardStore {
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA foreign_keys = ON");
     this.db.run(SCHEMA_SQL);
+    this.triggers = new TriggerStore(this.db, t => {
+      this.emit("trigger.fired", null, { id: t.id }, { mate:t.owner, note:t.spec.note }); return "wake";
+    }, () => this.bus.publish("trigger.updated", {}));
     const cols = this.db.query("PRAGMA table_info(cards)").all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "initiative_id")) this.db.run("ALTER TABLE cards ADD COLUMN initiative_id TEXT");
     if (!cols.some((c) => c.name === "initiative_source")) this.db.transaction(() => {
@@ -143,11 +150,12 @@ export class CardStore {
 
   nextWakeBatch(mate: string, pipelineActive?: (id: string) => boolean): { readonly id: number; readonly notes: string[] } | null {
     return this.db.transaction(() => {
+      const now = Date.now();
       this.db.query(`DELETE FROM mate_inbox WHERE mate = ? AND seq IN (
         SELECT m.seq FROM mate_inbox m JOIN events e ON e.seq = m.seq JOIN cards c ON c.id = COALESCE(e.card_id, json_extract(e.payload_json, '$.cardId'))
         WHERE (c.state IN ('done','canceled') AND e.type != 'card.reopened')
           OR (e.type IN ('card.chased','card.stalled_child') AND NOT (${CHASE_ELIGIBLE}))
-      )`).run(mate, Date.now());
+      )`).run(mate, now, now);
       if (pipelineActive) {
         const chases = this.db.query("SELECT m.seq, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.type IN ('card.chased','card.stalled_child')").all(mate) as { seq: number; card_id: string }[];
         for (const chase of chases) if (pipelineActive(chase.card_id)) this.db.query("DELETE FROM mate_inbox WHERE seq = ?").run(chase.seq);
@@ -223,7 +231,7 @@ export class CardStore {
     const maxCount = opts?.maxCount ?? CHASE_MAX_COUNT;
     const expired = this.db.query("SELECT id FROM cards WHERE json_extract(wait_json, '$.until') <= ?").all(now) as { id: string }[];
     for (const { id } of expired) this.clearWait(id, "expired", now);
-    const rows = this.db.query(`SELECT c.id, c.title, c.holder, c.updated_at FROM cards c WHERE ${CHASE_ELIGIBLE} AND c.updated_at <= ?`).all(now, now - baseMs) as Array<{ id: string; title: string; holder: string; updated_at: number }>;
+    const rows = this.db.query(`SELECT c.id, c.title, c.holder, c.updated_at FROM cards c WHERE ${CHASE_ELIGIBLE} AND c.updated_at <= ?`).all(now, now, now - baseMs) as Array<{ id: string; title: string; holder: string; updated_at: number }>;
     const hasPendingWake = (cardId: string, mate: string) =>
       Boolean(this.db.query("SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.card_id = ? LIMIT 1").get(mate, cardId));
     let count = 0;

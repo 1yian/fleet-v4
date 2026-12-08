@@ -40,6 +40,7 @@ export interface AxiSetupInput {
 export type ActionReply = Record<string, unknown> & { readonly status: string; readonly message: string };
 
 export interface AxiBackend {
+  readonly trigger:(owner:string,op:string,id:string,flags:Record<string,unknown>)=>Record<string,unknown>;
   readonly getPulse: () => FleetPulse;
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
   readonly getCardDetail: (cardId: string) => { readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
@@ -503,6 +504,7 @@ async function runMateAxi(
     "commands:",
     "  cards              List cards",
     "  card <id>          Inspect a card's details, entries, and verification",
+    "  trigger            Manage your watches and automations",
     "  dispatch           Create a flat card and dispatch a worker or child lane",
     "  initiative <id>    Assign an initiative ID or none (manual override)",
     "  wait <id>          Declare or clear an external wait (default backstop: 4h)",
@@ -558,6 +560,14 @@ async function runMateAxi(
     return ok(renderCardDetailOutput(detail, Boolean(p.parsed.flags["full"]), `${bin} card ${id} --full`));
   }
 
+  if (cmd === "trigger") {
+    const flags:FlagMap = Object.fromEntries(["when","every","note","timezone","machine","until","mode","do","project","body","rigor"].map(k=>[k,{type:"string",desc:k}]));
+    const spec:FlagMap={...flags,repeat:{type:"boolean",desc:"Repeat after firing"},link:{type:"list",desc:"Waiting cards"},"max-fires":{type:"number",desc:"Fire limit"}};
+    const help=formatCommandHelp("fleet trigger add|ls|show|pause|resume|rm [id]", "Manage owned triggers",spec,["fleet trigger add --when 'check:test -f ~/ready' --every 1m --note Ready"]);
+    const p=parseArgs(rest.slice(1),spec,help); if(!p.ok) return p.res; if(p.parsed.help||rest[0]==="--help") return ok(help);
+    const {["max-fires"]:max,...input}=p.parsed.flags;
+    try { return ok(backend.trigger(principal.mateId,rest[0]??"ls",p.parsed.positionals[0]??"",max===undefined?input:{...input,maxFires:max})); } catch(e) { return usageErr(String(e),help); }
+  }
   if (cmd === "dispatch") {
     const flags: FlagMap = {
       body: { type: "string", required: true, desc: "Task specification for the worker or lane" },

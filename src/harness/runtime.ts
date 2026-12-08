@@ -481,6 +481,7 @@ export class FleetRuntime {
           issues: r.issues.map((i) => ({ severity: i.severity, title: i.title, detail: i.detail })),
         };
       },
+      trigger:(owner,op,id,input)=>op==="add"?{trigger:this.cards.triggers.add(owner,input)}:op==="ls"?{triggers:this.cards.triggers.list(owner)}:this.cards.triggers.manage(id,op,owner),
       dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }),
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
       setWait: (id, mate, input) => this.cards.setWait(id, mate, input),
@@ -1160,6 +1161,11 @@ export class FleetRuntime {
   private async tick(): Promise<void> {
     if (this.stopped) return;
     const cfg = this.configStore.get();
+    void this.cards.triggers.tick(async s=>{
+      const host=cfg.hosts.find(h=>h.id===(s.machine??this.hostId));
+      if ((s.machine && !host) || host?.enabled===false) throw Error("Machine unavailable");
+      return runOnHost(host, 'exec env -i HOME="$HOME" PATH="$PATH" /bin/sh -c '+shellQuote(s.when.slice(6)), {cwd:"~",timeoutMs:30000});
+    },s=>this.scrubber.scrubText(s)).catch(e=>this.bus.publish("trigger.error",{reason:this.scrubber.scrubText(String(e))}));
     this.reapExpiredLeases();
     const pipelineActive = (id: string) => this.activeWorkers.has(id) || this.mergeGates.has(id);
     this.mateTurns.poll(
