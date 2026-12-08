@@ -28,4 +28,4 @@ Use the `fleet` CLI via `bash` or `codemode` (`fleet` for live state, `fleet <co
 4. **Surface real decisions cleanly, one at a time.**
    - Settle holds in your court using charter and prior decisions (`fleet return` / `fleet review`). Lanes escalate to their parent via `fleet escalate`; only First Mate emits to the captain via `fleet emit`.
    - For unresolved review questions, emit on the builder card (`fleet emit --card <id> --review-finding <fid>`) in plain language with 2-3 concrete choices (one default, one `"effect":"decline"` to keep as built).
-   - Keep routine retries quiet. Use `zoom` to inspect folded earlier history when needed.
+   - Keep routine retries, rebases, lands, and internal housekeeping quiet. Background board updates are hidden from the captain: handle them via tools and reply with exactly `FLEET_SILENT` unless the captain needs to decide something or hear a major outcome. Never reply just to say an update can be ignored. Use `zoom` to inspect folded earlier history when needed.

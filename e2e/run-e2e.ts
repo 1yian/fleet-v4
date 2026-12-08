@@ -1520,6 +1520,8 @@ async function run(): Promise<void> {
         fleetHome: autoHome,
         peerDiscovery: false,
         startScheduler: false,
+        wakeCoalesceMs: 5,
+        minWakeGapMs: 5,
         cacheColdMs: 25,
         coldCompactMinTokens: 24_000,
         dreamEveryNTurns: 2,
@@ -1543,8 +1545,38 @@ async function run(): Promise<void> {
       }
       assert(autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests"), "Continuous dreaming must populate memory_summary.md automatically");
       assert(autoRt.dreaming.readScope("global").handbook.includes("Prefer E2E tests"), "Continuous dreaming must populate MEMORY.md automatically");
+
+      const chatBeforeWakes = autoRt.getChatHistory("firstmate").length;
+      const waitCard = autoRt.cards.create({ mate: "firstmate", title: "Wait stability check", body: "Ensure verify metadata does not break wait", project: "demo-app", state: "running" });
+      autoRt.cards.setWait(waitCard.id, "firstmate", { until: Date.now() + 60_000, reason: "Waiting on builder" });
+      autoRt.cards.updateExecution(waitCard.id, { verify: { status: "running", reviewRounds: 0, updatedAt: Date.now() } });
+      assert(autoRt.cards.get(waitCard.id)?.wait !== null, "Non-terminal verify update must not clear card wait");
+      autoRt.cards.updateExecution(waitCard.id, { verify: { status: "passed", reviewRounds: 1, updatedAt: Date.now() } });
+      assert(autoRt.cards.get(waitCard.id)?.wait !== null, "Passing verify update must not clear card wait");
+      autoRt.cards.closeCard(waitCard.id, "Merged cleanly", "system:landing");
+      assert(autoRt.cards.nextWakeBatch("firstmate") === null, "Routine system:landing close must enqueue a quiet wake only");
+
+      autoRt.cards.enqueueSystemWake("firstmate", "housekeeping.check", "Routine housekeeping check");
+      const silentDeadline = Date.now() + 2_000;
+      while (Date.now() < silentDeadline && !autoEvents.some((e) => e.type === "mate.wake_silent")) {
+        autoRt["tick"]();
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert(autoEvents.some((e) => e.type === "mate.wake_silent"), "FLEET_SILENT wake must emit mate.wake_silent");
+      assert(autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Silent wake must add zero messages to captain chat history");
+
+      autoRt.cards.enqueueSystemWake("firstmate", "decision.needed", "Important escalation needing captain");
+      const escalateDeadline = Date.now() + 2_000;
+      while (Date.now() < escalateDeadline && autoRt.getChatHistory("firstmate").length === chatBeforeWakes) {
+        autoRt["tick"]();
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      const afterWakeHistory = autoRt.getChatHistory("firstmate").slice(chatBeforeWakes);
+      assert(afterWakeHistory.length === 1 && afterWakeHistory[0]?.role === "assistant", "Non-silent wake must append only the assistant message and hide the internal wake prompt");
+      assert(!autoRt.getChatHistory("firstmate").some((m) => m.role === "system" && m.id.startsWith("fleet-wake-")), "Chat history must never contain internal fleet-wake-* system messages");
+
       await autoRt.stop();
-      console.log("   PASS: Auto-compaction (256K + cache-cold) & continuous Dreaming verified.");
+      console.log("   PASS: Auto-compaction, continuous Dreaming, silent wakes & wait stability verified.");
     }
 
     const remoteCard = runtime.cards.create({ mate: "firstmate", title: "Remote host task", body: "Runs on build-box", project: "demo-app", host: "build-box", state: "queued" });

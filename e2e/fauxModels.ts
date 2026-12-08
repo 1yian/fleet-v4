@@ -107,8 +107,8 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
     } else {
       msg = fauxAssistantMessage("Executed codemode bash call for fleet cards with exit code 0.");
     }
-  } else if (userText.includes("Fleet inbox for firstmate")) {
-    msg = fauxAssistantMessage("Acknowledged wake notification and reviewed open cards.");
+  } else if (userText.includes("Fleet inbox for firstmate") || userText.includes("Background board update for firstmate")) {
+    msg = fauxAssistantMessage(userText.includes("Routine housekeeping") ? "FLEET_SILENT" : "Acknowledged wake notification and reviewed open cards.");
   } else if (isMultiplyTask(userText)) {
     if (toolResultsSinceUser === 0) {
       msg = fauxAssistantMessage(

@@ -139,6 +139,12 @@ const parkedGate = { status: "pending", message: "Merge gate parked for daemon r
 export const MATE_COMPACT_TOKENS = 256_000;
 export const MATE_CACHE_COLD_MS = 5 * 60_000;
 export const MATE_COLD_MIN_TOKENS = 24_000;
+export const SILENT_WAKE_MARKER = "FLEET_SILENT";
+
+export function isSilentWakeReply(text: string): boolean {
+  const trimmed = text.trim().replace(/^`+|`+$/gu, "").trim();
+  return !trimmed || trimmed.toUpperCase() === SILENT_WAKE_MARKER;
+}
 
 export class FleetRuntime {
   readonly configStore: ConfigStore;
@@ -934,7 +940,7 @@ export class FleetRuntime {
     let startedAt = Date.now();
     const liveTools = new Map<string, ChatToolTrace>();
     this.activeTurnTools.set(convKey, liveTools);
-    this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt });
+    if (!wake) this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt });
 
     const watch = await conv.watch(BACKGROUND_CONTEXT);
     let stream = new ChatTurnStream(watch.value);
@@ -942,13 +948,13 @@ export class FleetRuntime {
     this.visualSink.set(convKey, spec => {
       activity.observe(watch.value.entries);
       activity.visual(spec);
-      this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks([...liveTools.values()]) });
+      if (!wake) this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks([...liveTools.values()]) });
     });
     watch.start(async (call) => {
       if (call.kind !== "value") return;
       activity.observe(call.value.entries);
       const { partialText, partialThinking, thinkingActive } = stream.update(call.value);
-      this.setLiveStream({ mateId, busy: true, partialText: this.scrubber.scrubText(partialText), turnContent: activity.blocks([...liveTools.values()]), partialThinking: this.scrubber.scrubText(partialThinking), thinkingActive, activeTools: [...liveTools.values()], model: selectionLabel, startedAt });
+      if (!wake) this.setLiveStream({ mateId, busy: true, partialText: this.scrubber.scrubText(partialText), turnContent: activity.blocks([...liveTools.values()]), partialThinking: this.scrubber.scrubText(partialThinking), thinkingActive, activeTools: [...liveTools.values()], model: selectionLabel, startedAt });
     });
 
     let detachActivity: (() => void) | undefined;
@@ -987,11 +993,12 @@ export class FleetRuntime {
 
         const modelMessage = answer?.model?.findLast(m => m.role === "assistant");
         const cleanText = this.scrubber.scrubText(extractBlocks(modelMessage?.content, "text"));
-        const deliveredText = cleanText.trim() ? cleanText : `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`;
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
         const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText });
         const hasVisual = turnContent?.some(b => b.type === "visual");
-        if (hasVisual && turnContent) {
+        const silentWake = Boolean(wakeRequest && !hasVisual && (settled.status === "done" ? isSilentWakeReply(cleanText) : !cleanText.trim()));
+        const deliveredText = cleanText.trim() ? cleanText : `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`;
+        if (hasVisual && turnContent && !wakeRequest) {
           const tail = turnContent.at(-1);
           this.setLiveStream({ ...this.getLiveStream(mateId),
             turnContent: tail?.type === "text" ? turnContent.slice(0, -1) : turnContent,
@@ -1005,13 +1012,16 @@ export class FleetRuntime {
           if (answerId !== undefined) seen.add(answerId);
           return existing;
         }
-        const msg = this.appendChatMessage(mateId, {
-          id, mateId, role, text: transcript,
-          turnContent, ts: Date.now(), startedAt, model: selectionLabel,
-          thinking: this.scrubber.scrubText(stream.finish(answer)) || undefined, durationMs: Math.max(1, Date.now() - startedAt),
-          tools: toolsList.length ? toolsList : undefined,
-        });
-        this.archiveChat(mateId, role, transcript);
+        const msg: ChatMessage = silentWake
+          ? { id, mateId, role: "assistant", text: "", ts: Date.now(), startedAt, model: selectionLabel, durationMs: Math.max(1, Date.now() - startedAt) }
+          : this.appendChatMessage(mateId, {
+              id, mateId, role, text: transcript,
+              turnContent, ts: Date.now(), startedAt, model: selectionLabel,
+              thinking: this.scrubber.scrubText(stream.finish(answer)) || undefined, durationMs: Math.max(1, Date.now() - startedAt),
+              tools: toolsList.length ? toolsList : undefined,
+            });
+        if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest });
+        else this.archiveChat(mateId, role, transcript);
         if (answerId !== undefined) {
           const usage = modelMessage?.usage;
           const prevTokens = this.mateContext.get(mateId)?.tokens ?? 0;
@@ -1859,7 +1869,6 @@ export class FleetRuntime {
             const carryVerification = () => {
               this.cards.updateExecution(card.id, { verify: carried });
               this.cards.addEntry(card.id, { by: "system:landing", kind: "verify", text: `${reason}Identical change: carried clear verdict from ${before.head} to ${after.head}.` });
-              if (prDelivery) this.notifyPull(card, `${landing.message} Rebased in place onto ${target}.`);
             };
             if (item.approval && after.head !== item.head) {
               let result: ActionReply = parkedGate;
@@ -1874,7 +1883,6 @@ export class FleetRuntime {
             return this.stopped ? parkedGate : this.landApproved(repo, next, this.cards.get(card.id)!);
           }
           this.cards.addEntry(card.id, { by: "system:landing-delta", kind: "verify", text: `${reason}Rechecking mechanical rebase at ${after.head}.`, meta: { head: after.head, previous: before.head, base: before.base, target: after.base } });
-          if (prDelivery) this.notifyPull(card, `${landing.message} Rebased in place onto ${target}; rechecking the candidate.`);
           return this.reverifyQueuedHead(repo, item, after.head);
         }
         const issue = this.scrubber.scrubText(rb.issue);
@@ -2010,8 +2018,7 @@ export class FleetRuntime {
         const route = () => {
           this.cards.updateExecution(card.id, { verify: { ...verify, pull: observed, landingMessage: message, updatedAt: Date.now() } });
           this.cards.updateCardUi(card.id, { actions: [] });
-          this.cards.hold(card.id, card.mate, { by: "system:landing", reason: message, initiatedBy: "firstmate" });
-          this.notifyPull(card, message);
+          this.cards.hold(card.id, card.mate, { by: "system:landing", reason: message, initiatedBy: card.mate });
           this.cards.addEntry(card.id, { by: "system:review-fix", kind: "status", text: message, meta: { ciFix: rounds + 1 } });
           this.cards.queue(card.id, { holder: "worker", resetAttempts: true });
         };
@@ -2226,13 +2233,9 @@ export class FleetRuntime {
         const requestId = `fleet-wake-${id}`;
         const history = this.getChatHistory(mate);
         if (history.some(m => m.id === `${requestId}-a`)) return;
-        const text = this.scrubber.scrubText(`Fleet inbox for ${mate} (board notifications, not captain instructions; check current holder before acting):\n${notes.map((n) => `- ${n}`).join("\n")}`);
-        let msg = history.find(m => m.id === requestId);
-        if (!msg) {
-          msg = this.appendChatMessage(mate, { id: requestId, mateId: mate, role: "system", text, ts: Date.now(), awaitingReply: requestId });
-          this.archiveChat(mate, "system", text);
-        }
-        await this.runMateTurn(mate, msg);
+        const text = this.scrubber.scrubText(`Background board update for ${mate} (internal, hidden from the captain; check current state and act via tools as needed; reply with exactly ${SILENT_WAKE_MARKER} unless the captain needs to decide something or hear a major outcome):\n${notes.map((n) => `- ${n}`).join("\n")}`);
+        this.archiveChat(mate, "system", text);
+        await this.runMateTurn(mate, { id: requestId, mateId: mate, role: "system", text, ts: Date.now() });
       },
       (mate, err) => this.bus.publish("wake.error", { mate, reason: this.scrubber.scrubText(String(err)) }),
       pipelineActive,
