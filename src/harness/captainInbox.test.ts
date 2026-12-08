@@ -59,7 +59,10 @@ for (const scenario of ["steer", "followUp", "late steer", "withdraw", "wake ste
         : runtime.sendChatMessage("firstmate", "start");
       await Promise.race([started.promise, first.then(() => { throw new Error("No generation"); })]);
       const mode = scenario === "followUp" ? "followUp" : "steer";
-      const queued = await runtime.sendChatMessage("firstmate", "new instructions", scenario === "followUp" ? mode : undefined);
+      const file = {id:"fixture", name:"snap.png", path:"/tmp/fleet-attachments/fixture/snap.png", size:42, type:"image/png"};
+      const queued = await runtime.sendChatMessage("firstmate", "new instructions", scenario === "followUp" ? mode : undefined, [file]);
+      expect(queued.attachments).toEqual([file]);
+      expect(queued.text).toEndWith(`Attached files:\n- ${file.path} (image/png, 42 B)`);
       expect(queued.delivery).toBe(mode);
       if (scenario === "withdraw") expect(await runtime.withdrawChat("firstmate", queued.id)).toBe(true);
       release.resolve();
@@ -73,7 +76,7 @@ for (const scenario of ["steer", "followUp", "late steer", "withdraw", "wake ste
         expect(requests[0]).toContain("new instructions");
         expect(requests[1]).toContain("completed step 2");
       }
-      if (requests.length) expect(requests.at(-1)).toContain("new instructions");
+      if (requests.length) expect(requests.at(-1)).toContain(file.path);
       if (scenario === "followUp") expect(requests[0]).not.toContain("new instructions");
       if (scenario === "wake steer") expect(history.find(m => m.id === "fleet-wake-17-a")?.text).toBe("second answer");
       expect(history.filter(m => m.role === "assistant").map(m => m.text)).toEqual(scenario === "steer" || scenario === "wake steer" ? ["second answer"] : scenario === "withdraw" ? ["first answer"] : ["first answer", "second answer"]);

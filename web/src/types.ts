@@ -35,6 +35,7 @@ export interface CaptainAnswer {
   promptId?: string;
   actionId?: string;
   reply?: string;
+  attachments?: string[];
   uiState?: Record<string, unknown>;
 }
 

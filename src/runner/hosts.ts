@@ -1,3 +1,4 @@
+import { attachmentRoot, lookupAttachment } from "../server/attachments.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { arch, cpus, homedir, hostname, platform, totalmem } from "node:os";
 import { join, posix } from "node:path";
@@ -283,6 +284,39 @@ export async function discoverGitReposOnHost(host: HostConfig, searchRoots?: rea
     const cow = [...(ks.has("pkg") ? ["node_modules"] : []), ...(ks.has("cargo") ? ["target"] : []), ...(ks.has("py") ? [".venv"] : [])];
     return [{ id: name.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-"), name, path: repoPath, hostId: host.id, baseBranch: baseBranch || "main", suggestedCowPaths: cow.length ? cow : ["node_modules", ".venv", "target"], remoteUrl: remoteUrl || null, dirty: dirtyFlag === "1" }];
   });
+}
+
+const remoteRoot = 'root="${TMPDIR:-/tmp}/fleet-attachments-$(id -u)"';
+const verifyRemoteRoot = "perl -e 'my @s=lstat($ARGV[0]); exit(!(@s && -d _ && $s[4]==$< && ($s[2]&077)==0))' \"$root\"";
+export function remoteUploadScript(name: string) {
+  return `set -eu; umask 077
+${remoteRoot}
+mkdir -m 700 "$root" 2>/dev/null || :
+${verifyRemoteRoot}
+dir=$(mktemp -d "$root/upload.XXXXXXXX")
+p="$dir"/${shellQuote(name)}
+cat > "$p"; printf '%s' "$p"`;
+}
+export const remoteCleanupScript = `set -eu; ${remoteRoot}; [ -d "$root" ] || exit 0
+${verifyRemoteRoot}
+find "$root" -type d -name 'upload.*' -mmin +10080 -prune -exec rm -rf {} '+'`;
+
+/** Transfer only canonical upload paths; never open an arbitrary path from a dispatch. */
+export async function remoteAttachmentRefs(host: HostConfig, prompt: string): Promise<string> {
+  if (!host.sshTarget || !prompt.includes(attachmentRoot + "/")) return prompt;
+  const copies = new Map<string,string>();
+  for (const tail of prompt.split(attachmentRoot + "/").slice(1)) {
+    const match = /^([a-f0-9-]{36})\//u.exec(tail);
+    if (!match) continue;
+    const file = lookupAttachment(match[1]);
+    if (!tail.startsWith(file.id + "/" + file.name) || copies.has(file.path)) continue;
+    const proc = Bun.spawn(['ssh', ...SSH_ARGS, '--', host.sshTarget, '/bin/sh -c ' + shellQuote(remoteUploadScript(file.name))], {stdin:Bun.file(file.path),stdout:'pipe',stderr:'ignore',timeout:120000});
+    const [code,path] = await Promise.all([proc.exited,new Response(proc.stdout).text()]);
+    if (code || !path.startsWith('/')) throw Error('Remote attachment transfer failed: ' + file.name);
+    copies.set(file.path,path);
+  }
+  for (const [from,to] of copies) prompt = prompt.replaceAll(from, () => to);
+  return prompt;
 }
 
 export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig; readonly worktreePath: string; readonly baseBranch: string; readonly extraEnv?: Record<string, string> }): ExecutionEnv {

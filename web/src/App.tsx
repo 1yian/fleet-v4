@@ -169,8 +169,8 @@ export function App() {
     return () => { window.clearInterval(resync); setSseConnected(false); closed = true; window.clearTimeout(timer); es.close(); };
   }, [refreshBootstrap, loadMateChat]);
 
-  const handleSendChat = async (mateId: string, text: string, whenBusy?: "steer" | "followUp") => {
-    try { await api.sendChat(mateId, text, whenBusy); }
+  const handleSendChat = async (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[]) => {
+    try { await api.sendChat(mateId, text, whenBusy, attachments); }
     finally { await Promise.all([loadMateChat(mateId), refreshBootstrap()]); }
   };
 
@@ -260,7 +260,7 @@ export function App() {
               diagnostics={data.diagnostics}
               projectCount={data.config.repos.length} machineCount={data.config.hosts.length} workingCount={data.pulse.working}
               sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
-              onSend={(text, mode) => handleSendChat(activeMateId, text, mode)}
+              onSend={(text, mode, attachments) => handleSendChat(activeMateId, text, mode, attachments)}
               onChatUiState={patchChatUi}
               onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard}
               onCardUiState={handleCardUiState} onOpenCard={openCard}

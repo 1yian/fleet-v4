@@ -26,7 +26,7 @@ import type { DreamingService } from "../memory/dreaming.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import {
   bootstrapRemoteHost, createRemoteWorkerExecutionEnv, discoverGitReposOnHost,
-  type PeerDiscovery, inspectRepoOnHost, probeHost, runOnHost, shellQuote,
+  remoteAttachmentRefs, remoteCleanupScript, type PeerDiscovery, inspectRepoOnHost, probeHost, runOnHost, shellQuote,
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult,
 } from "../runner/hosts.ts";
 import { createWorkerExecutionEnv, ensureRoleShims, resolveGitCommonDir, roleShimsDir } from "../runner/sandbox.ts";
@@ -64,7 +64,10 @@ export interface ChatToolTrace {
   readonly input: string; readonly output: string; readonly startedAt: number; readonly durationMs?: number;
 }
 
+import { attachedText, type Attachment } from "../attachments.ts";
+import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 export interface ChatMessage {
+  readonly attachments?: Attachment[];
   readonly delivery?: BusyMode | "withdrawn" | "failed";
   readonly id: string; readonly mateId: string; readonly role: "user" | "assistant" | "system"; readonly text: string;
   readonly ts: number; readonly startedAt?: number; readonly model?: string; readonly thinking?: string; readonly durationMs?: number;
@@ -444,6 +447,7 @@ export class FleetRuntime {
       if(eventsQueued || !(e.type.startsWith('card.') || e.type==='merge.landed')) return;
       eventsQueued=true; queueMicrotask(()=>{ eventsQueued=false; if(!this.stopped) this.cards.triggers.pollEvents(); });
     });
+    this.cleanOldAttachments();
     this.pollTimer = setInterval(() => { void this.tick(); }, this.pollIntervalMs);
   }
 
@@ -759,34 +763,34 @@ export class FleetRuntime {
     }
   }
 
-  async sendChatMessage(mateId: string, rawText: string, whenBusy: BusyMode = "steer"): Promise<ChatMessage> {
-    const text = rawText.trim();
+  async sendChatMessage(mateId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[]): Promise<ChatMessage> {
+    const text = attachedText(rawText, attachments ?? []);
     if (!text) throw new Error("Empty message.");
     if (text === "/compact") return this.compactMate(mateId);
     if (text === "/dream") return this.dreamMate(mateId);
     const inbox = this.captainInboxes.get(mateId);
-    if (!inbox) return this.mateTurns.run(mateId, () => this.runMateTurn(mateId, text));
+    if (!inbox) return this.mateTurns.run(mateId, () => this.runMateTurn(mateId, text, undefined, attachments));
     const id = `captain-${crypto.randomUUID()}`;
-    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, ts: Date.now(), delivery: whenBusy });
+    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, ts: Date.now(), delivery: whenBusy });
     try { await inbox.submit(id, text, whenBusy); } catch (error) { this.updateDelivery(mateId, id, "failed"); throw error; }
     return msg;
   }
 
-  private async runMateTurn(mateId: string, text: string, wakeId?: number): Promise<ChatMessage> {
+  private async runMateTurn(mateId: string, text: string, wakeId?: number, attachments?: Attachment[]): Promise<ChatMessage> {
     const inbox = new CaptainInbox();
     this.captainInboxes.set(mateId, inbox);
-    try { return await this.driveMateTurn(mateId, text, inbox, wakeId); }
+    try { return await this.driveMateTurn(mateId, text, inbox, wakeId, attachments); }
     catch (error) { inbox.fail(error); throw error; }
     finally { this.captainInboxes.delete(mateId); }
   }
 
-  private async driveMateTurn(mateId: string, text: string, inbox: CaptainInbox, wakeId?: number): Promise<ChatMessage> {
+  private async driveMateTurn(mateId: string, text: string, inbox: CaptainInbox, wakeId?: number, attachments?: Attachment[]): Promise<ChatMessage> {
     const requestId = wakeId === undefined ? undefined : `fleet-wake-${wakeId}`;
     const role = requestId ? "system" : "user";
     const previousAnswer = requestId && this.getChatHistory(mateId).find((m) => m.id === `${requestId}-a`);
     if (previousAnswer) return previousAnswer;
     if (!requestId || !this.getChatHistory(mateId).some((m) => m.id === requestId)) {
-      this.appendChatMessage(mateId, { id: requestId ?? `m-${Date.now().toString(36)}-u`, mateId, role, text, ts: Date.now() });
+      this.appendChatMessage(mateId, { id: requestId ?? `m-${Date.now().toString(36)}-u`, mateId, role, text, attachments, ts: Date.now() });
       this.optchat.append(mateId, role, text);
     }
 
@@ -1382,13 +1386,15 @@ export class FleetRuntime {
     return { status: "failed", message: landing.message };
   }
 
-  async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly uiState?: Record<string, unknown> }): Promise<Card | null> {
+  async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown> }): Promise<Card | null> {
     const card = this.cards.get(cardId);
     if (!card || card.state !== "held" || card.holder !== "captain") return card;
     if (card.cardUi?.promptId && input.promptId !== undefined && input.promptId !== card.cardUi.promptId) return card;
     const action = card.cardUi?.actions.find((a) => a.id === input.actionId);
     const defaultBtn = !card.cardUi?.actions.length && (input.actionId === "approve" || input.actionId === "decline");
     if (input.actionId && !action && input.actionId !== "reply" && !defaultBtn) return card;
+    const attachments = resolveAttachments(input.attachments);
+    if (attachments.length) input = {...input, reply: attachedText(input.reply ?? "", attachments)};
     if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
 
     const summary = input.reply ? `${action?.label ?? input.actionId ?? "Reply"}: ${input.reply}` : (action?.label ?? input.actionId ?? "Reply");
@@ -1401,7 +1407,7 @@ export class FleetRuntime {
       }
       return this.cards.get(cardId);
     }
-    this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { promptId: input.promptId, actionId: input.actionId, uiState: input.uiState } });
+    this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState } });
 
     if(card.createdBy.startsWith('trigger-review:') && (action?.id==='pause'||action?.id==='keep')) {
       const id=card.createdBy.slice('trigger-review:'.length);
@@ -1487,7 +1493,17 @@ export class FleetRuntime {
     this.bus.publish("dream.error", { reason: this.scrubber.scrubText(String(error)) });
   }
 
+  private lastAttachmentCleanup = 0;
+  private cleanOldAttachments() {
+    if (Date.now() - this.lastAttachmentCleanup < 3600000) return;
+    this.lastAttachmentCleanup = Date.now();
+    for (const host of this.configStore.get().hosts) if (host.enabled && host.sshTarget) {
+      void runOnHost(host, remoteCleanupScript, {timeoutMs: 15000}).catch(() => {});
+    }
+    try { cleanupAttachments(); } catch { console.warn("Attachment cleanup unavailable"); }
+  }
   private async tick(): Promise<void> {
+    this.cleanOldAttachments();
     if (this.stopped) return;
     const cfg = this.configStore.get();
     const pollOrigin = Date.now() - this.lastUpstreamPoll >= 60_000;
@@ -1683,7 +1699,7 @@ export class FleetRuntime {
       const latestNote = !resumeMessage
         ? rebaseNote ?? notes.findLast((e) => e.by === "system:review-fix" || (hadConversation && (e.by.startsWith("system:") || e.by === "captain")))
         : undefined;
-      const prompt = resumeMessage ?? (latestNote
+      const localPrompt = resumeMessage ?? (latestNote
         ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}Latest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`
         : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, `Task:\n${card.body}`].join("\n\n"));
       const modelLabel = `${sel.provider}/${sel.modelId}`;
@@ -1704,7 +1720,7 @@ export class FleetRuntime {
       while (stillRunning()) {
         const startedAt = Date.now();
         const pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
-        const content = step ? workerNudge : prompt;
+        const content = step ? workerNudge : await remoteAttachmentRefs(host, localPrompt);
         this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrubber.scrubText(content), ts: startedAt, model: modelLabel, cardId: card.id });
         const submission = pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId }, BACKGROUND_CONTEXT);
         const settled = await submission.wait(BACKGROUND_CONTEXT);

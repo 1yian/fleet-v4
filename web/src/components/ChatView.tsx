@@ -4,6 +4,8 @@ import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { useMateStream } from "../liveStream.ts";
 import { api } from "../api.ts";
+import { displayText } from "../../../src/attachments.ts";
+import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
 import { fleetToolActions, type FleetAction } from "../../../src/axi/chatActions.ts";
@@ -16,7 +18,7 @@ interface Props {
   streamingThinkingActive?: boolean; streamingTools: ChatToolTrace[]; streamingTurnContent?: ChatTurnBlock[];
   streamingStartedAt?: number; busy: boolean; heldCards: Card[]; diagnostics?: DiagnosticsReport;
   projectCount: number; machineCount: number; workingCount: number; sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void; onSend: (text: string, mode?: "steer") => Promise<void>;
+  onToggleSidebar?: () => void; onSend: (text: string, mode?: "steer", attachments?: string[]) => Promise<void>;
   onChatUiState: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onResolveCard: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -316,7 +318,7 @@ const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, on
     if (msg.role === "user") {
       return (
         <div key={msg.id} className={`group flex flex-col items-end ${enter}`}>
-          <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">{msg.text}</div>
+          <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">{displayText(msg.text,msg.attachments ?? [])}<AttachmentChips files={msg.attachments}/></div>
           {msg.delivery && <small className="text-[var(--text-muted)]">
             {msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}
             {(msg.delivery === "steer" || msg.delivery === "followUp") && <button type="button" className="ml-2 underline" onClick={() => void api.withdrawChat(msg.mateId, msg.id)}>Remove</button>}
@@ -367,13 +369,14 @@ function MateReply({mateId, ...nav}: {mateId: string} & FleetNav) {
   return <LiveReply busy={!!s?.busy} streamingText={s?.partialText ?? ""} streamingThinking={s?.partialThinking ?? ""} streamingThinkingActive={s?.thinkingActive} streamingTools={s?.activeTools ?? []} streamingTurnContent={s?.turnContent} streamingStartedAt={s?.startedAt} {...nav} />;
 }
 
-function ChatComposer({ chat, stopChat, onSubmit }: {
+function ChatComposer({ chat, stopChat, onSubmit, composer }: {
+  composer: ReturnType<typeof useComposerDraft>;
   chat: Pick<Props, "mateId" | "mateName" | "busy" | "projectCount" | "machineCount" | "onSend" | "onOpenSettings">;
   stopChat: () => void;
   onSubmit: () => void;
 }) {
   const p = chat;
-  const { draft, setDraft, restoreCursor } = useComposerDraft(`chat:${p.mateId}`);
+  const { draft, setDraft, restoreCursor } = composer;
   const input = draft.text;
   const [sendFailed, setSendFailed] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -391,32 +394,35 @@ function ChatComposer({ chat, stopChat, onSubmit }: {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed) return;
-    if (!setDraft("", draft)) return;
+    if ((!trimmed && !draft.files?.length) || draft.uploading) return;
+    if (!setDraft("", draft, {files:[], error:undefined})) return;
     setSendFailed(false);
     onSubmit();
     // The POST can fail after the user message was recorded (e.g. the mate turn
     // fails). Don't turn a potentially sent message back into a draft.
-    try { await p.onSend(trimmed, "steer"); }
+    try { await p.onSend(trimmed, "steer", draft.files?.map(f => f.id)); }
     catch { setSendFailed(true); }
   };
 
-  const action = composerAction(p.busy, input);
+  const content = draft.files?.length ? "attachment" : input;
+  const action = composerAction(p.busy, content);
   const stopping = action === "stop";
   return (
     <form onSubmit={handleSubmit} className="fleet-composer mx-auto w-full max-w-[var(--chat-max-w)]">
       {sendFailed && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">Chat request failed. Check the conversation before resending.</p>}
+      <AttachmentChips files={draft.files} remove={composer.remove}/>
       <textarea
         ref={attachTextarea} value={input} onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
           if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
           e.preventDefault();
-          if (composerAction(p.busy, input, "enter") === "send") e.currentTarget.form?.requestSubmit();
+          if (composerAction(p.busy, content, "enter") === "send") e.currentTarget.form?.requestSubmit();
         }}
         rows={1} placeholder={`Message ${p.mateName}...`}
         className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]"
       />
       <div className="flex items-center justify-between gap-2 pt-0.5">
+        <AttachmentPicker composer={composer}/>
         <button type="button" onClick={() => p.onOpenSettings("projects")} title={`${p.projectCount} projects · ${p.machineCount} machines - project settings`} aria-label="Open project settings" className="fleet-press inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 -ml-1 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
           <SlidersHorizontal className="h-3.5 w-3.5" />
           <span>{p.projectCount} {p.projectCount === 1 ? "project" : "projects"} · {p.machineCount} {p.machineCount === 1 ? "machine" : "machines"}</span>
@@ -424,7 +430,7 @@ function ChatComposer({ chat, stopChat, onSubmit }: {
         <button
           type={stopping ? "button" : "submit"}
           onClick={stopping ? stopChat : undefined}
-          disabled={action === "none"}
+          disabled={action === "none" || (!stopping && !!draft.uploading)}
           aria-label={stopping ? "Stop" : "Send message"}
           aria-keyshortcuts={stopping ? "Escape" : "Enter"}
           title={stopping ? "Stop (Esc)" : p.busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"}
@@ -520,10 +526,11 @@ export function ChatView(p: ChatProps) {
     ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"]
     : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
 
-  const composer = <ChatComposer chat={{ ...p, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
+  const draftComposer = useComposerDraft(`chat:${p.mateId}`);
+  const composer = <ChatComposer composer={draftComposer} chat={{ ...p, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
 
   return (
-    <div ref={chatRef} className="fleet-chat relative flex flex-col h-full min-w-0">
+    <div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat relative flex flex-col h-full min-w-0">
       <header className={`h-14 shrink-0 px-4 sm:px-6 flex items-center justify-between gap-3 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
           <SidebarOpenButton show={p.sidebarCollapsed} onClick={p.onToggleSidebar} />

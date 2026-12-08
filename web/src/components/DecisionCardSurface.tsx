@@ -1,3 +1,5 @@
+import { useComposerDraft } from "../composerDrafts.ts";
+import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
 import { useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip, Sparkles } from "lucide-react";
 import type { CaptainAnswer, Card } from "../types.ts";
@@ -33,7 +35,10 @@ const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; re
 ];
 
 export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
-  const [reply, setReply] = useState("");
+  const composer = useComposerDraft(`card:${card.id}`);
+  const {draft, setDraft:setReply} = composer;
+  const reply = draft.text;
+  const hasReply = !!reply.trim() || !!draft.files?.length;
   const [busy, setBusy] = useState(false);
   const [showSnooze, setShowSnooze] = useState(false);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
@@ -44,11 +49,11 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
   const actions = card.cardUi?.actions ?? [];
 
   const handleAction = async (actionId?: string) => {
-    if (busy) return;
+    if (busy || draft.uploading) return;
     setBusy(true);
     try {
-      await onResolve(card.id, { promptId: card.cardUi?.promptId, actionId, reply: reply.trim() || undefined, uiState: localUiState });
-      setReply("");
+      await onResolve(card.id, { promptId: card.cardUi?.promptId, actionId, attachments: draft.files?.map(f => f.id), reply: reply.trim() || undefined, uiState: localUiState });
+      setReply("",draft,{files:[]});
     } finally {
       setBusy(false);
     }
@@ -180,15 +185,15 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
               </div>
             </div>
             {!compact && (
-              <form
+              <form {...attachmentEvents(composer.upload)}
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (reply.trim()) void handleAction();
+                  if (hasReply) void handleAction();
                 }}
                 className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors"
               >
-                <input value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Or reply with direction (wakes worker or Mate)..." className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
-                <button type="submit" disabled={busy || !reply.trim()} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">
+                <div className="w-full"><AttachmentChips files={draft.files} remove={composer.remove}/><div className="flex items-center gap-2"><AttachmentPicker composer={composer}/><input ref={composer.restoreCursor} value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Or reply with direction (wakes worker or Mate)..." className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" /></div></div>
+                <button type="submit" disabled={busy || !!draft.uploading || !hasReply} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">
                   Send <CornerDownLeft className="h-3.5 w-3.5" />
                 </button>
               </form>

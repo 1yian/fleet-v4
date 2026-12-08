@@ -4,6 +4,8 @@ import { reviewBuilderId } from "../../../src/board/reviewPresentation.ts";
 import { readEvidence } from "../../../src/board/types.ts";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
 import { api } from "../api.ts";
+import { AttachmentChips, attachmentEvents, AttachmentPicker } from "./Attachments.tsx";
+import { displayText, type Attachment } from "../../../src/attachments.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
@@ -50,20 +52,22 @@ const DepList = ({ title, cards, onOpenCard }: { title: string; cards: Card[]; o
   </div>
 );
 
-function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply: (text: string) => void }) {
-  const { draft, setDraft, restoreCursor } = useComposerDraft(`card:${card.id}`);
+function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply: (text: string, attachments?: string[]) => void }) {
+  const composer = useComposerDraft(`card:${card.id}`);
+  const {draft,setDraft,restoreCursor} = composer;
   const trimmed = draft.text.trim();
   return (
-    <form
+    <form {...attachmentEvents(composer.upload)}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!trimmed || busy || !setDraft("", draft)) return;
-        onReply(trimmed);
+        if ((!trimmed && !draft.files?.length) || draft.uploading || busy) return;
+        if (!setDraft("", draft, {files:[], error:undefined})) return;
+        onReply(trimmed, draft.files?.map(f => f.id));
       }}
       className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]"
     >
-      <input ref={restoreCursor} value={draft.text} onChange={(e) => setDraft(e.target.value)} placeholder={`Reply on ${card.id} (wakes ${card.holder})...`} className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
-      <Button type="submit" size="xs" disabled={busy || !trimmed}>Reply <CornerDownLeft className="h-3.5 w-3.5" /></Button>
+      <div className="w-full"><AttachmentChips files={draft.files} remove={composer.remove}/><div className="flex items-center gap-2"><AttachmentPicker composer={composer}/><input ref={restoreCursor} value={draft.text} onChange={(e) => setDraft(e.target.value)} placeholder={`Reply on ${card.id} (wakes ${card.holder})...`} className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" /></div></div>
+      <Button type="submit" size="xs" disabled={busy || !!draft.uploading || (!trimmed && !draft.files?.length)}>Reply <CornerDownLeft className="h-3.5 w-3.5" /></Button>
     </form>
   );
 }
@@ -266,7 +270,7 @@ export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, 
                           <span><span className="font-medium text-[var(--text-secondary)]">{e.by}</span> · {evidence?.kind ?? e.kind}</span>
                           <span>{new Date(e.createdAt).toLocaleTimeString()}</span>
                         </div>
-                        <div className="text-[12.5px] text-[var(--text-primary)] whitespace-pre-wrap">{e.text}</div>
+                        <div className="text-[12.5px] text-[var(--text-primary)] whitespace-pre-wrap">{displayText(e.text,(e.meta?.attachments ?? []) as Attachment[])}<AttachmentChips files={e.meta?.attachments as Attachment[] | undefined}/></div>
                         {evidence && (
                           <div className="text-[11px] text-[var(--text-muted)] wrap-anywhere">
                             <div>{evidence.host} · <code>{evidence.head}</code></div>
@@ -284,8 +288,8 @@ export function CardDetailView({ queuePosition, waitingOnTriggers = [], cardId, 
             )}
 
             {isOpen && !isCaptainHeld && (
-              <CardReply card={card} busy={busy} onReply={(text) => void runAction(async () => {
-                const r = await api.replyCard(card.id, text);
+              <CardReply card={card} busy={busy} onReply={(text, attachments) => void runAction(async () => {
+                const r = await api.replyCard(card.id, text, attachments);
                 setCard(r.card); setEntries((prev) => [...prev, r.entry]);
               })} />
             )}

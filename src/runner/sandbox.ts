@@ -42,12 +42,13 @@ export interface SandboxSpec {
   readonly baseBranch?: string;
 }
 
+import { attachmentRoot } from "../server/attachments.ts";
 const escapeSeatbelt = (p: string) => resolve(p).replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 
 export function buildMacSeatbeltProfile(spec: SandboxSpec): string {
   const home = homedir();
   const denyWrite = [
-    spec.workspacesRoot, spec.fleetHome,
+    spec.workspacesRoot, spec.fleetHome, attachmentRoot,
     join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg"), join(home, ".fleet-secrets"),
     join(home, "Documents"), join(home, "Downloads"), join(home, "Desktop"),
     ...(spec.mainRepoPath ? [spec.mainRepoPath] : []),
@@ -101,6 +102,7 @@ export function createWorkerExecutionEnv(spec: SandboxSpec, extraEnv?: Record<st
           if (os === "linux") {
             const home = homedir();
             const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", spec.worktreePath, spec.worktreePath];
+            if (existsSync(attachmentRoot)) args.push("--ro-bind", attachmentRoot, attachmentRoot);
             if (spec.gitCommonDir) args.push("--bind", spec.gitCommonDir, spec.gitCommonDir);
             for (const c of [join(home, ".cache"), join(home, ".bun"), join(home, ".cargo")]) if (existsSync(c)) args.push("--bind", c, c);
             for (const s of [join(spec.fleetHome, "secrets"), join(home, ".fleet-secrets"), join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg")]) {

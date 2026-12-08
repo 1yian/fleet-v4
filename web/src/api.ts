@@ -30,7 +30,7 @@ export const api = {
   getChat: (mateId: string, page: {before?: string; from?: string} = {}) => req<{ mateId: string; messages: ChatMessage[]; hasEarlier: boolean; reset?: boolean; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams({limit: '16', ...page})}`),
   stopChat: (mateId: string) => send("POST", `/api/chats/${enc(mateId)}/stop`),
   withdrawChat: (mateId: string, id: string) => send("DELETE", `/api/chats/${enc(mateId)}/messages/${enc(id)}`),
-  sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp") => send<{ message: ChatMessage }>("POST", `/api/chats/${enc(mateId)}/messages`, { text, whenBusy }),
+  sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[]) => send<{ message: ChatMessage }>("POST", `/api/chats/${enc(mateId)}/messages`, { text, whenBusy, attachments }),
   patchChatUiState: (mateId: string, messageId: string, patch: Record<string, unknown>) =>
     send<{ message: ChatMessage }>("PATCH", `/api/chats/${enc(mateId)}/messages/${enc(messageId)}/ui-state`, { patch }),
   compactChat: (mateId: string) => send<{ message: ChatMessage }>("POST", `/api/chats/${enc(mateId)}/compact`),
@@ -39,7 +39,7 @@ export const api = {
     req<{ card: Card; entries: CardEntry[]; initiative: Initiative | null; needsCards: Card[]; unblocksCards: Card[] }>(`/api/cards/${enc(cardId)}/summary`),
   getWorkerLogs: (cardId: string) => req<{ workerLogs: ChatMessage[] }>(`/api/cards/${enc(cardId)}/worker-logs`),
   getCardDiff: (cardId: string) => req<{ diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null }>(`/api/cards/${enc(cardId)}/diff`),
-  replyCard: (cardId: string, text: string) => send<{ entry: CardEntry; card: Card }>("POST", `/api/cards/${enc(cardId)}/reply`, { text }),
+  replyCard: (cardId: string, text: string, attachments?: string[]) => send<{ entry: CardEntry; card: Card }>("POST", `/api/cards/${enc(cardId)}/reply`, { text, attachments }),
   createCard: (payload: { mate?: string; title?: string; body: string; project?: string | null; initiativeId?: string | null; branchFrom?: string | null; needs?: string[] }) =>
     send<{ card: Card }>("POST", "/api/cards", payload),
   addCardNeeds: (cardId: string, needs: string[]) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/needs`, { needs }),

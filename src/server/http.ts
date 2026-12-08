@@ -13,6 +13,8 @@ import { AccountSignIn } from '../router/signIn.ts';
 import { z } from 'zod';
 
 const WEB_DIST_DIR = resolve(import.meta.dirname, "../../web/dist");
+import { attachmentRoute, maxFileBytes, resolveAttachments } from "./attachments.ts";
+import { attachedText } from "../attachments.ts";
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".json": "application/json; charset=utf-8", ".woff2": "font/woff2" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
@@ -150,9 +152,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return json({ mateId: id, messages: history.slice(start, end), ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
     }],
     ["POST", /^\/api\/chats\/([^/]+)\/messages$/u, async ({ req, m }) => {
-      const { text, whenBusy } = await readJson<{ text?: string; whenBusy?: "steer" | "followUp" }>(req);
+      const { text, whenBusy, attachments } = await readJson<{ text?: string; attachments?: string[]; whenBusy?: "steer" | "followUp" }>(req);
       if (whenBusy !== undefined && whenBusy !== "steer" && whenBusy !== "followUp") return json({ error: "Invalid whenBusy mode" }, 400);
-      return json({ message: await runtime.sendChatMessage(dec(m), text ?? "", whenBusy) });
+      return json({ message: await runtime.sendChatMessage(dec(m), text ?? "", whenBusy, resolveAttachments(attachments)) });
     }],
     ["POST", /^\/api\/chats\/([^/]+)\/stop$/u, async ({ m }) => { await runtime.stopChat(dec(m)); return json({ ok: true }); }],
     ["DELETE", /^\/api\/chats\/([^/]+)\/messages\/([^/]+)$/u, async ({ m }) => json({ withdrawn: await runtime.withdrawChat(dec(m, 1), dec(m, 2)) })],
@@ -207,8 +209,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/cards\/([^/]+)\/reply$/u, async ({ req, m }) => {
       const id = dec(m);
       if (!runtime.cards.get(id)) return notFound("Card not found");
-      const text = (await readJson<{ text?: string }>(req)).text?.trim();
-      return text ? json({ entry: runtime.cards.addEntry(id, { by: "captain", kind: "reply", text }), card: runtime.cards.get(id) }) : json({ error: "Reply text required" }, 400);
+      const body = await readJson<{ text?: string; attachments?: string[] }>(req);
+      const attachments = resolveAttachments(body.attachments);
+      const text = attachedText(body.text ?? '', attachments);
+      return text ? json({ entry: runtime.cards.addEntry(id, { by: "captain", kind: "reply", text, meta: attachments.length ? { attachments } : null }), card: runtime.cards.get(id) }) : json({ error: "Reply text required" }, 400);
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => { const c = await runtime.resolveCaptainCard(dec(m), await readJson(req)); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/snooze$/u, async ({ req, m }) => { const b = await readJson<{ snoozeUntil?: number | null; reason?: string }>(req); const c = runtime.cards.snooze(dec(m), b.snoozeUntil ?? null, b.reason); return c ? json({ card: c }) : notFound("Card not found"); }],
@@ -296,12 +300,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   ];
 
   const server = Bun.serve({
-    hostname, port, idleTimeout: 120,
+    hostname, port, idleTimeout: 120, maxRequestBodySize: maxFileBytes + 65536,
     async fetch(req, listener) {
       const url = new URL(req.url);
+      const attachments = /^\/api\/attachments(?:\/([^/]+))?$/u.exec(url.pathname);
       const privateAccountRoute = /^\/api\/accounts(?:\/|$)/u.test(url.pathname) &&
         (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
-      if (privateAccountRoute) {
+      if (privateAccountRoute || attachments) {
         // Same-origin GET fetches may omit Origin; use the browser's Referer
         // for those polls only. Never derive trusted hostnames from Host.
         let origin = req.headers.get("origin");
@@ -316,6 +321,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           if (!names.includes(url.hostname)) return forbidden();
         }
         if (req.method === "OPTIONS") return new Response(null, { status: 204 });
+        if (attachments) return attachmentRoute(req, attachments[1]);
         if (req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json")
           return Response.json({ error: "Expected application/json" }, { status: 415 });
       }

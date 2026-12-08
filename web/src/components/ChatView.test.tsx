@@ -28,6 +28,14 @@ const shell = { ...close, id: "call-git", summary: "$ git status", input: "git s
 const message: ChatMessage = { id: "msg", role: "assistant", mateId: "firstmate", text: "All done", ts: 10, tools: [close, shell] };
 const openCard = (_id: string) => {};
 
+test("attachment transcript renders an image chip without exposing the reference block", () => {
+  const attachment = {id:"uuid", path:"/temp/uuid/cat.png",name:"cat.png",type:"image/png",size:42};
+  const html = renderToStaticMarkup(<ChatMessages onOpenCard={openCard} messages={[{...message,role:"user", attachments:[attachment], text:"Look\n\nAttached files:\n- /temp/uuid/cat.png (image/png, 42 B)"}]}/>);
+  expect(html).toContain('src="/api/attachments/uuid"');
+  expect(html).toContain("cat.png · 42 B");
+  expect(html).not.toContain("Attached files:");
+});
+
 test("steering status and Remove are only shown until placement", () => {
   const render = (delivery?: "steer") => renderToStaticMarkup(<ChatMessages messages={[
     { id: "user", role: "user", mateId: "firstmate", text: "Change course", ts: 10, delivery },
