@@ -10,9 +10,9 @@ BIN_NAME="${binName}"
 API_URL="\${FLEET_API_URL:-}"
 TOKEN="\${FLEET_AXI_TOKEN:-}"
 FLEET_HOME="\${FLEET_HOME:-$HOME/.fleet-v4}"
-if [ -z "$API_URL" ] && [ -r "$FLEET_HOME/daemon.json" ]; then
-  H=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$FLEET_HOME/daemon.json" | head -n 1)
-  P=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\\([0-9]*\\).*/\\1/p' "$FLEET_HOME/daemon.json" | head -n 1)
+if [ -z "$API_URL" ] && [ -r "$FLEET_HOME/fleet.pid" ]; then
+  H=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$FLEET_HOME/fleet.pid" | head -n 1)
+  P=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\\([0-9]*\\).*/\\1/p' "$FLEET_HOME/fleet.pid" | head -n 1)
   if [ "$H" = "0.0.0.0" ] || [ -z "$H" ]; then H="127.0.0.1"; fi
   if [ -n "$P" ]; then API_URL="http://$H:$P"; fi
 fi

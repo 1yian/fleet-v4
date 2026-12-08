@@ -42,10 +42,10 @@ async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
   const fleetHome = resolveFleetHome();
   let apiUrl = process.env["FLEET_API_URL"] ?? "";
   if (!apiUrl) {
-    const daemonJson = join(fleetHome, "daemon.json");
-    if (existsSync(daemonJson)) {
+    const pidFile = join(fleetHome, "fleet.pid");
+    if (existsSync(pidFile)) {
       try {
-        const d = JSON.parse(readFileSync(daemonJson, "utf8")) as { host?: string; port?: number };
+        const d = JSON.parse(readFileSync(pidFile, "utf8")) as { host?: string; port?: number };
         const h = !d.host || d.host === "0.0.0.0" ? "127.0.0.1" : d.host;
         if (d.port) apiUrl = `http://${h}:${d.port}`;
       } catch {}
