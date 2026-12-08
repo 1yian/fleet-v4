@@ -1,5 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
-import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
+import {
+  createModels,
+  type MutableModels,
+  type Provider,
+} from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
@@ -8,6 +12,9 @@ import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { expandHome } from "../config/store.ts";
 import type { FleetConfig } from "../config/schema.ts";
 
+import { dirname, join } from "node:path";
+import { piClaudeTransport } from "./piSubscriptions.ts";
+import { readAllowance, type Allowance } from "./allowance.ts";
 import { AccountStore, accountBase } from "./accountStore.ts";
 
 export type ModelFamily = "anthropic" | "openai" | "xai" | "other";
@@ -27,6 +34,8 @@ export interface AccountStatus {
   readonly preferred: boolean;
   readonly paused: boolean;
   readonly status: string;
+  readonly allowance: Allowance | null;
+  readonly remainingPercent: number | null;
   readonly lastUsed: number | null;
   readonly authType: string;
   readonly healthy: boolean;
@@ -39,16 +48,39 @@ export interface AccountStatus {
 }
 
 const DEFAULT_TIERS: Record<string, readonly string[]> = {
-  orchestrator: ["anthropic/claude-sonnet-5-5:low", "openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"],
-  default: ["openai-codex/gpt-6.2-sol:medium", "anthropic/claude-sonnet-5-5:medium"],
-  deep: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"],
-  quick: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
-  compact: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
-  reviewer: ["openai-codex/gpt-6.2-sol:low", "anthropic/claude-sonnet-5-5:medium"],
+  orchestrator: [
+    "anthropic/claude-sonnet-5-5:low",
+    "openai-codex/gpt-6.2-sol:low",
+    "anthropic/claude-opus-5-5:low",
+  ],
+  default: [
+    "openai-codex/gpt-6.2-sol:medium",
+    "anthropic/claude-sonnet-5-5:medium",
+  ],
+  deep: [
+    "openai-codex/gpt-6.2-astra:medium",
+    "anthropic/claude-opus-5-5:medium",
+    "openai-codex/gpt-6.2-sol:high",
+  ],
+  quick: [
+    "openai-codex/gpt-6.1-terra:low",
+    "openai-codex/gpt-5.6-terra:low",
+    "anthropic/claude-haiku-4-5:low",
+  ],
+  compact: [
+    "openai-codex/gpt-6.1-terra:low",
+    "openai-codex/gpt-5.6-terra:low",
+    "anthropic/claude-haiku-4-5:low",
+  ],
+  reviewer: [
+    "openai-codex/gpt-6.2-sol:low",
+    "anthropic/claude-sonnet-5-5:medium",
+  ],
 };
 
 function modelFamily(provider: string): ModelFamily {
-  if (provider.startsWith("anthropic") || provider.includes("claude")) return "anthropic";
+  if (provider.startsWith("anthropic") || provider.includes("claude"))
+    return "anthropic";
   if (provider.startsWith("openai")) return "openai";
   if (provider.startsWith("xai")) return "xai";
   return "other";
@@ -66,12 +98,27 @@ function readJsonFile<T>(path: string, fallback: T): T {
 
 export class ModelRouter {
   readonly accounts: AccountStore;
+  private readonly allowances = new Map<string, Allowance>();
+  private readonly remaining = new Map<string, number>();
+  private readonly rejected = new Map<string, number>();
+  private readonly multiPassPath: string;
   private lastUsed = new Map<string, number>();
   readonly models: MutableModels;
   private readonly accountAliases = new Map<string, readonly string[]>();
-  private readonly tierChains = new Map<string, readonly string[]>(Object.entries(DEFAULT_TIERS));
+  private readonly tierChains = new Map<string, readonly string[]>(
+    Object.entries(DEFAULT_TIERS),
+  );
   private readonly cooldowns = new Map<string, number>();
-  private readonly usage = new Map<string, { requests: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number }>();
+  private readonly usage = new Map<
+    string,
+    {
+      requests: number;
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens: number;
+      costUsd: number;
+    }
+  >();
   private readonly stickyByKey = new Map<string, ModelSelection>();
   private roundRobinIndex = 0;
 
@@ -79,31 +126,151 @@ export class ModelRouter {
     const authPath = expandHome(config.piAuthPath);
     this.accounts = new AccountStore(authPath, expandHome(config.dataDir));
     this.models = createModels({ credentials: this.accounts });
-    const baseAnthropic = anthropicProvider();
-    for (const p of [baseAnthropic, openaiCodexProvider(), typesafeProvider(), xaiProvider()]) {
-      this.models.setProvider(p);
+    this.multiPassPath = join(dirname(authPath), "multi-pass.json");
+    const baseAnthropic = piClaudeTransport(
+      anthropicProvider(),
+      dirname(authPath),
+    );
+    for (const p of [
+      baseAnthropic,
+      openaiCodexProvider(),
+      typesafeProvider(),
+      xaiProvider(),
+    ]) {
+      this.models.setProvider(this.observe(p));
     }
     this.syncProviders();
     const tiersFile = readJsonFile<{
       accounts?: Record<string, readonly string[]>;
       tiers?: Record<string, { chain?: readonly string[] }>;
     }>(expandHome(config.piTiersPath), {});
-    for (const [alias, ids] of Object.entries(tiersFile.accounts ?? {})) this.accountAliases.set(alias, ids);
+    for (const [alias, ids] of Object.entries(tiersFile.accounts ?? {}))
+      this.accountAliases.set(alias, ids);
     for (const [name, entry] of Object.entries(tiersFile.tiers ?? {})) {
       if (entry.chain?.length) this.tierChains.set(name, entry.chain);
     }
-    for (const [name, entry] of Object.entries(config.tiers)) this.tierChains.set(name, entry.chain);
+    for (const [name, entry] of Object.entries(config.tiers))
+      this.tierChains.set(name, entry.chain);
   }
 
-  syncProviders() {
-    for (const id of this.accounts.ids()) {
+  private subscriptions() {
+    const entries = readJsonFile<{
+      subscriptions?: { provider: string; index: number; label?: string }[];
+    }>(this.multiPassPath, {}).subscriptions;
+    return new Map(
+      (Array.isArray(entries) ? entries : [])
+        .filter(
+          (s) =>
+            s &&
+            accountBase(s.provider) === s.provider &&
+            Number.isInteger(s.index) &&
+            s.index >= 2,
+        )
+        .map((s) => [
+          `${s.provider}-${s.index}`,
+          typeof s.label === "string" ? s.label : "",
+        ]),
+    );
+  }
+
+  syncProviders(subscriptions = this.subscriptions()) {
+    for (const id of [...this.accounts.ids(), ...subscriptions.keys()]) {
       const base = this.models.getProvider(accountBase(id) ?? "");
       if (!base || this.models.getProvider(id)) continue;
-      const clone: Provider<Api> = { ...base, id, name: id,
-        getModels: () => base.getModels().map(m => ({ ...m, provider: id })),
-        getAllModels: () => (base.getAllModels?.() ?? base.getModels()).map(m => ({ ...m, provider: id })) };
+      const clone: Provider<Api> = {
+        ...base,
+        id,
+        name: id,
+        getModels: () => base.getModels().map((m) => ({ ...m, provider: id })),
+        getAllModels: () =>
+          (base.getAllModels?.() ?? base.getModels()).map((m) => ({
+            ...m,
+            provider: id,
+          })),
+      };
       this.models.setProvider(clone);
     }
+  }
+
+  private observe(base: Provider): Provider {
+    const observeResponse = (
+      id: string,
+      status: number,
+      headers: Record<string, string>,
+    ) => {
+      const used = headers["x-codex-primary-used-percent"];
+      if (used && Number.isFinite(+used) && +used >= 0 && +used <= 100)
+        this.remaining.set(id, 100 - Number(used));
+      if (status === 429 || status === 402) {
+        const seconds = Number(headers["retry-after"]);
+        this.markCooldown(
+          id,
+          seconds > 0 && Number.isFinite(seconds)
+            ? Math.min(seconds, 86400) * 1000
+            : undefined,
+        );
+      }
+      if (status === 401) this.rejected.set(id, Date.now());
+    };
+    const oauth = base.auth.oauth;
+    return {
+      ...base,
+      auth: {
+        ...base.auth,
+        ...(oauth
+          ? {
+              oauth: {
+                ...oauth,
+                refresh: async (c, signal) => {
+                  try {
+                    return await oauth.refresh(c, signal);
+                  } catch {
+                    throw new Error("Provider could not refresh account");
+                  }
+                },
+              },
+            }
+          : {}),
+      },
+      streamSimple: (m, c, opts) =>
+        base.streamSimple(m, c, {
+          ...opts,
+          onResponse: async (r, model) => {
+            observeResponse(m.provider, r.status, r.headers);
+            await opts?.onResponse?.(r, model);
+          },
+        }),
+      stream: (m, c, opts) =>
+        base.stream<Api>(m, c, {
+          ...opts,
+          onResponse: async (r, model) => {
+            observeResponse(m.provider, r.status, r.headers);
+            await opts?.onResponse?.(r, model);
+          },
+        }),
+    };
+  }
+
+  async refreshAllowance(id: string) {
+    const result = await readAllowance(
+      accountBase(id) ?? "",
+      await this.accounts.read(id),
+    );
+    this.allowances.set(id, result);
+    if (result.remaining !== null) this.remaining.set(id, result.remaining);
+    if (result.remaining === 0)
+      this.markCooldown(
+        id,
+        result.resetAt ? result.resetAt - Date.now() : 120000,
+      );
+  }
+
+  didSignIn(id: string) {
+    this.allowances.delete(id);
+    this.rejected.delete(id);
+    this.cooldowns.delete(id);
+    this.remaining.delete(id);
+    this.syncProviders();
   }
 
   markCooldown(providerId: string, durationMs = 120_000): void {
@@ -112,9 +279,20 @@ export class ModelRouter {
 
   recordUsage(
     providerId: string,
-    stats: { readonly inputTokens?: number; readonly outputTokens?: number; readonly cacheReadTokens?: number; readonly costUsd?: number },
+    stats: {
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly cacheReadTokens?: number;
+      readonly costUsd?: number;
+    },
   ): void {
-    const cur = this.usage.get(providerId) ?? { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 };
+    const cur = this.usage.get(providerId) ?? {
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      costUsd: 0,
+    };
     this.lastUsed.set(providerId, Date.now());
     cur.requests += 1;
     cur.inputTokens += stats.inputTokens ?? 0;
@@ -132,8 +310,13 @@ export class ModelRouter {
       readonly timeoutMs?: number;
       readonly excludeFamily?: ModelFamily;
     },
-  ): Promise<{ readonly text: string; readonly selection: ModelSelection } | null> {
-    const selection = await this.resolve(tier, { excludeFamily: opts.excludeFamily });
+  ): Promise<{
+    readonly text: string;
+    readonly selection: ModelSelection;
+  } | null> {
+    const selection = await this.resolve(tier, {
+      excludeFamily: opts.excludeFamily,
+    });
     if (!selection) return null;
     const model = this.models.getModel(selection.provider, selection.modelId);
     if (!model) return null;
@@ -141,7 +324,9 @@ export class ModelRouter {
       model,
       {
         systemPrompt: opts.systemPrompt,
-        messages: [{ role: "user", content: opts.prompt, timestamp: Date.now() }],
+        messages: [
+          { role: "user", content: opts.prompt, timestamp: Date.now() },
+        ],
       },
       { signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000) },
     );
@@ -153,7 +338,8 @@ export class ModelRouter {
         costUsd: res.usage.cost?.total,
       });
     }
-    if (res.stopReason !== "stop") throw new Error(`Model completion ended with ${res.stopReason}.`);
+    if (res.stopReason !== "stop")
+      throw new Error(`Model completion ended with ${res.stopReason}.`);
     const text = res.content
       .filter((b): b is { type: "text"; text: string } => b.type === "text")
       .map((b) => b.text)
@@ -162,20 +348,41 @@ export class ModelRouter {
     return { text, selection };
   }
 
-  private expandEntry(spec: string): Array<{ provider: string; modelId: string; thinking: ModelThinkingLevel }> {
+  private expandEntry(
+    spec: string,
+  ): Array<{
+    provider: string;
+    modelId: string;
+    thinking: ModelThinkingLevel;
+  }> {
     const [left, thinkingRaw] = spec.split(":");
     const slash = left ? left.indexOf("/") : -1;
     if (!left || slash < 1) return [];
     const providerKey = left.slice(0, slash);
     const modelId = left.slice(slash + 1);
     const thinking = (thinkingRaw as ModelThinkingLevel | undefined) ?? "low";
-    const providers = [...(this.accountAliases.get(providerKey) ?? [providerKey])];
+    const group =
+      this.accountAliases.get(providerKey) ??
+      [...this.accountAliases.values()].find((members) =>
+        members.includes(providerKey),
+      );
+    const providers = [...(group ?? [providerKey])];
+    for (const id of this.accounts.ids())
+      if (
+        (!group || providerKey === accountBase(providerKey)) &&
+        providers.includes(accountBase(id) ?? "") &&
+        !providers.includes(id)
+      )
+        providers.push(id);
     if (providers.length > 1) {
       const shift = this.roundRobinIndex++ % providers.length;
       providers.push(...providers.splice(0, shift));
     }
-    for (const id of this.accounts.ids()) if (providers.includes(accountBase(id) ?? "") && !providers.includes(id)) providers.push(id);
-    providers.sort((a,b) => Number(this.accounts.meta(b).preferred) - Number(this.accounts.meta(a).preferred));
+    providers.sort(
+      (a, b) =>
+        Number(this.accounts.meta(b).preferred) -
+        Number(this.accounts.meta(a).preferred),
+    );
     return providers.map((provider) => ({ provider, modelId, thinking }));
   }
 
@@ -184,12 +391,30 @@ export class ModelRouter {
     opts?: {
       readonly stickyKey?: string;
       readonly excludeFamily?: ModelFamily;
-      readonly override?: { readonly provider: string; readonly modelId: string; readonly thinkingLevel?: ModelThinkingLevel };
+      readonly override?: {
+        readonly provider: string;
+        readonly modelId: string;
+        readonly thinkingLevel?: ModelThinkingLevel;
+      };
     },
   ): Promise<ModelSelection | null> {
-    const active = new Set((await this.getAccountStatuses()).filter(a => a.healthy || (a.status === 'Expired' && this.accounts.meta(a.id).owned && !a.paused && !a.cooldownUntil)).map(a => a.id));
+    const active = new Set(
+      (await this.getAccountStatuses())
+        .filter(
+          (a) =>
+            a.healthy ||
+            (a.status === "Expired" &&
+              this.accounts.meta(a.id).owned &&
+              !a.paused &&
+              !a.cooldownUntil),
+        )
+        .map((a) => a.id),
+    );
     if (opts?.override && active.has(opts.override.provider)) {
-      const found = this.models.getModel(opts.override.provider, opts.override.modelId);
+      const found = this.models.getModel(
+        opts.override.provider,
+        opts.override.modelId,
+      );
       if (found) {
         return {
           provider: found.provider,
@@ -203,57 +428,125 @@ export class ModelRouter {
     const now = Date.now();
     if (opts?.stickyKey) {
       const cached = this.stickyByKey.get(opts.stickyKey);
-      if (cached && active.has(cached.provider) && ![...active].some(id => accountBase(id) === accountBase(cached.provider) && id !== cached.provider && this.accounts.meta(id).preferred) && (this.cooldowns.get(cached.provider) ?? 0) <= now) return cached;
+      if (
+        cached &&
+        active.has(cached.provider) &&
+        ![...active].some(
+          (id) =>
+            accountBase(id) === accountBase(cached.provider) &&
+            id !== cached.provider &&
+            this.accounts.meta(id).preferred,
+        ) &&
+        (this.cooldowns.get(cached.provider) ?? 0) <= now
+      )
+        return cached;
     }
-    const chain = this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [];
-    const available = (await this.models.getAvailable()).filter(m => active.has(m.provider));
-    const byKey = new Map<string, Model<Api>>(available.map((m) => [`${m.provider}/${m.id}`, m]));
+    const chain =
+      this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [];
+    const available = (await this.models.getAvailable()).filter((m) =>
+      active.has(m.provider),
+    );
+    const byKey = new Map<string, Model<Api>>(
+      available.map((m) => [`${m.provider}/${m.id}`, m]),
+    );
 
     const pick = (enforceFamily: boolean): ModelSelection | null => {
       for (const spec of chain) {
         for (const c of this.expandEntry(spec)) {
           if ((this.cooldowns.get(c.provider) ?? 0) > now) continue;
           const fam = modelFamily(c.provider);
-          if (enforceFamily && opts?.excludeFamily && fam === opts.excludeFamily) continue;
+          if (
+            enforceFamily &&
+            opts?.excludeFamily &&
+            fam === opts.excludeFamily
+          )
+            continue;
           const exact = byKey.get(`${c.provider}/${c.modelId}`);
-          if (exact) return { provider: exact.provider, modelId: exact.id, thinkingLevel: c.thinking, tier, family: fam };
+          if (exact)
+            return {
+              provider: exact.provider,
+              modelId: exact.id,
+              thinkingLevel: c.thinking,
+              tier,
+              family: fam,
+            };
         }
       }
       return null;
     };
 
     const fallbackPool = available.filter(
-      (m) => (this.cooldowns.get(m.provider) ?? 0) <= now && (!opts?.excludeFamily || modelFamily(m.provider) !== opts.excludeFamily),
+      (m) =>
+        (this.cooldowns.get(m.provider) ?? 0) <= now &&
+        (!opts?.excludeFamily ||
+          modelFamily(m.provider) !== opts.excludeFamily),
     );
     const anyModel = fallbackPool[0] ?? available[0];
     const chosen =
       pick(true) ??
       pick(false) ??
       (anyModel
-        ? { provider: anyModel.provider, modelId: anyModel.id, thinkingLevel: "low" as const, tier, family: modelFamily(anyModel.provider) }
+        ? {
+            provider: anyModel.provider,
+            modelId: anyModel.id,
+            thinkingLevel: "low" as const,
+            tier,
+            family: modelFamily(anyModel.provider),
+          }
         : null);
     if (chosen && opts?.stickyKey) this.stickyByKey.set(opts.stickyKey, chosen);
     return chosen;
   }
 
-  async resolveReviewer(builderProvider: string | undefined, tier = "reviewer"): Promise<ModelSelection | null> {
-    return this.resolve(tier, { excludeFamily: builderProvider ? modelFamily(builderProvider) : undefined });
+  async resolveReviewer(
+    builderProvider: string | undefined,
+    tier = "reviewer",
+  ): Promise<ModelSelection | null> {
+    return this.resolve(tier, {
+      excludeFamily: builderProvider ? modelFamily(builderProvider) : undefined,
+    });
   }
 
   async getAccountStatuses(): Promise<AccountStatus[]> {
     const now = Date.now();
-    this.syncProviders();
+    const subscriptions = this.subscriptions();
+    this.syncProviders(subscriptions);
     const statuses: AccountStatus[] = [];
     for (const provider of this.models.getProviders()) {
       const check = await this.models.checkAuth(provider.id);
       const meta = this.accounts.meta(provider.id);
       const credential = await this.accounts.read(provider.id);
-      if (meta.detached || (!check && !credential) || (accountBase(provider.id) !== provider.id && accountBase(provider.id) && !credential)) continue;
+      const named =
+        accountBase(provider.id) && accountBase(provider.id) !== provider.id;
+      if (
+        meta.detached ||
+        (!subscriptions.has(provider.id) && !credential && (!check || named))
+      )
+        continue;
       const cd = this.cooldowns.get(provider.id) ?? null;
       const u = this.usage.get(provider.id);
-      const status = meta.paused ? "Paused" : cd && cd > now ? "Cooling down" : credential?.type === "oauth" && credential.expires <= now ? "Expired" : "Connected";
+      const status = meta.paused
+        ? "Paused"
+        : this.rejected.has(provider.id) || !check || (named && !credential)
+          ? "Needs sign-in"
+          : cd && cd > now
+            ? this.remaining.get(provider.id) === 0
+              ? "Out of allowance"
+              : "Rate limited"
+            : credential?.type === "oauth" && credential.expires <= now
+              ? "Expired"
+              : "Connected";
       statuses.push({
-        name: meta.name, paused: meta.paused, preferred: meta.preferred, status, lastUsed: this.lastUsed.get(provider.id) ?? null,
+        allowance: this.allowances.get(provider.id) ?? null,
+        remainingPercent: this.remaining.get(provider.id) ?? null,
+        name:
+          meta.name === provider.id
+            ? subscriptions.get(provider.id) || meta.name
+            : meta.name,
+        paused: meta.paused,
+        preferred: meta.preferred,
+        status,
+        lastUsed: this.lastUsed.get(provider.id) ?? null,
         id: provider.id,
         family: modelFamily(provider.id),
         authType: check?.type ?? credential?.type ?? "unknown",
@@ -269,7 +562,13 @@ export class ModelRouter {
     return statuses;
   }
 
-  getTierSummary(): ReadonlyArray<{ readonly name: string; readonly chain: readonly string[] }> {
-    return [...this.tierChains.entries()].map(([name, chain]) => ({ name, chain }));
+  getTierSummary(): ReadonlyArray<{
+    readonly name: string;
+    readonly chain: readonly string[];
+  }> {
+    return [...this.tierChains.entries()].map(([name, chain]) => ({
+      name,
+      chain,
+    }));
   }
 }

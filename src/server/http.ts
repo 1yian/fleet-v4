@@ -78,6 +78,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/accounts\/login\/([\w-]+)$/u, ({m}) => { const view = signIn.view(dec(m)); return view ? Response.json(view,{headers:{'Cache-Control':'no-store'}}) : notFound(); }],
     ["POST", /^\/api\/accounts\/login\/([\w-]+)$/u, async ({req,m}) => { try { const {code} = z.object({code:z.string().trim().min(1).max(4096)}).parse(await req.json()); signIn.submit(dec(m),code); return json({ok:true}); } catch { return json({error:'Cannot submit authorization code'},400); } }],
     ["DELETE", /^\/api\/accounts\/login\/([\w-]+)$/u, ({m}) => {signIn.cancel(dec(m)); return json({ok:true});}],
+    ["POST", /^\/api\/accounts\/([\w-]+)\/allowance$/u, async ({m}) => {
+      try {await runtime.router.refreshAllowance(dec(m));return json({ok:true});} catch {return json({error:'Provider allowance unavailable'},422);}
+    }],
     ["PATCH", /^\/api\/accounts\/([\w-]+)$/u, async ({req,m}) => {
       const id = dec(m); if (!(await runtime.router.getAccountStatuses()).some(a => a.id === id)) return notFound();
       try { const patch = z.object({name:z.string().trim().min(1).max(64).optional(), preferred:z.boolean().optional(), paused:z.boolean().optional()}).strict().parse(await req.json()); runtime.router.accounts.patch(id,patch); return json({ok:true}); } catch { return json({error:'Invalid account update'},400); }
