@@ -43,7 +43,7 @@ Fleet checks origin before verifying new candidates and once per minute. Incomin
 
 Existing projects use **direct** delivery. To use GitHub pull requests instead, choose **GitHub PR** in Settings → Projects, or request the change with `fleet setup update-repo --id app --delivery pr --merge-method squash`. The merge method can also be `merge` or `rebase`. Authenticate `gh` and configure Git push access to the project's origin **on its worker machine**.
 
-Fleet pushes the verified card branch after independent review (and live proof at careful rigor). The PR contains the task and evidence, not Fleet's private review. Fleet checks CI, returns failures to the worker for up to two fix rounds, and holds closed PRs or exhausted fixes to the mate. The normal project approval policy still applies. The queue merges the approved head through GitHub without overriding branch protection, deletes the remote worker branch, and queues the origin update. PR projects only fast-forward the managed base; they do not publish it.
+Fleet pushes the verified card branch after independent review (and live proof at careful rigor). The PR contains the task and evidence, not Fleet's private review. Fleet waits up to two minutes for checks to register on each newly published head before treating an empty check list as no CI. It returns failures to the worker for up to two fix rounds, and holds closed PRs or exhausted fixes to the mate. The normal project approval policy still applies. The queue merges the approved head through GitHub without overriding branch protection, deletes the remote worker branch, and queues the origin update. PR projects only fast-forward the managed base; they do not publish it.
 
 ## Triggers
 

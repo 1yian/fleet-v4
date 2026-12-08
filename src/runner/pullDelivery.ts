@@ -7,7 +7,10 @@ export function pullBody(card: Card, evidence: string, fleetUrl: string): string
   return [card.body, evidence && `## Evidence and checks\n${evidence}`, ...images, `Fleet card: ${card.id}`].filter(Boolean).join("\n\n");
 }
 
-type Snapshot = NonNullable<VerifySummary["pull"]> & { head: string; failed: string[]; blocked: boolean };
+type Published = NonNullable<VerifySummary["pull"]>;
+type Snapshot = Omit<Published, "publishedAt"> & { failed: string[]; blocked: boolean };
+export class InvalidPull extends Error {}
+const CI_REGISTRATION_GRACE_MS = 120_000;
 const fields = "baseRefName,headRefName,headRefOid,isCrossRepository,state,statusCheckRollup,mergeStateStatus,reviewDecision";
 export class PullDelivery {
   constructor(private repo: RepoConfig, private host: HostConfig | undefined, private branch: string) {
@@ -20,7 +23,7 @@ export class PullDelivery {
     return r.stdout.trim();
   }
 
-  async publish(head: string, card: Card, body: string) {
+  async publish(head: string, card: Card, body: string): Promise<Published> {
     if (!/^[a-f0-9]{40,64}$/u.test(head)) throw Error("Invalid verified head.");
     await this.run("gh auth status >/dev/null 2>&1", "Authenticate gh on the project machine.");
     const target = await this.run('gh repo view "$(git remote get-url origin)" --json nameWithOwner --jq .nameWithOwner', "Cannot identify GitHub origin.");
@@ -28,23 +31,29 @@ export class PullDelivery {
     // Recover a create whose response was lost; never replace a closed PR.
     const existing = card.verify?.pull?.url || await this.run(`${gh} list --state all --head ${q(this.branch)} --base ${q(this.repo.baseBranch)} --json url,isCrossRepository --jq ${q('map(select(.isCrossRepository == false))[0].url // empty')}`, "Cannot look up pull request.");
     if (existing && new URL(existing).pathname.split("/").slice(1, 3).join("/").toLowerCase() !== target.toLowerCase()) throw Error("PR does not belong to this origin.");
-    const prior = existing ? await this.inspect(existing) : undefined;
-    if (prior && prior.state !== "open") return existing;
+    const saved = card.verify?.pull;
+    const publishedAt = saved?.head === head ? saved.publishedAt : Date.now();
+    const prior = existing ? await this.inspect(existing, publishedAt) : undefined;
+    if (prior && prior.state !== "open") return { url: prior.url, head: prior.head, state: prior.state, ci: prior.ci, publishedAt };
     const ref = `refs/heads/${this.branch}`;
-    await this.run(`test "$(git rev-parse ${q(ref)})" = ${q(head)} && git push origin ${q(`${head}:${ref}`)}`, "Cannot push verified worker branch; check origin and branch history.");
+    // Only replace a non-fast-forward head that Fleet itself published. The
+    // lease also detects an edit racing this snapshot.
+    const lease = prior && saved?.head === prior.head ? q(`--force-with-lease=${ref}:${prior.head}`) : "";
+    await this.run(`test "$(git rev-parse ${q(ref)})" = ${q(head)} && git push ${lease} origin ${q(`${head}:${ref}`)}`, "Cannot push verified worker branch; check origin and branch history.");
     if (existing) {
       if (prior?.head !== head) await this.run(`${gh} edit ${q(existing)} --body ${q(body)}`, "Cannot update PR evidence.");
-      return existing;
+      return { url: existing, head, publishedAt, state: "open", ci: prior?.head === head ? prior.ci : "pending" };
     }
-    return this.run(`${gh} create --base ${q(this.repo.baseBranch)} --head ${q(this.branch)} --title ${q(card.title)} --body ${q(body)}`, "Cannot open GitHub pull request.");
+    const url = await this.run(`${gh} create --base ${q(this.repo.baseBranch)} --head ${q(this.branch)} --title ${q(card.title)} --body ${q(body)}`, "Cannot open GitHub pull request.");
+    return { url, head, publishedAt: Date.now(), state: "open", ci: "pending" };
   }
 
-  async inspect(url: string): Promise<Snapshot> {
-    if (!/^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d+$/u.test(url)) throw Error("Invalid GitHub pull request URL.");
+  async inspect(url: string, publishedAt: number): Promise<Snapshot> {
+    if (!/^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d+$/u.test(url)) throw new InvalidPull("Invalid GitHub pull request URL.");
     const p = JSON.parse(await this.run(`gh pr view ${q(url)} --json ${fields}`, "Cannot read GitHub pull request."));
-    if (p.baseRefName !== this.repo.baseBranch || p.headRefName !== this.branch || p.isCrossRepository !== false || !["OPEN","CLOSED","MERGED"].includes(p.state)) throw Error("Pull request target changed.");
+    if (p.baseRefName !== this.repo.baseBranch || p.headRefName !== this.branch || p.isCrossRepository !== false || !["OPEN","CLOSED","MERGED"].includes(p.state)) throw new InvalidPull("Pull request target changed.");
     const failed: string[] = [];
-    let pending = false;
+    let pending = p.statusCheckRollup.length === 0 && Date.now() - publishedAt < CI_REGISTRATION_GRACE_MS;
     for (const check of p.statusCheckRollup) {
       const result = check.state || (check.status === "COMPLETED" ? check.conclusion : "PENDING");
       if (["FAILURE","ERROR","TIMED_OUT","CANCELLED","ACTION_REQUIRED","STARTUP_FAILURE","STALE"].includes(result)) failed.push(check.name || check.context || "CI check");

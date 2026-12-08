@@ -376,7 +376,7 @@ function fixtureReviewer(runtime: Awaited<ReturnType<typeof createFleetInstance>
   return prompts;
 }
 
-test.each(["closed", "merged", "ci-fix"])("PR delivery uses reviewed branch and queue: %s", async scenario => {
+test.each(["closed", "merged", "no-checks", "ci-fix"])("PR delivery uses reviewed branch and queue: %s", async scenario => {
   const root = mkdtempSync(join(tmpdir(), "fleet-pr-"));
   const oldPath = process.env.PATH;
   const { path, worktreePath, branchName, baseBranch, base } = fixture(root);
@@ -399,18 +399,25 @@ case "$*" in
   "repo view "*) echo example/fixture ;;
   "pr --repo example/fixture list "*) ;;
   "pr --repo example/fixture create "*) printf '%s' "$*" > body; echo ${url} ;;
-  "pr view "*) printf '{"headRefName":"${branchName}","baseRefName":"${baseBranch}","isCrossRepository":false,"headRefOid":"${head}","state":"%s","statusCheckRollup":[{"state":"%s","context":"build"}]}\\n' "$(cat state)" "$(cat ci)" ;;
+  "pr --repo example/fixture edit "*) ;;
+  "pr view "*)
+    ci=$(cat ci)
+    test "$ci" != OUTAGE || exit 1
+    rollup='[]'
+    if test "$ci" != EMPTY; then rollup=$(printf '[{"state":"%s","context":"build"}]' "$ci"); fi
+    printf '{"headRefName":"${branchName}","baseRefName":"${baseBranch}","isCrossRepository":false,"headRefOid":"%s","state":"%s","mergeStateStatus":"%s","statusCheckRollup":%s}\\n' "$(git --git-dir=origin rev-parse refs/heads/${branchName})" "$(cat state)" "$(cat protection)" "$rollup" ;;
   "pr merge ${url} --squash --match-head-commit ${head}") squash=$(git --git-dir=origin commit-tree ${head}^{tree} -p ${base} -m 'GitHub squash'); git --git-dir=origin update-ref refs/heads/${baseBranch} "$squash" ${base}; echo MERGED > state ;;
   *) exit 1 ;;
 esac\n`, { mode: 0o700 });
     process.env.PATH = root + ":" + oldPath;
     writeFileSync(join(root, "state"), "OPEN");
-    writeFileSync(join(root, "ci"), "PENDING");
+    writeFileSync(join(root, "ci"), "EMPTY");
+    writeFileSync(join(root, "protection"), "CLEAN");
     const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, delivery: "pr", mergePolicy: scenario === "merged" ? "ask_always" : "auto", rigor: scenario === "merged" ? "careful" : "standard" });
     rt.configStore.upsertRepo(repo);
     const card = rt.cards.create({ mate: "firstmate", title: "Title", body: "Task summary", project: repo.id });
     rt.cards.updateExecution(card.id, { branchName, worktreePath });
-    fixtureReviewer(rt, () => head);
+    fixtureReviewer(rt, () => git(worktreePath, "rev-parse", "HEAD"));
     rt.cards.claimCard(card.id);
     seedBuilderReport(rt.cards, card.id, { commit: head, evidence: "Tests green" });
     expect(await rt["runMergeGate"](card.id, { allowRunning: true })).toMatchObject({ status: "pending" });
@@ -429,27 +436,53 @@ esac\n`, { mode: 0o700 });
     expect(body).not.toContain("Fixture verdict");
     expect(rt.cards.get(card.id)).toMatchObject({ prUrl: url, holder: "merge-queue", verify: { verdict: { code: "clear" }, pull: { ci: "pending" } } });
     expect(git(path, "rev-parse", baseBranch)).toBe(base);
+    expect(readFileSync(join(root, "state"), "utf8")).toBe("OPEN"); // empty rollup just after publish is not green
+    writeFileSync(join(root, "ci"), "OUTAGE");
+    await rt["drainQueue"](repo);
+    expect(rt.cards.get(card.id)?.holder).toBe("merge-queue");
     writeFileSync(join(root, "ci"), scenario === "ci-fix" ? "FAILURE" : "SUCCESS");
+    if (scenario === "merged") {
+      writeFileSync(join(root, "protection"), "BLOCKED");
+      await rt["drainQueue"](repo);
+      expect(rt.cards.get(card.id)?.verify?.pull?.waitingForApproval).toBe(true);
+      expect(readFileSync(join(root, "state"), "utf8")).toBe("OPEN");
+      writeFileSync(join(root, "protection"), "CLEAN");
+      const next = rt.cards.create({ mate: "firstmate", title: "Wait for builder", body: "Reconcile", project: repo.id });
+      rt.cards.mergeQueue.admit({ project: repo.id, id: next.id, phase: "builder", kind: "card", head, approval: null });
+    }
+    if (scenario === "no-checks") {
+      // An unprotected project may legitimately have no checks. Simulate a
+      // restart/poll after the head's durable registration grace has elapsed.
+      const verify = rt.cards.get(card.id)!.verify!;
+      rt.cards.updateExecution(card.id, { verify: { ...verify, pull: { ...verify.pull!, publishedAt: Date.now() - 300_000 } } });
+      writeFileSync(join(root, "ci"), "EMPTY");
+      git(join(root, "origin"), "config", "receive.denyDeletes", "true");
+    }
     if (scenario === "closed") writeFileSync(join(root, "state"), "CLOSED");
     await rt["drainQueue"](repo);
-    if (scenario === "merged") {
+    if (scenario === "merged" || scenario === "no-checks") {
       await rt["drainQueue"](repo);
       expect(rt.cards.get(card.id)).toMatchObject({ state: "done", verify: { pull: { state: "merged" } } });
       expect(git(path, "rev-parse", baseBranch)).not.toBe(head);
       expect(git(path, "log", "-1", "--format=%s", baseBranch)).toBe("GitHub squash");
-      expect(git(path, "ls-remote", "origin", branchName)).toBe("");
+      if (scenario === "merged") expect(git(path, "ls-remote", "origin", branchName)).toBe("");
+      else expect(rt.cards.listEntries(card.id)).toContainEqual(expect.objectContaining({ text: expect.stringContaining("check remote branch cleanup") }));
     } else if (scenario === "closed") {
       expect(rt.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate, verify: { pull: { state: "closed" } } });
     } else {
       expect(rt.cards.get(card.id)).toMatchObject({ state: "queued", holder: "worker", verify: { pull: { ci: "failed" } } });
       expect(rt.cards.listEntries(card.id)).toContainEqual(expect.objectContaining({ by: "system:review-fix", text: expect.stringContaining("build") }));
+      git(worktreePath, "commit", "--amend", "-qm", "Rewritten fix");
+      const rewritten = git(worktreePath, "rev-parse", "HEAD");
+      expect(rewritten).not.toBe(head);
       for (let i = 0; i < 2; i++) {
         rt.cards.claimCard(card.id);
-        seedBuilderReport(rt.cards, card.id, { commit: head, evidence: "Tests green" });
+        seedBuilderReport(rt.cards, card.id, { commit: rewritten, evidence: "Tests green" });
         await rt["runMergeGate"](card.id, { allowRunning: true });
       }
       expect(rt.cards.get(card.id)).toMatchObject({ state: "held", holder: card.mate });
       expect(rt.cards.listEntries(card.id)).toContainEqual(expect.objectContaining({ text: expect.stringContaining("CI fix limit reached") }));
+      expect(git(join(root, "origin"), "rev-parse", branchName)).toBe(rewritten);
     }
   } finally {
     process.env.PATH = oldPath;
