@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { reviewBuilderId } from "../src/board/reviewPresentation.ts";
 import { visualError } from "../src/board/visualCatalog.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
@@ -40,6 +41,10 @@ let baseUrl: string;
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`E2E ASSERTION FAILED: ${msg}`);
 }
+
+const cardRow = (id: string) => `li[data-card-id=${JSON.stringify(id)}]`;
+// A card header can also contain an expand/collapse button for reviewer children.
+const cardButton = (row: string) => `${row} > div > button[title]`;
 
 async function runCmd(cmd: string[], cwd?: string, env?: Record<string, string | undefined>): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn(cmd, { cwd, env: env ?? process.env, stdout: "pipe", stderr: "pipe" });
@@ -685,6 +690,7 @@ async function run(): Promise<void> {
         evidence: "Verified feature.ts output directly.",
       });
       const singleRound = await runReviewRound({
+        extensions: [coding], removedTools: (coding.tools ?? []).filter(t => t.name === "write" || t.name === "edit"), attachmentsDir: runtime.configStore.attachmentsDir,
         cards: runtime.cards,
         builder: runtime.cards.get(claimedSingle.id)!,
         tools: rTools,
@@ -718,7 +724,10 @@ async function run(): Promise<void> {
       runtime.cards.cancelCard(orphanParent.id, "Done testing", "captain");
       assert(runtime.cards.get(orphanReview.id)?.state === "canceled", "Canceling builder card must cancel open system:review child");
       runtime.cards.closeCard(boundBuilder.id, "Landed in E2E", "system:landing");
+      const review = runtime.cards.list().find((card) => reviewBuilderId(card) === boundBuilder.id);
+      assert(review?.state === "done", "Live proof acceptance must close the reviewer card");
       console.log("   PASS: Careful review loop, live proof, fingerprint carryover, rebase-and-reverify & child cleanup verified.");
+      return { builder: boundBuilder, review, preview: uiPreviewCard };
     })();
 
     page = await pagePromise;
@@ -856,7 +865,7 @@ async function run(): Promise<void> {
       runtime.cards.cancelCard(noopCard.id, "Cleanup", "captain");
     })();
 
-    const [oauthInit] = await Promise.all([dagAndInitiativesPromise, repoReadyPromise, lanesReadyPromise]);
+    const [oauthInit, reviewed] = await Promise.all([dagAndInitiativesPromise, reviewLoopPromise, repoReadyPromise, lanesReadyPromise]);
 
     await page.clickText("aside button", "Engineering");
     await page.waitForText("Lane configuration");
@@ -869,7 +878,9 @@ async function run(): Promise<void> {
     await page.waitForSelector('select[aria-label="Card initiative"]');
     await page.screenshot(join(SHOTS_DIR, "02d-initiatives-and-deps.png"));
 
-    await page.clickText("aside button", "Careful review builder task");
+    const verdictButton = cardButton(`aside ${cardRow(reviewed.preview.id)}`);
+    await page.clickSelector(verdictButton);
+    await page.waitForSelector(`${verdictButton}[aria-current="page"]`);
     await page.waitForText("verdict: findings");
     await page.waitForText("feature.ts:1");
     await page.waitForText("rigor: careful");
@@ -935,6 +946,9 @@ async function run(): Promise<void> {
     const toggle = 'aside [role="menuitemcheckbox"]';
     await page.waitForSelector(`aside [data-card-id="${open.id}"]`);
     assert(await page.eval(`${primary}.length === 0 && ${secondary}.length === 0`), "Closed cards must be hidden by default");
+    const reviewRow = cardRow(reviewed.review.id);
+    const builderRow = `aside ${cardRow(reviewed.builder.id)}`;
+    assert(await page.eval(`!document.querySelector(${JSON.stringify(`aside ${reviewRow}`)})`), "Closed review rows must also be hidden by default");
     await page.screenshot(join(SHOTS_DIR, "closed-sidebar-before.png"));
     const dependency = (id: string) => `aside [data-card-id="${open.id}"] button[aria-label^="Open prerequisite ${id}:"]`;
     assert(await page.eval(`!document.querySelector(${JSON.stringify(dependency(satisfied.id))})`), "Satisfied prerequisites must be hidden");
@@ -958,13 +972,27 @@ async function run(): Promise<void> {
     await page.clickText(`${toggle}[aria-checked="false"]`, "Show closed cards");
     await page.waitFor(`${primary}.length === 10`, "closed cards visible again");
     const demoGroup = 'aside li:has(> div > button[title^="Demo App"])';
-    const traceRow = `${demoGroup} [data-card-id="${workerCardId}"] button[title^="${workerCardId} ·"]`;
-    const hasTrace = `Boolean(document.querySelector(${JSON.stringify(traceRow)}))`;
-    const demoHistoryCount = runtime.cards.list().filter((card) => card.mate === "firstmate" && card.project === "demo-app" && (card.state === "done" || card.state === "canceled")).length;
+    const nestedReviewRow = `${builderRow} ${reviewRow}`;
+    await page.waitForSelector(`${builderRow} ul:not([inert]) > ${reviewRow}`);
+    assert(await page.eval(`document.querySelectorAll(${JSON.stringify(`aside ${reviewRow}`)}).length === 1`), "The review must appear only under its builder");
+    await page.clickSelector(`${builderRow} > div > button[aria-expanded="true"]`);
+    await page.waitForSelector(`${builderRow} ul[inert] > ${reviewRow}`);
+    await page.clickSelector(`${builderRow} > div > button[aria-expanded="false"]`);
+    await page.waitForSelector(`${builderRow} ul:not([inert]) > ${reviewRow}`);
+    await page.clickSelector(cardButton(nestedReviewRow));
+    await page.waitForSelector(`${cardButton(nestedReviewRow)}[aria-current="page"]`);
+    const reviewLinks = 'main nav[aria-label="Related review cards"] button';
+    await page.clickText(reviewLinks, `Builder: ${reviewed.builder.id}`);
+    await page.waitForSelector(`${cardButton(builderRow)}[aria-current="page"]`);
+
+    const traceButton = cardButton(`${demoGroup} ${cardRow(workerCardId)}`);
+    const hasTrace = `Boolean(document.querySelector(${JSON.stringify(traceButton)}))`;
+    const demoHistoryCount = runtime.cards.list().filter((card) => card.mate === "firstmate" && card.project === "demo-app" && !reviewBuilderId(card) && (card.state === "done" || card.state === "canceled")).length;
     for (let shown = 10; shown < demoHistoryCount && !(await page.eval<boolean>(hasTrace)); shown += 10) {
       await page.clickText(`${demoGroup} button`, "Show older…");
     }
-    await page.clickSelector(traceRow);
+    await page.clickSelector(traceButton);
+    await page.waitForSelector(`${traceButton}[aria-current="page"]`);
     await page.waitForText("Worker trace");
     if (SHOTS) {
       await page.waitForText("Worktree:");
@@ -1005,8 +1033,8 @@ async function run(): Promise<void> {
     assert(page.errors.length === 0, `Browser page errors encountered: ${page.errors.join("; ")}`);
     pageClosePromise = page.close();
     page = null;
-    await Promise.all([axiAndDreamerPromise, mateWakePromise, codemodePromise, reviewLoopPromise, recoveryChecksPromise]);
-    console.log("   PASS: Full UI flow (Trace, Lane, Initiatives, Verdict, Inbox/Snooze, Settings, Light/Mobile) zero errors.");
+    await Promise.all([axiAndDreamerPromise, mateWakePromise, codemodePromise, recoveryChecksPromise]);
+    console.log("   PASS: Full UI flow (Trace, Lane, Initiatives, Verdict, Nested Review, Inbox/Snooze, Settings, Light/Mobile) zero errors.");
 
     runtime.cards.enqueueSystemWake("firstmate", "dream.alert", "Alert v1");
     runtime.cards.enqueueSystemWake("firstmate", "dream.alert", "Alert v2");
