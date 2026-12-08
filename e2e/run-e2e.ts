@@ -396,6 +396,8 @@ async function launchFastFixture(): Promise<void> {
 }
 
 async function run(): Promise<void> {
+  const build = Bun.spawn([process.execPath, "run", "build:web"], { cwd: resolve(import.meta.dirname, ".."), stdout: "inherit", stderr: "inherit" });
+  assert(await build.exited === 0, "Could not build the web bundle for browser E2E");
   if (!LIVE) {
     const config = new ConfigStore(E2E_HOME);
     config.update({ hosts: [{ ...config.getLocalHost(), id: "laptop", label: "Laptop (local)" }] });

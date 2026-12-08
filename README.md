@@ -93,8 +93,7 @@ Fleet's merge gate is the normal landing path for reviews and queued merges. Fle
 ## End-to-End Verification
 
 ```bash
-bun run build:web
-bun run e2e        # fixture models, SSH aliases, and tailnet peers; real Chrome
+bun run e2e        # builds the web bundle; fixture models, SSH aliases, tailnet peers, and real Chrome
 bun run e2e:shots  # regenerate the demo screenshots in e2e/screenshots/
 bun run e2e:live   # opt in to real model accounts and local discovery
 ```
