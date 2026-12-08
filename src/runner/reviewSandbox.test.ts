@@ -7,12 +7,24 @@ test("Seatbelt denies checkout and common-dir writes; only scratch is writable",
   expect(bin).toBe("/usr/bin/sandbox-exec");
   expect(profile).toContain('(deny file-write*)\n(allow file-write* (subpath "/private/tmp/reviewer") (literal "/dev/null"))');
   expect(profile).toContain('(deny network*)');
+  for (const operation of ['job-creation', 'appleevent-send', 'file-link']) expect(profile).toContain(`(deny ${operation})`);
+  expect(profile).toContain('(deny mach-lookup (global-name "com.apple.SecurityServer")');
+  expect(profile).toContain('(global-name-prefix "com.apple.securityd.")');
+  expect(profile).toContain('(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd")');
+  expect(profile).toContain('(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))');
   expect(profile).not.toContain('(deny file-read-data)');
   const readRule = profile?.split('\n').find(line => line.startsWith('(deny file-read* '));
   for (const path of ['/Users/test/.fleet-v4/secrets', '/custom fleet/secrets', '/Users/test/.ssh', '/Users/test/.pi/agent/auth.json', '/Users/test/Library/Keychains', '/Library/Keychains']) {
     expect(readRule).toContain(`(subpath ${JSON.stringify(path)})`);
   }
   expect(profile).toEndWith('(deny file-write* (subpath "/work/review") (subpath "/repo/.git"))');
+});
+test("reviewer Git skips host system and global credential-helper configuration", () => {
+  for (const os of ['Darwin', 'Linux']) {
+    const argv = reviewLaunchArgs({ ...paths, os }, 'pwd');
+    expect(argv).toContain('GIT_CONFIG_NOSYSTEM=1');
+    expect(argv).toContain('GIT_CONFIG_GLOBAL=/dev/null');
+  }
 });
 test("bubblewrap exposes both repository mounts read-only and binds only private scratch writable", () => {
   const argv = reviewLaunchArgs({ ...paths, os: "Linux" }, "pwd");
