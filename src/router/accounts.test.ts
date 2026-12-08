@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import lockfile from "proper-lockfile";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   mkdtempSync,
   readFileSync,
@@ -59,6 +60,8 @@ test("linked credentials stay in Pi; owned credentials, preferences and disconne
   expect((await r.resolve("default", { stickyKey: "sticky" }))?.provider).toBe(
     "anthropic-team",
   );
+  // The expired linked sibling is routable too; pause it to isolate this fallback.
+  r.accounts.patch("anthropic-2", { paused: true });
   r.markCooldown("anthropic-team");
   expect((await r.resolve("default", { stickyKey: "sticky" }))?.provider).toBe(
     "anthropic",
@@ -66,6 +69,7 @@ test("linked credentials stay in Pi; owned credentials, preferences and disconne
   r.markCooldown("anthropic-team", 0);
   r.accounts.patch("anthropic-team", { paused: true });
   expect((await r.resolve("default"))?.provider).toBe("anthropic");
+  r.accounts.patch("anthropic-2", { paused: false });
   expect(
     (await r.getAccountStatuses()).find((a) => a.id === "anthropic-2")?.status,
   ).toBe("Expired");
@@ -76,6 +80,32 @@ test("linked credentials stay in Pi; owned credentials, preferences and disconne
     "fixture-",
   );
   expect(readFileSync(shared, "utf8")).toBe(fixture);
+});
+
+for (const piRotates of [false, true]) test(`linked OAuth refresh under shared Pi lock (Pi rotates: ${piRotates})`, async () => {
+  const id = 'anthropic-2';
+  const model = router.models.getModels('anthropic')[0]!;
+  expect((await router.resolve('default', { override: { provider: id, modelId: model.id } }))?.provider).toBe(id);
+  const provider = router.models.getProvider(id)!;
+  const rotated = { type: 'oauth' as const, access: 'new-access', refresh: 'new-refresh', expires: Date.now() + 3600000 };
+  let refreshed = 0;
+  router.models.setProvider({ ...provider, auth: { ...provider.auth, oauth: { ...provider.auth.oauth!, refresh: async () => {
+    expect(await lockfile.check(shared)).toBe(true);
+    refreshed++;
+    return rotated;
+  } } } });
+  const modify = spyOn(router.accounts, 'modify');
+  const release = await lockfile.lock(shared, { stale: 30000 });
+  const pending = router.models.getAuth(id);
+  try {
+    for (let i = 0; i < 50 && !modify.mock.calls.length; i++) await Bun.sleep(5);
+    expect(modify).toHaveBeenCalled();
+    if (piRotates) writeFileSync(shared, JSON.stringify({ ...JSON.parse(fixture), [id]: rotated }));
+  } finally { await release(); }
+  expect(await pending).toBeDefined();
+  expect(refreshed).toBe(piRotates ? 0 : 1);
+  expect(JSON.parse(readFileSync(shared, 'utf8'))).toEqual({ ...JSON.parse(fixture), [id]: rotated });
+  expect(router.accounts.meta(id).owned).toBe(false);
 });
 
 test('expired account produces actionable diagnostics even with a healthy sibling', async () => {
@@ -237,14 +267,28 @@ test("API presents only the public challenge; copy-code submission persists priv
   const req = async (path: string, method = "GET", body?: unknown) => {
     const res = await fetch(new URL("/api/accounts" + path, server.url), {
       method,
+      headers: { ...(method === 'GET' ? { referer: server.url.href } : { origin: server.url.origin }), 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     });
+    if (path) expect(res.headers.get('access-control-allow-origin')).toBeNull();
     const raw = await res.text();
     expect(raw).not.toContain("fixture-");
     return JSON.parse(raw);
   };
   try {
+    const login = new URL('/api/accounts/login', server.url);
+    for (const [origin, type, status] of [
+      ['http://foreign.invalid', 'text/plain', 403], ['http://foreign.invalid', 'application/json', 403],
+      [server.url.origin, 'text/plain', 415], ['', 'application/json', 403],
+    ] as const) {
+      const denied = await fetch(login, { method: 'POST', headers: { origin, 'content-type': type }, body: JSON.stringify({ provider: 'anthropic' }) });
+      expect(denied.status).toBe(status);
+      expect(denied.headers.get('access-control-allow-origin')).toBeNull();
+    }
     const { id } = await req("/login", "POST", { provider: "anthropic" });
+    const poll = await fetch(`${login}/${id}`, { headers: { origin: 'http://foreign.invalid', 'content-type': 'application/json' } });
+    expect(poll.status).toBe(403);
+    expect(poll.headers.get('access-control-allow-origin')).toBeNull();
     expect((await req("/login/" + id)).state).toBe("code");
     await req("/login/" + id, "POST", { code: "fixture-pasted-code" });
     expect((await req("/login/" + id)).state).toBe("done");

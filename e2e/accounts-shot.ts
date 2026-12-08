@@ -76,11 +76,13 @@ try {
   await page.addStyleTag({ content: css });
   await page.getByText("Work subscription", { exact: true }).waitFor();
   await page.screenshot({
+    animations: "disabled",
     path: join(import.meta.dirname, "screenshots/accounts.png"),
   });
   await page.getByRole("button", { name: "Sign in with xAI" }).click();
   await page.getByText("DEMO-CODE").waitFor();
   await page.screenshot({
+    animations: "disabled",
     path: join(import.meta.dirname, "screenshots/accounts-device.png"),
   });
 } finally {

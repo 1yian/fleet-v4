@@ -122,7 +122,7 @@ describe("Fleet shell chips", () => {
   test("round-trips real AXI stdout, including a usage error followed by a successful command", async () => {
     const unused = () => { throw new Error("Unexpected AXI backend call"); };
     const backend: AxiBackend = {
-      getPulse: unused, listQueue: unused, listCards: unused, getCardDetail: unused, getStatus: unused, dispatchCard: unused,
+      getPulse: unused, listQueue: unused, listCards: unused, getCardDetail: unused, getAccounts: unused, getStatus: unused, dispatchCard: unused,
       routeHold: unused, setWait: unused, assignInitiative: unused, addNeeds: unused, emitCard: unused, settleReview: unused, cancelCard: unused, runSetup: unused, attachUi: unused,
       workerHandoff: unused, dreamerAlert: unused, trigger: unused,
       closeCard: (_principal, _id, result) => ({ status: "done", message: "Card marked done", result }),

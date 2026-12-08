@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { HostConfigSchema, LaneConfigSchema, MERGE_POLICIES, RepoConfigSchema, type MergePolicy } from "../config/schema.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
+import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { checkSandboxReadiness } from "../runner/sandbox.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 
@@ -283,15 +284,40 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
 
   const server = Bun.serve({
     hostname, port, idleTimeout: 120,
-    async fetch(req) {
-      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    async fetch(req, listener) {
       const url = new URL(req.url);
+      const privateAccountRoute = /^\/api\/accounts(?:\/|$)/u.test(url.pathname) &&
+        (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
+      if (privateAccountRoute) {
+        // Same-origin GET fetches may omit Origin; use the browser's Referer
+        // for those polls only. Never derive trusted hostnames from Host.
+        let origin = req.headers.get("origin");
+        if (origin === null && req.method === "GET") {
+          try { origin = new URL(req.headers.get("referer") ?? "").origin; } catch { /* deny */ }
+        }
+        const forbidden = () => Response.json({ error: "Fleet page origin required" }, { status: 403 });
+        if (origin !== url.origin || url.protocol !== "http:" || Number(url.port || 80) !== listener.port) return forbidden();
+        if (!["localhost", "127.0.0.1"].includes(url.hostname)) {
+          const self = (await refreshTailscaleStatus())?.Self;
+          const names = [self?.HostName, self?.DNSName].map(name => name?.toLowerCase().replace(/\.$/u, ""));
+          if (!names.includes(url.hostname)) return forbidden();
+        }
+        if (req.method === "OPTIONS") return new Response(null, { status: 204 });
+        if (req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json")
+          return Response.json({ error: "Expected application/json" }, { status: 415 });
+      }
+      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
       try {
         for (const [method, re, handler] of routes) {
           if (req.method !== method) continue;
           const m = re.exec(url.pathname);
-          if (m) return await handler({ req, url, m });
+          if (m) {
+            const response = await handler({ req, url, m });
+            if (privateAccountRoute) for (const key of Object.keys(CORS)) response.headers.delete(key);
+            return response;
+          }
         }
+        if (privateAccountRoute) return Response.json({ error: "Not found" }, { status: 404 });
         if (existsSync(WEB_DIST_DIR)) {
           const candidate = resolve(WEB_DIST_DIR, url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/u, ""));
           if (candidate.startsWith(WEB_DIST_DIR) && existsSync(candidate)) return new Response(Bun.file(candidate), { headers: { "Content-Type": MIME[extname(candidate)] ?? "application/octet-stream" } });
@@ -300,6 +326,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         }
         return notFound();
       } catch (err) {
+        if (privateAccountRoute) return Response.json({ error: "Account request failed" }, { status: 500 });
         return json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, 500);
       }
     },

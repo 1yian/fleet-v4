@@ -279,7 +279,7 @@ export function AccountsView() {
                 <p className="text-xs">
                   Using Pi? Add a named subscription with /subs add, then /login
                   using the Anthropic auth extension. Fleet links Pi accounts
-                  without changing them.
+                  and refreshes their tokens on use.
                 </p>
               )}
             </div>

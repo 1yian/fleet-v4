@@ -5,6 +5,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
+import lockfile from "proper-lockfile";
 import { join } from "node:path";
 import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
 
@@ -31,7 +32,7 @@ export function accountBase(id: string) {
   return bases.find((base) => id === base || id.startsWith(`${base}-`));
 }
 
-/** Pi owns linked credentials (including refresh); Fleet never rewrites Pi's file. */
+/** Fleet owns its overlay; only linked token rotation writes through to Pi. */
 export class AccountStore implements CredentialStore {
   private queue = Promise.resolve();
   private readonly path: string;
@@ -104,13 +105,33 @@ export class AccountStore implements CredentialStore {
     fn: (current: Credential | undefined) => Promise<Credential | undefined>,
   ) {
     const task = this.queue.then(async () => {
-      const old = await this.read(id);
-      // Never rotate a refresh token that belongs to ypi. Relink through Pi instead.
-      if (old?.type === "oauth" && !this.meta(id).owned) {
-        if (old.expires <= Date.now())
-          throw new Error("Renew linked account in Pi");
-        return old; // pi-ai proactively refreshes soon-to-expire tokens too.
+      const meta = this.meta(id);
+      if (meta.detached) return undefined;
+      if (!meta.owned && existsSync(this.shared)) {
+        // Match Pi's FileAuthStorageBackend: proper-lockfile on the resolved
+        // auth file, with a 30s stale timeout and a heartbeat during refresh.
+        let compromised = false;
+        const release = await lockfile.lock(this.shared, {
+          stale: 30_000,
+          retries: { retries: 30, minTimeout: 20, maxTimeout: 1000 },
+          onCompromised: () => { compromised = true; },
+        });
+        try {
+          const links = this.links();
+          const current = links[id];
+          if (!current) return undefined;
+          const next = await fn(current); // pi-ai rechecks expiry under the lock.
+          if (compromised) throw new Error("Lost Pi credential lock");
+          if (next && next !== current) {
+            links[id] = next;
+            writeFileSync(this.shared, JSON.stringify(links, null, 2), { mode: 0o600 });
+          }
+          return next ?? current;
+        } finally {
+          if (!compromised) await release();
+        }
       }
+      const old = await this.read(id);
       const next = await fn(old);
       if (
         next &&

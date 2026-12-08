@@ -406,7 +406,6 @@ export class ModelRouter {
           (a) =>
             a.healthy ||
             (a.status === "Expired" &&
-              this.accounts.meta(a.id).owned &&
               !a.paused &&
               !a.cooldownUntil),
         )

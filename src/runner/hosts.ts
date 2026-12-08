@@ -174,7 +174,7 @@ export async function bootstrapRemoteHost(host: HostConfig): Promise<HostProbeRe
   return res.ok ? probed : { ...probed, error: (res.stderr || res.stdout || "Remote bootstrap failed").trim().slice(0, 400) };
 }
 
-type TailscaleStatus = { Self?: { HostName?: string; TailscaleIPs?: string[] }; Peer?: Record<string, { HostName?: string; OS?: string; Online?: boolean; TailscaleIPs?: string[] }> } | null;
+type TailscaleStatus = { Self?: { HostName?: string; DNSName?: string; TailscaleIPs?: string[] }; Peer?: Record<string, { HostName?: string; OS?: string; Online?: boolean; TailscaleIPs?: string[] }> } | null;
 let tailscaleCache: { at: number; value: TailscaleStatus } | null = null;
 let tailscaleInflight: Promise<TailscaleStatus> | null = null;
 
