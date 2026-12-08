@@ -1930,7 +1930,8 @@ export class FleetRuntime {
 
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         renew(WORKER_TOOL_LEASE_MS, true);
-        await this.observeUpstream(repo);
+        // Detection is best-effort here: a worker needs the local base, not origin.
+        await this.observeUpstream(repo).catch(() => this.bus.publish("merge_queue.fetch_failed", { project: repo.id }));
         const prov = await provisionWorktree({ workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, branchFromRef: card.branchFrom ? this.cards.get(card.branchFrom)?.branchName ?? null : null, secretStore: this.secretStore, scrubber: this.scrubber });
         ({ worktreePath, branchName } = prov);
         this.cards.updateExecution(card.id, { worktreePath, branchName });
