@@ -1,7 +1,8 @@
+import { reviewBuilderId, type ReviewProgress } from "../../src/board/reviewPresentation.ts";
 import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
 import type { Card, Initiative, LaneConfig, RepoConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "wait" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "verify">;
+type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "wait" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "verify" | "branchFrom" | "createdBy">;
 
 export interface Prerequisite {
   id: string;
@@ -93,6 +94,7 @@ function orderRows(rows: NavNode[]): NavNode[] {
 export function navigationTree(
   lanes: readonly LaneConfig[], cards: readonly TreeCard[], initiatives: readonly Initiative[],
   repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed = false,
+  reviewProgress?: Readonly<Record<string, ReviewProgress>>,
 ) {
   const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], cardCount: 0, closedCount: 0, ...extra });
   // The workspace root collects rows but is not itself a navigable row.
@@ -124,16 +126,31 @@ export function navigationTree(
     const previous = cardsById.get(card.id);
     if (!previous || card.updatedAt >= previous.updatedAt) cardsById.set(card.id, card);
   }
+  const reviewsByBuilder = new Map<string, TreeCard[]>();
   // Size is board-wide, not limited by the project's bucket or the closed toggle.
   const initiativeSizes = new Map<string, number>();
   for (const card of cardsById.values()) {
+    const builderId = reviewBuilderId(card);
+    if (builderId) {
+      if (showClosed || !isClosed(card)) {
+        const reviews = reviewsByBuilder.get(builderId) ?? [];
+        reviews.push(card);
+        reviewsByBuilder.set(builderId, reviews);
+      }
+      continue;
+    }
     const initiative = card.initiativeId ? initById.get(card.initiativeId) : undefined;
     if (initiative?.mate === card.mate) initiativeSizes.set(initiative.id, (initiativeSizes.get(initiative.id) ?? 0) + 1);
   }
   const now = Date.now();
+  const laneIds = new Set(lanes.map((lane) => lane.id));
+  const cardRow = (c: TreeCard, builder?: TreeCard) => mk(`card:${c.id}`, c.title, {
+    card: c, cardCount: 1, closedCount: Number(isClosed(c)),
+    status: !builder && !isClosed(c) && c.wait ? "declared-wait" : cardStatus(c, now, laneIds, builder, reviewProgress?.[c.id]),
+  });
   for (const c of cardsById.values()) {
     const closed = isClosed(c);
-    if (closed && !showClosed) continue;
+    if (reviewBuilderId(c) || (closed && !showClosed)) continue;
     const mate = mates.get(c.mate) ?? root;
     let projects = projectsByMate.get(mate);
     if (!projects) projectsByMate.set(mate, projects = new Map());
@@ -146,7 +163,8 @@ export function navigationTree(
       });
       projects.set(c.project, group);
     }
-    const leaf = mk(`card:${c.id}`, c.title, { card: c, status: !closed && c.wait ? "declared-wait" : cardStatus(c, now), cardCount: 1, closedCount: Number(closed) });
+    const leaf = cardRow(c);
+    leaf.children = (reviewsByBuilder.get(c.id) ?? []).map((review) => cardRow(review, c)).sort(compareCards);
     if (closed) {
       // Keep project history chronological, independent of initiatives and dependency rails.
       let history = closedByProject.get(group);
@@ -191,12 +209,15 @@ export function navigationTree(
   }
 
   const rollup = (n: NavNode) => {
+    let status = n.status;
     for (const child of n.children) {
-      rollup(child);
+      const childStatus = rollup(child);
       n.cardCount += child.cardCount;
       n.closedCount += child.closedCount;
-      if (child.status && (!n.status || STATUS_URGENCY[child.status] > STATUS_URGENCY[n.status])) n.status = child.status;
+      if (childStatus && (!status || STATUS_URGENCY[childStatus] > STATUS_URGENCY[status])) status = childStatus;
     }
+    if (!n.card) n.status = status;
+    return status;
   };
   rollup(root);
   return root;

@@ -1,3 +1,4 @@
+import type { ReviewProgress } from "../../src/board/reviewPresentation.ts";
 import type { Card, FleetPulse, Initiative } from "../../src/board/types.ts";
 import type { LiveBusEvent } from "../../src/board/bus.ts";
 import type { FleetConfig } from "../../src/config/schema.ts";
@@ -44,6 +45,7 @@ export interface BootstrapPayload {
   config: FleetConfig;
   pulse: FleetPulse;
   cards: Card[];
+  reviewProgress?: Readonly<Record<string, ReviewProgress>>;
   initiatives: Initiative[];
   inbox: Card[];
   snoozed: Card[];

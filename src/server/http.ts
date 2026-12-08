@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
+import { boardReviewProgress } from "../board/reviewPresentation.ts";
 import { readEvidence } from "../board/types.ts";
 import { HostConfigSchema, LaneConfigSchema, MERGE_POLICIES, RepoConfigSchema, type MergePolicy } from "../config/schema.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
@@ -108,8 +109,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
+      const cards = runtime.cards.list();
       return json({
-        config: runtime.configStore.get(), mergeQueue:runtime.cards.mergeQueue.list(), triggers:runtime.cards.triggers.list(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list(), initiatives: runtime.cards.listInitiatives(),
+        config: runtime.configStore.get(), mergeQueue:runtime.cards.mergeQueue.list(), triggers:runtime.cards.triggers.list(), pulse: runtime.cards.getPulse(), cards, initiatives: runtime.cards.listInitiatives(),
+        reviewProgress: boardReviewProgress(cards, (id) => runtime.cards.listEntries(id)),
         inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), accounts, jev: runtime.decisions.getStats(),
         sandbox: checkSandboxReadiness(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40),
       });
