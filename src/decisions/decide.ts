@@ -10,6 +10,7 @@ export interface DecisionQuestion<T extends string> {
   readonly abstain: T;
   readonly state: JsonObject;
   readonly timeoutMs?: number;
+  readonly fallbackOnAbstain?: boolean;
 }
 
 export interface DecisionAnswer<T extends string> {
@@ -17,6 +18,7 @@ export interface DecisionAnswer<T extends string> {
   readonly outcome: DecisionOutcome;
   readonly source: string;
   readonly reason?: string;
+  readonly confidence?: number;
   readonly latencyMs: number;
 }
 
@@ -77,13 +79,11 @@ export class DecisionLayer {
   async decide<T extends string>(question: DecisionQuestion<T>): Promise<DecisionAnswer<T>> {
     const started = Date.now();
     const timeoutMs = question.timeoutMs ?? 15_000;
-    const jevModel = this.router.models.getModelOfType("classifier", "typesafe", this.jevModelId);
-    const jevAuth = jevModel ? await this.router.models.checkAuth("typesafe") : undefined;
-
-    if (!jevModel || !jevAuth) {
-      this.jevStatus = "unconfigured";
-    } else if (this.jevStatus !== "key-rejected") {
-      try {
+    try {
+      const jevModel = this.router.models.getModelOfType("classifier", "typesafe", this.jevModelId);
+      if (!jevModel || !await this.router.models.checkAuth("typesafe")) {
+        this.jevStatus = "unconfigured";
+      } else if (this.jevStatus !== "key-rejected") {
         const res = await this.router.models.classify(
           jevModel,
           {
@@ -96,23 +96,23 @@ export class DecisionLayer {
         if (res.stopReason === "stop" && ans?.type === "choice" && ans.choice in question.criteria) {
           this.jevStatus = "ready";
           if (ans.choice === question.abstain || ans.confidence < this.jevThreshold) {
-            return this.finish(
+            if (!question.fallbackOnAbstain) return this.finish(
               "abstained",
               question.abstain,
               `jev/${this.jevModelId}`,
               started,
               ans.choice === question.abstain ? "model-abstained" : "below-internal-threshold",
             );
-          }
-          return this.finish("answered", ans.choice as T, `jev/${this.jevModelId}`, started);
+          } else return { ...this.finish("answered", ans.choice as T, `jev/${this.jevModelId}`, started), confidence: ans.confidence };
+        } else {
+          const errMsg = res.errorMessage ?? "jev-error";
+          this.jevStatus = errMsg.includes("401") || errMsg.toLowerCase().includes("authentication") ? "key-rejected" : "degraded";
+          this.lastReason = this.jevStatus === "key-rejected" ? "key-rejected" : errMsg.slice(0, 120);
         }
-        const errMsg = res.errorMessage ?? "jev-error";
-        this.jevStatus = errMsg.includes("401") || errMsg.toLowerCase().includes("authentication") ? "key-rejected" : "degraded";
-        this.lastReason = this.jevStatus === "key-rejected" ? "key-rejected" : errMsg.slice(0, 120);
-      } catch (err) {
-        this.jevStatus = "degraded";
-        this.lastReason = err instanceof Error ? err.message.slice(0, 120) : "timeout";
       }
+    } catch (err) {
+      this.jevStatus = "degraded";
+      this.lastReason = err instanceof Error ? err.message.slice(0, 120) : "timeout";
     }
 
     const optionsList = Object.entries(question.criteria)

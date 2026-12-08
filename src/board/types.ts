@@ -110,6 +110,7 @@ export interface Card {
   readonly rigor?: Rigor;
   readonly id: string;
   readonly initiativeId: string | null;
+  readonly initiativeSource: "auto" | "manual";
   readonly branchFrom: string | null;
   readonly mate: string;
   readonly title: string;

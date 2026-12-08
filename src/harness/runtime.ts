@@ -18,6 +18,7 @@ import type { Card, CardAction, GenerativeUiSpec, PendingRepoChange, Rigor } fro
 import { HostConfigSchema, MERGE_POLICIES, RepoConfigSchema, type HostConfig, type MergePolicy, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
+import { InitiativeGrouping } from "../memory/initiativeGrouping.ts";
 import type { DreamingService } from "../memory/dreaming.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import {
@@ -135,6 +136,7 @@ export class FleetRuntime {
   private dreamingBusy = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
+  private stopGrouping?: () => void;
   private lastChaseAt = 0;
   private readonly chatLogDir: string;
   private readonly convMapPath: string;
@@ -396,6 +398,7 @@ export class FleetRuntime {
       settings: { afterFailedRun: "continue", stream: { timeoutMs: 120_000 }, retry: { maxRetries: 2 }, progress: { partialIntervalMs: 40, outputIntervalMs: 40, persistWithinMs: 1_000 }, toolExecution: "parallel" },
     }, BACKGROUND_CONTEXT);
     for (const [mate, id] of this.mateConversations) this.bindMate(mate, String(id));
+    this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
     beforeResume?.();
     await this.resumeWorkers();
     this.harness.resume();
@@ -468,6 +471,7 @@ export class FleetRuntime {
         };
       },
       dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }),
+      assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
       addNeeds: (cardId, needs) => {
         try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; }
         catch (err) { return { status: "failed", message: `Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}` }; }
@@ -525,6 +529,7 @@ export class FleetRuntime {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    this.stopGrouping?.();
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.harness?.close(BACKGROUND_CONTEXT);
@@ -797,6 +802,7 @@ export class FleetRuntime {
   }
 
   async runProactiveDreamer(kind: "heartbeat" | "daily" = "heartbeat") {
+    if (kind === "heartbeat") await this.dreaming.clusterInitiatives();
     const recentText = this.getChatHistory("firstmate").slice(-25).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
     const sel = (await this.router.resolve("default")) ?? (await this.router.resolve("compact"));
     if (!sel) return this.dreaming.runProactiveDreamer(kind, recentText);
@@ -835,6 +841,7 @@ export class FleetRuntime {
   }
 
   async runNightlyDreaming(): Promise<void> {
+    await this.dreaming.clusterInitiatives();
     const cfg = this.configStore.get();
     const scopes: Array<{ readonly mateId: string; readonly scope: string }> = [
       { mateId: "firstmate", scope: "global" },
@@ -846,12 +853,12 @@ export class FleetRuntime {
       const snap = this.dreaming.readScope(scope);
       if (lastMsgAt > snap.updatedAt) {
         const recent = history.slice(-40).map((m) => `${m.role}: ${m.text}`).join("\n");
-        await this.dreaming.synthesizeRollout(scope, recent).catch(() => {});
+        await this.dreaming.synthesizeRollout(scope, recent).catch(error => this.reportDreamError(error));
         const convId = this.mateConversations.get(mateId);
         if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
       }
     }
-    await this.runProactiveDreamer("daily").catch(() => {});
+    await this.runProactiveDreamer("daily").catch(error => this.reportDreamError(error));
     this.dreaming.markNightlyComplete();
   }
 
@@ -1127,6 +1134,10 @@ export class FleetRuntime {
     return reaped;
   }
 
+  private reportDreamError(error: unknown): void {
+    this.bus.publish("dream.error", { reason: this.scrubber.scrubText(String(error)) });
+  }
+
   private async tick(): Promise<void> {
     if (this.stopped) return;
     const cfg = this.configStore.get();
@@ -1146,10 +1157,10 @@ export class FleetRuntime {
       if (!this.dreamingBusy) {
         if (this.dreaming.isNightlyDue()) {
           this.dreamingBusy = true;
-          void this.runNightlyDreaming().finally(() => { this.dreamingBusy = false; });
+          void this.runNightlyDreaming().catch(error => this.reportDreamError(error)).finally(() => { this.dreamingBusy = false; });
         } else if (this.dreaming.isHeartbeatDue()) {
           this.dreamingBusy = true;
-          void this.runProactiveDreamer("heartbeat").catch(() => {}).finally(() => { this.dreamingBusy = false; });
+          void this.runProactiveDreamer("heartbeat").catch(error => this.reportDreamError(error)).finally(() => { this.dreamingBusy = false; });
         }
       }
     }

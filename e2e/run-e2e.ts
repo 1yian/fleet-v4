@@ -385,12 +385,13 @@ async function run(): Promise<void> {
       "/api/dreamer/cluster",
       { method: "POST", body: JSON.stringify({ mate: "firstmate" }) },
     );
+    const oauthId = runtime.cards.get(depA.id)?.initiativeId;
+    const oauthInit = clusterRes.initiatives.find(i => i.id === oauthId);
     assert(
-      clusterRes.initiatives.length >= 1 && clusterRes.assigned >= 2,
+      oauthInit && oauthId === runtime.cards.get(depB.id)?.initiativeId,
       `Dreaming must cluster related OAuth cards into an Initiative, got ${JSON.stringify(clusterRes)}`,
     );
-    const oauthInit = clusterRes.initiatives[0]!;
-    console.log(`   PASS: Dreaming created Initiative "${oauthInit.title}" (${clusterRes.assigned} cards grouped).`);
+    console.log(`   PASS: OAuth cards share initiative "${oauthInit!.title}".`);
 
     runtime.cards.closeCard(depA.id, "Rotation implemented", "firstmate");
     assert(runtime.cards.get(joinCard.id)?.state === "waiting", "Join card must stay waiting while depB is open");
@@ -425,7 +426,7 @@ async function run(): Promise<void> {
     runtime.cards.cancelCard(soloCard.id, "Cleanup", "captain");
 
     await page.reload({ waitUntil: "networkidle" });
-    await page.waitForSelector(`aside button:has-text("${oauthInit.title}")`);
+    await page.waitForSelector(`aside button:has-text("${oauthInit!.title}")`);
     await page.click(`aside button:has-text("OAuth rollout verification")`);
     await page.waitForSelector('text=Needs (2)');
     await page.waitForSelector('select[aria-label="Card initiative"]');

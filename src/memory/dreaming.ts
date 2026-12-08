@@ -238,7 +238,6 @@ export class DreamingService {
 
     this.updateScheduleState(kind === "daily" ? { lastHeartbeatAt: startedAt.getTime(), lastNightlyDate: localDateKey(startedAt) } : { lastHeartbeatAt: startedAt.getTime() });
     const checkpoint: DreamerCheckpoint = { id: `${kind}-${dateStr}-${timeStr}`, kind, path: filePath, createdAt: startedAt.getTime(), content: cleanMd };
-    await this.clusterInitiatives().catch(() => {});
     this.opts.bus.publish("dream.proactive", { kind, wakeFirstMate, wakeSummary: cleanWake, checkpointId: checkpoint.id, path: filePath });
     return { checkpoint, wakeFirstMate, wakeSummary: cleanWake };
   }
@@ -266,53 +265,52 @@ export class DreamingService {
     let assigned = 0;
 
     for (const mateId of mates) {
-      const mateCards = allCards.filter((c) => c.mate === mateId).slice(0, 60);
-      const ungrouped = mateCards.filter((c) => !c.initiativeId);
+      const mateCards = allCards.filter(c => c.mate === mateId);
+      if (!mateCards.length) continue;
       const existing = this.opts.cards.listInitiatives(mateId);
-      if (!ungrouped.length || (ungrouped.length < 2 && !existing.length)) continue;
-
-      const cardById = new Map(mateCards.map((c) => [c.id, c]));
-      const initById = new Map(existing.map((i) => [i.id, i]));
-      const payload = {
-        mate: mateId,
-        existing_initiatives: existing.map((i) => ({
-          id: i.id, title: i.title, summary: i.summary,
-          cards: mateCards.filter((c) => c.initiativeId === i.id).slice(0, 8).map((c) => ({ id: c.id, title: c.title, project: c.project, state: c.state })),
-        })),
-        ungrouped_cards: ungrouped.map((c) => ({
-          id: c.id, title: c.title, description: c.searchDescription || c.body.slice(0, 120), project: c.project, state: c.state, needs: c.needs,
-        })),
+      const known = new Set(existing.map(i => i.id));
+      const snapshot = new Map(mateCards.map(c => [c.id, c]));
+      const claimed = new Set<string>();
+      const movable = (id: string) => {
+        const original = snapshot.get(id);
+        const current = this.opts.cards.get(id);
+        return original && current && current.initiativeSource !== "manual" && original.initiativeId === current.initiativeId && !claimed.has(id);
       };
-
+      const assign = (cardId: string, initiativeId: string) => {
+        if (!movable(cardId) || !this.opts.cards.assignCardInitiative(cardId, initiativeId, "auto")) return;
+        claimed.add(cardId);
+        assigned++;
+        this.opts.bus.publish("initiative.decision", { cardId, initiativeId, method: "llm", confidence: null });
+      };
       try {
-        const parsed = await this.completeJson<{ assign?: Array<{ cardId?: string; initiativeId?: string }>; create?: Array<{ title?: string; summary?: string; cardIds?: string[] }> }>(
-          "dream-initiatives.md",
-          this.opts.scrubber.scrubText(JSON.stringify(payload, null, 2)),
-          25_000,
-        );
-        if (!parsed) continue;
-        const claimed = new Set<string>();
-        for (const item of parsed.assign ?? []) {
-          const card = item.cardId ? cardById.get(item.cardId) : undefined;
-          if (!card || card.initiativeId || claimed.has(card.id) || !item.initiativeId || !initById.has(item.initiativeId)) continue;
-          this.opts.cards.assignCardInitiative(card.id, item.initiativeId);
-          claimed.add(card.id);
-          assigned += 1;
+        const payload = { mate: mateId, initiatives: existing.map(({ id, title, summary }) => ({ id, title, summary })),
+          cards: mateCards.map(c => ({ id: c.id, title: c.title, description: c.searchDescription || c.body.slice(0, 120), project: c.project, needs: c.needs, initiativeId: c.initiativeId, locked: c.initiativeSource === "manual" })) };
+        const plan = await this.completeJson<{
+          assign?: Array<{ cardId: string; initiativeId: string }>;
+          create?: Array<{ title: string; summary: string; cardIds: string[] }>;
+          rename?: Array<{ id: string; title: string; summary: string }>;
+          retire?: string[];
+        }>("dream-initiatives.md", this.opts.scrubber.scrubText(JSON.stringify(payload)), 25_000);
+        if (!plan || !["assign", "create", "rename", "retire"].some(key => key in plan)) throw new Error("Missing clustering plan");
+        for (const { cardId, initiativeId } of plan.assign ?? []) {
+          if (known.has(initiativeId) && this.opts.cards.getInitiative(initiativeId) && snapshot.get(cardId)?.initiativeId !== initiativeId) assign(cardId, initiativeId);
         }
-        for (const group of parsed.create ?? []) {
-          const title = this.opts.scrubber.scrubText(group.title ?? "").trim();
-          const summary = this.opts.scrubber.scrubText(group.summary ?? "").trim();
-          const validIds = [...new Set(group.cardIds ?? [])].filter((id) => !claimed.has(id) && Boolean(cardById.get(id) && !cardById.get(id)!.initiativeId));
-          if (!title || validIds.length < 2) continue;
-          const init = this.opts.cards.upsertInitiative({ mate: mateId, title, summary });
-          created += 1;
-          for (const cid of validIds) {
-            this.opts.cards.assignCardInitiative(cid, init.id);
-            claimed.add(cid);
-            assigned += 1;
-          }
+        for (const group of plan.create ?? []) {
+          const ids = [...new Set(group.cardIds)].filter(movable);
+          if (ids.length < 2 || !group.title?.trim()) continue;
+          const init = this.opts.cards.upsertInitiative({ mate: mateId, title: this.opts.scrubber.scrubText(group.title), summary: this.opts.scrubber.scrubText(group.summary ?? "") });
+          created++;
+          for (const id of ids) assign(id, init.id);
         }
-      } catch {}
+        for (const item of plan.rename ?? []) {
+          if (known.has(item.id) && item.title?.trim()) this.opts.cards.renameInitiative(item.id, this.opts.scrubber.scrubText(item.title), this.opts.scrubber.scrubText(item.summary ?? ""));
+        }
+        for (const id of plan.retire ?? []) {
+          if (known.has(id) && !this.opts.cards.list({ initiativeId: id }).length) this.opts.cards.deleteInitiative(id);
+        }
+      } catch (error) {
+        this.opts.bus.publish("initiative.error", { mate: mateId, operation: "cluster", reason: this.opts.scrubber.scrubText(String(error)) });
+      }
     }
 
     const initiatives = this.opts.cards.listInitiatives(mate);

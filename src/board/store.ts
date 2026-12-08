@@ -19,6 +19,7 @@ export const MAX_WORKER_ATTEMPTS = 3;
 
 export interface CreateCardInput {
   readonly rigor?: Card["rigor"];
+  readonly initiativeSource?: Card["initiativeSource"];
   readonly id?: string; readonly initiativeId?: string | null; readonly branchFrom?: string | null;
   readonly mate: string; readonly title: string; readonly searchDescription?: string; readonly body: string;
   readonly state?: CardState; readonly holder?: string; readonly project?: string | null; readonly host?: string | null;
@@ -68,6 +69,11 @@ export class CardStore {
     this.db.run(SCHEMA_SQL);
     const cols = this.db.query("PRAGMA table_info(cards)").all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "initiative_id")) this.db.run("ALTER TABLE cards ADD COLUMN initiative_id TEXT");
+    if (!cols.some((c) => c.name === "initiative_source")) this.db.transaction(() => {
+      this.db.run("ALTER TABLE cards ADD COLUMN initiative_source TEXT NOT NULL DEFAULT 'auto'");
+      // Legacy assignments lack provenance. Protect them, including explicit unassignments.
+      this.db.run("UPDATE cards SET initiative_source = 'manual' WHERE initiative_id IS NOT NULL OR id IN (SELECT card_id FROM events WHERE type = 'card.initiative_updated')");
+    })();
     if (!cols.some((c) => c.name === "rigor")) this.db.run("ALTER TABLE cards ADD COLUMN rigor TEXT");
     if (!cols.some((c) => c.name === "running_since")) {
       this.db.transaction(() => {
@@ -213,7 +219,7 @@ export class CardStore {
   private mapCard(r: Row): Card {
     const parsedUi = r.card_ui_json ? CardUiPayloadSchema.safeParse(parseJson(r.card_ui_json, null)) : null;
     return {
-      id: r.id as string, initiativeId: (r.initiative_id as string | null) ?? null, branchFrom: r.branch_from as string | null,
+      id: r.id as string, initiativeSource: r.initiative_source as Card["initiativeSource"], initiativeId: (r.initiative_id as string | null) ?? null, branchFrom: r.branch_from as string | null,
       mate: r.mate as string, title: r.title as string, searchDescription: r.search_description as string, body: r.body as string,
       state: r.state as CardState, holder: r.holder as string, project: r.project as string | null, host: r.host as string | null,
       needs: parseJson<string[]>(r.needs_json, []), conversationId: r.conversation_id as string | null,
@@ -274,11 +280,15 @@ export class CardStore {
     })();
   }
 
-  assignCardInitiative(cardId: string, initiativeId: string | null): Card | null {
-    if (!this.get(cardId)) return null;
-    if (initiativeId !== null && !this.getInitiative(initiativeId)) throw new Error(`Initiative ${initiativeId} not found.`);
-    const card = this.patchCard(cardId, { initiative_id: initiativeId })!;
-    if (initiativeId) this.db.query("UPDATE initiatives SET updated_at = ? WHERE id = ?").run(Date.now(), initiativeId);
+  assignCardInitiative(cardId: string, initiativeId: string | null, source: Card["initiativeSource"] = "manual"): Card | null {
+    const current = this.get(cardId);
+    if (!current || (source === "auto" && current.initiativeSource === "manual")) return null;
+    if (initiativeId !== null && this.getInitiative(initiativeId)?.mate !== current.mate) throw new Error(`Initiative ${initiativeId} not found for ${current.mate}.`);
+    const card = this.patchCard(cardId, { initiative_id: initiativeId, initiative_source: source })!;
+    if (initiativeId) {
+      this.db.query("UPDATE initiatives SET updated_at = ? WHERE id = ?").run(Date.now(), initiativeId);
+      this.emit("initiative.updated", null, { initiative: this.getInitiative(initiativeId) });
+    }
     this.emit("card.initiative_updated", cardId, { card, initiativeId });
     return card;
   }
@@ -325,8 +335,8 @@ export class CardStore {
       const state: CardState = input.state ?? (hasUnmet ? "waiting" : input.project ? "queued" : "held");
       const holder = input.holder ?? input.mate;
       const cardUiJson = input.cardUi ? JSON.stringify(CardUiPayloadSchema.parse({ ...input.cardUi, promptId: randomUUID() })) : null;
-      this.db.query(`INSERT INTO cards (id, initiative_id, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, created_by, created_at, updated_at, rigor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        id, input.initiativeId ?? null, input.branchFrom ?? null, input.mate, input.title.slice(0, 80), (input.searchDescription ?? "").slice(0, 140),
+      this.db.query(`INSERT INTO cards (id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, created_by, created_at, updated_at, rigor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, input.title.slice(0, 80), (input.searchDescription ?? "").slice(0, 140),
         input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.directResume === false ? 0 : 1,
         cardUiJson, JSON.stringify(input.attachments ?? []), input.createdBy ?? input.mate, now, now, input.rigor ?? null,
       );

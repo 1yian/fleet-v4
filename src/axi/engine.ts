@@ -44,6 +44,7 @@ export interface AxiBackend {
   readonly getCardDetail: (cardId: string) => { readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
   readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
   readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly rigor?: Card["rigor"]; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<ActionReply>;
+  readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
   readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean }) => Promise<ActionReply>;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
@@ -500,6 +501,7 @@ async function runMateAxi(
     "  cards              List cards",
     "  card <id>          Inspect a card's details, entries, and verification",
     "  dispatch           Create a flat card and dispatch a worker or child lane",
+    "  initiative <id>    Assign an initiative ID or none (manual override)",
     "  needs <id>         Add prerequisite card IDs to an open card",
     "  emit               Surface a decision or proof card to the captain",
     "  merge <id>         Run verification and merge gate for a card branch",
@@ -582,6 +584,19 @@ async function runMateAxi(
     });
     if (reply.status === "failed") return cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`);
     return ok(reply);
+  }
+
+  if (cmd === "initiative") {
+    const help = formatCommandHelp(`${bin} initiative <card_id> <initiative_id|none>`, "Manually set or clear the initiative", {}, []);
+    const p = parseArgs(rest, {}, help);
+    if (!p.ok) return p.res;
+    if (p.parsed.help) return ok(help);
+    const [cardId, initiativeId] = p.parsed.positionals;
+    if (!cardId || !initiativeId) return usageErr("card and initiative are required", help);
+    try {
+      const card = backend.assignInitiative(cardId, initiativeId === "none" ? null : initiativeId);
+      return card ? ok({ card: card.id, initiative: card.initiativeId ?? "none" }) : cmdErr("Card not found");
+    } catch (err) { return cmdErr(String(err)); }
   }
 
   if (cmd === "needs") {
@@ -805,7 +820,7 @@ async function runMateAxi(
     return ok({ ...reply, action });
   }
 
-  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, needs, emit, merge, close, cancel, status, skill, setup, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, needs, emit, merge, close, cancel, status, skill, setup, ui)`, topHelp);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
