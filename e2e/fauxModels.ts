@@ -29,6 +29,10 @@ function extractUserText(msg: Message | undefined): string {
 
 type Scenario = (userText: string, toolResults: number, context: { systemText: string; lastToolResult: string }) => AssistantMessage | undefined;
 
+export function isMultiplyTask(userText: string): boolean {
+  return /^Card #c-\d+: Add multiply helper with test\n/u.test(userText);
+}
+
 function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, workerCommit: string, scenario?: Scenario): AssistantMessage {
   const sysText = context.messages
     .filter((m) => m.role === "system")
@@ -107,7 +111,7 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
     }
   } else if (userText.includes("Fleet inbox for firstmate")) {
     msg = fauxAssistantMessage("Acknowledged wake notification and reviewed open cards.");
-  } else if (userText.includes("Add multiply helper with test")) {
+  } else if (isMultiplyTask(userText)) {
     if (toolResultsSinceUser === 0) {
       msg = fauxAssistantMessage(
         [
