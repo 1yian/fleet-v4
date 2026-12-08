@@ -629,8 +629,9 @@ test("project queue reserves the builder's place, permits captain edits, and res
 }, 30_000);
 
 test.each(["review fix", "non-rebase grace", "rebase timeout", "mate yield"] as const)("queue lands a ready follower while the builder is still busy: %s", async (scenario) => {
-  const root = mkdtempSync(join(tmpdir(), "fleet-yield-"));
-  const { path, worktreePath, baseBranch, branchName } = fixture(root);
+  const f = createGitFixture();
+  const { root, git } = f;
+  const { path, worktreePath, baseBranch, branchName } = fixture(f);
   const rt = await createFleetInstance({ fleetHome: root, startScheduler: false });
   try {
     const repo = RepoConfigSchema.parse({ id: "fixture", name: "Fixture", path, baseBranch, mergePolicy: "auto", rigor: "quick" });
@@ -654,7 +655,7 @@ test.each(["review fix", "non-rebase grace", "rebase timeout", "mate yield"] as 
     expect(rt.cards.claimCard(builder)?.state).toBe("running");
 
     const followerWorktree = join(root, "follower");
-    git(path, "worktree", "add", "-b", "follower", followerWorktree);
+    f.worktree(path, followerWorktree, "follower");
     writeFileSync(join(followerWorktree, "follower.txt"), "Ready to land");
     git(followerWorktree, "add", "follower.txt");
     git(followerWorktree, "commit", "-m", "Follower");
@@ -693,7 +694,7 @@ test.each(["review fix", "non-rebase grace", "rebase timeout", "mate yield"] as 
     expect((await rt["runMergeGate"](builder, { allowRunning: true })).status).toBe("merged");
     expect(git(path, "show", "HEAD:change.txt")).toBe("Builder change");
     expect(queue.list(repo.id)).toEqual([]);
-  } finally { rt.cards.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally { rt.cards.close(); f.close(); }
 }, 20_000);
 
 test.each(["upstream", "local base and missing conversation", "captain approval", "conflict", "rebase cap"] as const)("landing rebase: %s", async (scenario) => {
