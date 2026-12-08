@@ -110,7 +110,7 @@ test("a declared wait replaces the mate-attention glyph and shows its reason", (
 
 const lane = LaneConfigSchema.parse({ id: "ship", name: "Shipping" });
 const repo = RepoConfigSchema.parse({ id: "fleet", name: "Fleet v4", path: "/fixture" });
-const host = HostConfigSchema.parse({ id: "maverick", label: "Maverick (local)" });
+const host = HostConfigSchema.parse({ id: "laptop", label: "Laptop (local)" });
 const initiative = { id: "release", mate: lane.id, title: "Release", summary: "", createdAt: 0, updatedAt: 0 };
 
 function renderGroups(prefs: Record<string, boolean> = {}) {
@@ -126,7 +126,7 @@ test("sidebar groups show their names (and project machine), followed by a trail
   const buttons = html.match(/<button\b.*?<\/button>/g) ?? [];
   for (const [label, text] of [
     ["Shipping", "Shipping"],
-    ["project Fleet v4", "Fleet v4Maverick (local)"],
+    ["project Fleet v4", "Fleet v4Laptop (local)"],
     ["initiative Release", "Release"],
   ]) {
     const nameIndex = buttons.findIndex((button) => button.replace(/<[^>]+>/g, "") === text);

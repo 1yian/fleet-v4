@@ -30,9 +30,9 @@ Fleet checks origin before verifying new candidates and once per minute. Incomin
 Mates can leave one-shot watches or repeating automations on the board, without keeping a turn alive. For example:
 
 ```sh
-fleet trigger add --when 'check:cd ~/Projects/fleet-v4 && git rev-parse --verify HEAD >/dev/null && status=$(git status --porcelain) && test -z "$status"' --every 1m --until 24h --note 'Fleet is committed and clean'
+fleet trigger add --when 'check:cd ~/code/my-app && git rev-parse --verify HEAD >/dev/null && status=$(git status --porcelain) && test -z "$status"' --every 1m --until 24h --note 'Demo app is committed and clean'
 fleet trigger add --when 'cron:0 9 * * 1-5' --timezone America/New_York --note 'Morning review' --repeat
-fleet trigger add --when 'event:card.done project=cleo' --do dispatch --project cleo --body 'Review {{event.card.id}}' --note 'Follow up on completion'
+fleet trigger add --when 'event:card.done project=my-app' --do dispatch --project my-app --body 'Review {{event.card.id}}' --note 'Follow up on completion'
 fleet trigger ls
 fleet trigger show t-12345678
 ```
@@ -59,9 +59,16 @@ Fleet's merge gate is the normal landing path for reviews and queued merges. Fle
 ## End-to-End Verification
 
 ```bash
-bun run e2e        # fast deterministic E2E (~1s, faux pi-ai providers + real Chrome CDP)
-bun run e2e:shots  # fast E2E + PNG visual evidence screenshots in e2e/screenshots/
-bun run e2e:live   # full live-LLM E2E (real Anthropic/Codex/Jev APIs + SSH + screenshots)
+bun run build:web
+bun run e2e        # fixture models, SSH aliases, and tailnet peers; real Chrome
+bun run e2e:shots  # regenerate the demo screenshots in e2e/screenshots/
+bun run e2e:live   # opt in to real model accounts and local discovery
 ```
 
-Exercises real HTTP/SSE server, real SQLite durable harness, real Git worktrees, real OS sandbox (`sandbox-exec` / `bwrap`), real secret scrubbing, real QuickJS codemode, real AXI shims, and real headless Chrome over CDP.
+The suite exercises the HTTP/SSE server, SQLite durable harness, Git worktrees, OS worker sandbox (`sandbox-exec` / `bwrap`), secret scrubbing, QuickJS codemode, and AXI shims. For trusted local fixtures on a system that cannot start nested sandboxes, pass `--no-sandbox` to the fast suite to disable sandboxing for its workers and Chrome only.
+
+To probe an SSH host in live mode, set `FLEET_E2E_SSH_TARGET` to a target you control. `bun run e2e:live --shots` saves images to a temporary directory; live captures can include personal setup details and should not be committed.
+
+## License
+
+Fleet v4 is licensed under the [MIT License](LICENSE).

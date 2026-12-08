@@ -71,7 +71,7 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>): 
       );
     } else {
       msg = fauxAssistantMessage(
-        "Fleet is healthy with maverick online and Demo App cloned cleanly. Ready to dispatch work whenever you are.",
+        "Fleet is healthy with the demo machine online and Demo App cloned cleanly. Ready to dispatch work whenever you are.",
       );
     }
   } else if (userText.includes("Escalation proof: choose export format")) {

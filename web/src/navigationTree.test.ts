@@ -11,8 +11,8 @@ const card = (state: Card["state"], holder = "ship", mate = "ship", snoozeUntil:
   needs: [] as string[], project, host: null, runningSince: null, createdAt: 0, updatedAt: 0, verify: null,
 });
 const release = { id: "release", mate: "ship", title: "Release", summary: "", createdAt: 0, updatedAt: 0 };
-const fleet = { id: "fleet-v4", name: "Fleet", hostId: "maverick" };
-const cleo = { id: "cleo", name: "Cleo", hostId: "remote" };
+const fleet = { id: "fleet-v4", name: "Fleet", hostId: "laptop" };
+const app = { id: "app", name: "App", hostId: "remote" };
 const unused = { id: "unused", name: "Unused", hostId: "" };
 
 const groups = (mate: ReturnType<typeof navigationTree>) => mate.children.filter((n) => n.project);
@@ -39,18 +39,18 @@ describe("project navigation", () => {
 
   test("nests lanes then projects, splitting initiatives without duplicating cards or dropping needs", () => {
     const parentCard = card("running", "ship", "ship", null, fleet.id);
-    const dependent = { ...card("waiting", "ship", "ship", null, cleo.id), needs: [parentCard.id] };
+    const dependent = { ...card("waiting", "ship", "ship", null, app.id), needs: [parentCard.id] };
     const noProject = card("held");
     const root = navigationTree([lane("parent"), lane("ship", "parent")], [
       noProject, parentCard, dependent, card("queued", "firstmate", "firstmate", null, fleet.id),
-    ], [release], [fleet, cleo, unused]);
+    ], [release], [fleet, app, unused]);
     const ship = root.children[0]!.children[0]!;
     expect(ship.lane?.id).toBe("ship");
     expect(groups(root).map((n) => n.title)).toEqual(["Fleet"]);
     const projectGroups = groups(ship);
-    expect(projectGroups.map((n) => n.title)).toEqual(["Cleo", "Fleet", "No project"]);
-    expect(projectGroups.map((n) => n.project?.id)).toEqual([cleo.id, fleet.id, null]);
-    expect(projectGroups[1]?.project?.hostId).toBe("maverick");
+    expect(projectGroups.map((n) => n.title)).toEqual(["App", "Fleet", "No project"]);
+    expect(projectGroups.map((n) => n.project?.id)).toEqual([app.id, fleet.id, null]);
+    expect(projectGroups[1]?.project?.hostId).toBe("laptop");
     expect(projectGroups.map((n) => n.children[0]?.children[0]?.card)).toEqual([dependent, parentCard, noProject]);
     expect(new Set([groups(root)[0]?.key, ...projectGroups.map((n) => n.key)]).size).toBe(4);
     expect(new Set(projectGroups.map((n) => n.children[0]?.key)).size).toBe(3);
@@ -79,20 +79,20 @@ describe("project navigation", () => {
   test("puts closed cards in their own lane and project, including missing and unassigned projects", () => {
     const open = card("running", "ship", "ship", null, fleet.id);
     const older = { ...card("done", "ship", "ship", null, fleet.id), updatedAt: 20, createdAt: 10 };
-    const newer = { ...card("canceled", "ship", "ship", null, cleo.id), updatedAt: 30, needs: [older.id] };
+    const newer = { ...card("canceled", "ship", "ship", null, app.id), updatedAt: 30, needs: [older.id] };
     const unassigned = { ...card("done", "unassigned"), updatedAt: 20 };
     const missingProject = card("done", "firstmate", "firstmate", null, "missing");
     const cards = [older, open, newer, unassigned, missingProject,
       card("queued", "firstmate", "firstmate", null, fleet.id), card("held", "firstmate", "firstmate")];
     for (const input of [cards, cards.toReversed()]) {
-      const root = navigationTree([lane("ship")], input, [release], [fleet, cleo], true);
+      const root = navigationTree([lane("ship")], input, [release], [fleet, app], true);
       expect(root.children.map((n) => n.title)).toEqual(["ship", "Fleet", "missing", "No project"]);
       const [ship, , missing] = root.children;
-      expect(ship?.children.map((n) => n.title)).toEqual(["Cleo", "Fleet", "No project"]);
-      const [laneCleo, laneFleet, noProject] = ship!.children;
+      expect(ship?.children.map((n) => n.title)).toEqual(["App", "Fleet", "No project"]);
+      const [laneApp, laneFleet, noProject] = ship!.children;
       expect(laneFleet?.children.map((n) => n.title)).toEqual(["Release", "done"]);
       expect([ship?.closedCount, laneFleet?.cardCount, laneFleet?.closedCount]).toEqual([3, 2, 1]);
-      const history = [laneCleo?.children[0], laneFleet?.children[1], missing?.children[0], noProject?.children.at(-1)];
+      const history = [laneApp?.children[0], laneFleet?.children[1], missing?.children[0], noProject?.children.at(-1)];
       expect(history.map((n) => n?.card)).toEqual([newer, older, missingProject, unassigned]);
       expect(history.every((n) => n && !n.children.length && !n.railFrom && !n.railTo)).toBe(true);
     }
@@ -103,13 +103,13 @@ describe("project navigation", () => {
       { ...card("done", "ship", "ship", null, fleet.id), createdAt: 5, updatedAt: 10, needs: ["canceled-ship"] },
       { ...card("canceled", "ship", "ship", null, fleet.id), createdAt: 1, updatedAt: 20 },
       card("running", "ship", "ship", null, fleet.id),
-      card("done", "other", "ship", null, cleo.id),
+      card("done", "other", "ship", null, app.id),
     ];
-    const hidden = navigationTree([], cards, [release], [fleet, cleo]);
+    const hidden = navigationTree([], cards, [release], [fleet, app]);
     expect(hidden.children.map((n) => n.title)).toEqual(["Fleet"]);
     expect(hidden.children[0]?.children.map((n) => n.title)).toEqual(["Release"]);
-    const shown = navigationTree([], cards, [release], [fleet, cleo], true);
-    expect(shown.children.map((n) => n.title)).toEqual(["Cleo", "Fleet"]);
+    const shown = navigationTree([], cards, [release], [fleet, app], true);
+    expect(shown.children.map((n) => n.title)).toEqual(["App", "Fleet"]);
     expect(shown.children[1]?.children.map((n) => n.initiative?.id ?? n.card?.id)).toEqual(["release", "canceled-ship", "done-ship"]);
   });
 

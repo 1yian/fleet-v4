@@ -196,10 +196,10 @@ function ProjectsSection({ data, projectId, onRefresh }: { data: BootstrapPayloa
           )}
         >
           <SettingRow label="Git URL or source path" description="Remote URL or local repo to clone from.">
-            <Input value={form.source} onChange={(e) => patch({ source: e.target.value })} placeholder="git@github.com:org/repo.git or ~/Projects/app" className="w-full sm:w-72 font-mono text-[12px]" />
+            <Input value={form.source} onChange={(e) => patch({ source: e.target.value })} placeholder="https://example.com/org/repo.git or ~/code/my-app" className="w-full sm:w-72 font-mono text-[12px]" />
           </SettingRow>
           <SettingRow label="Name" description="Optional display name (derived from repo if blank).">
-            <Input value={form.name} onChange={(e) => patch({ name: e.target.value })} placeholder="e.g. Cleo" className="w-full sm:w-56" />
+            <Input value={form.name} onChange={(e) => patch({ name: e.target.value })} placeholder="e.g. Web App" className="w-full sm:w-56" />
           </SettingRow>
           <SettingRow label="Machine" description="Host where Fleet clones this repo and runs Workers.">
             <Select value={form.hostId} onChange={(e) => patch({ hostId: e.target.value })} className="w-full sm:w-56">{hosts.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}</Select>
@@ -329,7 +329,7 @@ function MachinesSection({ data, onRefresh }: { data: BootstrapPayload; onRefres
       <SettingSection title="Add SSH machine" description="Any Tailscale hostname or SSH config alias with key auth.">
         <div className="px-4 py-3">
           <form onSubmit={(e) => { e.preventDefault(); addHost(sshTarget, label); }} className="flex flex-col sm:flex-row gap-2">
-            <Input value={sshTarget} onChange={(e) => setSshTarget(e.target.value)} placeholder="p620 or user@host" className="flex-1 font-mono text-[12px]" />
+            <Input value={sshTarget} onChange={(e) => setSshTarget(e.target.value)} placeholder="build-box or user@host" className="flex-1 font-mono text-[12px]" />
             <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label (optional)" className="sm:w-44" />
             <Button type="submit" variant="primary" size="sm" disabled={!sshTarget.trim() || busyId !== null}>{busyId === sshTarget ? "Connecting..." : "Connect"}</Button>
           </form>
@@ -367,7 +367,7 @@ function LanesMemorySection({ data, onRefresh, onOpenLane }: Pick<Props, "data" 
       <SettingSection title="Lanes" description="Optional dedicated second mates with their own memory and project scope.">
         <div className="px-4 py-3">
           <form onSubmit={async (e) => { e.preventDefault(); const clean = laneName.trim(); const id = clean.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); if (!clean || !id) return; await api.saveLane({ id, name: clean, description: "", allowedRepos: [], tier: "orchestrator" }); setLaneName(""); await Promise.all([onRefresh(), load()]); }} className="flex gap-2">
-            <Input value={laneName} onChange={(e) => setLaneName(e.target.value)} placeholder="New lane name (e.g. Cleo)" className="flex-1" />
+            <Input value={laneName} onChange={(e) => setLaneName(e.target.value)} placeholder="New lane name (e.g. Release)" className="flex-1" />
             <Button type="submit" variant="primary" size="sm" disabled={!laneName.trim()}><Plus className="h-3.5 w-3.5" /> Create lane</Button>
           </form>
         </div>

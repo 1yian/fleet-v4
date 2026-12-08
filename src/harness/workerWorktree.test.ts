@@ -11,7 +11,7 @@ test("worker checkpoint preserves staged and unstaged work on its own branch onl
   try {
     git("init", "-q", "-b", "fleet/test");
     git("config", "user.name", "Worker Test");
-    git("config", "user.email", "test@fleet.local");
+    git("config", "user.email", "test@example.invalid");
     git("commit", "--allow-empty", "-qm", "base");
     writeFileSync(join(cwd, "staged"), "one");
     git("add", "staged");

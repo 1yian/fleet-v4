@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
+import { ConfigStore } from "../src/config/store.ts";
 import { routeFindings } from "../src/harness/reviewHandoff.ts";
 import { runReviewRound } from "../src/harness/reviewRound.ts";
 import { ReviewWorkerTools } from "../src/harness/reviewWorker.ts";
@@ -14,16 +16,19 @@ import { installFauxE2eProviders } from "./fauxModels.ts";
 
 const LIVE = process.argv.includes("--live") || process.env["FLEET_E2E_LIVE"] === "1";
 const SHOTS = process.argv.includes("--shots") || process.env["FLEET_E2E_SHOTS"] === "1";
+const SANDBOX = LIVE || !process.argv.includes("--no-sandbox");
 
-const E2E_ROOT = "/tmp/fleet-v4-e2e-run";
+const E2E_ROOT = mkdtempSync(join(tmpdir(), "fleet-v4-e2e-"));
 const E2E_HOME = join(E2E_ROOT, "fleet-home");
 const E2E_REPO = join(E2E_ROOT, "personal-demo-app");
 const REVIEW_REPO = join(E2E_ROOT, "review-loop-repo");
 const REVIEW_WT = join(E2E_ROOT, "review-loop-wt");
-const CHROME_PROFILE = "/tmp/fleet-v4-e2e-chrome-profile";
-const SHOTS_DIR = resolve(import.meta.dirname, "screenshots");
-const PORT = 4199;
-const BASE_URL = `http://127.0.0.1:${PORT}`;
+const CHROME_PROFILE = join(E2E_ROOT, "chrome-profile");
+const SHOTS_DIR = LIVE && SHOTS
+  ? mkdtempSync(join(tmpdir(), "fleet-v4-live-shots-"))
+  : resolve(import.meta.dirname, "screenshots");
+const LOOPBACK = "127.0.0.1";
+let baseUrl: string;
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`E2E ASSERTION FAILED: ${msg}`);
@@ -55,7 +60,7 @@ async function setupDemoRepo(): Promise<void> {
   writeFileSync(join(E2E_REPO, ".gitignore"), "node_modules/\n.env.local\n");
 
   const init = await runCmd(
-    ["sh", "-c", 'git init -q -b main && git add -A && git -c user.name="Fleet E2E" -c user.email="e2e@fleet.local" commit -q -m "initial commit"'],
+    ["sh", "-c", 'git init -q -b main && git add -A && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "initial commit"'],
     E2E_REPO,
   );
   if (init.exitCode !== 0) throw new Error(`setupDemoRepo git failed: ${init.stderr}`);
@@ -69,18 +74,53 @@ async function setupReviewRepo(): Promise<void> {
     [
       "sh",
       "-c",
-      `git init -q -b main && git add base.txt && git -c user.name="Fleet E2E" -c user.email="e2e@fleet.local" commit -q -m "base" && git worktree add -q -b fleet/review-builder "${REVIEW_WT}" main`,
+      `git init -q -b main && git add base.txt && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "base" && git worktree add -q -b fleet/review-builder "${REVIEW_WT}" main`,
     ],
     REVIEW_REPO,
   );
   if (init.exitCode !== 0) throw new Error(`setupReviewRepo git failed: ${init.stderr}`);
   writeFileSync(join(REVIEW_WT, "feature.ts"), `export const payload = "${"x".repeat(70_000)}end-marker";\n`, "utf8");
-  const commit = await runCmd(["sh", "-c", 'git add feature.ts && git -c user.name="Fleet E2E" -c user.email="e2e@fleet.local" commit -q -m "add large feature"'], REVIEW_WT);
+  const commit = await runCmd(["sh", "-c", 'git add feature.ts && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "add large feature"'], REVIEW_WT);
   if (commit.exitCode !== 0) throw new Error(`setupReviewRepo commit failed: ${commit.stderr}`);
 }
 
+async function screenshotWithFixturePaths(page: CdpPage, name: string): Promise<void> {
+  if (!SHOTS) return;
+  const roots = [...new Set([E2E_ROOT, realpathSync(E2E_ROOT)])];
+  const maskedCount = await page.eval<number>(`(() => {
+    const replace = (text) => ${JSON.stringify(roots)}.reduce((value, root) => value.replaceAll(root, '/tmp/fleet-demo'), text);
+    const changes = [];
+    const mask = (element, key) => {
+      const original = element[key];
+      const masked = replace(original);
+      if (masked === original) return;
+      element[key] = masked;
+      changes.push(() => { if (element[key] === masked) element[key] = original; });
+    };
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node; (node = walker.nextNode()); ) mask(node, 'data');
+    for (const input of document.querySelectorAll('input')) {
+      const value = replace(input.value);
+      if (value === input.value) continue;
+      // Keep React's controlled input untouched while capturing the stand-in.
+      const placeholder = input.cloneNode();
+      placeholder.value = value;
+      input.replaceWith(placeholder);
+      changes.push(() => placeholder.replaceWith(input));
+    }
+    window.restoreFleetFixturePaths = () => changes.forEach(restore => restore());
+    return changes.length;
+  })()`);
+  try {
+    assert(maskedCount > 0, `Expected a fixture path in ${name}`);
+    await page.screenshot(join(SHOTS_DIR, name));
+  } finally {
+    await page.eval("window.restoreFleetFixturePaths(); delete window.restoreFleetFixturePaths");
+  }
+}
+
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
+  const res = await fetch(`${baseUrl}${path}`, {
     ...init,
     headers: { "Content-Type": "application/json", ...init?.headers },
   });
@@ -89,28 +129,62 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+async function launchFastFixture(): Promise<void> {
+  // Exercise real discovery against fixture inputs, not the operator's SSH config or tailnet.
+  const home = join(E2E_ROOT, "fixture-home");
+  const bin = join(E2E_ROOT, "bin");
+  mkdirSync(join(home, ".ssh"), { recursive: true });
+  mkdirSync(bin);
+  writeFileSync(join(home, ".ssh", "config"), "Host test-vm\n  HostName test-vm.example.invalid\n");
+  const status = JSON.stringify({
+    Peer: { demo: { HostName: "build-box", OS: "linux", Online: true, TailscaleIPs: ["192.0.2.10"] } },
+  });
+  writeFileSync(join(bin, "tailscale"), `#!/bin/sh\nprintf '%s\\n' '${status}'\n`, { mode: 0o755 });
+  // Bun resolves the home directory at process startup.
+  const child = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2), "--fixture-child"], {
+    env: {
+      HOME: home,
+      PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
+      TMPDIR: E2E_ROOT,
+      GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+      GIT_CONFIG_NOSYSTEM: "1",
+      FLEET_E2E_SHOTS: SHOTS ? "1" : "0",
+    },
+    stdout: "inherit", stderr: "inherit",
+  });
+  process.exitCode = await child.exited;
+}
+
 async function run(): Promise<void> {
   const startedAt = performance.now();
-  rmSync(E2E_ROOT, { recursive: true, force: true });
+  if (!LIVE) {
+    const config = new ConfigStore(E2E_HOME);
+    config.update({ hosts: [{ ...config.getLocalHost(), id: "laptop", label: "Laptop (local)" }] });
+  }
   mkdirSync(E2E_HOME, { recursive: true });
-  if (SHOTS) mkdirSync(SHOTS_DIR, { recursive: true });
+  if (SHOTS) {
+    mkdirSync(SHOTS_DIR, { recursive: true });
+    console.log(`Screenshots: ${SHOTS_DIR}`);
+  }
 
-  console.log(`[1/8] Booting demo repos, Fleet v4 server & Chrome (${LIVE ? "live" : "fast"}${SHOTS ? "+shots" : ""})...`);
+  console.log(`[1/8] Booting demo repos, Fleet v4 server & Chrome (${LIVE ? "live" : "fast"}${SHOTS ? "+shots" : ""}${SANDBOX ? "" : ", unsandboxed fixtures"})...`);
   const demoRepoReady = setupDemoRepo();
   const reviewRepoReady = setupReviewRepo();
   const runtime = await createFleetInstance({
-    fleetHome: E2E_HOME, peerDiscovery: false,
+    // Fast mode runs discovery against the subprocess's fixture home and PATH.
+    fleetHome: E2E_HOME,
     startScheduler: false,
     pollIntervalMs: LIVE ? 1_000 : 5,
     wakeCoalesceMs: LIVE ? 3_000 : 5,
     minWakeGapMs: LIVE ? 15_000 : 5,
     beforeStart: (inst) => {
-      inst.configStore.update({ host: "127.0.0.1", port: PORT });
       if (!LIVE) installFauxE2eProviders(inst.router.models);
     },
   });
-  const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: PORT });
-  const pagePromise = CdpPage.launch({ userDataDir: CHROME_PROFILE, initialUrl: BASE_URL, captureShots: SHOTS });
+  const server = startFleetHttpServer(runtime, { host: LOOPBACK, port: 0 });
+  baseUrl = `http://${LOOPBACK}:${server.port}`;
+  runtime.configStore.update({ host: LOOPBACK, port: server.port });
+  const pagePromise = CdpPage.launch({ userDataDir: CHROME_PROFILE, captureShots: SHOTS, sandbox: SANDBOX });
   await Promise.all([runtime.start(), demoRepoReady]);
   let page: CdpPage | null = null;
   let pageClosePromise: Promise<void> | null = null;
@@ -121,16 +195,16 @@ async function run(): Promise<void> {
 
     const decisionCard = runtime.cards.create({
       mate: "firstmate",
-      title: "Connect p620 for heavy builds",
-      body: "Route Linux container and heavy Rust builds to p620 over Tailscale SSH?",
+      title: "Connect build-box for heavy builds",
+      body: "Route Linux container and heavy Rust builds to build-box over Tailscale SSH?",
       state: "held",
       holder: "captain",
       cardUi: {
-        summary: "p620 is online on Tailscale and has spare cores for heavy builds.",
-        recommendation: "Connect p620 and keep maverick for iOS / macOS work.",
-        consequences: "Cleo backend and Linux tasks run remotely over SSH without heating your laptop.",
+        summary: "build-box is online on Tailscale and has spare cores for heavy builds.",
+        recommendation: "Connect build-box and keep the laptop for iOS / macOS work.",
+        consequences: "Web app and Linux tasks run remotely over SSH without heating your laptop.",
         actions: [
-          { id: "approve", label: "Connect p620", style: "primary", isDefault: true, declines: false, effect: "approve" },
+          { id: "approve", label: "Connect build-box", style: "primary", isDefault: true, declines: false, effect: "approve" },
           { id: "decline", label: "Stay local only", style: "danger", isDefault: false, declines: true, effect: "decline" },
         ],
         uiState: {},
@@ -182,7 +256,7 @@ async function run(): Promise<void> {
             source: E2E_REPO,
             baseBranch: "main",
             mergePolicy: "ask_on_breaking",
-            sandbox: true,
+            sandbox: SANDBOX,
             cowPaths: ["node_modules"],
             startupScript: `echo "RAW_CHECK=$DEMO_API_TOKEN"\necho "B64_CHECK=$(printf '%s' "$DEMO_API_TOKEN" | base64)"\necho "HYDRATED=ok" > .env.local`,
             maxReviewRounds: 1,
@@ -200,6 +274,8 @@ async function run(): Promise<void> {
       assert(repoRes.freshlyCloned, "Repo should be freshly cloned into Fleet's managed workspace");
       assert(managedPath !== E2E_REPO && managedPath.includes("/repos/demo-app"), `Expected managed clone path, got: ${managedPath}`);
       assert(!existsSync(join(managedPath, "UNCOMMITTED_PERSONAL_FILE.txt")), "Managed clone must not inherit uncommitted personal files");
+      await gitAsync(managedPath, "config", "user.name", "Fleet E2E");
+      await gitAsync(managedPath, "config", "user.email", "e2e@example.invalid");
 
       const safetyCard = runtime.cards.create({
         mate: "firstmate",
@@ -228,14 +304,18 @@ async function run(): Promise<void> {
         assert(runtime.cards.listEntries(safetyCard.id, true).filter((e) => e.kind === "decision").length === 1, "Duplicate resolve should be idempotent");
       })();
       const sshProbePromise = (async () => {
-        if (!LIVE) return;
-        const fronteraPeer = peersRes.peers.find((p) => p.id === "frontera" && p.online);
-        if (!fronteraPeer) return;
+        if (!LIVE) {
+          assert(peersRes.peers.length === 2 && peersRes.peers.every((p) => p.online && ["build-box", "test-vm"].includes(p.id)),
+            "Fast E2E discovery must use only the fixture peers");
+          return;
+        }
+        const sshTarget = process.env["FLEET_E2E_SSH_TARGET"];
+        if (!sshTarget) return;
         const hostRes = await apiJson<{ probe: { reachable: boolean } }>("/api/hosts", {
           method: "POST",
-          body: JSON.stringify({ id: "frontera", label: "frontera", sshTarget: "frontera", bootstrap: false }),
+          body: JSON.stringify({ id: "build-box", label: "Build box", sshTarget, bootstrap: false }),
         });
-        if (!hostRes.probe.reachable) await apiJson("/api/hosts/frontera", { method: "DELETE" });
+        assert(hostRes.probe.reachable, "The configured live E2E SSH target must be reachable");
       })();
 
       return { managedPath, peersCount: peersRes.peers.length, startupPromise, safetyPromise, sshProbePromise };
@@ -309,12 +389,12 @@ async function run(): Promise<void> {
       assert(joinCard.state === "waiting", `Join card should start waiting, got ${joinCard.state}`);
 
       const [addNeedRes, cycleRes] = await Promise.all([
-        fetch(`${BASE_URL}/api/cards/${encodeURIComponent(joinCard.id)}/needs`, {
+        fetch(`${baseUrl}/api/cards/${encodeURIComponent(joinCard.id)}/needs`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ needs: [depB.id] }),
         }),
-        fetch(`${BASE_URL}/api/cards/${encodeURIComponent(depA.id)}/needs`, {
+        fetch(`${baseUrl}/api/cards/${encodeURIComponent(depA.id)}/needs`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ needs: [joinCard.id] }),
@@ -363,7 +443,7 @@ async function run(): Promise<void> {
       const runShim = (role: "mate" | "worker" | "dreamer", bin: string, args: string[], token: string) =>
         runCmd([join(runtime.configStore.shimsDir, role, bin), ...args], undefined, {
           ...process.env,
-          FLEET_API_URL: BASE_URL,
+          FLEET_API_URL: baseUrl,
           FLEET_AXI_TOKEN: token,
           FLEET_HOME: E2E_HOME,
         });
@@ -442,7 +522,7 @@ async function run(): Promise<void> {
         mergePolicy: "auto",
         rigor: "careful",
         review_reviewer_per_round: "same",
-        sandbox: true,
+        sandbox: SANDBOX,
         cowPaths: ["node_modules"],
         startupScript: "",
         maxReviewRounds: 3,
@@ -514,6 +594,9 @@ async function run(): Promise<void> {
       let revTurn = 0;
       const mockConv = {
         id: 9001,
+        configure: async ({ maxTurns }: { maxTurns: number | null }) => {
+          assert(maxTurns === null, "Reused review conversations should not retain a turn cap");
+        },
         submit: async () => ({
           wait: async () => {
             const a = rTools.assignments.get("9001")!;
@@ -552,7 +635,7 @@ async function run(): Promise<void> {
       const round1 = await runMockReview(fullChange);
       assert(round1.verdict.code === "findings", "Round 1 should return findings");
       writeFileSync(join(REVIEW_WT, "feature.ts"), 'export const payload = "clean-fix";\n', "utf8");
-      await runCmd(["sh", "-c", 'git add feature.ts && git -c user.name="Fleet E2E" -c user.email="e2e@fleet.local" commit -q -m "apply fix"'], REVIEW_WT);
+      await runCmd(["sh", "-c", 'git add feature.ts && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "apply fix"'], REVIEW_WT);
       const fixChange = await readReviewChange(REVIEW_WT, "main");
       const round2 = await runMockReview(fixChange);
       assert(round2.verdict.code === "clear" && !round2.proofAccepted, "Round 2 clear verdict must require live proof before proofAccepted");
@@ -564,7 +647,7 @@ async function run(): Promise<void> {
       assert(badLand.status === "failed" && badLand.message.includes("changed"), `landBranchOnBase must refuse unverified head: ${JSON.stringify(badLand)}`);
 
       writeFileSync(join(REVIEW_REPO, "other.txt"), "main moved forward\n", "utf8");
-      await runCmd(["sh", "-c", 'git add other.txt && git -c user.name="Fleet E2E" -c user.email="e2e@fleet.local" commit -q -m "advance main"'], REVIEW_REPO);
+      await runCmd(["sh", "-c", 'git add other.txt && git -c user.name="Fleet E2E" -c user.email="e2e@example.invalid" commit -q -m "advance main"'], REVIEW_REPO);
       const behindLand = await landBranchOnBase({ repo: carefulRepo, worktreePath: REVIEW_WT, branchName: "fleet/review-builder", verifiedHead: round3.verdict.head });
       assert(behindLand.status === "behind", `Expected behind when main advances, got ${JSON.stringify(behindLand)}`);
       const rebased = await rebaseWorktreeOntoBase({ repo: carefulRepo, worktreePath: REVIEW_WT });
@@ -583,6 +666,12 @@ async function run(): Promise<void> {
     })();
 
     page = await pagePromise;
+    if (SHOTS) await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    if (!LIVE) {
+      await page.send("Network.enable");
+      await page.send("Network.setBlockedURLs", { urls: ["https://fonts.googleapis.com/*", "https://fonts.gstatic.com/*"] });
+    }
+    await page.goto(baseUrl);
     await page.waitForSelector('textarea[placeholder*="Message First Mate"]');
     await page.screenshot(join(SHOTS_DIR, "01-empty-chat.png"));
 
@@ -741,7 +830,7 @@ async function run(): Promise<void> {
     await page.clickText("button", "Snoozed (1)");
     await page.clickText("button", "Bring back now");
     await page.clickText("button", "Needs you (1)");
-    await page.clickText("main button", "Connect p620");
+    await page.clickText("main button", "Connect build-box");
     await page.waitForText("Nothing waiting on you");
 
     await page.clickText("button", "Settings");
@@ -759,7 +848,7 @@ async function run(): Promise<void> {
     assert(runtime.configStore.getRepo("demo-app")?.rigor === "careful", "Expected demo-app rigor saved as careful");
     assert(runtime.configStore.getRepo("demo-app")?.maxReviewRounds === 6, "Expected project review cap saved as six");
     assert(runtime.configStore.getRepo("demo-app")?.review_reviewer_per_round === "fresh", "Expected demo-app reviewer cadence saved as fresh");
-    await page.screenshot(join(SHOTS_DIR, "05-settings-projects.png"));
+    await screenshotWithFixturePaths(page, "05-settings-projects.png");
     await page.selectOption('select[aria-label="Review rigor"]', "standard");
     await page.selectOption('select[aria-label="Reviewer session"]', "same");
     await page.clickText("button", "Save changes");
@@ -790,6 +879,7 @@ async function run(): Promise<void> {
     const toggle = 'aside [role="menuitemcheckbox"]';
     await page.waitForSelector(`aside [data-card-id="${open.id}"]`);
     assert(await page.eval(`${primary}.length === 0 && ${secondary}.length === 0`), "Closed cards must be hidden by default");
+    await page.screenshot(join(SHOTS_DIR, "closed-sidebar-before.png"));
     const dependency = (id: string) => `aside [data-card-id="${open.id}"] button[aria-label^="Open prerequisite ${id}:"]`;
     assert(await page.eval(`!document.querySelector(${JSON.stringify(dependency(satisfied.id))})`), "Satisfied prerequisites must be hidden");
     await page.clickSelector(dependency(blockedBy.id));
@@ -797,8 +887,11 @@ async function run(): Promise<void> {
     await page.clickSelector(options);
     await page.clickText(`${toggle}[aria-checked="false"]`, "Show closed cards");
     await page.waitFor(`${primary}.length === 10 && ${secondary}.length === 10`, "ten closed cards per project");
-    await page.clickText(`aside [data-card-id="${open.id}"] ~ li button`, "Show older…");
+    await page.screenshot(join(SHOTS_DIR, "closed-sidebar-after.png"));
+    const primaryGroup = 'aside li:has(> div > button[title^="sidebar-primary"])';
+    await page.clickText(`${primaryGroup} button`, "Show older…");
     await page.waitFor(`${primary}.length === 11 && ${secondary}.length === 10`, "older history only in the selected project");
+    await page.screenshot(join(SHOTS_DIR, "closed-sidebar-expanded.png"));
     await page.eval("window.sidebarBeforeReload = true");
     await page.reload();
     await page.waitFor(`!window.sidebarBeforeReload && ${primary}.length === 10`, "closed cards preference restored after reload");
@@ -817,7 +910,26 @@ async function run(): Promise<void> {
     }
     await page.clickSelector(traceRow);
     await page.waitForText("Worker trace");
-    await page.screenshot(join(SHOTS_DIR, "02b-worker-trace.png"));
+    if (SHOTS) {
+      await page.waitForText("Worktree:");
+      await screenshotWithFixturePaths(page, "02b-worker-trace.png");
+    }
+
+    if (SHOTS) {
+      const prereq = runtime.cards.create({ mate: "firstmate", project: "demo-app", title: "Draft release notes", body: "Summarize changes for the release.", state: "held", holder: "firstmate" });
+      const dependent = runtime.cards.create({ mate: "firstmate", project: "demo-app", title: "Publish release notes", body: "Publish the approved draft.", needs: [prereq.id] });
+      await page.clickSelector(options);
+      await page.clickText(`${toggle}[aria-checked="true"]`, "Show closed cards");
+      await page.clickSelector('aside button[title^="Demo App ·"]');
+      await page.waitForText("Project configuration");
+      await page.waitForText(dependent.title);
+      await page.screenshot(join(SHOTS_DIR, "project-detail.png"));
+      await page.clickText("aside button", dependent.title);
+      await page.waitForText("Waiting on dependencies");
+      await page.screenshot(join(SHOTS_DIR, "dependency-sidebar.png"));
+      runtime.cards.cancelCard(dependent.id, "Screenshot complete", "captain");
+      runtime.cards.cancelCard(prereq.id, "Screenshot complete", "captain");
+    }
 
     const home = 'aside nav[aria-label="Main navigation"] button:first-child';
     await page.clickText(home, /^\s*Home/);
@@ -848,8 +960,8 @@ async function run(): Promise<void> {
 
     await runtime.stop();
 
-    const remoteCard = runtime.cards.create({ mate: "firstmate", title: "Remote host task", body: "Runs on frontera", project: "demo-app", host: "frontera", state: "queued" });
-    const claimedRemote = runtime.cards.claimNextQueued([runtime.configStore.getLocalHost().id, "frontera"], 1_000);
+    const remoteCard = runtime.cards.create({ mate: "firstmate", title: "Remote host task", body: "Runs on build-box", project: "demo-app", host: "build-box", state: "queued" });
+    const claimedRemote = runtime.cards.claimNextQueued([runtime.configStore.getLocalHost().id, "build-box"], 1_000);
     assert(claimedRemote?.id === remoteCard.id && claimedRemote.state === "running" && claimedRemote.attempts === 1, "Enabled remote host card must be claimable");
     assert(runtime.cards.renewLease(remoteCard.id, -1_000), "Lease renewal should update lease_until");
     assert(runtime.reapExpiredLeases() === 1 && runtime.cards.get(remoteCard.id)?.state === "queued", "First expired lease should re-queue card");
@@ -894,13 +1006,16 @@ async function run(): Promise<void> {
     server.stop(true);
     await runtime.stop().catch(() => {});
     try { runtime.cards.close(); } catch {}
-    rmSync(E2E_ROOT, { recursive: true, force: true });
   }
 }
 
-run()
-  .then(() => process.exit(0))
-  .catch((err) => {
-    console.error(err);
-    process.exit(1);
-  });
+try {
+  if (LIVE || process.argv.includes("--fixture-child")) await run();
+  else await launchFastFixture();
+} catch (err) {
+  console.error(err);
+  process.exitCode = 1;
+} finally {
+  rmSync(E2E_ROOT, { recursive: true, force: true });
+}
+process.exit(process.exitCode ?? 0);

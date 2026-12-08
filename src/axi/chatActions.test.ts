@@ -8,10 +8,10 @@ const reply = (...results: Record<string, unknown>[]) => results.map((r) => enco
 
 describe("Fleet shell chips", () => {
   test("uses structured dispatch data and supports legacy dispatch replies", () => {
-    const input = `fleet dispatch --project cleo --title 'Fix; retry && resume' --body "Line one\nLine two" --rigor careful`;
-    expect(run(input, reply({ status: "dispatched", card: "c-12", title: "Fix; retry && resume", host: "maverick", rigor: "careful" })).actions[0]).toMatchObject({ text: "Dispatched c-12: Fix; retry && resume on maverick (careful)", cardId: "c-12" });
-    const legacy = { status: "dispatched", message: 'Created card c-12 (running, holder=worker, title="Generated title", machine=maverick).' };
-    expect(run(`fleet dispatch --body='a task'`, reply(legacy)).actions[0]?.text).toBe("Dispatched c-12: Generated title on maverick");
+    const input = `fleet dispatch --project my-app --title 'Fix; retry && resume' --body "Line one\nLine two" --rigor careful`;
+    expect(run(input, reply({ status: "dispatched", card: "c-12", title: "Fix; retry && resume", host: "laptop", rigor: "careful" })).actions[0]).toMatchObject({ text: "Dispatched c-12: Fix; retry && resume on laptop (careful)", cardId: "c-12" });
+    const legacy = { status: "dispatched", message: 'Created card c-12 (running, holder=worker, title="Generated title", machine=laptop).' };
+    expect(run(`fleet dispatch --body='a task'`, reply(legacy)).actions[0]?.text).toBe("Dispatched c-12: Generated title on laptop");
   });
 
   test("close and cancel support quoted multiline flags, escaped quotes and equals", () => {
@@ -48,9 +48,9 @@ describe("Fleet shell chips", () => {
   });
 
   test.each([
-    ["add-repo --source '~/Projects/cleo'", "cleo", "Added project cleo", "projects"],
-    ["update-repo --id cleo --startup_script=\"$(cat script.sh)\"", "cleo", "Updated project cleo (startup script)", "projects"],
-    ["remove-repo --id cleo", "cleo", "Removed project cleo", "projects"],
+    ["add-repo --source '~/code/my-app'", "my-app", "Added project my-app", "projects"],
+    ["update-repo --id my-app --startup_script=\"$(cat script.sh)\"", "my-app", "Updated project my-app (startup script)", "projects"],
+    ["remove-repo --id my-app", "my-app", "Removed project my-app", "projects"],
     ["add-machine --ssh-target user@host", "host", "Added machine host", "machines"],
     ["remove-machine --id host", "host", "Removed machine host", "machines"],
     ["add_lane --name Infrastructure", "infra", "Saved lane infra", "lanes"],
@@ -82,9 +82,9 @@ describe("Fleet shell chips", () => {
   });
 
   test("parses literal TOON with a message before status and quoted punctuation", () => {
-    const output = 'cards: 0 open cards\nmessage: "Created card c-86 (running, holder=worker, title=\\"Fix: parsing\\", machine=maverick)."\nstatus: ok\n';
+    const output = 'cards: 0 open cards\nmessage: "Created card c-86 (running, holder=worker, title=\\"Fix: parsing\\", machine=laptop)."\nstatus: ok\n';
     expect(run("fleet cards; fleet dispatch --body task", output).actions).toMatchObject([
-      { text: "Dispatched c-86: Fix: parsing on maverick", cardId: "c-86", tone: "normal" },
+      { text: "Dispatched c-86: Fix: parsing on laptop", cardId: "c-86", tone: "normal" },
     ]);
     expect(run("fleet merge c-86", 'message: "Landed verified abc123 onto main."\r\nstatus: ok\r\n').actions[0]?.text).toBe("Merged c-86 into main");
   });

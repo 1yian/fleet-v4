@@ -833,16 +833,16 @@ async function runMateAxi(
       "  update-charter  Update a mate charter",
       "examples:",
       `  ${bin} setup scan-machines`,
-      `  ${bin} setup add-repo --source ~/Projects/myapp --merge-policy ask_on_breaking`,
+      `  ${bin} setup add-repo --source ~/code/my-app --merge-policy ask_on_breaking`,
     ].join("\n");
     const rawAction = rest[0];
     if (!rawAction || rawAction === "--help" || rawAction === "-h") return ok(setupHelp);
     const action = rawAction.replaceAll("-", "_");
     const actionSpecs: Record<string, { readonly desc: string; readonly flags: FlagMap; readonly examples: readonly string[] }> = {
       scan_machines: { desc: "Discover SSH and Tailscale machines", flags: {}, examples: [`${bin} setup scan-machines`] },
-      scan_repos: { desc: "Scan a machine for git repositories", flags: { "host-id": { type: "string", desc: "Machine id" }, "search-path": { type: "string", desc: "Directory to scan" } }, examples: [`${bin} setup scan-repos --host-id frontera`] },
-      add_machine: { desc: "Add and bootstrap an SSH machine", flags: { "ssh-target": { type: "string", required: true, desc: "SSH host or user@host" }, id: { type: "string", desc: "Machine id" }, name: { type: "string", desc: "Display label" }, "max-concurrent-workers": { type: "number", desc: "Concurrent worker cap" } }, examples: [`${bin} setup add-machine --ssh-target frontera`] },
-      remove_machine: { desc: "Remove a machine", flags: { id: { type: "string", required: true, desc: "Machine id" } }, examples: [`${bin} setup remove-machine --id frontera`] },
+      scan_repos: { desc: "Scan a machine for git repositories", flags: { "host-id": { type: "string", desc: "Machine id" }, "search-path": { type: "string", desc: "Directory to scan" } }, examples: [`${bin} setup scan-repos --host-id build-box`] },
+      add_machine: { desc: "Add and bootstrap an SSH machine", flags: { "ssh-target": { type: "string", required: true, desc: "SSH host or user@host" }, id: { type: "string", desc: "Machine id" }, name: { type: "string", desc: "Display label" }, "max-concurrent-workers": { type: "number", desc: "Concurrent worker cap" } }, examples: [`${bin} setup add-machine --ssh-target build-box`] },
+      remove_machine: { desc: "Remove a machine", flags: { id: { type: "string", required: true, desc: "Machine id" } }, examples: [`${bin} setup remove-machine --id build-box`] },
       add_repo: {
         desc: "Clone and register a project",
         flags: {
@@ -851,7 +851,7 @@ async function runMateAxi(
           "merge-policy": { type: "string", desc: "auto, ask_on_breaking, or ask_always" }, sandbox: { type: "boolean", desc: "Enable worker sandbox" },
           "cow-paths": { type: "list", desc: "Copy-on-write paths" }, "startup-script": { type: "string", desc: "Worktree startup script" },
         },
-        examples: [`${bin} setup add-repo --source ~/Projects/app`],
+        examples: [`${bin} setup add-repo --source ~/code/my-app`],
       },
       update_repo: {
         desc: "Update project settings",

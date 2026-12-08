@@ -42,13 +42,14 @@ export class CdpPage {
     };
   }
 
-  static async launch(opts: { readonly userDataDir: string; readonly initialUrl?: string; readonly captureShots?: boolean }): Promise<CdpPage> {
+  static async launch(opts: { readonly userDataDir: string; readonly initialUrl?: string; readonly captureShots?: boolean; readonly sandbox?: boolean }): Promise<CdpPage> {
     mkdirSync(opts.userDataDir, { recursive: true });
     for (const f of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) rmSync(join(opts.userDataDir, f), { force: true });
     const proc = Bun.spawn(
       [
         findChromeBinary(),
         "--headless=new",
+        ...(opts.sandbox === false ? ["--no-sandbox"] : []),
         "--incognito",
         "--remote-debugging-port=0",
         "--no-first-run",
@@ -133,8 +134,8 @@ export class CdpPage {
       if (val) return val;
       await Bun.sleep(2);
     }
-    const body = await this.eval<string>("document.body ? document.body.innerText.slice(0, 600) : ''").catch(() => "");
-    throw new Error(`Timed out waiting for ${label}. Page text: ${body}`);
+    const page = await this.eval<string>("location.href + '\\n' + (document.body?.innerText ?? '').slice(0, 600)").catch(() => "unavailable");
+    throw new Error(`Timed out waiting for ${label}. Page: ${page}\nBrowser errors: ${this.errors.join("; ")}`);
   }
 
   async waitForSelector(selector: string, timeoutMs = 15_000): Promise<void> {
@@ -212,6 +213,8 @@ export class CdpPage {
   async screenshot(filePath: string): Promise<void> {
     if (!this.captureShots) return;
     mkdirSync(dirname(filePath), { recursive: true });
+    // Let the browser paint the new view, viewport or theme before capture.
+    await this.eval("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
     const res = (await this.send("Page.captureScreenshot", { format: "png" })) as { data: string };
     writeFileSync(filePath, Buffer.from(res.data, "base64"));
   }

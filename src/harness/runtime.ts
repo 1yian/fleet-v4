@@ -618,7 +618,7 @@ export class FleetRuntime {
     if (action === "scan_repos") { const r = await this.discoverReposOnHost(args.hostId, args.searchPath); return { status: "ok", repos: r, message: r.length ? "Found git repositories." : `No git repositories found on ${args.hostId || this.hostId}.` }; }
     if (action === "add_machine") {
       const sshTarget = args.sshTarget?.trim() || args.id?.trim();
-      if (!sshTarget) return { status: "failed", message: "Provide ssh_target (e.g. frontera or user@host)." };
+      if (!sshTarget) return { status: "failed", message: "Provide ssh_target (e.g. build-box or user@host)." };
       const { host, probe } = await this.addAndBootstrapHost({ id: args.id, label: args.name, sshTarget, maxConcurrentWorkers: args.maxConcurrentWorkers });
       return { status: probe.reachable ? "ok" : "failed", id: host.id, message: probe.reachable ? `Connected and bootstrapped machine '${host.id}' (${probe.platform}/${probe.arch}, ${probe.cpus} cores, ${probe.memoryGb}GB RAM, ${probe.latencyMs}ms).` : `Added machine '${host.id}', but SSH probe failed: ${probe.error ?? "unreachable"}.` };
     }

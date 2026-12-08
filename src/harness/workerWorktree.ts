@@ -8,7 +8,7 @@ export async function checkpointWorktree(host: HostConfig | undefined, cwd: stri
     'dirty=$(git status --porcelain) || exit 1; [ -n "$dirty" ] || exit 0',
     'for op in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge; do test ! -e "$(git rev-parse --git-path "$op")" || exit 3; done',
     'conflicts=$(git ls-files -u) && test -z "$conflicts" || exit 3',
-    `git add -A && git -c user.name='Fleet Runner' -c user.email=runner@fleet.local commit -qm ${shellQuote(`WIP: checkpoint ${branch}`)} && dirty=$(git status --porcelain) && test -z "$dirty" && git rev-parse --short HEAD`,
+    `git add -A && git -c user.name='Fleet Runner' -c user.email=runner@example.invalid commit -qm ${shellQuote(`WIP: checkpoint ${branch}`)} && dirty=$(git status --porcelain) && test -z "$dirty" && git rev-parse --short HEAD`,
   ].join("\n");
   const r = await runOnHost(host, `sh -c ${shellQuote(command)}`, { cwd });
   if (!r.ok) throw new Error(`WIP checkpoint failed on ${branch} (exit ${r.exitCode}); inspect the preserved worktree.`);

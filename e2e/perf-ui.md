@@ -2,7 +2,7 @@
 
 Use a disposable Fleet home under `$TMPDIR` containing the copied board and chat history. The harness binds to loopback and disables the scheduler. Do not point it at a live home. Build the web bundle for each revision before measuring.
 
-On maverick, native headless Chrome produced 100+ ms frame intervals even on an empty page. To run with a calibrated renderer, use a Linux headless Playwright server on the same machine. Match the image tag to the installed Playwright package. No board or home is mounted in the container:
+In the original benchmark environment, native headless Chrome produced 100+ ms frame intervals even on an empty page. To run with a calibrated renderer, use a Linux headless Playwright server on the same machine. Match the image tag to the installed Playwright package. No board or home is mounted in the container:
 
 ```sh
 version=$(bun -p 'require("playwright-core/package.json").version')
@@ -38,7 +38,7 @@ Commits are counts over the workload, not costs per commit. More deltas reach th
 
 ## c-68 rebase verification
 
-Production build rebased onto local `main` at `1eee8ce`, measured with another disposable copy of the same board and firstmate chat history, Playwright 1.65.2 on maverick, and the same expanded workload (`--control`, budgets enforced):
+Production build rebased onto local `main` at `1eee8ce`, measured with another disposable copy of the same board and firstmate chat history, Playwright 1.65.2 on the same benchmark machine, and the same expanded workload (`--control`, budgets enforced):
 
 | Metric | c-68 |
 |---|---:|

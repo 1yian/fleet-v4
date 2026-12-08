@@ -12,14 +12,14 @@ let home: string;
 let runtime: Awaited<ReturnType<typeof createFleetInstance>>;
 const mate = "firstmate";
 const fleet = "fleet-v4";
-const other = "cleo";
+const other = "demo-app";
 const open = () => createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: false });
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), "fleet-decision-projects-"));
   writeFileSync(join(home, "fleet.yaml"), JSON.stringify({ piAuthPath: join(home, "auth.json"), piTiersPath: join(home, "tiers.json") }));
   runtime = await open();
-  for (const [id, name] of [[fleet, "Fleet v4"], [other, "Cleo"]] as const) {
+  for (const [id, name] of [[fleet, "Fleet v4"], [other, "Demo App"]] as const) {
     runtime.configStore.upsertRepo(RepoConfigSchema.parse({ id, name, path: join(home, id) }));
   }
 });
@@ -103,7 +103,7 @@ test("startup backfills clearly attributed legacy decisions and the sidebar keep
   const safety = legacy("Confirm safety change: old project name", "Requested a change", { cardUi: { actions: [], uiState: {}, pendingChange: { kind: "update_repo", repoId: fleet, patch: { sandbox: false } } } });
   const titled = legacy("Confirm safety change: Fleet v4", "Requested a change");
   const global = legacy("Machines and accounts", "Choose the default machine and model account");
-  const ambiguous = legacy("Where should this live?", "Compare Fleet v4 and Cleo");
+  const ambiguous = legacy("Where should this live?", "Compare Fleet v4 and Demo App");
   const plainTask = runtime.cards.create({ mate, title: "Compare notes for Fleet v4", body: "Write a summary" });
   const dbPath = runtime.cards.dbPath;
   runtime.cards.close();

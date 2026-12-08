@@ -145,7 +145,7 @@ function fixture(root: string) {
   mkdirSync(path);
   git(path, "init", "-b", baseBranch);
   git(path, "config", "user.name", "Fleet Test");
-  git(path, "config", "user.email", "test@fleet.local");
+  git(path, "config", "user.email", "test@example.invalid");
   git(path, "commit", "--allow-empty", "-m", "Base commit");
   const base = git(path, "rev-parse", "HEAD");
   git(path, "worktree", "add", "-b", branchName, worktreePath);
@@ -491,7 +491,7 @@ test.each(["upstream", "local base and missing conversation", "captain approval"
     const careful = scenario === "upstream";
     const initUser = (cwd: string) => {
       git(cwd, "config", "user.name", "Fleet Test");
-      git(cwd, "config", "user.email", "test@fleet.local");
+      git(cwd, "config", "user.email", "test@example.invalid");
     };
     const commitFile = (cwd: string, file: string, content: string) => {
       writeFileSync(join(cwd, file), content);

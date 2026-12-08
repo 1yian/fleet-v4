@@ -24,7 +24,7 @@ Use one name for each concept everywhere in code, prompts, and UI.
 
 - **Captain**: The human user.
 - **First Mate** (`firstmate`): The top-level orchestrator agent. It sees all lanes, all cards, and the captain's life context.
-- **Lane**: An optional persistent domain agent (secondmate) whose parent is First Mate. A lane owns one heavy domain (for example `cleo` or `cnp`).
+- **Lane**: An optional persistent domain agent (secondmate) whose parent is First Mate. A lane owns one heavy domain (for example `webapp` or `infrastructure`).
 - **Mate**: Either First Mate or a Lane. Both run the same code and follow the same rules.
 - **Card**: The single durable unit of work and decision in the system.
 - **Worker**: An isolated `ypi` conversation bound to one card and one worktree.
@@ -34,7 +34,7 @@ Use one name for each concept everywhere in code, prompts, and UI.
 - **Dreaming**: Our asynchronous background pipeline that runs both semantic memory synthesis (on First Mate and Lanes only) and proactive background research (Heartbeat + Nightly Reflection) for First Mate.
 - **Server**: The minimal SQLite HTTP + SSE Card Server (`fleet serve`).
 - **Runner**: The execution engine (`fleet run`) that runs workers, manages worktrees, and enforces isolation.
-- **Host**: A machine that runs the Server, Runner, or Mates (for example `maverick`, `p620`, `cnp-devvm`).
+- **Host**: A machine that runs the Server, Runner, or Mates (for example `laptop`, `build-box`, `dev-vm`).
 - **Web App**: The best human interface for high throughput engineering, and communicating with the user. Potentially primary ChatGPT-style + Generative UI + Card Deck interface (desktop and mobile PWA).
 - **Decision Model**: A fast, cheap System One classifier (such as Jev) that picks one value from a closed list.
 
@@ -44,7 +44,7 @@ Use one name for each concept everywhere in code, prompts, and UI.
 
 Remove complexity before adding features. Fleet explicitly excludes:
 
-- **Third-party bots and third-party coding harnesses**: No Grok Bot, Dots, Muse, Claude Code, Codex, `fleet watch`, `fleet mcp`, outbound webhooks, or prompt-push cards. Fleet runs exclusively on our own harness (`ypi` on `pi-durable`).
+- **Third-party bots and third-party coding harnesses**: No external bots or coding harnesses, `fleet watch`, `fleet mcp`, outbound webhooks, or prompt-push cards. Fleet runs on its own harness built on `pi-durable`.
 - **External tool and companion-repo dependencies**: Zero external CLI or daemon dependencies (no external `no-mistakes` CLI, `herdr`, `srt`, `coworktree`, or standalone `ypi` binary). Every needed capability - including a miniature `no-mistakes` verification pipeline - is internalized directly inside the repo.
 - **Terminal multiplexers as a runtime dependency**: No `herdr`, no `tmux`, no PTY pane management, and no terminal scraping. Conversations run headlessly in `pi-durable` and stream directly to the Web App.
 - **Native desktop or mobile shells**: No Electron app, no Tauri shell, no native Swift iOS app, no bundled git binary, and no multi-language consumer packaging. Use a fast Web App / PWA over Tailscale.
@@ -347,7 +347,7 @@ All control-host state lives under `~/.fleet/`:
 ### 10.2 Boring Setup and Operations
 
 - `fleet up`: One command that initializes `~/.fleet`, installs reboot persistence (`launchd` / `systemd`), and starts the Server, `pi-durable` Harness/Runner, and Web App (no `herdr` or multiplexer required).
-- `fleet host add <ssh-target>`: One command that sets up a remote host (`p620`, `cnp-devvm`, or another Mac), connects it over Tailscale/SSH, registers its repos, and checks CoW and `bwrap`/`sandbox-exec` support.
+- `fleet host add <ssh-target>`: One command that sets up a remote host (`build-box`, `dev-vm`, or another Mac), connects it over Tailscale/SSH, registers its repos, and checks CoW and `bwrap`/`sandbox-exec` support.
 - `fleet doctor`: One command that verifies Server health, `pi-durable` recovery state, host reachability, CoW support, sandbox readiness, and account quota health.
 
 ---
@@ -356,7 +356,7 @@ All control-host state lives under `~/.fleet/`:
 
 - **Generative UI language and design-judgment evals**: Clone and benchmark `open-intelligent-ui` (OpenUI Lang), `dsh-intelligent-ui`, `json-render`, and `A2UI` across our models - evaluating streaming partial-render reliability, state synchronization, and model judgment on *when* to compose UI vs plain prose.
 - **Three-layer memory evals**: Define and run evals to dial in how `Freehand`'s working-context editing, `OptChat`'s compact/cache-invalidation episodic folding, and `Dreaming`'s frozen `memory_summary.md` snapshots work together.
-- **Multi-host `pi-durable` topology**: Whether remote hosts (`p620`, `cnp-devvm`) plug in as remote `ExecutionEnv` backends driven by one central `pi-durable` harness, or run peer local Runners.
+- **Multi-host `pi-durable` topology**: Whether remote hosts (`build-box`, `dev-vm`) plug in as remote `ExecutionEnv` backends driven by one central `pi-durable` harness, or run peer local Runners.
 - **Mobile push transport**: Native Web Push (PWA) vs Discord/Pushover deep-link notification (or both).
 - **CoW cache config**: Default list of gitignored paths to CoW-clone per repo type vs explicit per-repo list in `fleet.yaml`.
 - **Proactive quota polling**: Which subscription providers expose clean local/API allowance reads to feed Fleet's central router and header meter.
