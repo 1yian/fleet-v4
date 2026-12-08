@@ -3,6 +3,7 @@ import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
 import type { BootstrapPayload, CaptainAnswer, ChatMessage, ChatToolTrace, ChatTurnBlock, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
+import { TriggerView } from "./components/TriggerView.tsx";
 import { LaneView } from "./components/LaneView.tsx";
 import { ProjectView } from "./components/ProjectView.tsx";
 import { useNavigationPrefs } from "./components/MateTree.tsx";
@@ -170,7 +171,7 @@ export function App() {
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const mateStream = streaming[activeMateId] ?? { busy: false, text: "", thinking: "", tools: [] };
   const sharedSidebarProps = {
-    view, onSelect: selectView, pulse: data.pulse, lanes: data.config.lanes, cards: data.cards, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
+    view, onSelect: selectView, pulse: data.pulse, triggers: data.triggers, lanes: data.config.lanes, cards: data.cards, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
     diagnostics: data.diagnostics, theme, sseConnected,
     onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
     onCreateLane: handleCreateLane,
@@ -231,6 +232,7 @@ export function App() {
               onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenInbox={() => selectView({ kind: "inbox" })} onOpenFleetSetup={onOpenFleetSetup}
             />
           )}
+          {view.kind === "trigger" && <TriggerView key={view.owner+view.id} id={view.id} owner={view.owner} trigger={data.triggers.find(t=>t.id===view.id)} onRefresh={refreshBootstrap} onSelect={selectView} />}
           {view.kind === "lane" && (
             <LaneView key={view.laneId} id={view.laneId} config={data.config} cards={data.cards} charterRevision={charterRevision} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />
           )}

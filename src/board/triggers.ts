@@ -37,13 +37,24 @@ export class TriggerStore {
   list(owner?:string) { return (this.db.query('SELECT * FROM triggers WHERE (? IS NULL OR owner=?) ORDER BY next,id').all(owner??null,owner??null) as Row[]).map(decode); }
   get(id:string,owner?:string) { const row=this.db.query('SELECT * FROM triggers WHERE id=? AND (? IS NULL OR owner=?)').get(id,owner??null,owner??null) as Row|null; if(!row) throw Error('Trigger not found'); return decode(row); }
   log(id:string) { return this.db.query('SELECT occurrence,time,result,tail FROM trigger_log WHERE id=? ORDER BY time DESC,rowid DESC LIMIT 100').all(id) as Array<{occurrence:string;time:number;result:string;tail:string}>; }
-  add(owner:string,input:unknown,now=Date.now()) {
+  private prepare(owner:string,input:unknown,now:number) {
     const spec=specSchema.parse(input); new Intl.DateTimeFormat('en',{timeZone:spec.timezone}); const next=due(spec,now,true);
     for(const card of spec.link) if(!this.db.query('SELECT 1 FROM cards WHERE id=? AND (mate=? OR holder=?)').get(card,owner,owner)) throw Error(`Cannot link ${card}`);
-    const id=`t-${randomUUID().slice(0,8)}`;
     if(spec.do==='dispatch' && (!spec.project || !spec.body?.trim())) throw Error('dispatch requires project and body');
+    return {spec,next:spec.when.startsWith('event:')?this.watermark():next,expires:spec.until?now+duration(spec.until):null};
+  }
+  edit(id:string,input:unknown,now=Date.now()) {
+    const old=this.get(id); if(old.state!=='active' && old.state!=='paused') throw Error('Only pending triggers can be edited');
+    const {spec,next,expires}=this.prepare(old.owner,input,now);
+    const reset=['when','machine','mode','every','timezone'].some(k=>spec[k as keyof TriggerSpec]!==old.spec[k as keyof TriggerSpec]);
+    this.db.query('UPDATE triggers SET spec=?,next=?,hash=?,expires=?,version=version+1 WHERE id=?').run(JSON.stringify(spec),reset?next:old.next,reset?null:old.hash,spec.until===old.spec.until?old.expires:expires,id);
+    this.changed(); return this.get(id);
+  }
+  add(owner:string,input:unknown,now=Date.now()) {
+    const id=`t-${randomUUID().slice(0,8)}`;
+    const {spec,next,expires}=this.prepare(owner,input,now);
     return this.db.transaction(()=>{
-    this.db.query("INSERT INTO triggers(id,owner,spec,state,next,expires) VALUES(?,?,?,'active',?,?)").run(id,owner,JSON.stringify(spec),spec.when.startsWith('event:')?this.watermark():next,spec.until?now+duration(spec.until):null);
+    this.db.query("INSERT INTO triggers(id,owner,spec,state,next,expires) VALUES(?,?,?,'active',?,?)").run(id,owner,JSON.stringify(spec),next,expires);
     const t=this.get(id); this.onAdd(t); this.changed(); return t;
     })();
   }

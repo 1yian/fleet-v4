@@ -6,6 +6,7 @@ import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, StatusDot } from "./ui.tsx";
 
 export type NavView =
+  | { kind: "trigger"; id:string; owner:string }
   | { kind: "inbox" }
   | { kind: "lane"; laneId: string }
   | { kind: "project"; projectId: string; mateId: string }
@@ -22,6 +23,7 @@ interface Props {
   repos: RepoConfig[];
   hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
+  triggers:import("../types.ts").Trigger[];
   initiatives: Initiative[];
   diagnostics?: DiagnosticsReport;
   theme: "dark" | "light";
@@ -114,7 +116,7 @@ export function DesktopSidebar({ collapsed, ...props }: Props & { collapsed: boo
 }
 
 export function Sidebar({
-  view, onSelect, pulse, lanes, cards, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
+  view, onSelect, pulse, lanes, cards, triggers, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
   onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
@@ -184,7 +186,7 @@ export function Sidebar({
               />
             </form>
           </Collapsible>
-          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} {...navigationPrefs} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
+          <MateTree triggers={triggers} view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} {...navigationPrefs} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
         </div>
       </div>
 

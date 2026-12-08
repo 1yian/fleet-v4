@@ -37,7 +37,9 @@ export interface CaptainAnswer {
   uiState?: Record<string, unknown>;
 }
 
+export type { Trigger,TriggerSpec } from "../../src/board/triggers.ts";
 export interface BootstrapPayload {
+  triggers:import("../../src/board/triggers.ts").Trigger[];
   config: FleetConfig;
   pulse: FleetPulse;
   cards: Card[];

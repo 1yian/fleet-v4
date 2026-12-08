@@ -65,10 +65,20 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return new Response(res.stdout, { status, headers: { "Content-Type": "text/plain; charset=utf-8", ...CORS } });
     }],
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
+    ["GET", /^\/api\/triggers\/([^/]+)$/u, ({m})=>json(runtime.cards.triggers.manage(dec(m),"show"))],
+    ["POST", /^\/api\/triggers\/([^/]+)$/u, async ({req,url,m})=>{
+      if(req.headers.get("origin")!==url.origin || !req.headers.get("content-type")?.startsWith("application/json")) return json({error:"Captain UI only"},403);
+      const {op,spec,owner}=await readJson<{op:string;spec:unknown;owner:string}>(req);
+      if(op==='add') {
+        if(owner!=='firstmate' && !runtime.configStore.get().lanes.some(l=>l.id===owner)) return json({error:'Unknown owner'},400);
+        return json(runtime.cards.triggers.add(owner,spec));
+      }
+      return json(op==='edit'?runtime.cards.triggers.edit(dec(m),spec):runtime.cards.triggers.manage(dec(m),op));
+    }],
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
       return json({
-        config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list(), initiatives: runtime.cards.listInitiatives(),
+        config: runtime.configStore.get(), triggers:runtime.cards.triggers.list(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list(), initiatives: runtime.cards.listInitiatives(),
         inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), accounts, jev: runtime.decisions.getStats(),
         sandbox: checkSandboxReadiness(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40),
       });
