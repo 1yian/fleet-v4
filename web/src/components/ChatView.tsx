@@ -319,7 +319,7 @@ export function ChatMessages({ messages, animateFromIndex = Infinity, onOpenCard
         <div key={msg.id} className={`group flex flex-col items-end ${enter}`}>
           <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">{msg.text}</div>
           {msg.delivery && <small className="text-[var(--text-muted)]">
-            {msg.delivery === "steer" ? "Queued · after this step" : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}
+            {msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}
             {(msg.delivery === "steer" || msg.delivery === "followUp") && <button type="button" className="ml-2 underline" onClick={() => void api.withdrawChat(msg.mateId, msg.id)}>Remove</button>}
           </small>}
           <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
@@ -428,10 +428,7 @@ export function ChatView(p: Props) {
           <span>{p.projectCount} {p.projectCount === 1 ? "project" : "projects"} · {p.machineCount} {p.machineCount === 1 ? "machine" : "machines"}</span>
         </button>
         <div className="flex items-center gap-3">
-          {p.busy && <>
-            <button type="button" onClick={() => void api.stopChat(p.mateId)}>Stop</button>
-            <button type="button" disabled={!input.trim()} title="Queue after this turn (Option/Alt+Enter)" onClick={() => void handleSubmit(undefined, "followUp")}>Queue</button>
-          </>}
+          {p.busy && <button type="button" onClick={() => void api.stopChat(p.mateId)}>Stop</button>}
         <button type="submit" title={p.busy ? "Steer after the current step" : "Send"} disabled={!input.trim()} aria-label="Send message" className={`fleet-press inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer ${input.trim() ? "scale-100" : "scale-95"}`}>
           <ArrowUp className="h-4.5 w-4.5" />
         </button></div>

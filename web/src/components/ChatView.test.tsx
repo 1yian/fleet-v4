@@ -13,6 +13,19 @@ const shell = { ...close, id: "call-git", summary: "$ git status", input: "git s
 const message: ChatMessage = { id: "msg", role: "assistant", mateId: "firstmate", text: "All done", ts: 10, tools: [close, shell] };
 const openCard = (_id: string) => {};
 
+test("steering status and Remove are only shown until placement", () => {
+  const render = (delivery?: "steer") => renderToStaticMarkup(<ChatMessages messages={[
+    { id: "user", role: "user", mateId: "firstmate", text: "Change course", ts: 10, delivery },
+  ]} onOpenCard={openCard} />);
+  const pending = render("steer");
+  expect(pending).toContain("Steering · delivered at next step");
+  expect(pending).toContain(">Remove</button>");
+  const placed = render();
+  expect(placed).toContain("Change course");
+  expect(placed).not.toContain("Steering");
+  expect(placed).not.toContain(">Remove</button>");
+});
+
 test("history renders an inline card button with separate diagnostics, retaining non-Fleet steps", () => {
   const html = renderToStaticMarkup(<ChatMessages messages={[{ ...message, turnContent: [
     { type: "text", text: "Before action" }, { type: "tools", callId: close.id }, { type: "text", text: "After action" },
