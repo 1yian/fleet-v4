@@ -52,7 +52,6 @@ export const api = {
   snoozeCard: (cardId: string, payload: { snoozeUntil: number | null; reason?: string }) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/snooze`, payload),
   unsnoozeCard: (cardId: string) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/unsnooze`),
   patchCardUiState: (cardId: string, patch: Record<string, unknown>) => send<{ card: Card }>("PATCH", `/api/cards/${enc(cardId)}/ui-state`, { patch }),
-  mergeCard: (cardId: string) => send<{ message: string; card: Card }>("POST", `/api/cards/${enc(cardId)}/merge`),
   cancelCard: (cardId: string, reason?: string) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/cancel`, { reason }),
   discoverHosts: () => req<{ peers: DiscoveredPeer[] }>("/api/hosts/discover"),
   saveHost: (host: Partial<HostConfig> & { sshTarget?: string | null; bootstrap?: boolean }) => send<{ host: HostConfig; probe: HostProbeResult }>("POST", "/api/hosts", host),
