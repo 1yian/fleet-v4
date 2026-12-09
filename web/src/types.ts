@@ -1,5 +1,5 @@
 import type { ReviewProgress } from "../../src/board/reviewPresentation.ts";
-import type { Card, FleetPulse, Initiative } from "../../src/board/types.ts";
+import type { CaptainDecision, Card, FleetPulse, Initiative } from "../../src/board/types.ts";
 import type { LiveBusEvent } from "../../src/board/bus.ts";
 import type { FleetConfig } from "../../src/config/schema.ts";
 import type { DecisionStats } from "../../src/decisions/decide.ts";
@@ -8,6 +8,7 @@ import type { SecretMeta } from "../../src/security/secretStore.ts";
 import type { DiagnosticsReport } from "../../src/system/diagnostics.ts";
 
 export type {
+  CaptainDecision,
   Card,
   CardAction,
   CardAttachment,
@@ -48,6 +49,7 @@ export interface BootstrapPayload {
   initiatives: Initiative[];
   inbox: Card[];
   snoozed: Card[];
+  captainDecisions: CaptainDecision[];
   accounts: AccountStatus[];
   jev: DecisionStats;
   sandbox: { platform: string; tool: string; available: boolean };

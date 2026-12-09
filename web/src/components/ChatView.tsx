@@ -7,7 +7,7 @@ import { api } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
 import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
+import type { CaptainAnswer, CaptainDecision, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
 import { fleetToolActions, type FleetAction } from "../../../src/axi/chatActions.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
@@ -16,7 +16,7 @@ import { Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx
 interface Props {
   mateId: string; mateName: string; messages: ChatMessage[]; streamingText: string; streamingThinking: string;
   streamingThinkingActive?: boolean; streamingTools: ChatToolTrace[]; streamingTurnContent?: ChatTurnBlock[];
-  streamingStartedAt?: number; busy: boolean; heldCards: Card[]; diagnostics?: DiagnosticsReport;
+  streamingStartedAt?: number; busy: boolean; diagnostics?: DiagnosticsReport;
   projectCount: number; machineCount: number; workingCount: number; sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void; onSend: (text: string, mode?: "steer", attachments?: string[]) => Promise<void>;
   onChatUiState: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
@@ -278,14 +278,18 @@ function TurnContent({ blocks = [], fleet, nav, text, live, state, patch }: { st
 
 const msgCopyText = (m: ChatMessage) => m.text?.trim() ? m.text : (m.turnContent?.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n") ?? "");
 
-export const ChatMessages = memo(function ChatMessages({ messages, animateAfterId, onOpenCard, onOpenFleetSetup, onChatUiState }: Pick<Props, "messages"> & { animateAfterId?: string } & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
+type DecisionRow = { ts: number; element: React.ReactElement };
+
+const ChatMessages = memo(function ChatMessages({ messages, decisions, animateAfterId, onOpenCard, onOpenFleetSetup, onChatUiState }: Pick<Props, "messages"> & { decisions: DecisionRow[]; animateAfterId?: string } & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
   const anchor = animateAfterId ? messages.findIndex(msg => msg.id === animateAfterId) : -1;
   const entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map(msg => msg.id));
   let lastAssistant = -1;
   for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "assistant") { lastAssistant = i; break; }
-  return messages.map((msg, idx) => {
-    return <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={idx === lastAssistant} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} onChatUiState={onChatUiState} />;
-  });
+  const rows = messages.map((msg, idx) => ({
+    ts: msg.ts,
+    element: <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={idx === lastAssistant} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} onChatUiState={onChatUiState} />,
+  }));
+  return [...rows, ...decisions].sort((a, b) => a.ts - b.ts).map(row => row.element);
 });
 
 const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState }: {msg: ChatMessage; animate: boolean; last: boolean} & FleetNav & Partial<Pick<Props, "onChatUiState">>) {
@@ -446,7 +450,10 @@ class PreservePageAnchor extends Component<AnchorProps> {
   render() { return this.props.children; }
 }
 
-type ChatProps = Omit<Props, "busy" | `streaming${string}`> & {hasEarlier?: boolean; onEarlier: (mateId:string) => Promise<void>};
+type ChatProps = Omit<Props, "busy" | `streaming${string}`> & {
+  cards: Card[]; captainDecisions: CaptainDecision[];
+  hasEarlier?: boolean; onEarlier: (mateId: string) => Promise<void>;
+};
 export function ChatView(p: ChatProps) {
   const busy = useMateStream(p.mateId, s => !!s?.busy);
   const loadingEarlier = useRef(false);
@@ -458,7 +465,22 @@ export function ChatView(p: ChatProps) {
   const chatRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const initialTail = useRef<string | undefined>(undefined);
-  const isEmpty = p.messages.length === 0 && !busy && p.heldCards.length === 0;
+  const latest = new Map(p.captainDecisions.map(({ card, seq }) => [card.id, seq]));
+  const cards = new Map(p.cards.map(card => [card.id, card]));
+  const since = p.messages[0]?.ts ?? Infinity;
+  const decisions = p.captainDecisions.flatMap(({ seq, ts, card }) => {
+    if (p.mateId !== "firstmate" && card.mate !== p.mateId) return [];
+    const current = cards.get(card.id);
+    const pending = latest.get(card.id) === seq && current?.state === "held" && current.holder === "captain"
+      && current.cardUi?.promptId === card.cardUi?.promptId;
+    if (!pending && ts < since) return [];
+    return [{ ts, element: (
+      <DecisionCardSurface key={`decision-${seq}`} card={pending ? current : card} resolved={!pending}
+        onResolve={p.onResolveCard} onSnooze={p.onSnoozeCard} onUnsnooze={p.onUnsnoozeCard}
+        onUiStateChange={p.onCardUiState} onOpenCard={p.onOpenCard} />
+    ) }];
+  });
+  const isEmpty = p.messages.length === 0 && !busy && decisions.length === 0;
   initialTail.current ??= p.messages.at(-1)?.id;
 
   const scrollToBottom = useCallback(() => {
@@ -571,17 +593,10 @@ export function ChatView(p: ChatProps) {
           >
             <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
               <ActivityTranscript key={p.mateId}>
-              <PreservePageAnchor first={p.messages[0]?.id} viewport={scrollRef}>
-              <ChatMessages messages={p.messages} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />
-              </PreservePageAnchor>
-              {p.heldCards.length > 0 && (
-                <div className="space-y-3 pt-1">
-                  {p.heldCards.map((card) => (
-                    <DecisionCardSurface key={card.cardUi?.promptId ?? card.id} card={card} onResolve={p.onResolveCard} onSnooze={p.onSnoozeCard} onUnsnooze={p.onUnsnoozeCard} onUiStateChange={p.onCardUiState} onOpenCard={p.onOpenCard} />
-                  ))}
-                </div>
-              )}
-              <MateReply mateId={p.mateId} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
+                <PreservePageAnchor first={p.messages[0]?.id} viewport={scrollRef}>
+                  <ChatMessages messages={p.messages} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />
+                </PreservePageAnchor>
+                <MateReply mateId={p.mateId} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
               </ActivityTranscript>
               <div className="h-1" />
             </div>

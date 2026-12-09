@@ -1294,21 +1294,21 @@ export class FleetRuntime {
       initiativeCards: initiative ? this.cards.list({ mate: mateId, initiativeId: initiative.id }) : [],
       recent: (this.recentMateCards.get(mateId) ?? []).flatMap(id => this.cards.get(id) ?? []),
     });
+    const title = this.scrubber.scrubText(args.title.trim());
+    const searchDescription = args.summary.slice(0, 100);
     let card: Card;
     if (existing) {
       if (project && !existing.project) this.cards.assignCardProject(existing.id, project);
-      this.cards.hold(existing.id, holder, { cardUi, reason: args.summary, by: mateId });
-      card = this.cards.updateTitle(existing.id, args.title.slice(0, 36), args.summary.slice(0, 100))!;
+      card = this.cards.hold(existing.id, holder, { cardUi, title, searchDescription, reason: args.summary, by: mateId })!;
       this.touchMateCard(mateId, card);
     } else {
       card = this.cards.create({
-        mate: mateId, title: args.title.slice(0, 36), searchDescription: args.summary.slice(0, 100), body: cardUi.summary,
+        mate: mateId, title, searchDescription, body: cardUi.summary,
         state: "held", holder, cardUi, createdBy: mateId, project, kindSource: "mate:emit",
         initiativeId: initiative?.id, initiativeSource: args.initiativeId ? "manual" : "auto",
       });
       for (const blocked of blockedCards) this.cards.addNeeds(blocked.id, [card.id]);
     }
-    const title = this.scrubber.scrubText(args.title);
     return { status: "surfaced", card: card.id, title, holder: card.holder, ...(blockIds.length ? { blocks: blockIds } : {}), message: `Card ${card.id} surfaced to ${card.holder} ("${title}").` };
   }
 
