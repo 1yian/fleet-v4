@@ -49,6 +49,20 @@ function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequ
   );
 }
 
+const railX = (lane: number) => 4 + lane * 8;
+const railInset = ({ through, incoming }: NonNullable<NavNode["rail"]>) => railX(through + Number(!!incoming)) + 8;
+
+function DependencyRail({ rail }: { rail: NonNullable<NavNode["rail"]> }) {
+  const { through, incoming, outgoing } = rail;
+  const line = "absolute bg-[var(--border-strong)]";
+  return <span aria-hidden data-dependency-rail className="pointer-events-none absolute inset-0">
+    {Array.from({ length: through }, (_, lane) => <span key={lane} className={`${line} top-0 -bottom-0.5 w-px`} style={{ left: railX(lane) }} />)}
+    {incoming && <span className={`${line} top-0 w-px ${incoming === "branch" ? "-bottom-0.5" : "h-[15px]"}`} style={{ left: railX(through) }} />}
+    {outgoing && <span className={`${line} top-[14px] -bottom-0.5 w-px`} style={{ left: railX(through + Number(incoming === "branch")) }} />}
+    <span className={`${line} top-[14px] h-px`} style={{ left: railX(through), width: railInset(rail) + 2 - railX(through) }} />
+  </span>;
+}
+
 export const MateTree = memo(function MateTree({ mergeQueue = [], lanes, cards, reviewProgress, repos, hosts, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed }: {
   lanes: LaneConfig[]; mergeQueue?: BootstrapPayload["mergeQueue"]; cards: Card[]; reviewProgress?: BootstrapPayload["reviewProgress"];
   repos: RepoConfig[]; hosts: HostConfig[]; initiatives: Initiative[]; prefs: Record<string, boolean>; save: (k: string, v: boolean) => void;
@@ -69,9 +83,10 @@ export const MateTree = memo(function MateTree({ mergeQueue = [], lanes, cards, 
   const renderChildren = (n: NavNode, expanded: boolean) => {
     const children = shownChildren(n);
     if (!children.length) return null;
+    const marginLeft = n.rail ? railInset(n.rail) - 4 : undefined;
     return (
       <Collapsible open={expanded}>
-        <ul inert={!expanded} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
+        <ul inert={!expanded} style={{ marginLeft }} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
           {children.map(row)}
           {children.length < n.children.length && <li><button type="button" onClick={() => setClosedLimits((p) => ({ ...p, [n.key]: (p[n.key] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))} className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">Show older…</button></li>}
         </ul>
@@ -83,28 +98,30 @@ export const MateTree = memo(function MateTree({ mergeQueue = [], lanes, cards, 
   );
 
   function row(n: NavNode): ReactNode {
-    const { card, lane, project, initiative } = n, expanded = isExpanded(n, prefs);
+    const { card, lane, project, initiative, rail } = n, expanded = isExpanded(n, prefs);
     if (card) {
       const active = view.kind === "card" && view.cardId === card.id, queued = queueStatus(card, mergeQueue), status = queued?.status ?? n.status!, needs = n.prerequisites ?? [];
-      const waiting = n.railFrom ? `Starts after ${needs[0]?.title ?? n.railFrom}` : null, detail = waiting ?? (card.state === "held" && card.verify?.status === "failed" ? "Verification failed" : null);
+      const prerequisite = rail?.incoming ? needs[0]! : undefined;
+      const waiting = prerequisite ? (prerequisite.problem ? `Blocked by ${prerequisite.title} (${prerequisite.problem})` : `Starts after ${prerequisite.title}`) : null;
+      const detail = card.state === "held" && card.verify?.status === "failed" ? "Verification failed" : prerequisite?.problem ? waiting : null;
       const runningSince = status === "running" && card.runningSince != null ? card.runningSince : null;
-      const tooltip = [card.id, n.title, queued?.label ?? CARD_STATUS_LABELS[status], card.host ? hostLabel(card.host) : null, detail].filter(Boolean).join(" · ");
+      const tooltip = [card.id, n.title, queued?.label ?? CARD_STATUS_LABELS[status], card.host ? hostLabel(card.host) : null, waiting, detail !== waiting ? detail : null].filter(Boolean).join(" · ");
       return (
         <li key={n.key} data-card-id={card.id} className={`relative flex flex-col ${isClosed(card) ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]"}`}>
-          {n.railFrom && <span aria-hidden data-dependency-rail="from" className="pointer-events-none absolute left-[10.5px] top-0 h-[9px] w-px bg-[var(--border-strong)]" />}
-          {n.railTo && <span aria-hidden data-dependency-rail="to" className="pointer-events-none absolute left-[10.5px] top-[21px] -bottom-0.5 w-px bg-[var(--border-strong)]" />}
           <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : ""}`}>
-            <button type="button" aria-current={active ? "page" : undefined} onClick={() => onSelect({ kind: "card", cardId: card.id })} title={tooltip} className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg">
+            <button type="button" aria-current={active ? "page" : undefined} onClick={() => onSelect({ kind: "card", cardId: card.id })} title={tooltip} style={rail ? { paddingLeft: railInset(rail) } : undefined} className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg">
               <CardStatusGlyph status={status} label={queued?.label} className="mt-0.5" />
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>{runningSince !== null && <CardTime since={runningSince} tooltip={tooltip} />}</span>
                 {card.verify?.pull && <span className="block text-[11px]">PR {card.verify.pull.state} · CI {card.verify.pull.ci}{card.verify.pull.hold?.kind === "approval" ? " · needs GitHub approval" : card.verify.pull.hold?.kind === "blocked" ? " · blocked" : ""}</span>}
                 {(queued?.label || detail) && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{queued?.label ?? detail}</span>}
+                {waiting && waiting !== (queued?.label ?? detail) && <span className="sr-only">{waiting}</span>}
               </span>
             </button>
             {!!n.children.length && toggleBtn(n, expanded)}
           </div>
-          {!n.railFrom && !!needs.length && <RelatedBadge needs={needs} onSelect={onSelect} />}
+          {rail && <DependencyRail rail={rail} />}
+          {!prerequisite && !!needs.length && <RelatedBadge needs={needs} onSelect={onSelect} />}
           {renderChildren(n, expanded)}
         </li>
       );
