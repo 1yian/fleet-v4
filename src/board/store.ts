@@ -1,11 +1,10 @@
 import { MergeQueue } from "./mergeQueue.ts";
-import { TriggerStore } from "./triggers.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { EventBus } from "./bus.ts";
 import { decisionProject, mentionsTaskTitle, referencedCards } from "./decisionProject.ts";
-import { formatReportLine, latestWorkerReport, REPORT_EFFECTS, reportWaitError, reportWakesMate, type RecordedReport, type WorkerReport } from "./reports.ts";
+import { formatReportLine, REPORT_EFFECTS, reportWakesMate, type RecordedReport, type WorkerReport } from "./reports.ts";
 import {
   CardUiPayloadSchema,
   type BoardEvent, type Card, type CardAttachment, type CardState, type CardUiPayload,
@@ -58,13 +57,11 @@ CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type T
 
 const PIPELINE_OWNER_ACTORS = new Set(["system:review", "system:verify", "system:landing", "system:runner", "system:lease", "system:board", "board"]);
 
-const CHASE_ELIGIBLE = `c.state = 'held' AND c.holder != 'captain' AND c.claim_by IS NULL AND c.wait_json IS NULL
+const CHASE_ELIGIBLE = `c.state = 'held' AND c.holder != 'captain' AND c.claim_by IS NULL
   AND c.holder != 'merge-queue' AND c.kind_source IS NOT 'host:review' AND c.created_by != 'system:review-question'
   AND NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done')
   AND NOT EXISTS (SELECT 1 FROM cards q WHERE q.branch_from = c.id AND q.state = 'held' AND q.holder = 'captain')
-  AND (c.snooze_until IS NULL OR c.snooze_until <= ?)
-  AND NOT EXISTS (SELECT 1 FROM triggers t, json_each(t.spec, '$.link') link
-    WHERE link.value = c.id AND t.state = 'active' AND t.fires = 0 AND (t.expires IS NULL OR t.expires > ?))`;
+  AND (c.snooze_until IS NULL OR c.snooze_until <= ?)`;
 const CARD_SELECT = "SELECT c.*, (SELECT COUNT(*) FROM entries e WHERE e.card_id = c.id) AS entry_count FROM cards c";
 const parseJson = <T>(raw: unknown, fb: T): T => {
   if (typeof raw !== "string" || !raw) return fb;
@@ -75,32 +72,15 @@ export class CardStore {
   readonly dbPath: string;
   private readonly db: Database;
   readonly mergeQueue: MergeQueue;
-  readonly triggers: TriggerStore;
   private counter = 0;
 
-  constructor(fleetHome: string, private readonly bus: EventBus, projectHost:(owner:string,project:string)=>string|null=()=>null, scrub:(s:string)=>string=s=>s,
-    private readonly laneParent: (mate: string) => string = () => "firstmate") {
+  constructor(fleetHome: string, private readonly bus: EventBus, private readonly laneParent: (mate: string) => string = () => "firstmate") {
     this.dbPath = join(fleetHome, "board", "fleet.db");
     this.db = new Database(this.dbPath, { create: true });
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA foreign_keys = ON");
     this.db.run(SCHEMA_SQL);
     this.mergeQueue = new MergeQueue(this.db, () => this.bus.publish("merge_queue.updated", {}));
-    this.triggers = new TriggerStore(this.db, (t,event) => {
-      const body=scrub((t.spec.body??t.spec.note).replace(/\{\{event\.([\w.]+)\}\}/gu,(_,path:string)=>{
-        let v:unknown=event; for(const k of path.split('.')) v=v && typeof v==='object' && Object.hasOwn(v,k)?(v as Row)[k]:undefined;
-        return typeof v==='string'||typeof v==='number'?String(v):'';
-      }));
-      if(t.spec.do!=='wake') return this.create({mate:t.owner,title:t.spec.note,body,rigor:t.spec.rigor,createdBy:'trigger:'+t.id,
-        ...(t.spec.do==='dispatch'?{project:t.spec.project,host:projectHost(t.owner,t.spec.project!)}:{state:'held',holder:t.owner,cardUi:{summary:body,actions:[],uiState:{}}})}).id;
-      this.emit("trigger.fired", null, { id: t.id }, { mate:t.owner, note:body }); return "wake";
-    }, () => this.bus.publish("trigger.updated", {}), t=>{
-      if(t.spec.do==='wake') return;
-      if(t.spec.do==='dispatch') projectHost(t.owner,t.spec.project!);
-      const summary=t.owner+' created '+t.id+' ('+t.spec.when+' → '+t.spec.do+'): '+t.spec.note;
-      this.create({mate:t.owner,title:'New automation: '+t.spec.note,body:summary,state:'held',holder:t.owner,createdBy:'trigger-review:'+t.id,
-        cardUi:{summary,uiState:{},actions:['Keep','Pause'].map((label,i)=>({id:label.toLowerCase(),label,style:i?'secondary':'primary',isDefault:!i,declines:false,effect:'approve'}))}});
-    });
     const cols = this.db.query("PRAGMA table_info(cards)").all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "initiative_id")) this.db.run("ALTER TABLE cards ADD COLUMN initiative_id TEXT");
     if (!cols.some((c) => c.name === "initiative_source")) this.db.transaction(() => {
@@ -123,7 +103,6 @@ export class CardStore {
         project = (SELECT builder.project FROM cards builder WHERE builder.id = review.branch_from)
         WHERE review.created_by = 'system:review'`);
     })();
-    if (!cols.some((c) => c.name === "wait_json")) this.db.run("ALTER TABLE cards ADD COLUMN wait_json TEXT");
     const chaseCols = this.db.query("PRAGMA table_info(card_chases)").all() as Array<{ name: string }>;
     if (!chaseCols.some((c) => c.name === "chase_count")) this.db.run("ALTER TABLE card_chases ADD COLUMN chase_count INTEGER NOT NULL DEFAULT 0");
     const inboxCols = this.db.query("PRAGMA table_info(mate_inbox)").all() as Array<{ name: string }>;
@@ -156,8 +135,6 @@ export class CardStore {
     const { lastInsertRowid } = this.db.query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)").run(type, cardId, JSON.stringify(payload), Date.now());
     // Tracking cards are bookkeeping; review outcomes notify the builder's mate explicitly.
     if (wake && wake.mate !== "captain" && (!cardId || !this.db.query("SELECT 1 FROM cards WHERE id = ? AND kind_source = 'host:review'").get(cardId))) {
-      // A later actionable result supersedes the generic activity that released a wait.
-      if (cardId && type !== "card.wait_activity") this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND seq IN (SELECT seq FROM events WHERE card_id = ? AND type = 'card.wait_activity')").run(wake.mate, cardId);
       const coalesceType = wake.coalesceKind;
       if (coalesceType) {
         if (cardId) this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND card_id = ?)").run(wake.mate, coalesceType, cardId);
@@ -191,7 +168,7 @@ export class CardStore {
         WHERE (c.state IN ('done','canceled') AND e.type NOT IN ('card.reopened', 'card.done'))
           OR (e.type IN ('card.chased','card.stalled_child') AND (NOT (${CHASE_ELIGIBLE}) OR json_extract(c.verify_json, '$.awaitingReviewAnswers') = 1))
           OR (e.type IN ('review.question','review.question_reminder') AND (c.state != 'held' OR c.holder != m.mate OR json_extract(c.verify_json, '$.awaitingReviewAnswers') IS NOT 1))
-      )`).run(mate, now, now);
+      )`).run(mate, now);
       if (pipelineActive) {
         const chases = this.db.query("SELECT m.seq, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND e.type IN ('card.chased','card.stalled_child')").all(mate) as { seq: number; card_id: string }[];
         for (const chase of chases) if (pipelineActive(chase.card_id)) this.db.query("DELETE FROM mate_inbox WHERE seq = ?").run(chase.seq);
@@ -222,58 +199,6 @@ export class CardStore {
     }));
   }
 
-  setWait(id: string, declaredBy: string, input: { reason: string; until?: number; trigger?: string; workerReportId?: string } | null): Card {
-    const card = this.get(id);
-    if (!card || card.state === "done" || card.state === "canceled") throw new Error("Expected an open card.");
-    if (!input) return this.clearWait(id, "cleared") ?? card;
-    const at = Date.now();
-    const wait = { ...input, declaredBy, at, until: input.until ?? at + 4 * 3_600_000 };
-    const updated = this.patchCard(id, { wait_json: JSON.stringify(wait) })!;
-    this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
-    this.db.query("DELETE FROM mate_inbox WHERE seq IN (SELECT seq FROM events WHERE card_id = ? AND type IN ('card.chased','card.stalled_child','card.wait_cleared'))").run(id);
-    this.emit("card.wait_declared", id, { card: updated });
-    return updated;
-  }
-
-  // Discard a superseded system wait without waking its declarer. Do not
-  // disturb waits linked to user-managed triggers, even if the text matches.
-  discardWait(id: string, reason: string): void {
-    this.db.transaction(() => {
-      const wait = this.get(id)?.wait;
-      if (wait?.reason === reason && !wait.trigger) this.releaseWait(id, "superseded", Date.now(), false);
-    })();
-  }
-
-  private clearWait(id: string, cause: string, now = Date.now()): Card | null {
-    return this.db.transaction(() => this.releaseWait(id, cause, now))();
-  }
-
-  private releaseWait(id: string, cause: string, now: number, notify = true): Card | null {
-    const wait = this.get(id)?.wait;
-    if (!wait) return null;
-    const card = this.patchCard(id, { wait_json: null })!;
-    if (notify && cause === "expired" && wait.workerReportId) {
-      const latest = latestWorkerReport(this.listEntries(id), card.epoch);
-      if (latest?.entry.id === wait.workerReportId && latest.report.status === "paused") {
-        this.postReport(card, latest.entry.text, { ...latest.report, status: "paused-expired", stateAfter: card.state, needs: latest.report.needs ?? "Review the wait and resume or redirect work" }, "system:runner");
-        this.emit("card.wait_cleared", id, { card: this.get(id)!, cause });
-        return card;
-      }
-    }
-    const minutes = Math.max(1, Math.round((now - wait.at) / 60_000));
-    const elapsed = minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
-    this.emit(cause === "verification updated" ? "card.wait_activity" : "card.wait_cleared", id, { card, cause }, notify ? {
-      mate: wait.declaredBy, note: cause === "expired" ? `${id} still waiting on ${wait.reason} after ${elapsed}` : `${id} wait cleared (${cause}): ${wait.reason}`,
-    } : undefined);
-    return card;
-  }
-
-  // Trigger dispatchers call this once with the fired trigger ID.
-  fireWaitTrigger(trigger: string): void {
-    const rows = this.db.query("SELECT id FROM cards WHERE json_extract(wait_json, '$.trigger') = ?").all(trigger) as { id: string }[];
-    for (const { id } of rows) this.clearWait(id, "trigger fired");
-  }
-
   enqueueStaleChases(
     opts?: { readonly pipelineActive?: (id: string) => boolean; readonly baseMs?: number; readonly maxIntervalMs?: number; readonly maxCount?: number; readonly now?: number },
   ): number {
@@ -281,9 +206,7 @@ export class CardStore {
     const baseMs = opts?.baseMs ?? CHASE_BASE_MS;
     const maxIntervalMs = opts?.maxIntervalMs ?? CHASE_MAX_INTERVAL_MS;
     const maxCount = opts?.maxCount ?? CHASE_MAX_COUNT;
-    const expired = this.db.query("SELECT id FROM cards WHERE json_extract(wait_json, '$.until') <= ?").all(now) as { id: string }[];
-    for (const { id } of expired) this.clearWait(id, "expired", now);
-    const rows = this.db.query(`SELECT c.id, c.title, c.holder, c.mate, c.updated_at, json_extract(c.verify_json, '$.awaitingReviewAnswers') AS review_pending FROM cards c WHERE ${CHASE_ELIGIBLE} AND NOT EXISTS (SELECT 1 FROM gate_checkpoints g WHERE g.card_id = c.id AND g.kind = 'merge') AND c.updated_at <= ?`).all(now, now, now - Math.min(baseMs, REVIEW_QUESTION_REMINDER_MS)) as Array<{ id: string; title: string; holder: string; mate: string; updated_at: number; review_pending: number | null }>;
+    const rows = this.db.query(`SELECT c.id, c.title, c.holder, c.mate, c.updated_at, json_extract(c.verify_json, '$.awaitingReviewAnswers') AS review_pending FROM cards c WHERE ${CHASE_ELIGIBLE} AND NOT EXISTS (SELECT 1 FROM gate_checkpoints g WHERE g.card_id = c.id AND g.kind = 'merge') AND c.updated_at <= ?`).all(now, now - Math.min(baseMs, REVIEW_QUESTION_REMINDER_MS)) as Array<{ id: string; title: string; holder: string; mate: string; updated_at: number; review_pending: number | null }>;
     const hasPendingWake = (cardId: string, mate: string) =>
       Boolean(this.db.query("SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND m.quiet = 0 AND e.card_id = ? LIMIT 1").get(mate, cardId));
     let count = 0;
@@ -351,7 +274,6 @@ export class CardStore {
       worktreePath: r.worktree_path as string | null, branchName: r.branch_name as string | null, prUrl: r.pr_url as string | null,
       directResume: r.direct_resume === 1, cardUi: parsedUi?.success ? parsedUi.data : null,
       attachments: parseJson<CardAttachment[]>(r.attachments_json, []), verify: parseJson<VerifySummary | null>(r.verify_json, null),
-      wait: parseJson<Card["wait"]>(r.wait_json, null),
       snoozeUntil: r.snooze_until as number | null, epoch: r.epoch as number, attempts: r.attempts as number,
       leaseUntil: r.lease_until as number | null,
       runningSince: r.state === "running" ? (r.running_since ?? r.created_at) as number : null,
@@ -604,10 +526,6 @@ export class CardStore {
     if (patch.branchName !== undefined) cols.branch_name = patch.branchName;
     if (patch.prUrl !== undefined) cols.pr_url = patch.prUrl;
     if (patch.rigor !== undefined) cols.rigor = patch.rigor;
-    const prevVerifyStatus = existing.verify?.status;
-    if (patch.verify && patch.verify.status !== prevVerifyStatus && (patch.verify.status === "failed" || patch.verify.status === "merged")) {
-      this.clearWait(id, "verification updated");
-    }
     if (patch.verify !== undefined) cols.verify_json = patch.verify ? JSON.stringify(patch.verify) : null;
     return this.db.transaction(()=>{
       const card = this.patchCard(id, cols)!;
@@ -638,14 +556,8 @@ export class CardStore {
       : !input.internal && input.by === "captain" && (input.kind === "reply" || input.kind === "answer") && card && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain"
       ? { mate: card.holder, note: `${card.id} ${card.title} - captain replied: ${input.text}` }
       : undefined;
-    const wait = card?.wait;
     const delivery = inbox === undefined ? wake : inbox ?? undefined;
     this.emit("entry.posted", cardId, { entry }, delivery);
-    if (wait && !input.internal) {
-      const updated = this.patchCard(cardId, { wait_json: null });
-      this.emit("card.wait_activity", cardId, { card: updated }, inbox === null || (delivery && !("quiet" in delivery && delivery.quiet)) ? undefined :
-        { mate: wait.declaredBy, note: `${cardId} ${input.kind} from ${input.by}; wait cleared.` });
-    }
     return entry;
   }
 
@@ -803,8 +715,6 @@ export class CardStore {
     return this.db.transaction(() => {
       const live = this.get(id);
       if (!live || live.state !== "running" || live.epoch !== epoch) return null;
-      const invalidWait = reportWaitError(input);
-      if (invalidWait) throw new Error(invalidWait);
       const { summary, ...fields } = input;
       const effect = REPORT_EFFECTS[input.status];
       const patch: Record<string, string | number | null> = {};
@@ -812,7 +722,6 @@ export class CardStore {
       if (effect !== "continue") {
         Object.assign(patch, { state: "held", holder: live.mate, lease_until: null, claim_by: null, snooze_until: null });
         if (effect === "verify") {
-          patch.wait_json = null;
           const pull = live.verify?.pull;
           if (pull && input.commit && input.commit !== pull.head) {
             patch.card_ui_json = null;
@@ -825,10 +734,9 @@ export class CardStore {
       const report = { ...fields, epoch, stateAfter: card.state };
       const by = opts?.synthetic ? "system:runner" : `worker:${id}`;
       if (effect === "verify" && card.project) this.checkpointGate(id, "merge", { epoch, state: card.state, holder: card.holder, options: {}, settlingWorker: true });
-      const entry = effect === "verify"
-        ? this.addEntry(id, { by, kind: "report", text: summary, meta: { report } })
-        : this.postReport(card, summary, report, by);
-      const updated = effect === "wait" ? this.setWait(id, card.mate, { reason: summary, until: input.until, workerReportId: entry.id }) : this.get(id)!;
+      if (effect === "verify") this.addEntry(id, { by, kind: "report", text: summary, meta: { report } });
+      else this.postReport(card, summary, report, by);
+      const updated = this.get(id)!;
       if (input.status === "failed") this.emit("card.failed", id, { card: updated });
       if (effect !== "continue") this.emit("card.held", id, { card: updated, holder: updated.holder });
       else if (input.pr) this.emit("card.updated", id, { card: updated });
@@ -872,14 +780,14 @@ export class CardStore {
   closeCard(id: string, result: string, by = "firstmate"): { readonly card: Card; readonly unlocked: Card[] } | null {
     return this.db.transaction(() => {
       if (!this.get(id)) return null;
-      this.patchCard(id, { wait_json: null, state: "done", result, claim_by: null, lease_until: null, snooze_until: null });
+      this.patchCard(id, { state: "done", result, claim_by: null, lease_until: null, snooze_until: null });
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
       if (result) this.addEntry(id, { by, kind: "status", text: result });
       const card = this.get(id)!;
       this.emit("card.done", id, { card, result }, by === "system:landing" ? { mate: card.mate, note: `${id} landed: ${result}`, quiet: true } : undefined);
       const reviewChildren = this.db.query("SELECT id FROM cards WHERE branch_from = ? AND created_by IN ('system:review', 'system:review-question') AND state NOT IN ('done', 'canceled')").all(id) as Array<{ id: string }>;
       for (const child of reviewChildren) {
-        this.patchCard(child.id, { wait_json: null, state: "done", result: `Parent card ${id} completed.`, claim_by: null, lease_until: null, snooze_until: null });
+        this.patchCard(child.id, { state: "done", result: `Parent card ${id} completed.`, claim_by: null, lease_until: null, snooze_until: null });
         this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(child.id);
         const closedChild = this.get(child.id)!;
         this.emit("card.done", child.id, { card: closedChild, result: closedChild.result });
@@ -901,12 +809,12 @@ export class CardStore {
   private cancelInTx(id: string, reason: string, by: string, opts?: { readonly cancelExclusiveNeeds?: boolean }): { readonly card: Card; readonly canceledDeps: Card[]; readonly impactedDependents: Card[] } | null {
     const existing = this.get(id);
     if (!existing) return null;
-    this.patchCard(id, { wait_json: null, state: "canceled", result: reason, claim_by: null, lease_until: null, snooze_until: null });
+    this.patchCard(id, { state: "canceled", result: reason, claim_by: null, lease_until: null, snooze_until: null });
     this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(id);
     if (reason) this.addEntry(id, { by, kind: "status", text: `Canceled: ${reason}` });
     const reviewChildren = this.db.query("SELECT id FROM cards WHERE branch_from = ? AND created_by IN ('system:review', 'system:review-question') AND state NOT IN ('done', 'canceled')").all(id) as Array<{ id: string }>;
     for (const child of reviewChildren) {
-      this.patchCard(child.id, { wait_json: null, state: "canceled", result: `Parent card ${id} canceled.`, claim_by: null, lease_until: null, snooze_until: null });
+      this.patchCard(child.id, { state: "canceled", result: `Parent card ${id} canceled.`, claim_by: null, lease_until: null, snooze_until: null });
       this.db.query("DELETE FROM card_chases WHERE card_id = ?").run(child.id);
       const canceledChild = this.get(child.id)!;
       this.emit("card.canceled", child.id, { card: canceledChild, reason: canceledChild.result });

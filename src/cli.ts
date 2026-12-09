@@ -36,11 +36,7 @@ export async function createFleetInstance(opts?: {
   const secretStore = new SecretStore(fleetHome);
   const bus = new EventBus();
   const scrubber = new SecretScrubber(secretStore, (e) => bus.publish("security.redacted", { count: e.count, names: e.names }));
-  const cards = new CardStore(fleetHome, bus,(owner,project)=>{
-    const repo=configStore.getRepo(project), lane=configStore.get().lanes.find(l=>l.id===owner);
-    if(!repo || (owner!=='firstmate' && (!lane || (lane.allowedRepos.length && !lane.allowedRepos.includes(project))))) throw Error('Project unavailable to trigger owner');
-    return null;
-  },s=>scrubber.scrubText(s), mate => configStore.get().lanes.find(lane => lane.id === mate)?.parentMateId ?? "firstmate");
+  const cards = new CardStore(fleetHome, bus, mate => configStore.get().lanes.find(lane => lane.id === mate)?.parentMateId ?? "firstmate");
   cards.backfillDecisionProjects(cfg.repos);
   const router = new ModelRouter(cfg);
   const decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
@@ -127,7 +123,7 @@ async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
   }
 }
 
-const AXI_COMMANDS = new Set(["models", "queue", "trigger", "cards", "card", "view", "dispatch", "initiative", "needs", "emit", "decide", "evidence", "merge", "close", "cancel", "setup", "ui", "status"]);
+const AXI_COMMANDS = new Set(["models", "queue", "cards", "card", "view", "dispatch", "initiative", "needs", "escalate", "return", "emit", "decide", "evidence", "merge", "close", "cancel", "setup", "ui", "status"]);
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);

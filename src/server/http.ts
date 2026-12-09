@@ -107,17 +107,6 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["DELETE", /^\/api\/accounts\/([\w-]+)$/u, async ({m}) => {const id = dec(m); if (!(await runtime.router.getAccountStatuses()).some(a => a.id === id)) return notFound(); await runtime.router.accounts.delete(id); return json({ok:true});}],
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
-    ["GET", /^\/api\/triggers\/([^/]+)$/u, ({m})=>json(runtime.cards.triggers.manage(dec(m),"show"))],
-    ["POST", /^\/api\/triggers\/([^/]+)$/u, async ({req,m})=>{
-      const operator=runtime.getOperatorToken();
-      if(!operator || req.headers.get('authorization')!==`Bearer ${operator}`) return json({error:'Captain operator token required'},403);
-      const {op,spec,owner}=await readJson<{op:string;spec:unknown;owner:string}>(req);
-      if(op==='add') {
-        if(owner!=='firstmate' && !runtime.configStore.get().lanes.some(l=>l.id===owner)) return json({error:'Unknown owner'},400);
-        return json(runtime.cards.triggers.add(owner,spec));
-      }
-      return json(op==='edit'?runtime.cards.triggers.edit(dec(m),spec):runtime.cards.triggers.manage(dec(m),op));
-    }],
     ["POST", /^\/api\/queue\/([^/]+)$/u, async ({req,m}) => {
       const operator = runtime.getOperatorToken();
       if (!operator || req.headers.get("authorization") !== `Bearer ${operator}`) return json({error:"Captain operator token required"},403);
@@ -128,7 +117,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
       const cards = runtime.cards.list();
       return json({
-        config: runtime.configStore.get(), mergeQueue:runtime.cards.mergeQueue.list(), triggers:runtime.cards.triggers.list(), pulse: runtime.cards.getPulse(), cards, initiatives: runtime.cards.listInitiatives(),
+        config: runtime.configStore.get(), mergeQueue:runtime.cards.mergeQueue.list(), pulse: runtime.cards.getPulse(), cards, initiatives: runtime.cards.listInitiatives(),
         reviewProgress: boardReviewProgress(cards, (id) => runtime.cards.listEntries(id)),
         inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), accounts, jev: runtime.decisions.getStats(),
         sandbox: checkSandboxReadiness(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40),

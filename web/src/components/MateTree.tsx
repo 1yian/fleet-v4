@@ -51,13 +51,12 @@ function formatElapsed(ms: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function CardTime({ time, tooltip }: { time: { since: number } | { until: number }; tooltip: string }) {
+function CardTime({ since, tooltip }: { since: number; tooltip: string }) {
   const now = useContext(Now);
-  const running = "since" in time;
-  const label = running ? formatElapsed(now - time.since) : `${formatElapsed(time.until - now)} left`;
+  const label = formatElapsed(now - since);
   return (
-    <span title={`${tooltip} · ${running ? "Running for " : ""}${label}`} className="shrink-0 whitespace-nowrap text-[11px] font-normal tabular-nums text-[var(--text-muted)]">
-      {running && <span className="sr-only">Running for </span>}{label}
+    <span title={`${tooltip} · Running for ${label}`} className="shrink-0 whitespace-nowrap text-[11px] font-normal tabular-nums text-[var(--text-muted)]">
+      <span className="sr-only">Running for </span>{label}
     </span>
   );
 }
@@ -90,11 +89,10 @@ function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequ
 }
 
 export const MateTree = memo(function MateTree({
-  mergeQueue = [], triggers, lanes, cards, reviewProgress, repos, hosts, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed,
+  mergeQueue = [], lanes, cards, reviewProgress, repos, hosts, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed,
 }: {
   lanes: LaneConfig[];
   mergeQueue?: import("../types.ts").BootstrapPayload["mergeQueue"];
-  triggers:import("../types.ts").Trigger[];
   cards: Card[];
   reviewProgress?: BootstrapPayload["reviewProgress"];
   repos: RepoConfig[];
@@ -119,7 +117,7 @@ export const MateTree = memo(function MateTree({
   }, [closedLimits]);
   const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed, reviewProgress), [lanes, cards, initiatives, repos, showClosed, reviewProgress]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
-  const clockActive = useMemo(() => cards.some((card) => card.state === "running" || card.wait), [cards]);
+  const clockActive = useMemo(() => cards.some((card) => card.state === "running"), [cards]);
 
   const renderChildren = (n: NavNode, expanded: boolean) => {
     const children = shownChildren(n);
@@ -155,19 +153,6 @@ export const MateTree = memo(function MateTree({
 
   const hostLabel = (id: string) => hostLabels.get(id) ?? (id || "local");
 
-  function triggerControls(owner: string) {
-    const watches = triggers.filter((t) => t.owner === owner);
-    const closed = watches.filter((t) => t.state === "fired" || t.state === "expired");
-    const renderTrigger = (t: (typeof watches)[number]) => <button key={t.id} className="block w-full py-1 text-left hover:text-[var(--text-primary)]" onClick={() => onSelect({ kind: "trigger", id: t.id, owner })}>
-      ◷ {t.spec.note}<small className="block pl-3">{t.state === "active" ? (t.spec.when.startsWith("event:") ? "Listening" : "Next " + new Date(t.next).toLocaleTimeString()) : t.state}{t.last ? " · Last " + new Date(t.last).toLocaleTimeString() : ""}{t.expires ? " · " + Math.max(0, Math.ceil((t.expires - Date.now()) / 60000)) + "m left" : ""}</small>
-    </button>;
-    return <>
-      {watches.filter((t) => t.state !== "fired" && t.state !== "expired").map(renderTrigger)}
-      {closed.length > 0 && <details><summary>Closed triggers · {closed.length}</summary>{closed.map(renderTrigger)}</details>}
-      <button className="py-1" onClick={() => onSelect({ kind: "trigger", id: "new", owner })}>+ New trigger</button>
-    </>;
-  }
-
   function row(n: NavNode): ReactNode {
     const { card, lane, project, initiative } = n;
     const expanded = isExpanded(n, prefs);
@@ -177,13 +162,11 @@ export const MateTree = memo(function MateTree({
       const queued = queueStatus(card, mergeQueue);
       const status = queued?.status ?? n.status!;
       const needs = n.prerequisites ?? [];
-      const waiting = card.wait ? `waiting: ${card.wait.reason}` : n.railFrom
-        ? `Starts after ${needs[0]?.title ?? n.railFrom}` : null;
+      const waiting = n.railFrom ? `Starts after ${needs[0]?.title ?? n.railFrom}` : null;
       const location = card.host ? hostLabel(card.host) : null;
       const failure = card.state === "held" && card.verify?.status === "failed";
       const detail = waiting ?? (failure ? "Verification failed" : null);
-      const time = card.wait ? { until: card.wait.until }
-        : status === "running" && card.runningSince != null ? { since: card.runningSince } : null;
+      const runningSince = status === "running" && card.runningSince != null ? card.runningSince : null;
       const tooltip = [card.id, n.title, queued?.label ?? CARD_STATUS_LABELS[status], location, detail].filter(Boolean).join(" · ");
       return (
         <li
@@ -205,7 +188,7 @@ export const MateTree = memo(function MateTree({
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-1.5 leading-snug">
                 <span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>
-                {time && <CardTime time={time} tooltip={tooltip} />}
+                {runningSince !== null && <CardTime since={runningSince} tooltip={tooltip} />}
               </span>
               {card.verify?.pull && <span className="block text-[11px]">PR {card.verify.pull.state} · CI {card.verify.pull.ci}{card.verify.pull.hold?.kind === "approval" ? " · needs GitHub approval" : card.verify.pull.hold?.kind === "blocked" ? " · blocked" : ""}</span>}
               {(queued?.label || detail) && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{queued?.label ?? detail}</span>}
@@ -213,7 +196,6 @@ export const MateTree = memo(function MateTree({
           </button>
           {!!n.children.length && toggleBtn(n, expanded)}
           </div>
-        {triggers.filter(t => t.state === 'active' && !t.fires && t.spec.link.includes(card.id)).map(t=><button key={t.id} className="ml-8 block text-xs text-[var(--text-muted)]" onClick={()=>onSelect({kind:'trigger',id:t.id,owner:t.owner})}>Waiting on trigger {t.id}</button>)}
           {!n.railFrom && !!needs.length && <RelatedBadge needs={needs} onSelect={onSelect} />}
           {renderChildren(n, expanded)}
         </li>
@@ -303,18 +285,14 @@ export const MateTree = memo(function MateTree({
           {target && (n.children.length > 0 || lane) && toggleBtn(n, expanded, project ? "project " : "")}
         </div>
         {project?.id && <small className="block ml-7 truncate text-[var(--text-muted)]">Merge queue: {queue.length} · next: {queue.find(row => row.phase !== "pending")?.id ?? "—"}</small>}
-        {lane && expanded && <div className="ml-7 text-xs text-[var(--text-muted)]">{triggerControls(lane.id)}</div>}
         {renderChildren(n, expanded)}
       </li>
     );
   }
 
   return (
-    <>
-      <nav aria-label="Lane, project, initiative, and card hierarchy">
-        <RunningClock active={clockActive}><ul className="space-y-0.5">{root.children.map(row)}</ul></RunningClock>
-      </nav>
-      <div role="group" aria-label="First Mate triggers" className="px-3 text-xs text-[var(--text-muted)]">{triggerControls("firstmate")}</div>
-    </>
+    <nav aria-label="Lane, project, initiative, and card hierarchy">
+      <RunningClock active={clockActive}><ul className="space-y-0.5">{root.children.map(row)}</ul></RunningClock>
+    </nav>
   );
 });

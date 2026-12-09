@@ -50,7 +50,7 @@ import { runProjectCheck } from "../runner/projectCheck.ts";
 import { hostCheckGate, liveHostEvidence, recordHostEvidence } from "./hostEvidence.ts";
 import { holdVerificationFailure, legacyReviewDecision, pendingReviewFindings, recordReviewAnswer, resolveLegacyReviewQuestion, routeFindings } from "./reviewHandoff.ts";
 import { restoreReviewTools, runReviewRound } from "./reviewRound.ts";
-import { formatReportEvidence, latestWorkerReport, readReport, REPORT_EFFECTS, reportAdvice, reportWaitError, type WorkerReport } from "../board/reports.ts";
+import { formatReportEvidence, latestWorkerReport, readReport, REPORT_EFFECTS, reportAdvice, type WorkerReport } from "../board/reports.ts";
 import { ReviewWorkerTools } from "./reviewWorker.ts";
 import { OptChatArchive } from "./optchat.ts";
 import { CaptainInbox, waitForMateInput, type BusyMode } from "./captainInbox.ts";
@@ -200,8 +200,7 @@ export class FleetRuntime {
   private readonly upstreamScans = new Map<string, Promise<void>>();
   private readonly nextPullPoll = new Map<string, number>();
   private lastUpstreamPoll = 0;
-  private triggerTicks=new Set<Promise<void>>();
-  private stopTriggerEvents?:()=>void;
+  private backgroundTicks = new Set<Promise<void>>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private draining = false;
@@ -534,11 +533,6 @@ export class FleetRuntime {
     this.harness.resume();
     this.dreaming.seedScheduleIfNew();
     await diagPromise;
-    let eventsQueued=false;
-    this.stopTriggerEvents=this.bus.subscribe(e=>{
-      if(eventsQueued || !(e.type.startsWith('card.') || e.type==='merge.landed')) return;
-      eventsQueued=true; queueMicrotask(()=>{ eventsQueued=false; if(!this.stopped) this.cards.triggers.pollEvents(); });
-    });
     this.stopDreamCardWatch = this.bus.subscribe((e) => {
       if (this.stopped || (e.type !== "card.done" && e.type !== "card.canceled")) return;
       const cardId = typeof e.data["cardId"] === "string" ? e.data["cardId"] : undefined;
@@ -610,7 +604,6 @@ export class FleetRuntime {
         return {
           card,
           entries: this.cards.listEntries(cardId, false),
-          waitingOnTriggers:this.cards.triggers.list().filter(t=>t.state==="active" && !t.fires && t.spec.link.includes(cardId)).map(t=>t.id),
           initiative: init ? { id: init.id, title: init.title } : null,
           unblocks: this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state })),
         };
@@ -628,10 +621,8 @@ export class FleetRuntime {
           issues: r.issues.map((i) => ({ severity: i.severity, title: i.title, detail: i.detail })),
         };
       },
-      trigger:(owner,op,id,input)=>op==="add"?{trigger:this.cards.triggers.add(owner,input)}:op==="ls"?{triggers:this.cards.triggers.list(owner)}:this.cards.triggers.manage(id,op,owner),
       dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }, p.mateId),
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
-      setWait: (id, mate, input) => this.cards.setWait(id, mate, input),
       addNeeds: (cardId, needs) => {
         try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; }
         catch (err) { return { status: "failed", message: `Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}` }; }
@@ -644,7 +635,17 @@ export class FleetRuntime {
           return this.cards.hold(id, card.mate, { by: mate, reason: this.scrubber.scrubText(summary) })!;
         }
         const parent = this.cards.parentMate(mate);
-        if (!parent) throw new Error("First Mate uses fleet emit to reach the captain.");
+        if (!parent) {
+          if (card.verify?.awaitingReviewAnswers) throw new Error("Use fleet emit --card <id> --review-finding <fid> for review questions.");
+          const latestReport = latestWorkerReport(this.cards.listEntries(id, false), card.epoch);
+          const text = this.scrubber.scrubText(summary?.trim() || card.cardUi?.summary?.trim() || latestReport?.entry.text?.trim() || card.title);
+          const cardUi: CardUiPayload = {
+            ...(card.cardUi ?? { actions: [], uiState: {} }),
+            summary: text,
+            uiState: card.cardUi?.uiState ?? {},
+          };
+          return this.cards.hold(id, "captain", { cardUi, reason: text, by: mate })!;
+        }
         return this.cards.hold(id, parent, { by: mate, reason: this.scrubber.scrubText(summary || "Needs your judgment.") })!;
       },
       emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", args, p.mateId),
@@ -716,8 +717,6 @@ export class FleetRuntime {
           spec: ui.spec && JSON.parse(this.scrubber.scrubText(JSON.stringify(ui.spec))) as GenerativeUiSpec,
           html: scrub(ui.html), uiState: {},
         } : undefined;
-        const invalidWait = reportWaitError(clean);
-        if (invalidWait) return { status: "failed", message: invalidWait };
         const card = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { cardUi });
         if (!card) return { status: "failed", message: `Card ${p.cardId} is no longer running for this worker.` };
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
@@ -756,9 +755,8 @@ export class FleetRuntime {
       }
     }
     this.stopGrouping?.();
-    this.stopTriggerEvents?.();
     this.stopDreamCardWatch?.();
-    await Promise.allSettled([...this.triggerTicks, ...this.upstreamScans.values()]);
+    await Promise.allSettled([...this.backgroundTicks, ...this.upstreamScans.values()]);
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.harness?.close(BACKGROUND_CONTEXT);
@@ -1226,9 +1224,18 @@ export class FleetRuntime {
     return { status: "dispatched", card: card.id, title, host: card.host, rigor: card.rigor ?? (card.project ? this.configStore.getRepo(card.project)?.rigor : undefined) ?? "standard", message: `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${title}"${card.host ? `, machine=${card.host}` : ""}).` };
   }
 
-  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange; readonly reviewFindingId?: string }, mateId: string): Promise<ActionReply> {
+  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly pendingChange?: PendingRepoChange; readonly reviewFindingId?: string }, mateId: string): Promise<ActionReply> {
     const meta = this.conversationMeta.get(convId);
     const targetCardId = args.pendingChange ? undefined : (args.cardId ?? meta?.cardId);
+    const blockIds = [...new Set((args.blocks ?? []).map((id) => id.trim()).filter(Boolean))];
+    if (blockIds.length && targetCardId) return { status: "failed", message: "Use either --card or --blocks, not both." };
+    const blockedCards: Card[] = [];
+    for (const blockId of blockIds) {
+      const blocked = this.cards.get(blockId);
+      if (!blocked) return { status: "failed", message: `Blocked card ${blockId} not found.` };
+      if (blocked.state === "done" || blocked.state === "canceled") return { status: "failed", message: `Blocked card ${blockId} is already closed.` };
+      blockedCards.push(blocked);
+    }
     const holder = args.pendingChange && mateId !== "firstmate" ? mateId : "captain";
     if (holder === "captain" && mateId !== "firstmate") return { status: "failed", message: "Only First Mate emits to the captain. Use fleet escalate <card>." };
     const draft = targetCardId ? this.cards.get(targetCardId) : null;
@@ -1274,7 +1281,8 @@ export class FleetRuntime {
       mergeApprovalHead: existing && choices?.some(isMergeApproval) ? pendingMergeHead(existing, existingRepo) : undefined,
     };
     const text = `${args.title}\n${args.summary}`;
-    const related = referencedCards(text).filter(id => id !== targetCardId).flatMap(id => this.cards.get(id) ?? []);
+    const relatedIds = new Set([...blockIds, ...referencedCards(text).filter(id => id !== targetCardId)]);
+    const related = [...relatedIds].flatMap(id => this.cards.get(id) ?? []);
     const initiatives = this.cards.listInitiatives(mateId);
     const linkedInitiatives = new Set(related.map(c => c.initiativeId).filter(Boolean));
     const initiativeId = args.initiativeId ?? (existing ? existing.initiativeId :
@@ -1298,10 +1306,10 @@ export class FleetRuntime {
         state: "held", holder, cardUi, createdBy: mateId, project, kindSource: "mate:emit",
         initiativeId: initiative?.id, initiativeSource: args.initiativeId ? "manual" : "auto",
       });
+      for (const blocked of blockedCards) this.cards.addNeeds(blocked.id, [card.id]);
     }
-    if (meta?.role === "mate" && cardUi.summary.trim()) this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-dcard`, mateId, role: "assistant", text: cardUi.summary, ts: Date.now(), cardId: card.id });
     const title = this.scrubber.scrubText(args.title);
-    return { status: "surfaced", card: card.id, title, holder: card.holder, message: `Card ${card.id} surfaced to ${card.holder} ("${title}").` };
+    return { status: "surfaced", card: card.id, title, holder: card.holder, ...(blockIds.length ? { blocks: blockIds } : {}), message: `Card ${card.id} surfaced to ${card.holder} ("${title}").` };
   }
 
   async handleMergeRequest(convId: string, cardId: string): Promise<string> {
@@ -1353,7 +1361,6 @@ export class FleetRuntime {
     if (card?.holder === "merge-queue") return { status:"pending",message:"Waiting in merge queue." };
     if (card?.state === "queued" && card.holder === "worker") return { status: "pending", message: `Builder work queued for ${cardId}; the merge gate will retry after verification.` };
     if (card?.state === "running" || this.activeWorkers.has(cardId)) return { status: "failed", message: `Merge deferred: worker still running on ${cardId}.` };
-    if (card?.wait?.workerReportId && card.wait.until > Date.now()) return { status: "pending", message: `Merge deferred: ${cardId} is waiting until ${new Date(card.wait.until).toISOString()}.` };
     if (card?.state === "held" && card.holder === "captain") {
       return { status: "pending", message: pendingMergeHead(card, card.project ? this.configStore.getRepo(card.project) : undefined) && card.cardUi?.actions.some(isMergeApproval) ? `Use the pending merge choice on ${cardId}; no additional approval needed.` : `Merge deferred: resolve the existing captain decision on ${cardId} first, then retry.` };
     }
@@ -1393,9 +1400,6 @@ export class FleetRuntime {
     if (!repo) return { status: "failed", message: `Repo '${card.project}' not found.` };
     const host = this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
 
-    // Older gates parked remote drift as a declared wait. Retiring it while
-    // retrying the gate is not an actionable change for the mate.
-    this.cards.discardWait(card.id, `upstream ${repo.baseBranch} moved; rebase pending`);
     const rigor = card.rigor ?? repo.rigor;
     // Git and the board do not share a transaction. Reconcile a committed ff-only
     // landing before attempting to verify what would now be an empty diff.
@@ -2083,13 +2087,10 @@ export class FleetRuntime {
       await this.drainQueue(repo, cardId);
       return this.cards.get(cardId);
     }
-    this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision });
+    const waitingDependents = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
+    const suppressMateWake = standalone && waitingDependents.length > 0 && !(action?.effect === "decline" || action?.declines);
+    this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision }, suppressMateWake ? null : undefined);
 
-    if(card.createdBy.startsWith('trigger-review:') && (action?.id==='pause'||action?.id==='keep')) {
-      const id=card.createdBy.slice('trigger-review:'.length);
-      if(action.id==='pause' && this.cards.triggers.list(card.mate).some(t=>t.id===id && t.state==='active')) this.cards.triggers.manage(id,'pause',card.mate);
-      this.cards.closeCard(cardId,summary,'captain'); return this.cards.get(cardId);
-    }
     const resolvedReview = resolveLegacyReviewQuestion(this.cards, card, summary);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [], mergeApprovalHead: undefined });
     if (resolvedReview) return this.cards.get(cardId);
@@ -2113,6 +2114,11 @@ export class FleetRuntime {
       else resumeOrHold(`Captain declined: ${summary}`);
       return this.cards.get(cardId);
     }
+    const propagateDecision = () => {
+      for (const dep of waitingDependents) {
+        this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: `Captain answered (${cardId} - ${card.title}): ${summary}`, meta: decision }, null);
+      }
+    };
     if (action?.effect === "approve" && standalone) {
       let note = "";
       if (pending?.kind === "update_repo") {
@@ -2124,7 +2130,13 @@ export class FleetRuntime {
           note = ` Applied update to project '${updated.id}' (mergePolicy=${updated.mergePolicy}, sandbox=${updated.sandbox}).`;
         }
       }
+      propagateDecision();
       this.cards.closeCard(cardId, `Approved by captain: ${summary}.${note}`, "captain");
+      return this.cards.get(cardId);
+    }
+    if (standalone && waitingDependents.length > 0) {
+      propagateDecision();
+      this.cards.closeCard(cardId, `Captain answered: ${summary}`, "captain");
       return this.cards.get(cardId);
     }
     resumeOrHold(`Captain answered: ${summary}`);
@@ -2213,14 +2225,8 @@ export class FleetRuntime {
         }
         await this.drainQueue(repo);
       })().catch(() => { this.bus.publish("merge_queue.error",{project:repo.id}); });
-      this.triggerTicks.add(work); void work.finally(() => this.triggerTicks.delete(work));
+      this.backgroundTicks.add(work); void work.finally(() => this.backgroundTicks.delete(work));
     }
-    const triggerTick=this.cards.triggers.tick(async s=>{
-      const host=cfg.hosts.find(h=>h.id===(s.machine??this.hostId));
-      if ((s.machine && !host) || host?.enabled===false) throw Error("Machine unavailable");
-      return runOnHost(host,s.when.slice(6),{isolatedCheck:true,timeoutMs:s.timeoutMs});
-    },s=>this.scrubber.scrubText(s)).catch(e=>{this.bus.publish("trigger.error",{reason:this.scrubber.scrubText(String(e))});});
-    this.triggerTicks.add(triggerTick); void triggerTick.finally(()=>this.triggerTicks.delete(triggerTick));
     for (const [id, abort] of this.activeWorkerAborts) {
       if (this.cards.get(id)?.state !== "running") void abort();
     }

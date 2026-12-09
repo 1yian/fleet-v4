@@ -26,8 +26,6 @@ export const api = {
   routing: () => req<RoutingStatus>("/api/models"),
   saveRoute: (tier:string, route:unknown, token:string) => req(`/api/models/${enc(tier)}`,{method:"PUT",headers:{Authorization:`Bearer ${token}`},body:JSON.stringify(route)}),
   manageQueue:(project:string,id:string,action:string,token:string)=>req(`/api/queue/${enc(project)}`,{method:"POST",headers:{Authorization:`Bearer ${token}`},body:JSON.stringify({id,action})}),
-  triggerDetail:(id:string)=>req<{log:Array<{occurrence:string;time:number;result:string;tail:string}>}>(`/api/triggers/${enc(id)}`),
-  trigger:(id:string,op:string,token:string,spec?:unknown,owner?:string)=>req<{id:string}>(`/api/triggers/${enc(id)}`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:JSON.stringify({op,spec,owner})}),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
   getChat: (mateId: string, page: {before?: string; from?: string} = {}) => req<{ mateId: string; messages: ChatMessage[]; hasEarlier: boolean; reset?: boolean; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams({limit: '16', ...page})}`),

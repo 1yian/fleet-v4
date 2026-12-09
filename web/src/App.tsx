@@ -3,7 +3,6 @@ import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
 import type { BootstrapPayload, CaptainAnswer, ChatMessage, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
-import { TriggerView } from "./components/TriggerView.tsx";
 import { LaneView } from "./components/LaneView.tsx";
 import { ProjectView } from "./components/ProjectView.tsx";
 import { useNavigationPrefs } from "./components/MateTree.tsx";
@@ -224,7 +223,7 @@ export function App() {
 
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const sharedSidebarProps = {
-    view, onSelect: selectView, pulse: data.pulse, mergeQueue:data.mergeQueue, triggers: data.triggers, lanes: data.config.lanes, cards: data.cards, reviewProgress: data.reviewProgress, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
+    view, onSelect: selectView, pulse: data.pulse, mergeQueue:data.mergeQueue, lanes: data.config.lanes, cards: data.cards, reviewProgress: data.reviewProgress, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs,
     diagnostics: data.diagnostics, theme, sseConnected,
     onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
     onCreateLane: handleCreateLane,
@@ -280,7 +279,6 @@ export function App() {
               onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenInbox={() => selectView({ kind: "inbox" })} onOpenFleetSetup={onOpenFleetSetup}
             />
           )}
-          {view.kind === "trigger" && <TriggerView key={view.owner+view.id} id={view.id} owner={view.owner} trigger={data.triggers.find(t=>t.id===view.id)} onRefresh={refreshBootstrap} onSelect={selectView} />}
           {view.kind === "lane" && (
             <LaneView key={view.laneId} id={view.laneId} config={data.config} cards={data.cards} charterRevision={charterRevision} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />
           )}
@@ -295,7 +293,6 @@ export function App() {
             <CardDetailView
               key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives} boardCards={data.cards}
               mergeQueue={data.mergeQueue}
-              waitingOnTriggers={data.triggers.filter(t=>t.state==='active' && !t.fires && t.spec.link.includes(view.cardId)).map(t=>t.id)}
               cardId={view.cardId} refreshTick={refreshTick} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}
               onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={(cardId) => selectView({ kind: "card", cardId })}
               onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup}
