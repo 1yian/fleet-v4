@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
-import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, GitMerge, Link2, Server, Terminal, XCircle } from "lucide-react";
+import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, Link2, Server, Terminal, XCircle } from "lucide-react";
 import { reviewBuilderId } from "../../../src/board/reviewPresentation.ts";
 import { readEvidence } from "../../../src/board/types.ts";
 import type { CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
@@ -125,9 +125,6 @@ export function CardDetailView({ mergeQueue, cardId, initialCard, initiatives = 
           {queued ? <Badge>{queued.label}</Badge> : <CardStatusLabel card={card} pill />}
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0 empty:hidden">
-          {!isCaptainHeld && card.project && card.branchName && isOpen && (
-            <Button variant="primary" size="xs" disabled={busy} onClick={() => void runAction(async () => { const r = await api.mergeCard(card.id); setFeedback(r.message); setCard(r.card); })}><GitMerge className="h-3.5 w-3.5" /> Verify & Land</Button>
-          )}
           {isOpen && (
             <Button variant="danger" size="xs" disabled={busy} onClick={() => void runAction(async () => { setCard((await api.cancelCard(card.id, "Canceled by captain")).card); setFeedback("Card canceled"); })}><XCircle className="h-3.5 w-3.5" /> Cancel</Button>
           )}
