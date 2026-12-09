@@ -7,7 +7,7 @@ export interface Prerequisite { id: string; title: string; exists: boolean; prob
 export interface NavNode {
   key: string; title: string; card?: TreeCard; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
   initiative?: Initiative; children: NavNode[]; cardCount: number; closedCount: number; status?: CardStatus;
-  prerequisites?: Prerequisite[]; railFrom?: string; railTo?: string;
+  prerequisites?: Prerequisite[]; rail?: { through: number; incoming?: "branch" | "end"; outgoing: boolean };
 }
 
 export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
@@ -16,9 +16,9 @@ const compareCards = (a: NavNode, b: NavNode) => rowRank(a) - rowRank(b) || a.ca
 
 function orderRows(rows: NavNode[]): NavNode[] {
   const owner = new Map<string, NavNode>(), best = new Map<NavNode, NavNode>();
-  const outgoing = new Map<NavNode, Set<NavNode>>(), incoming = new Map<NavNode, number>(), chainChildren = new Map<NavNode, NavNode[]>();
+  const outgoing = new Map<NavNode, NavNode[]>(), incoming = new Map<NavNode, number>(), railChildren = new Map<NavNode, NavNode[]>();
   for (const row of rows) {
-    outgoing.set(row, new Set()); incoming.set(row, 0);
+    outgoing.set(row, []); incoming.set(row, 0);
     if (row.card) owner.set(row.card.id, row);
     for (const leaf of row.card ? [row] : row.children) {
       const cur = best.get(row);
@@ -26,28 +26,31 @@ function orderRows(rows: NavNode[]): NavNode[] {
     }
   }
   const sorted = rows.toSorted((a, b) => compareCards(best.get(a)!, best.get(b)!));
-  for (const row of rows) {
+  for (const row of sorted) {
     for (const { id } of row.prerequisites ?? []) {
       const parent = owner.get(id);
-      if (parent) { outgoing.get(parent)!.add(row); incoming.set(row, incoming.get(row)! + 1); }
-    }
-    if (row.status === "waiting" && row.prerequisites?.length === 1 && !row.prerequisites[0]!.problem) {
-      const parent = owner.get(row.prerequisites[0]!.id);
-      if (parent?.card && parent !== row) { const ch = chainChildren.get(parent) ?? []; ch.push(row); chainChildren.set(parent, ch); }
+      if (!parent) continue;
+      outgoing.get(parent)!.push(row); incoming.set(row, incoming.get(row)! + 1);
+      if (row.prerequisites?.length === 1 && parent !== row) {
+        const children = railChildren.get(parent) ?? [];
+        children.push(row); railChildren.set(parent, children);
+      }
     }
   }
   const ordered: NavNode[] = [], remaining = new Set(sorted);
-  let continuation: NavNode | undefined;
+  const branches: { row: NavNode; through: number; incoming: "branch" | "end" }[] = [];
   while (remaining.size) {
-    let next = continuation;
+    const branch = branches.pop();
+    let next = branch?.row;
     if (!next) for (const row of remaining) if (incoming.get(row) === 0) { next = row; break; }
     if (!next) return ordered.concat([...remaining]);
     remaining.delete(next); ordered.push(next);
     for (const child of outgoing.get(next)!) incoming.set(child, incoming.get(child)! - 1);
-    const ch = chainChildren.get(next);
-    const child = ch?.length === 1 ? ch[0] : undefined;
-    continuation = child && remaining.has(child) && incoming.get(child) === 0 ? child : undefined;
-    if (continuation) { next.railTo = continuation.card!.id; continuation.railFrom = next.card!.id; }
+    const children = railChildren.get(next) ?? [], through = branch?.through ?? 0;
+    if (branch || children.length) next.rail = { through, incoming: branch?.incoming, outgoing: children.length > 0 };
+    for (let i = children.length - 1; i >= 0; i--) {
+      branches.push({ row: children[i]!, through: through + Number(branch?.incoming === "branch"), incoming: i === children.length - 1 ? "end" : "branch" });
+    }
   }
   return ordered;
 }
