@@ -15,12 +15,12 @@ import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from 
 
 interface ChatProps {
   mateId: string; mateName: string; messages: ChatMessage[]; cards: Card[]; captainDecisions: CaptainDecision[]; hasEarlier?: boolean; onEarlier: (mateId: string) => Promise<void>;
-  diagnostics?: DiagnosticsReport; projectCount: number; machineCount: number; workingCount: number;
+  diagnostics?: DiagnosticsReport; projectCount: number; machineCount: number;
   sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onSend: (text: string, mode?: "steer", attachments?: string[]) => Promise<void>;
   onChatUiState: (messageId: string, patch: Record<string, unknown>) => Promise<void>; onResolveCard: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard: (cardId: string, durationMs: number | null, reason: string) => Promise<void>; onUnsnoozeCard: (cardId: string) => Promise<void>;
   onCardUiState: (cardId: string, patch: Record<string, unknown>) => Promise<void>; onOpenCard: (cardId: string) => void;
-  onOpenSettings: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void; onOpenInbox: () => void;
+  onOpenSettings: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
   onOpenFleetSetup: (tab: NonNullable<FleetAction["settings"]>, id?: string) => void;
 }
 export type FleetNav = Partial<Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">>;
@@ -226,7 +226,7 @@ export function ChatView(p: ChatProps) {
   const draftComposer = useComposerDraft(`chat:${p.mateId}`), composer = <ChatComposer composer={draftComposer} chat={{ mateName: p.mateName, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
   return <div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     <header className={`h-14 shrink-0 px-4 sm:px-6 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
-      <div className="flex items-center gap-2 min-w-0"><SidebarOpenButton show={p.sidebarCollapsed} onClick={p.onToggleSidebar} /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] truncate px-1">{p.mateName}</h1>{p.workingCount > 0 && <button type="button" onClick={p.onOpenInbox} className="fleet-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 @min-[28rem]:px-2.5 py-0.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] cursor-pointer"><StatusDot tone="ok" pulse /><span className="tabular-nums">{p.workingCount} working</span></button>}</div>
+      <div className="flex items-center gap-2 min-w-0"><SidebarOpenButton show={p.sidebarCollapsed} onClick={p.onToggleSidebar} /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] truncate px-1">{p.mateName}</h1></div>
       <div className="flex shrink-0 items-center">
         {issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings("general")} aria-label={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issues.length} {issues.length === 1 ? "issue" : "issues"}</span></button>}
         <button type="button" onClick={() => p.onOpenSettings("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>
