@@ -95,8 +95,7 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
 type GateOptions = { initiatedBy?: string };
 type GateCheckpoint = Pick<Card, "epoch" | "state" | "holder"> & { options: GateOptions; settlingWorker?: boolean };
 const parkedGate = pend("Merge gate parked for daemon restart.");
-const MATE_COMPACT_TOKENS = 256_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000, SILENT_WAKE_MARKER = "FLEET_SILENT";
-const isSilentWakeReply = (text: string) => { const t = text.trim().replace(/^`+|`+$/gu, "").trim(); return !t || t.toUpperCase() === SILENT_WAKE_MARKER; };
+const MATE_COMPACT_TOKENS = 256_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000;
 
 export class FleetRuntime {
   readonly configStore: ConfigStore; readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
@@ -115,7 +114,7 @@ export class FleetRuntime {
   private dreamerRemovedTools: ToolRegistration[] = [];
   private roleToolNames: Record<"mate" | "worker" | "dreamer", string[]> = { mate: [], worker: [], dreamer: [] };
   private readonly axiTokens = new Map<string, AxiPrincipal>(); private readonly convAxiToken = new Map<string, string>();
-  private readonly terminateConvs = new Set<string>(); private operatorToken = "";
+  private readonly terminateConvs = new Set<string>(); private readonly yieldedConvs = new Set<string>(); private operatorToken = "";
   private readonly mateConversations = new Map<string, ConversationId>(); private readonly conversationMeta = new Map<string, ConversationMeta>();
   private readonly recentMateCards = new Map<string, string[]>(); private readonly visualSink = new Map<string, (spec: GenerativeUiSpec) => void>();
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>(); private readonly chatMessages = new Map<string, ChatMessage[]>();
@@ -229,7 +228,7 @@ export class FleetRuntime {
 
     const baseExt = createPiBaseExtension({
       router: this.router, fleetHome: this.configStore.fleetHome, scrubber: this.scrubber,
-      matePrompt: PROMPT("mate.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
+      firstmatePrompt: PROMPT("firstmate.md"), lanePrompt: PROMPT("lane.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
         getMeta: (id) => this.conversationMeta.get(id), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
         onToolStart: (convId, info) => { renewIfWorker(convId, WORKER_TOOL_LEASE_MS); updateTools(convId, (map) => { const shell = info.name === "bash" && typeof info.args.command === "string" ? this.scrub(info.args.command) : undefined; map.set(info.id, { id: info.id, name: info.name, parentCallId: info.parentCallId, status: "running", summary: this.scrub(summarizeToolCall(info.name, shell === undefined ? info.args : { command: shell })), input: shell ?? this.scrub(JSON.stringify(info.args, null, 2)).slice(0, 4000), output: "", startedAt: Date.now() }); }); },
@@ -238,7 +237,7 @@ export class FleetRuntime {
       },
     });
     const codingExt = createCodingTools(images ? { images } : undefined), webExt = createWebFetchExtension(this.scrubber);
-    const historyExt = createHistoryExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id) });
+    const historyExt = createHistoryExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id), onYield: (convId) => { this.yieldedConvs.add(convId); } });
     this.codemodeSandbox = new CodemodeSandbox();
     const codemodeExt = createCodemodeExtension({ sandbox: this.codemodeSandbox });
     for (const ext of [baseExt, this.reviewTools.extension, codingExt, codemodeExt, webExt, historyExt]) registry.install(ext);
@@ -540,6 +539,7 @@ export class FleetRuntime {
     if (prevCtx && prevCtx.tokens >= this.coldCompactMinTokens && Date.now() - prevCtx.lastTurnAt >= this.cacheColdMs) await this.performMateCompaction(mateId, "cache_cold", conv);
     const convKey = String(conv.id), liveTools = new Map<string, ChatToolTrace>();
     let detachActivity: (() => void) | undefined;
+    this.yieldedConvs.delete(convKey);
     this.activeTurnTools.set(convKey, liveTools);
     if (!wake) this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     const watch = await conv.watch(BACKGROUND_CONTEXT);
@@ -575,7 +575,8 @@ export class FleetRuntime {
         const modelMessage = answer?.model?.findLast((m) => m.role === "assistant"), cleanText = this.scrub(extractBlocks(modelMessage?.content, "text"));
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
         const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText }), hasVisual = turnContent?.some((b) => b.type === "visual");
-        const silentWake = Boolean(wakeRequest && !hasVisual && (settled.status === "done" ? isSilentWakeReply(cleanText) : !cleanText.trim()));
+        const yielded = this.yieldedConvs.delete(convKey);
+        const silentTurn = Boolean(!hasVisual && (yielded || (wakeRequest && !cleanText.trim())));
         const deliveredText = cleanText.trim() ? cleanText : `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`;
         if (hasVisual && turnContent && !wakeRequest) {
           const tail = turnContent.at(-1);
@@ -586,10 +587,10 @@ export class FleetRuntime {
         if (existing) { if (answerId !== undefined) seen.add(answerId); return existing; }
         const startedAt = watch.value.entries.find(e => e.id === settled.entry)?.model?.[0]?.timestamp;
         const durationMs = startedAt === undefined ? undefined : Math.max(1, Date.now() - startedAt);
-        const msg: ChatMessage = silentWake
+        const msg: ChatMessage = silentTurn
           ? { id, mateId, role: "assistant", text: "", ts: Date.now(), startedAt, model: selectionLabel, durationMs }
           : this.appendChatMessage(mateId, { id, mateId, role, text: transcript, turnContent, ts: Date.now(), startedAt, model: selectionLabel, thinking: this.scrub(stream.finish(answer)) || undefined, durationMs, tools: toolsList.length ? toolsList : undefined });
-        if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, transcript);
+        if (silentTurn) { if (wakeRequest) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); } else this.archiveChat(mateId, role, transcript);
         if (answerId !== undefined) {
           const u = modelMessage?.usage, prevTokens = this.mateContext.get(mateId)?.tokens ?? 0, tokens = u ? u.input + u.cacheRead + u.cacheWrite : prevTokens;
           this.mateContext.set(mateId, { tokens, lastTurnAt: Date.now() });
@@ -1331,7 +1332,7 @@ export class FleetRuntime {
       async (mate, id, notes) => {
         const requestId = `fleet-wake-${id}`;
         if (this.getChatHistory(mate).some((m) => m.id === `${requestId}-a`)) return;
-        const text = this.scrub(`Background board update for ${mate} (internal, hidden from the captain; check current state and act via tools as needed; reply with exactly ${SILENT_WAKE_MARKER} unless the captain needs to decide something or hear a major outcome):\n${notes.map((n) => `- ${n}`).join("\n")}`);
+        const text = this.scrub(`Background board update for ${mate} (internal, hidden from the captain; check current state and act via tools as needed; call yield when the captain does not need to decide something or hear a major outcome):\n${notes.map((n) => `- ${n}`).join("\n")}`);
         this.archiveChat(mate, "system", text);
         await this.runMateTurn(mate, { id: requestId, mateId: mate, role: "system", text, ts: Date.now() });
       },
