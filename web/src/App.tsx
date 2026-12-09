@@ -268,7 +268,7 @@ export function App() {
             <ChatView
               key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName}
               messages={chatHistory[activeMateId] ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier}
-              heldCards={data.inbox.filter((c) => activeMateId === "firstmate" || c.mate === activeMateId)}
+              captainDecisions={chatHistory[activeMateId] ? data.captainDecisions ?? [] : []} cards={data.cards}
               diagnostics={data.diagnostics}
               projectCount={data.config.repos.length} machineCount={data.config.hosts.length} workingCount={data.pulse.working}
               sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar}

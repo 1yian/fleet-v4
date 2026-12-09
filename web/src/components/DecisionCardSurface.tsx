@@ -1,6 +1,6 @@
 import { useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip } from "lucide-react";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
@@ -11,6 +11,7 @@ import { usePresence } from "./ui.tsx";
 interface Props {
   card: Card;
   compact?: boolean;
+  resolved?: boolean;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>;
@@ -34,7 +35,8 @@ const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; re
   { label: "Park (no timer)", durationMs: () => null, reason: "Parked indefinitely" },
 ];
 
-export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
+export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
+  const headingId = useId();
   const composer = useComposerDraft(`card:${card.id}`);
   const {draft, setDraft:setReply} = composer;
   const reply = draft.text;
@@ -44,7 +46,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
   const snoozePresence = usePresence(showSnooze, 150);
 
-  const isCaptainHeld = card.state === "held" && card.holder === "captain";
+  const isCaptainHeld = !resolved && card.state === "held" && card.holder === "captain";
   const isSnoozed = cardStatus(card) === "snoozed";
   const actions = card.cardUi?.actions ?? [];
   const mergeApproval = !!card.cardUi?.mergeApprovalHead;
@@ -74,19 +76,19 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
   };
 
   return (
-    <div className="fleet-msg-enter rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-visible transition-colors">
+    <article aria-labelledby={headingId} className="fleet-msg-enter rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-visible transition-colors">
       <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5 bg-[var(--bg-elevated)]/60 rounded-t-2xl">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
-            <CardStatusLabel card={card} pill />
+            {resolved ? <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-[12px] font-medium text-[var(--text-secondary)]">Resolved</span> : <CardStatusLabel card={card} pill />}
             {card.branchName && (
               <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-muted)]">
                 <GitBranch className="h-3.5 w-3.5" /> {card.branchName}
               </span>
             )}
           </div>
-          <h3 className="mt-1.5 text-[15.5px] font-semibold text-[var(--text-primary)] tracking-tight">{card.title}</h3>
+          <h3 id={headingId} className="mt-1.5 wrap-anywhere text-[15.5px] font-semibold text-[var(--text-primary)] tracking-tight">{card.title}</h3>
         </div>
         {onOpenCard && (
           <button type="button" onClick={() => onOpenCard(card.id)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer">
@@ -121,7 +123,7 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
           </dl>
         )}
 
-        {!githubApproval && (card.cardUi?.spec || card.cardUi?.html) && (
+        {!resolved && !githubApproval && (card.cardUi?.spec || card.cardUi?.html) && (
           <GenerativeUI
             spec={card.cardUi.spec}
             html={card.cardUi.html}
@@ -212,6 +214,6 @@ export function DecisionCardSurface({ card, compact, onResolve, onSnooze, onUnsn
           </div>
         )}
       </div>
-    </div>
+    </article>
   );
 }

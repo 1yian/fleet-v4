@@ -119,7 +119,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return json({
         config: runtime.configStore.get(), mergeQueue:runtime.cards.mergeQueue.list(), pulse: runtime.cards.getPulse(), cards, initiatives: runtime.cards.listInitiatives(),
         reviewProgress: boardReviewProgress(cards, (id) => runtime.cards.listEntries(id)),
-        inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), accounts, jev: runtime.decisions.getStats(),
+        inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), captainDecisions: runtime.cards.listCaptainDecisions(), accounts, jev: runtime.decisions.getStats(),
         sandbox: checkSandboxReadiness(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40),
       });
     }],

@@ -139,6 +139,12 @@ export interface VerifySummary {
   readonly updatedAt: number;
 }
 
+export interface CaptainDecision {
+  readonly seq: number;
+  readonly ts: number;
+  readonly card: Card;
+}
+
 export interface Initiative {
   readonly id: string;
   readonly mate: string;
