@@ -39,7 +39,7 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
       msg = fauxAssistantMessage(`role=${role} fde=${hasFde} yield=${hasYield} legacySilent=${hasLegacySilent}`);
     } else if (userText.includes("Fleet inbox for ") || userText.includes("Background board update for ")) {
       msg = userText.includes("Routine housekeeping")
-        ? fauxAssistantMessage([fauxToolCall("yield", { reason: "routine housekeeping" })], { stopReason: "toolUse" })
+        ? fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" })
         : fauxAssistantMessage("Acknowledged wake notification and reviewed open cards.");
     } else if (isMultiplyTask(userText)) {
       if (toolResults === 0) {
