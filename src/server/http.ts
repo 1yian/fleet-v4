@@ -117,7 +117,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       if (from) { const idx = history.findIndex((msg) => msg.id === from); if (idx >= 0) start = Math.min(start, idx); }
       const messages = history.slice(start, end);
       const captainDecisions = messages.length ? runtime.cards.listCaptainDecisions({ since: messages[0]!.ts, before: history[end]?.ts, mate: id === "firstmate" ? undefined : id }) : [];
-      return json({ mateId: id, messages, captainDecisions, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
+      return json({ mateId: id, messages, captainDecisions, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
     }],
     ["POST", /^\/api\/chats\/([^/]+)\/messages$/u, async ({ req, m }) => {
       const { text, whenBusy, attachments } = await readJson<{ text?: string; attachments?: string[]; whenBusy?: "steer" | "followUp" }>(req);

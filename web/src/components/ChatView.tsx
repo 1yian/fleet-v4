@@ -2,7 +2,7 @@ import { Component, memo, createContext, useContext, useCallback, useEffect, use
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
-import { useMateStream } from "../liveStream.ts";
+import { serverNow, useMateStream } from "../liveStream.ts";
 import { api } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
 import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
@@ -69,10 +69,10 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
 const ActivityChoices = createContext<Set<number> | null>(null);
 export function ActivityTranscript({ children }: { children: React.ReactNode }) { const [choices] = useState(() => new Set<number>()); return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>; }
 
-export function ActivityDrawer({ thinking, thinkingActive, tools = [], hiddenSummaries, durationMs, startedAt, live }: { thinking?: string; thinkingActive?: boolean; tools?: ChatToolTrace[]; hiddenSummaries?: ReadonlySet<string>; durationMs?: number; startedAt?: number; live?: boolean }) {
+export function ActivityDrawer({ thinking, thinkingActive, tools = [], hiddenSummaries, durationMs, startedAt, live, now = Date.now }: { thinking?: string; thinkingActive?: boolean; tools?: ChatToolTrace[]; hiddenSummaries?: ReadonlySet<string>; durationMs?: number; startedAt?: number; live?: boolean; now?: () => number }) {
   const choices = useContext(ActivityChoices), [open, setOpen] = useState(() => startedAt !== undefined && !!choices?.has(startedAt)), [elapsed, setElapsed] = useState(0), boxRef = useRef<HTMLDivElement>(null);
   const hasThinking = Boolean(thinking?.trim()), hasTools = tools.length > 0;
-  useEffect(() => { if (!live || !startedAt) return; const tick = () => setElapsed(Math.max(0, Date.now() - startedAt)); tick(); const t = window.setInterval(tick, 1000); return () => window.clearInterval(t); }, [live, startedAt]);
+  useEffect(() => { if (!live || !startedAt) return; const tick = () => setElapsed(Math.max(0, now() - startedAt)); tick(); const t = window.setInterval(tick, 250); return () => window.clearInterval(t); }, [live, startedAt, now]);
   useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = Number.MAX_SAFE_INTEGER; }, [live, open, thinking]);
   if (!hasThinking && !hasTools && !live) return null;
   const active = tools.find((t) => t.status === "running"), activeLabel = active && (hiddenSummaries?.has(active.id) ? "Working" : active.summary || active.name);
@@ -161,7 +161,7 @@ function MateReply({ mateId, ...nav }: { mateId: string } & FleetNav) {
   const s = useMateStream(mateId, (state) => state);
   if (!s?.busy) return null;
   const { fleet, other, hiddenSummaries } = splitTools(s.activeTools);
-  return <div className="space-y-2.5 fleet-msg-enter"><ActivityDrawer thinking={s.partialThinking} thinkingActive={s.thinkingActive} tools={other} hiddenSummaries={hiddenSummaries} startedAt={s.startedAt} key={s.startedAt} live /><TurnContent fleet={fleet} blocks={s.turnContent} nav={nav} text={s.partialText} live /></div>;
+  return <div className="space-y-2.5 fleet-msg-enter"><ActivityDrawer thinking={s.partialThinking} thinkingActive={s.thinkingActive} tools={other} hiddenSummaries={hiddenSummaries} startedAt={s.startedAt} key={s.startedAt} now={serverNow} live /><TurnContent fleet={fleet} blocks={s.turnContent} nav={nav} text={s.partialText} live /></div>;
 }
 
 function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: Pick<ChatProps, "mateName" | "onSend"> & { busy: boolean }; stopChat: () => void; onSubmit: () => void }) {

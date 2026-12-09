@@ -70,7 +70,7 @@ export function App() {
       if (res.messages[0]) oldest.current[mateId] = res.messages[0].id; else delete oldest.current[mateId];
       setHasEarlier((p) => ({ ...p, [mateId]: res.hasEarlier }));
       setChatHistory((p) => ({ ...p, [mateId]: { messages: res.messages, captainDecisions: mergeDecisions(p[mateId]?.captainDecisions ?? [], res.captainDecisions) } }));
-      if (res.stream) publishStream(res.stream);
+      if (res.stream) publishStream(res.stream, res.serverTime);
     } catch {}
   }, []);
 
@@ -107,7 +107,7 @@ export function App() {
     const onMsg = (evt: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(evt.data) as LiveBusEvent;
-        if (parsed.type === "chat.stream") { const s = parsed.data["stream"] as LiveStreamState | undefined; if (s) publishStream(s); return; }
+        if (parsed.type === "chat.stream") { const s = parsed.data["stream"] as LiveStreamState | undefined; if (s) publishStream(s, parsed.ts); return; }
         if (parsed.type === "chat.message") {
           const msg = parsed.data["message"] as ChatMessage;
           setChatHistory((prev) => { const t = prev[msg.mateId], rows = t?.messages ?? []; return { ...prev, [msg.mateId]: { captainDecisions: t?.captainDecisions ?? [], messages: rows.some((r) => r.id === msg.id) ? rows.map((r) => (r.id === msg.id ? msg : r)) : [...rows, msg] } }; });
