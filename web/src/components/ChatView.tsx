@@ -467,16 +467,18 @@ export function ChatView(p: ChatProps) {
   const initialTail = useRef<string | undefined>(undefined);
   const latest = new Map(p.captainDecisions.map(({ card, seq }) => [card.id, seq]));
   const cards = new Map(p.cards.map(card => [card.id, card]));
-  const since = p.hasEarlier ? p.messages[0]?.ts ?? -Infinity : -Infinity;
-  const decisions = p.captainDecisions.filter(({ card, ts }) => ts >= since && (p.mateId === "firstmate" || card.mate === p.mateId)).map(({ seq, ts, card }) => {
+  const since = p.messages[0]?.ts ?? Infinity;
+  const decisions = p.captainDecisions.flatMap(({ seq, ts, card }) => {
+    if (p.mateId !== "firstmate" && card.mate !== p.mateId) return [];
     const current = cards.get(card.id);
     const pending = latest.get(card.id) === seq && current?.state === "held" && current.holder === "captain"
       && current.cardUi?.promptId === card.cardUi?.promptId;
-    return { ts, element: (
+    if (!pending && ts < since) return [];
+    return [{ ts, element: (
       <DecisionCardSurface key={`decision-${seq}`} card={pending ? current : card} resolved={!pending}
         onResolve={p.onResolveCard} onSnooze={p.onSnoozeCard} onUnsnooze={p.onUnsnoozeCard}
         onUiStateChange={p.onCardUiState} onOpenCard={p.onOpenCard} />
-    ) };
+    ) }];
   });
   const isEmpty = p.messages.length === 0 && !busy && decisions.length === 0;
   initialTail.current ??= p.messages.at(-1)?.id;

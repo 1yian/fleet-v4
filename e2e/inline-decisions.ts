@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
@@ -18,6 +18,7 @@ if (process.argv[2] !== "--fixture") {
 }
 
 const before = process.argv.includes("--before");
+const unbounded = process.argv.includes("--unbounded");
 const output = resolve(process.env.FLEET_SHOTS_DIR ?? "artifacts/c-232");
 mkdirSync(output, { recursive: true });
 const home = process.env.FLEET_HOME!;
@@ -93,16 +94,63 @@ try {
     assert(await y(heading) < await y(nextMessage));
     await chat.screenshot({ path: join(output, "resolved.png") });
 
+    const oldOpen = "Which fallback should we use if the regional dealer declines?";
+    const recentOpen = "Should we share the rollout plan with both dealers?";
+    await emit(oldOpen, "Choose a fallback for the rollout.");
     const now = Date.now();
     for (let i = 0; i < 18; i++) addMessage(`Later follow-up ${i}. ${"The rollout is ready to continue. ".repeat(12)}`, "assistant", now + i);
     await chat.getByText(/^Later follow-up 17\./u).waitFor();
+    const recent = chat.getByRole("article", { name: recentOpen, exact: true });
+    await emit(recentOpen, "Pick when to share the rollout plan.");
+    await recent.getByRole("button", { name: "Use this plan" }).click();
+    await recent.getByText("Resolved", { exact: true }).waitFor();
     await chat.reload();
-    await chat.getByText(/^Later follow-up 17\./u).waitFor();
+    await recent.getByText("Resolved", { exact: true }).waitFor();
     assert.equal(await first.count(), 0, "The old decision must not be appended to the latest chat page");
+    const fallback = chat.getByRole("article", { name: oldOpen, exact: true });
+    if (!unbounded) await fallback.getByRole("button", { name: "Use this plan" }).waitFor({ state: "attached" });
+    await chat.screenshot({ path: join(output, unbounded ? "before-latest.png" : "after-latest.png") });
     const viewport = chat.locator(".fleet-chat .overscroll-y-contain");
+    const olderPage = chat.waitForResponse(r => r.url().includes("/api/chats/firstmate?") && new URL(r.url()).searchParams.has("before") && r.ok());
     await viewport.evaluate(el => { el.scrollTop = 0; });
+    const page = await (await olderPage).json();
+    if (!unbounded) assert.deepEqual(page.captainDecisions.map((d: { card: { title: string } }) => d.card.title), [title, secondTitle, oldOpen]);
     await first.getByText("Resolved", { exact: true }).waitFor();
+    await fallback.getByRole("button", { name: "Use this plan" }).waitFor();
+    assert.equal(await fallback.count(), 1, "An open decision must not be duplicated by paging");
     assert(await y(firstMessage) < await y(heading) && await y(heading) < await y(nextMessage));
+    await heading.scrollIntoViewIfNeeded();
+    await chat.screenshot({ path: join(output, unbounded ? "before-history.png" : "after-history.png") });
+    await chat.close();
+
+    const measure = async (historicDecisions: number) => {
+      const samples = [];
+      for (let i = 0; i < 3; i++) {
+        const response = await fetch(`${url}/api/bootstrap`);
+        assert.equal(response.status, 200);
+        const body = new Uint8Array(await response.arrayBuffer());
+        const snapshot = JSON.parse(new TextDecoder().decode(body));
+        const titles = snapshot.captainDecisions.map((d: { card: { title: string } }) => d.card.title);
+        assert(titles.includes(oldOpen) && titles.includes(recentOpen));
+        assert.equal(titles.length, unbounded ? 4 + historicDecisions : 2);
+        assert.equal(snapshot.cards.length, 4 + historicDecisions);
+        samples.push({ bytes: body.byteLength, decisionBytes: Buffer.byteLength(JSON.stringify(snapshot.captainDecisions)), decisionCount: titles.length, boardCards: snapshot.cards.length });
+      }
+      return { historicDecisions, samples };
+    };
+    const small = await measure(0);
+    const historic = Date.now() - 60_000;
+    const clock = Date.now;
+    try {
+      Date.now = () => historic;
+      for (let i = 0; i < 400; i++) {
+        const card = runtime.cards.create({ mate: mateId, holder: "captain", state: "held", title: `Historic decision ${i}`, body: "Details of the previously reviewed rollout. ".repeat(20) });
+        runtime.cards.cancelCard(card.id, "Superseded by the new rollout");
+      }
+    } finally { Date.now = clock; }
+    const measurements = JSON.stringify([small, await measure(400)], null, 2);
+    writeFileSync(join(output, unbounded ? "before-bootstrap.json" : "after-bootstrap.json"), `${measurements}\n`);
+    console.log(measurements);
   }
   console.log(before ? "Captured the pinned, truncated baseline" : "Inline decisions, full titles, and chat and Inbox resolution verified");
 } finally {

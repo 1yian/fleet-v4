@@ -31,6 +31,11 @@ export interface CreateCardInput {
   readonly attachments?: readonly CardAttachment[]; readonly createdBy?: string; readonly kindSource?: Card["kindSource"];
 }
 
+const CAPTAIN_DECISION_EVENT = `type IN ('card.created', 'card.held')
+  AND json_extract(payload_json, '$.card.holder') = 'captain'
+  AND json_extract(payload_json, '$.card.state') = 'held'
+  AND json_extract(payload_json, '$.sameDecision') IS NOT 1`;
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS initiatives (id TEXT PRIMARY KEY, mate TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_initiatives_mate ON initiatives(mate, updated_at DESC);
@@ -53,7 +58,9 @@ CREATE TABLE IF NOT EXISTS wake_log (id INTEGER PRIMARY KEY AUTOINCREMENT, mate 
 CREATE INDEX IF NOT EXISTS idx_wake_log_delivered ON wake_log(delivered_at DESC);
 CREATE TABLE IF NOT EXISTS gate_checkpoints (card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE, kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(card_id, kind));
 CREATE TABLE IF NOT EXISTS card_chases (card_id TEXT NOT NULL, mate TEXT NOT NULL, last_chased_at INTEGER NOT NULL, chase_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (card_id, mate));
-CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);`;
+CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_captain_decisions_time ON events(created_at) WHERE ${CAPTAIN_DECISION_EVENT};
+CREATE INDEX IF NOT EXISTS idx_captain_decisions_card ON events(card_id, seq DESC) WHERE ${CAPTAIN_DECISION_EVENT};`;
 
 const PIPELINE_OWNER_ACTORS = new Set(["system:review", "system:verify", "system:landing", "system:runner", "system:lease", "system:board", "board"]);
 
@@ -848,11 +855,17 @@ export class CardStore {
     return { card, canceledDeps, impactedDependents };
   }
 
-  listCaptainDecisions(): CaptainDecision[] {
+  listCaptainDecisions({ since, before = Number.MAX_SAFE_INTEGER, mate, includeOpen }: {
+    since: number; before?: number; mate?: string; includeOpen?: boolean;
+  }): CaptainDecision[] {
     const rows = this.db.query(`SELECT seq, created_at AS ts, json_extract(payload_json, '$.card') AS card FROM events
-      WHERE type IN ('card.created', 'card.held') AND json_extract(payload_json, '$.card.holder') = 'captain'
-      AND json_extract(payload_json, '$.card.state') = 'held' AND json_extract(payload_json, '$.sameDecision') IS NOT 1
-      ORDER BY seq`).all() as { seq: number; ts: number; card: string }[];
+      WHERE ${CAPTAIN_DECISION_EVENT} AND created_at >= $since AND created_at < $before
+        AND ($mate IS NULL OR json_extract(payload_json, '$.card.mate') = $mate)
+      ${includeOpen ? `UNION ALL
+        SELECT e.seq, e.created_at, json_extract(e.payload_json, '$.card') FROM cards c
+        JOIN events e ON e.seq = (SELECT seq FROM events WHERE card_id = c.id AND ${CAPTAIN_DECISION_EVENT} ORDER BY seq DESC LIMIT 1)
+        WHERE c.state = 'held' AND c.holder = 'captain' AND e.created_at < $since` : ""}
+      ORDER BY seq`).all({ $since: since, $before: before, $mate: mate ?? null }) as { seq: number; ts: number; card: string }[];
     return rows.map(row => ({ ...row, card: JSON.parse(row.card) as Card }));
   }
 

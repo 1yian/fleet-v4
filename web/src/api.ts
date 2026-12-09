@@ -1,5 +1,5 @@
 import type {
-  BootstrapPayload, CaptainAnswer, Card, CardEntry, ChatMessage, DiagnosticsReport,
+  BootstrapPayload, CaptainAnswer, CaptainDecision, Card, CardEntry, ChatMessage, DiagnosticsReport,
   DiscoveredPeer, DiscoveredRepo, DreamerCheckpoint, HostConfig, HostProbeResult,
   Initiative, LaneConfig, LiveStreamState, MemoryScope, RepoConfig, SecretMeta,
 } from "./types.ts";
@@ -28,7 +28,7 @@ export const api = {
   manageQueue:(project:string,id:string,action:string,token:string)=>req(`/api/queue/${enc(project)}`,{method:"POST",headers:{Authorization:`Bearer ${token}`},body:JSON.stringify({id,action})}),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
-  getChat: (mateId: string, page: {before?: string; from?: string} = {}) => req<{ mateId: string; messages: ChatMessage[]; hasEarlier: boolean; reset?: boolean; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams({limit: '16', ...page})}`),
+  getChat: (mateId: string, page: {before?: string; from?: string} = {}) => req<{ mateId: string; messages: ChatMessage[]; captainDecisions: CaptainDecision[]; hasEarlier: boolean; reset?: boolean; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),
   stopChat: (mateId: string) => send("POST", `/api/chats/${enc(mateId)}/stop`),
   withdrawChat: (mateId: string, id: string) => send("DELETE", `/api/chats/${enc(mateId)}/messages/${enc(id)}`),
   sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[]) => send<{ message: ChatMessage }>("POST", `/api/chats/${enc(mateId)}/messages`, { text, whenBusy, attachments }),
