@@ -15,7 +15,7 @@ interface Props {
   view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; lanes: LaneConfig[]; cards: Card[];
   reviewProgress?: BootstrapPayload["reviewProgress"]; repos: RepoConfig[]; hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>; mergeQueue?: BootstrapPayload["mergeQueue"];
-  initiatives: Initiative[]; diagnostics?: DiagnosticsReport; theme: "dark" | "light"; sseConnected: boolean;
+  initiatives: Initiative[]; diagnostics?: DiagnosticsReport; theme: "dark" | "light";
   onToggleTheme: () => void; onOpenPalette: () => void; onCreateLane: (name: string) => Promise<void>;
   onRenameInitiative?: (id: string, title: string) => Promise<void>; onDeleteInitiative?: (id: string) => Promise<void>;
   onCollapse?: () => void; mobile?: boolean;
@@ -92,7 +92,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
   return null;
 }
 
-export function Sidebar({ view, onSelect, pulse, lanes, cards, reviewProgress, mergeQueue, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected, onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false }: Props) {
+export function Sidebar({ view, onSelect, pulse, lanes, cards, reviewProgress, mergeQueue, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false }: Props) {
   const [addingLane, setAddingLane] = useState(false), [newLaneName, setNewLaneName] = useState("");
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox", statusOf = useContext(BoardCardStatus);
@@ -107,7 +107,6 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, reviewProgress, m
         <button type="button" onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className="fleet-press flex items-center gap-2.5 rounded-lg px-1.5 py-1 text-left cursor-pointer hover:bg-[var(--bg-hover)]">
           <span className="h-6 w-6 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[13px] font-semibold tracking-tighter">F</span>
           <span className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">Fleet</span>
-          <StatusDot tone={sseConnected ? "ok" : "warn"} pulse={!sseConnected} />
         </button>
         <div className="flex items-center gap-1">
           <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"><Search className="h-3.5 w-3.5" /><span className="font-mono text-[11px]">⌘K</span></button>

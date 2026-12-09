@@ -49,7 +49,7 @@ export function App() {
   const navigationPrefs = useNavigationPrefs(), [chatHistory, setChatHistory] = useState<Record<string, ChatTranscript>>({});
   const oldest = useRef<Record<string, string>>({}), [hasEarlier, setHasEarlier] = useState<Record<string, boolean>>({});
   const activeView = useRef(view); activeView.current = view;
-  const patches = useRef<LiveBusEvent[] | null>(null), [refreshTick, setRefreshTick] = useState(0), [charterRevision, setCharterRevision] = useState(0), [sseConnected, setSseConnected] = useState(false);
+  const patches = useRef<LiveBusEvent[] | null>(null), [refreshTick, setRefreshTick] = useState(0), [charterRevision, setCharterRevision] = useState(0);
 
   const snapshotRequest = useRef(0);
   const refreshBootstrap = useCallback(async () => {
@@ -126,13 +126,11 @@ export function App() {
         schedule();
       } catch {}
     };
-    es.onopen = () => { setSseConnected(true); if (opened) { schedule(); if (activeView.current.kind === "chat") void loadMateChat(activeView.current.mateId); } opened = true; };
-    es.onerror = () => setSseConnected(false);
-    es.addEventListener("connected", () => setSseConnected(true));
+    es.onopen = () => { if (opened) { schedule(); if (activeView.current.kind === "chat") void loadMateChat(activeView.current.mateId); } opened = true; };
     es.addEventListener("fleet", onMsg as EventListener);
     es.onmessage = onMsg;
     const resync = window.setInterval(schedule, 60_000);
-    return () => { window.clearInterval(resync); setSseConnected(false); closed = true; window.clearTimeout(timer); es.close(); };
+    return () => { window.clearInterval(resync); closed = true; window.clearTimeout(timer); es.close(); };
   }, [refreshBootstrap, loadMateChat]);
 
   const handleSendChat = async (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[]) => {
@@ -167,7 +165,7 @@ export function App() {
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const sharedSidebarProps = {
     view, onSelect: selectView, pulse: data.pulse, mergeQueue: data.mergeQueue, lanes: data.config.lanes, cards: data.cards, reviewProgress: data.reviewProgress,
-    repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs, diagnostics: data.diagnostics, theme, sseConnected,
+    repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs, diagnostics: data.diagnostics, theme,
     onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")), onCreateLane: handleCreateLane, onRenameInitiative: renameInitiative, onDeleteInitiative: deleteInitiative,
   };
 
