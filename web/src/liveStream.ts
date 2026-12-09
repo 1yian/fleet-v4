@@ -1,7 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import type { LiveStreamState } from './types.ts';
 
-// Events contain complete snapshots, so only the newest one per frame is needed.
 const streams = new Map<string, LiveStreamState>();
 const pending = new Map<string, LiveStreamState>();
 const listeners = new Map<string, Set<() => void>>();

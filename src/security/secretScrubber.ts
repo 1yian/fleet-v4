@@ -12,56 +12,31 @@ const GENERIC_PATTERNS: ReadonlyArray<[string, RegExp]> = [
   ["FLEET_TOKEN", /\bflt_[A-Za-z0-9_-]{20,}\b/gu],
 ];
 
-export interface RedactionEvent {
-  readonly count: number;
-  readonly names: readonly string[];
-}
+export interface RedactionEvent { readonly count: number; readonly names: readonly string[]; }
 
 export class SecretScrubber {
   private totalRedactions = 0;
-
-  constructor(
-    private readonly store: SecretStore,
-    private readonly onRedact?: (event: RedactionEvent) => void,
-  ) {}
-
-  getStats(): { readonly totalRedactions: number; readonly registeredSecrets: number } {
-    return { totalRedactions: this.totalRedactions, registeredSecrets: this.store.getAllRegisteredPairs().length };
-  }
-
+  constructor(private readonly store: SecretStore, private readonly onRedact?: (event: RedactionEvent) => void) {}
+  getStats = () => ({ totalRedactions: this.totalRedactions, registeredSecrets: this.store.getAllRegisteredPairs().length });
   scrub(input: string): { readonly text: string; readonly redacted: number; readonly names: readonly string[] } {
     if (!input) return { text: input, redacted: 0, names: [] };
-    let text = input;
-    let count = 0;
+    let text = input, count = 0;
     const names = new Set<string>();
-
     for (const { name, value } of this.store.getAllRegisteredPairs()) {
-      const variants = [...new Set([value, value.trim(), Buffer.from(value, "utf8").toString("base64"), encodeURIComponent(value)])].filter((v) => v.length >= 6);
-      for (const variant of variants) {
-        if (text.includes(variant)) {
-          const parts = text.split(variant);
-          count += parts.length - 1;
-          text = parts.join(`[REDACTED:${name}]`);
-          names.add(name);
-        }
+      for (const variant of [...new Set([value, value.trim(), Buffer.from(value, "utf8").toString("base64"), encodeURIComponent(value)])].filter((v) => v.length >= 6)) {
+        if (!text.includes(variant)) continue;
+        const parts = text.split(variant);
+        count += parts.length - 1;
+        text = parts.join(`[REDACTED:${name}]`);
+        names.add(name);
       }
     }
     for (const [name, regex] of GENERIC_PATTERNS) {
       regex.lastIndex = 0;
-      text = text.replace(regex, () => {
-        count += 1;
-        names.add(name);
-        return `[REDACTED:${name}]`;
-      });
+      text = text.replace(regex, () => { count++; names.add(name); return `[REDACTED:${name}]`; });
     }
-    if (count > 0) {
-      this.totalRedactions += count;
-      this.onRedact?.({ count, names: [...names] });
-    }
+    if (count > 0) { this.totalRedactions += count; this.onRedact?.({ count, names: [...names] }); }
     return { text, redacted: count, names: [...names] };
   }
-
-  scrubText(input: string): string {
-    return this.scrub(input).text;
-  }
+  scrubText = (input: string) => this.scrub(input).text;
 }

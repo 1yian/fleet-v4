@@ -1,9 +1,13 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { AssistantEntry, type ConversationView, type EntryId, type EntryRecord, type LiveState } from "@earendil-works/pi-durable";
-import type { GenerativeUiSpec } from "../board/types.ts";
-import type { CardStore } from "../board/store.ts";
+import { AssistantEntry, type Conversation, type ConversationView, type EntryId, type EntryRecord, type LiveState } from "@earendil-works/pi-durable";
 import { hasFleetInvocation } from "../axi/chatActions.ts";
-import type { ChatToolTrace } from "./runtime.ts";
+import type { CardStore } from "../board/store.ts";
+import type { GenerativeUiSpec } from "../board/types.ts";
+import type { HostConfig } from "../config/schema.ts";
+import { runOnHost, shellQuote } from "../runner/hosts.ts";
+import type { SecretScrubber } from "../security/secretScrubber.ts";
+import type { ChatMessage, ChatToolTrace, LiveStreamState } from "./runtime.ts";
 
 export type ChatTurnBlock =
   | { readonly type: "text"; readonly text: string; readonly version?: 1; readonly turnId?: string; readonly partId?: string; readonly seq?: number; readonly kind?: "text"; readonly payload?: string; readonly fallbackText?: string }
@@ -11,18 +15,11 @@ export type ChatTurnBlock =
   | { readonly type: "card"; readonly text: string; readonly cardId: string }
   | { readonly type: "tools"; readonly callId: string };
 
-const thinkingFrom = (m?: AssistantMessage) =>
-  m?.content.flatMap((b) => (b.type === "thinking" && b.thinking ? [b.thinking] : [])).join("\n\n") ?? "";
+const thinkingFrom = (m?: AssistantMessage) => m?.content.flatMap((b) => (b.type === "thinking" && b.thinking ? [b.thinking] : [])).join("\n\n") ?? "";
 
 export function generationSnapshot(view: ConversationView) {
-  const live = view.docs["pi.live"] as LiveState | undefined;
-  const msg = live?.generation?.message;
-  return {
-    partialText: msg?.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("") ?? "",
-    partialThinking: thinkingFrom(msg),
-    thinkingActive: Boolean(msg?.content.length && msg.content[msg.content.length - 1]?.type === "thinking"),
-    hasGeneration: Boolean(live?.generation),
-  };
+  const live = view.docs["pi.live"] as LiveState | undefined, msg = live?.generation?.message;
+  return { partialText: msg?.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("") ?? "", partialThinking: thinkingFrom(msg), thinkingActive: Boolean(msg?.content.length && msg.content[msg.content.length - 1]?.type === "thinking"), hasGeneration: Boolean(live?.generation) };
 }
 
 export class ChatTurnStream {
@@ -30,41 +27,23 @@ export class ChatTurnStream {
   private lastEntry: number;
   private latestPartialThinking = "";
   private stickyPartialText = "";
-
-  constructor(initial: ConversationView) {
-    this.lastEntry = initial.entries.at(-1)?.id ?? 0;
-  }
-
-  private record(entry: EntryRecord): void {
+  constructor(initial: ConversationView) { this.lastEntry = initial.entries.at(-1)?.id ?? 0; }
+  private record(entry: EntryRecord) {
     const msg = entry.model?.[0];
     if (AssistantEntry.is(entry) && msg?.role === "assistant") {
-      const thinking = thinkingFrom(msg);
-      if (thinking) this.rounds.set(entry.id, thinking);
-      this.stickyPartialText = msg.content.some(b => b.type === "toolCall") ? ""
-        : msg.content.flatMap(b => b.type === "text" ? [b.text] : []).join("");
+      const thinking = thinkingFrom(msg); if (thinking) this.rounds.set(entry.id, thinking);
+      this.stickyPartialText = msg.content.some((b) => b.type === "toolCall") ? "" : msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
     }
   }
-
   update(view: ConversationView) {
-    for (const entry of view.entries) {
-      if (entry.id <= this.lastEntry) continue;
-      this.record(entry);
-      this.lastEntry = entry.id;
-    }
+    for (const entry of view.entries) if (entry.id > this.lastEntry) { this.record(entry); this.lastEntry = entry.id; }
     const snap = generationSnapshot(view);
     if (snap.partialThinking) this.latestPartialThinking = snap.partialThinking;
-    if (snap.partialText) this.stickyPartialText = snap.partialText;
-    else if (snap.hasGeneration && snap.thinkingActive) this.stickyPartialText = "";
-
+    if (snap.partialText) this.stickyPartialText = snap.partialText; else if (snap.hasGeneration && snap.thinkingActive) this.stickyPartialText = "";
     const parts = [...this.rounds.values()];
     if (snap.partialThinking && snap.partialThinking !== parts.at(-1)) parts.push(snap.partialThinking);
-    return {
-      partialText: snap.partialText || (!snap.hasGeneration ? this.stickyPartialText : ""),
-      partialThinking: parts.join("\n\n"),
-      thinkingActive: snap.thinkingActive,
-    };
+    return { partialText: snap.partialText || (!snap.hasGeneration ? this.stickyPartialText : ""), partialThinking: parts.join("\n\n"), thinkingActive: snap.thinkingActive };
   }
-
   finish(answer?: EntryRecord): string {
     if (answer) this.record(answer);
     const committed = [...this.rounds.values()];
@@ -73,63 +52,33 @@ export class ChatTurnStream {
   }
 }
 
-function visualFallback(spec: GenerativeUiSpec): string {
-  function describe(value: unknown): string {
-    if (value === null) return "missing";
-    if (Array.isArray(value)) return value.map(describe).join("; ");
-    if (typeof value === "object") return Object.entries(value).filter(([k]) => !["stateKey","type","layout"].includes(k)).map(([k,v]) => k + ": " + describe(v)).join(", ");
-    return String(value);
-  }
-  return describe(spec);
-}
-
-export function turnTranscript(blocks?: ChatTurnBlock[]): string {
-  return blocks?.flatMap(b => b.type === "visual" ? [b.fallbackText] : b.type === "text" ? [b.text] : []).join("\n\n") ?? "";
-}
+const visualFallback = (spec: GenerativeUiSpec) => { const d = (v: unknown): string => v === null ? "missing" : Array.isArray(v) ? v.map(d).join("; ") : typeof v === "object" ? Object.entries(v).filter(([k]) => !["stateKey", "type", "layout"].includes(k)).map(([k, val]) => `${k}: ${d(val)}`).join(", ") : String(v); return d(spec); };
+export const turnTranscript = (blocks?: ChatTurnBlock[]) => blocks?.flatMap((b) => (b.type === "visual" ? [b.fallbackText] : b.type === "text" ? [b.text] : [])).join("\n\n") ?? "";
 
 export class ChatTurnActivity {
   private latestEntry: EntryId | undefined;
   private readonly rounds = new Map<EntryId, ChatTurnBlock[]>();
-
   private readonly ordered: ChatTurnBlock[] = [];
   private readonly turnId = crypto.randomUUID();
   private visualCount = 0;
-
-  private textPart(text: string, seq: number): ChatTurnBlock {
-    return { type: "text", text, version: 1, turnId: this.turnId, partId: this.turnId + ":" + seq,
-      seq, kind: "text", payload: text, fallbackText: text };
-  }
-
-  visual(spec: GenerativeUiSpec): void {
-    if (this.visualCount >= 12) throw new Error("At most 12 visuals per turn");
-    const seq = this.ordered.length;
-    this.ordered.push({ type: "visual", kind: "visual", version: 1, turnId: this.turnId,
-      partId: this.turnId + ":" + seq, seq, payload: spec, fallbackText: visualFallback(spec) });
-    this.visualCount++;
-  }
-
-  constructor(lastEntry: EntryId | undefined, private readonly clean: (text: string) => string) {
-    this.latestEntry = lastEntry;
-  }
-
-  observe(entries: readonly EntryRecord[]): void {
+  constructor(lastEntry: EntryId | undefined, private readonly clean: (text: string) => string) { this.latestEntry = lastEntry; }
+  private textPart = (text: string, seq: number): ChatTurnBlock => ({ type: "text", text, version: 1, turnId: this.turnId, partId: `${this.turnId}:${seq}`, seq, kind: "text", payload: text, fallbackText: text });
+  visual(spec: GenerativeUiSpec) { if (this.visualCount >= 12) throw new Error("At most 12 visuals per turn"); const seq = this.ordered.length; this.ordered.push({ type: "visual", kind: "visual", version: 1, turnId: this.turnId, partId: `${this.turnId}:${seq}`, seq, payload: spec, fallbackText: visualFallback(spec) }); this.visualCount++; }
+  observe(entries: readonly EntryRecord[]) {
     for (const entry of entries) {
       if (this.latestEntry !== undefined && entry.id <= this.latestEntry) continue;
       this.latestEntry = entry.id;
-      const msg = entry.model?.[0];
-      if (msg?.role !== "assistant" || !msg.content.some((b) => b.type === "toolCall")) continue;
+      const msg = entry.model?.[0]; if (msg?.role !== "assistant" || !msg.content.some((b) => b.type === "toolCall")) continue;
       const blocks: ChatTurnBlock[] = [];
       for (const b of msg.content) {
         if (b.type === "text" && b.text.trim()) blocks.push(this.textPart(this.clean(b.text), this.ordered.length + blocks.length));
         if (b.type === "toolCall" && (b.name === "bash" || b.name === "codemode")) blocks.push({ type: "tools", callId: b.id });
       }
-      this.rounds.set(entry.id, blocks);
-      this.ordered.push(...blocks);
+      this.rounds.set(entry.id, blocks); this.ordered.push(...blocks);
     }
   }
-
   blocks(tools: ChatToolTrace[], answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
-    const active = new Set(tools.filter((tool) => tool.name === "bash" && hasFleetInvocation(tool.input)).map((tool) => tool.parentCallId ?? tool.id));
+    const active = new Set(tools.filter((t) => t.name === "bash" && hasFleetInvocation(t.input)).map((t) => t.parentCallId ?? t.id));
     if (!active.size && !this.visualCount) return undefined;
     const out = this.ordered.filter((b) => b.type !== "tools" || active.has(b.callId));
     if (answer?.text && (answer.id === undefined || !this.rounds.has(answer.id))) out.push(this.textPart(answer.text, this.ordered.length));
@@ -144,38 +93,124 @@ export class MateTurns {
   private readonly scheduled = new Set<string>();
   private readonly retryAfter = new Map<string, number>();
   private readonly lastWakeAt = new Map<string, number>();
-
   constructor(private readonly minWakeGapMs = 15_000, private readonly coalesceMs = WAKE_COALESCE_MS) {}
-
-  async drain(): Promise<void> {
-    while (this.tails.size) await Promise.all(this.tails.values());
-  }
-
+  async drain() { while (this.tails.size) await Promise.all(this.tails.values()); }
   run<T>(mate: string, turn: () => Promise<T>): Promise<T> {
-    const result = (this.tails.get(mate) ?? Promise.resolve()).then(turn);
-    const tail = result.then(() => {}, () => {}).finally(() => { if (this.tails.get(mate) === tail) this.tails.delete(mate); });
-    this.tails.set(mate, tail);
-    return result;
+    const result = (this.tails.get(mate) ?? Promise.resolve()).then(turn), tail = result.then(() => {}, () => {}).finally(() => { if (this.tails.get(mate) === tail) this.tails.delete(mate); });
+    this.tails.set(mate, tail); return result;
   }
-
-  poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, id: number, notes: string[]) => Promise<void>, onError: (mate: string, err: unknown) => void, pipelineActive?: (id: string) => boolean): void {
+  poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, id: number, notes: string[]) => Promise<void>, onError: (mate: string, err: unknown) => void, pipelineActive?: (id: string) => boolean) {
     const now = Date.now();
     for (const { mate, earliestAt, hasBatch } of store.pendingWakesByMate()) {
       if (!mates.has(mate) || this.scheduled.has(mate) || (this.retryAfter.get(mate) ?? 0) > now) continue;
       if (!hasBatch && now - earliestAt < this.coalesceMs) continue;
-      const last = this.lastWakeAt.get(mate);
-      if (last !== undefined && now - last < this.minWakeGapMs) continue;
+      const last = this.lastWakeAt.get(mate); if (last !== undefined && now - last < this.minWakeGapMs) continue;
       this.scheduled.add(mate);
-      void this.run(mate, async () => {
-        const batch = store.nextWakeBatch(mate, pipelineActive);
-        if (!batch) return;
-        await deliver(mate, batch.id, batch.notes);
-        store.acknowledgeWakeBatch(mate, batch.id, batch.notes);
-        this.lastWakeAt.set(mate, Date.now());
-        this.retryAfter.delete(mate);
-      })
-        .catch((err: unknown) => { this.retryAfter.set(mate, Date.now() + 60_000); onError(mate, err); })
-        .finally(() => this.scheduled.delete(mate));
+      void this.run(mate, async () => { const batch = store.nextWakeBatch(mate, pipelineActive); if (!batch) return; await deliver(mate, batch.id, batch.notes); store.acknowledgeWakeBatch(mate, batch.id, batch.notes); this.lastWakeAt.set(mate, Date.now()); this.retryAfter.delete(mate); }).catch((err: unknown) => { this.retryAfter.set(mate, Date.now() + 60_000); onError(mate, err); }).finally(() => this.scheduled.delete(mate));
     }
   }
+}
+
+export const workerNudge = "End this turn with a fleet-worker report: done with the commit, local results, and host-only checks; or blocked/needs-decision if implementation cannot proceed. Otherwise keep working in this conversation.";
+
+export function workerSettlement(turn: { status: string; reason?: string; detail?: unknown }, continuations: number, transientRetries = 0): { action: "stop" | "fail"; message: string } | { action: "continue"; message: string; delayMs: number } {
+  const detail = typeof turn.detail === "string" ? turn.detail : JSON.stringify(turn.detail), message = turn.status === "done" ? "Worker replied without a handoff report" : `Worker turn ended ${turn.status} (${turn.reason ?? "unknown reason"}${detail ? `: ${detail}` : ""})`;
+  const progress = turn.status === "done" || (turn.status === "unanswered" && turn.reason === "turn_limit"), transient = turn.status === "unanswered" && (turn.reason === "model_error" || turn.reason === "run_failed") && /\b(?:408|429|5\d\d|overloaded|unavailable|econnreset|etimedout|timeout)\b|rate.?limit|timed out|connection reset|fetch failed|temporar(?:y|ily)/i.test(detail ?? "");
+  if ((!progress && !transient) || (transient && transientRetries >= 3)) return { action: "fail", message };
+  if (turn.status === "done" && continuations >= 3) return { action: "stop", message: `${message}; continuation budget exhausted. Review the worker's progress.` };
+  return { action: "continue", message, delayMs: transient ? 1000 * 2 ** transientRetries : 0 };
+}
+
+export async function checkpointWorktree(host: HostConfig | undefined, cwd: string, branch: string): Promise<string> {
+  const cmd = [
+    "set -eu; umask 077; unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE", 'test "$(git rev-parse --show-toplevel)" = "$(pwd -P)" || exit 2', `expected=${shellQuote(`refs/heads/${branch}`)}`,
+    'admin=$(git rev-parse --absolute-git-dir); op=; state=; for dir in rebase-merge rebase-apply; do if [ -d "$admin/$dir" ]; then op=rebase; state=$dir; break; fi; done',
+    'if [ "$op" = rebase ]; then test "$(cat "$admin/$state/head-name")" = "$expected" || exit 2; else test "$(git symbolic-ref -q HEAD)" = "$expected" || exit 2; if [ -f "$admin/MERGE_HEAD" ]; then op=merge; fi; fi',
+    'if [ -n "$op" ]; then save=$(mktemp -d "$admin/fleet-checkpoint.XXXXXXXX"); head=$(git rev-parse HEAD); for f in index "$state" MERGE_HEAD MERGE_MSG MERGE_MODE MERGE_AUTOSTASH ORIG_HEAD; do [ -n "$f" ] && [ -e "$admin/$f" ] && cp -R "$admin/$f" "$save/"; done; git status --porcelain=v1 -z > "$save/status"; tree=$(export GIT_INDEX_FILE="$save/snapshot-index"; git read-tree HEAD && git add -A && git write-tree) || exit 1; snapshot=$(git commit-tree "$tree" -p "$head" -m "Interrupted $op on $expected"); ref="refs/fleet/checkpoints/$(basename "$save")"; git update-ref "$ref" "$snapshot" ""; git "$op" --abort || { echo "$op abort failed; recovery: $ref and $save" >&2; exit 1; }; printf \'Aborted interrupted %s at %s; working files saved at %s, index and operation state at %s.\\n\' "$op" "$head" "$ref" "$save"; fi',
+    'test "$(git symbolic-ref -q HEAD)" = "$expected" || exit 2; dirty=$(git status --porcelain) || exit 1; [ -n "$dirty" ] || exit 0',
+    'for ref in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do git rev-parse --verify --quiet "$ref" >/dev/null && exit 3; done; for op in rebase-apply rebase-merge; do test ! -e "$admin/$op" || exit 3; done; conflicts=$(git ls-files -u) && test -z "$conflicts" || exit 3',
+    `git add -A && git commit -qm ${shellQuote(`WIP: checkpoint ${branch}`)} && dirty=$(git status --porcelain) && test -z "$dirty" && echo "Checkpointed uncommitted work at $(git rev-parse --short HEAD)."`,
+  ].join("\n");
+  const r = await runOnHost(host, `sh -c ${shellQuote(cmd)}`, { cwd });
+  if (!r.ok) throw new Error(`WIP checkpoint failed on ${branch} (exit ${r.exitCode}); inspect the preserved worktree. ${r.stderr.trim()}`);
+  return r.stdout.trim();
+}
+
+export async function restoreCheckpointCommit(host: HostConfig | undefined, cwd: string, branch: string): Promise<boolean> {
+  const r = await runOnHost(host, `sh -c ${shellQuote(`set -eu; unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE; test "$(git symbolic-ref -q HEAD)" = ${shellQuote(`refs/heads/${branch}`)} || exit 0; case "$(git log -1 --format=%s HEAD 2>/dev/null || true)" in "WIP: checkpoint "*) git rev-parse --verify HEAD~1 >/dev/null 2>&1 && git reset --mixed -q HEAD~1 && echo restored ;; esac`)}`, { cwd });
+  return r.ok && r.stdout.trim() === "restored";
+}
+
+export async function progressSignature(host: HostConfig | undefined, cwd: string): Promise<string> {
+  const meta = `while (<STDIN>) { chomp; my @s = lstat($_); print $_, "\\0", join(":", @s[1,2,7,9,10]), "\\0"; }`;
+  const r = await runOnHost(host, `bash -o pipefail -c ${shellQuote(`git rev-parse HEAD && git diff --cached --raw --no-abbrev | git hash-object --stdin && git ls-files -z --modified --deleted --others --exclude-standard | perl -0e ${shellQuote(meta)} | git hash-object --stdin`)}`, { cwd });
+  if (!r.ok) throw new Error("Cannot sample worktree");
+  return r.stdout;
+}
+
+export function monitorWorker(sample: () => Promise<string>, flag: () => void, interval = 60_000, threshold = 30 * 60_000) {
+  let last: string | undefined, since = Date.now(), flagged = false, busy = false, stopped = false;
+  const poll = async () => {
+    if (busy) return;
+    busy = true;
+    try { const sig = await sample(); if (stopped) return; if (sig !== last) { last = sig; since = Date.now(); flagged = false; } else if (!flagged && Date.now() - since >= threshold) { flag(); flagged = true; } } catch { last = undefined; } finally { busy = false; }
+  };
+  void poll();
+  const timer = setInterval(() => void poll(), interval);
+  return () => { stopped = true; clearInterval(timer); };
+}
+
+type Owner = { cardId: string; conversationId: string; mateId: string };
+export type WorkerUpdate = Owner & { reset: boolean; earlier: number | null; messages: ChatMessage[]; stream: LiveStreamState };
+
+function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): ChatMessage[] {
+  const msg = entry.model?.[0]; if (!msg || msg.role === "system") return [];
+  const clean = (t: string) => scrubber.scrubText(t), base = { id: String(entry.id), mateId: owner.mateId, ts: msg.timestamp };
+  const text = typeof msg.content === "string" ? msg.content : msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+  if (msg.role === "toolResult") {
+    const details = msg.details, nested = (details as { fleetTools?: ChatToolTrace[] } | undefined)?.fleetTools ?? [];
+    const patch = details && typeof details === "object" && "patch" in details && typeof details.patch === "string" ? clean(details.patch) : undefined;
+    const diags = entry.data && typeof entry.data === "object" && "diagnostics" in entry.data && Array.isArray(entry.data.diagnostics) ? entry.data.diagnostics : [];
+    const exit = diags.find((d) => d && typeof d === "object" && "code" in d && d.code === "exit_code");
+    const failedCode = exit && typeof exit === "object" && "message" in exit && typeof exit.message === "string" ? exit.message.match(/^Command exited with code (-?\d+)$/)?.[1] : undefined;
+    const exitCode = msg.toolName !== "bash" ? undefined : !msg.isError ? 0 : failedCode ? Number(failedCode) : undefined;
+    return [{ ...base, role: "assistant", text: "", tools: [{ patch, exitCode, durationMs: msg.durationMs, id: msg.toolCallId, name: clean(msg.toolName), summary: clean(msg.toolName), input: "", output: clean(text), status: msg.isError ? "error" : "done", startedAt: msg.timestamp }, ...nested.map((t) => ({ ...t, input: clean(t.input), output: clean(t.output) }))] }];
+  }
+  if (msg.role === "user") return [{ ...base, role: "user", text: clean(text) }];
+  return msg.content.flatMap<ChatMessage>((b, i) => {
+    const part = { ...base, id: `${base.id}:${i}`, role: "assistant" as const, text: "" };
+    if (b.type === "text") return [{ ...part, text: clean(b.text) }];
+    if (b.type === "thinking") return [{ ...part, thinking: clean(b.thinking), durationMs: msg.durationMs }];
+    if (b.type !== "toolCall") return [];
+    const input = b.name === "bash" && typeof b.arguments.command === "string" ? clean(b.arguments.command) : clean(JSON.stringify(b.arguments, (_, v: unknown) => (typeof v === "string" ? clean(v) : v), 2));
+    return [{ ...part, tools: [{ id: b.id, name: clean(b.name), summary: clean(b.name), input, output: "", status: "running", startedAt: msg.timestamp + (msg.durationMs ?? 0) }] }];
+  });
+}
+
+export async function olderWorkerTrace(conv: Conversation, owner: Owner, through: number, scrubber: SecretScrubber) {
+  const page = await conv.entries({ maxEntryId: through as EntryRecord["id"] }, 21, undefined, BACKGROUND_CONTEXT);
+  return { ...owner, earlier: page.items[20]?.id ?? null, messages: page.items.slice(0, 20).reverse().flatMap((e) => traceRow(e, owner, scrubber)) };
+}
+
+export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubber: SecretScrubber, publish: (event: WorkerUpdate) => void) {
+  const watch = await conv.watch(BACKGROUND_CONTEXT, { min: 20 });
+  let newest = 0;
+  const update = (view: ConversationView, initial = false) => {
+    const reset = initial || Number(view.before ?? 0) > newest, snap = generationSnapshot(view), live = view.docs["pi.live"] as LiveState | undefined;
+    const messages = view.entries.filter((e) => reset || e.id > newest).flatMap((e) => traceRow(e, owner, scrubber));
+    newest = view.entries.at(-1)?.id ?? newest;
+    publish({
+      ...owner, reset, earlier: view.before ?? null, messages,
+      stream: {
+        mateId: owner.mateId, busy: Boolean(live?.run || live?.generation), partialText: scrubber.scrubText(snap.partialText), partialThinking: scrubber.scrubText(snap.partialThinking), thinkingActive: snap.thinkingActive, startedAt: live?.generation?.message?.timestamp,
+        activeTools: [
+          ...(live?.tools ?? []).filter((s) => s.status !== "done").map((s) => ({ id: s.callId, name: scrubber.scrubText(s.name), summary: scrubber.scrubText(s.name), status: "running" as const, startedAt: 0, input: "", output: scrubber.scrubText(s.output ?? "") })),
+          ...(live?.nestedTools ?? []).flatMap((s): ChatToolTrace[] => { if (s.name !== "bash" || typeof s.arguments.command !== "string") return []; const input = scrubber.scrubText(s.arguments.command); return hasFleetInvocation(input) ? [{ id: s.callId, parentCallId: s.parentCallId, name: "bash", summary: "Shell command", input, output: scrubber.scrubText(s.output || s.summary?.error || ""), status: s.status === "done" ? (s.summary?.isError ? "error" : "done") : "running", startedAt: 0 }] : []; }),
+        ],
+      },
+    });
+  };
+  update(watch.value, true);
+  watch.start(async (call) => { if (call.kind === "value") update(call.value); });
+  return watch;
 }

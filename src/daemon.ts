@@ -2,31 +2,20 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unl
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-export const DAEMON_LABEL = "dev.fleet.v4";
-export const SYSTEMD_SERVICE = "fleet-v4.service";
+const DAEMON_LABEL = "dev.fleet.v4", SYSTEMD_SERVICE = "fleet-v4.service";
+interface InstanceLockInfo { readonly pid: number; readonly host: string; readonly port: number; readonly startedAt: number; }
+export interface DaemonStatus { readonly platform: NodeJS.Platform; readonly label: string; readonly installed: boolean; readonly loaded: boolean; readonly running: boolean; readonly pid: number | null; readonly host: string | null; readonly port: number | null; readonly url: string | null; readonly healthy: boolean; readonly unitPath: string; readonly logPath: string; readonly fleetHome: string; }
 
-export interface InstanceLockInfo { readonly pid: number; readonly host: string; readonly port: number; readonly startedAt: number; }
-export interface DaemonStatus {
-  readonly platform: NodeJS.Platform; readonly label: string; readonly installed: boolean; readonly loaded: boolean;
-  readonly running: boolean; readonly pid: number | null; readonly host: string | null; readonly port: number | null;
-  readonly url: string | null; readonly healthy: boolean; readonly unitPath: string; readonly logPath: string; readonly fleetHome: string;
-}
-
-const lockPath = (fh: string) => join(fh, "fleet.pid");
-const logPath = (fh: string) => join(fh, "logs", "fleet.log");
+const lockPath = (fh: string) => join(fh, "fleet.pid"), logPath = (fh: string) => join(fh, "logs", "fleet.log");
 const domain = () => `gui/${typeof process.getuid === "function" ? process.getuid() : 501}`;
 const xml = (v: string) => v.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 const sdq = (v: string) => `"${v.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 const run = (cmd: string[]) => { const r = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" }); return { ok: r.exitCode === 0, stdout: r.stdout.toString().trim(), stderr: r.stderr.toString().trim() }; };
 const must = (cmd: string[], label: string) => { const r = run(cmd); if (!r.ok) throw new Error(`${label} failed: ${r.stderr || r.stdout}`); };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const isPidAlive = (pid: number) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; } };
 
-export function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
-}
-
-export function readInstanceLock(fh: string): InstanceLockInfo | null {
+function readInstanceLock(fh: string): InstanceLockInfo | null {
   const p = lockPath(fh);
   if (!existsSync(p)) return null;
   try {
@@ -47,28 +36,22 @@ export function acquireInstanceLock(fh: string, info: { readonly host: string; r
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       const ex = readInstanceLock(fh);
       if (ex && isPidAlive(ex.pid)) throw new Error(`Fleet is already running for ${fh} (pid ${ex.pid}, http://${ex.host}:${ex.port}). Stop it first or run 'fleet daemon restart'.`);
-      if (!ex) {
-        let fresh = false;
-        try { fresh = Date.now() - statSync(p).mtimeMs < 2000; } catch {}
-        if (fresh) throw new Error(`Fleet startup lock is busy at ${p}. Retry in a moment.`);
-      }
+      if (!ex) { let fresh = false; try { fresh = Date.now() - statSync(p).mtimeMs < 2000; } catch {} if (fresh) throw new Error(`Fleet startup lock is busy at ${p}. Retry in a moment.`); }
       try { unlinkSync(p); } catch {}
     }
   }
   throw new Error(`Unable to acquire Fleet instance lock at ${p}`);
 }
 
-export function resolveDaemonUnitPath(platform: NodeJS.Platform = process.platform): string {
+function resolveDaemonUnitPath(platform: NodeJS.Platform = process.platform): string {
   if (platform === "darwin") return join(homedir(), "Library", "LaunchAgents", `${DAEMON_LABEL}.plist`);
   if (platform === "linux") return join(homedir(), ".config", "systemd", "user", SYSTEMD_SERVICE);
   throw new Error(`Daemon installation is supported on macOS and Linux (current platform: ${platform})`);
 }
 
 function renderUnit(platform: NodeJS.Platform, opts: { readonly fleetHome: string; readonly host: string; readonly port: number }): string {
-  const repoDir = resolve(import.meta.dir, "..");
-  const args = [process.execPath, "run", join(repoDir, "src", "cli.ts"), "up", "--host", opts.host, "--port", String(opts.port)];
-  const pathEnv = [...new Set([dirname(process.execPath), ...(process.env.PATH ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin").split(":")])].filter(Boolean).join(":");
-  const log = logPath(opts.fleetHome);
+  const repoDir = resolve(import.meta.dir, ".."), args = [process.execPath, "run", join(repoDir, "src", "cli.ts"), "up", "--host", opts.host, "--port", String(opts.port)];
+  const pathEnv = [...new Set([dirname(process.execPath), ...(process.env.PATH ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin").split(":")])].filter(Boolean).join(":"), log = logPath(opts.fleetHome);
   return platform === "darwin"
     ? `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n  <key>Label</key><string>${DAEMON_LABEL}</string>\n  <key>WorkingDirectory</key><string>${xml(repoDir)}</string>\n  <key>ProgramArguments</key><array>${args.map((a) => `<string>${xml(a)}</string>`).join("")}</array>\n  <key>EnvironmentVariables</key><dict><key>FLEET_HOME</key><string>${xml(opts.fleetHome)}</string><key>HOME</key><string>${xml(homedir())}</string><key>PATH</key><string>${xml(pathEnv)}</string></dict>\n  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ExitTimeOut</key><integer>660</integer><key>ThrottleInterval</key><integer>5</integer>\n  <key>StandardOutPath</key><string>${xml(log)}</string><key>StandardErrorPath</key><string>${xml(log)}</string>\n</dict></plist>\n`
     : `[Unit]\nDescription=Fleet v4 Local Agent Harness & Web App\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=${repoDir}\nEnvironment=${sdq(`FLEET_HOME=${opts.fleetHome}`)}\nEnvironment=${sdq(`HOME=${homedir()}`)}\nEnvironment=${sdq(`PATH=${pathEnv}`)}\nExecStart=${args.map(sdq).join(" ")}\nTimeoutStopSec=660\nRestart=always\nRestartSec=5\nStandardOutput=append:${log}\nStandardError=append:${log}\n\n[Install]\nWantedBy=default.target\n`;
@@ -82,55 +65,32 @@ function parseUnitHostPort(unitPath: string): { host: string | null; port: numbe
   return { host: h?.[1] ?? null, port: p ? Number(p[1]) : null };
 }
 
-async function probeHealth(host: string, port: number, timeoutMs = 1500): Promise<boolean> {
-  try { return (await fetch(`http://${host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host}:${port}/api/bootstrap`, { signal: AbortSignal.timeout(timeoutMs) })).ok; }
-  catch { return false; }
-}
-
-async function waitUntil(ms: number, step: number, check: () => Promise<boolean> | boolean): Promise<void> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { if (await check()) return; await sleep(step); }
-}
+const probeHealth = async (host: string, port: number, timeoutMs = 1500) => { try { return (await fetch(`http://${host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host}:${port}/api/bootstrap`, { signal: AbortSignal.timeout(timeoutMs) })).ok; } catch { return false; } };
+const waitUntil = async (ms: number, step: number, check: () => Promise<boolean> | boolean) => { const end = Date.now() + ms; while (Date.now() < end) { if (await check()) return; await sleep(step); } };
+const lockGone = (fh: string) => () => { const l = readInstanceLock(fh); return !l || !isPidAlive(l.pid); };
 
 export async function getDaemonStatus(fleetHome: string): Promise<DaemonStatus> {
-  const platform = process.platform;
-  const unitPath = resolveDaemonUnitPath(platform);
-  const lock = readInstanceLock(fleetHome);
-  const parsed = parseUnitHostPort(unitPath);
-  let loaded = false;
-  let servicePid: number | null = null;
+  const platform = process.platform, unitPath = resolveDaemonUnitPath(platform), lock = readInstanceLock(fleetHome), parsed = parseUnitHostPort(unitPath);
+  let loaded = false, servicePid: number | null = null;
   if (platform === "darwin") {
     const p = run(["launchctl", "print", `${domain()}/${DAEMON_LABEL}`]);
-    loaded = p.ok;
-    const m = p.stdout.match(/\bpid = (\d+)/);
-    if (m) servicePid = Number(m[1]);
+    loaded = p.ok; servicePid = Number(p.stdout.match(/\bpid = (\d+)/)?.[1]) || null;
   } else if (platform === "linux") {
     const s = run(["systemctl", "--user", "show", SYSTEMD_SERVICE, "--property=LoadState,MainPID"]);
-    loaded = s.ok && s.stdout.includes("LoadState=loaded");
-    const m = s.stdout.match(/MainPID=(\d+)/);
-    if (m && Number(m[1]) > 0) servicePid = Number(m[1]);
+    loaded = s.ok && s.stdout.includes("LoadState=loaded"); servicePid = Number(s.stdout.match(/MainPID=(\d+)/)?.[1]) || null;
   }
-  const pid = servicePid ?? (lock && isPidAlive(lock.pid) ? lock.pid : null);
-  const host = lock?.host ?? parsed.host;
-  const port = lock?.port ?? parsed.port;
-  return {
-    platform, label: platform === "darwin" ? DAEMON_LABEL : SYSTEMD_SERVICE, installed: existsSync(unitPath),
-    loaded, running: pid !== null && isPidAlive(pid), pid, host, port,
-    url: host && port ? `http://${host}:${port}` : null, healthy: host && port ? await probeHealth(host, port) : false,
-    unitPath, logPath: logPath(fleetHome), fleetHome,
-  };
+  const pid = servicePid ?? (lock && isPidAlive(lock.pid) ? lock.pid : null), host = lock?.host ?? parsed.host, port = lock?.port ?? parsed.port;
+  return { platform, label: platform === "darwin" ? DAEMON_LABEL : SYSTEMD_SERVICE, installed: existsSync(unitPath), loaded, running: pid !== null && isPidAlive(pid), pid, host, port, url: host && port ? `http://${host}:${port}` : null, healthy: host && port ? await probeHealth(host, port) : false, unitPath, logPath: logPath(fleetHome), fleetHome };
 }
 
 export async function installDaemon(opts: { readonly fleetHome: string; readonly host: string; readonly port: number }): Promise<DaemonStatus> {
-  const platform = process.platform;
-  const unitPath = resolveDaemonUnitPath(platform);
-  mkdirSync(dirname(unitPath), { recursive: true });
-  mkdirSync(dirname(logPath(opts.fleetHome)), { recursive: true });
+  const platform = process.platform, unitPath = resolveDaemonUnitPath(platform);
+  mkdirSync(dirname(unitPath), { recursive: true }); mkdirSync(dirname(logPath(opts.fleetHome)), { recursive: true });
   writeFileSync(unitPath, renderUnit(platform, opts), { mode: 0o600 });
   if (platform === "darwin") {
     const d = domain();
     run(["launchctl", "bootout", `${d}/${DAEMON_LABEL}`]);
-    await waitUntil(5000, 150, () => { const l = readInstanceLock(opts.fleetHome); return !l || !isPidAlive(l.pid); });
+    await waitUntil(5000, 150, lockGone(opts.fleetHome));
     if (!run(["launchctl", "bootstrap", d, unitPath]).ok) { await sleep(400); must(["launchctl", "bootstrap", d, unitPath], "launchctl bootstrap"); }
   } else {
     must(["systemctl", "--user", "daemon-reload"], "systemctl daemon-reload");
@@ -146,37 +106,27 @@ export async function startDaemon(fleetHome: string, restart = false): Promise<D
   if (!existsSync(unitPath)) throw new Error(`Fleet daemon is not installed (${unitPath}). Run 'fleet daemon install' first.`);
   const { host, port } = parseUnitHostPort(unitPath);
   if (process.platform === "darwin") {
-    const d = domain();
-    const loaded = run(["launchctl", "print", `${d}/${DAEMON_LABEL}`]).ok;
-    if (loaded && restart) {
-      must(["launchctl", "bootout", `${d}/${DAEMON_LABEL}`], "launchctl bootout");
-      await waitUntil(10_000, 150, () => { const lock = readInstanceLock(fleetHome); return !lock || !isPidAlive(lock.pid); });
-    }
-    if (!loaded || restart) must(["launchctl", "bootstrap", d, unitPath], "launchctl bootstrap");
-    else must(["launchctl", "kickstart", `${d}/${DAEMON_LABEL}`], "launchctl kickstart");
+    const d = domain(), loaded = run(["launchctl", "print", `${d}/${DAEMON_LABEL}`]).ok;
+    if (loaded && restart) { must(["launchctl", "bootout", `${d}/${DAEMON_LABEL}`], "launchctl bootout"); await waitUntil(10_000, 150, lockGone(fleetHome)); }
+    must(["launchctl", !loaded || restart ? "bootstrap" : "kickstart", ...(!loaded || restart ? [d, unitPath] : [`${d}/${DAEMON_LABEL}`])], "launchctl");
   } else must(["systemctl", "--user", restart ? "restart" : "start", SYSTEMD_SERVICE], "systemctl");
   if (host && port) await waitUntil(10_000, 250, () => probeHealth(host, port, 1200));
   return getDaemonStatus(fleetHome);
 }
 
 export async function restartDaemon(fleetHome: string): Promise<DaemonStatus> {
-  const lock = readInstanceLock(fleetHome);
-  const status = await getDaemonStatus(fleetHome);
+  const lock = readInstanceLock(fleetHome), status = await getDaemonStatus(fleetHome);
   if (!lock || !status.loaded || status.pid !== lock.pid || !status.running) return startDaemon(fleetHome, true);
   process.kill(lock.pid, "SIGTERM");
-  await waitUntil(660_000, 250, () => {
-    const next = readInstanceLock(fleetHome);
-    return !!next && next.pid !== lock.pid && probeHealth(next.host, next.port);
-  });
+  await waitUntil(660_000, 250, () => { const next = readInstanceLock(fleetHome); return !!next && next.pid !== lock.pid && probeHealth(next.host, next.port); });
   const next = await getDaemonStatus(fleetHome);
   if (next.pid === lock.pid) throw new Error("Fleet did not restart before the shutdown deadline");
   return next;
 }
 
 export async function stopDaemon(fleetHome: string): Promise<DaemonStatus> {
-  if (process.platform === "darwin") run(["launchctl", "bootout", `${domain()}/${DAEMON_LABEL}`]);
-  else run(["systemctl", "--user", "stop", SYSTEMD_SERVICE]);
-  await waitUntil(5000, 150, () => { const l = readInstanceLock(fleetHome); return !l || !isPidAlive(l.pid); });
+  run(process.platform === "darwin" ? ["launchctl", "bootout", `${domain()}/${DAEMON_LABEL}`] : ["systemctl", "--user", "stop", SYSTEMD_SERVICE]);
+  await waitUntil(5000, 150, lockGone(fleetHome));
   return getDaemonStatus(fleetHome);
 }
 
