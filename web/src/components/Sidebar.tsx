@@ -9,7 +9,6 @@ import { SidebarOptionsMenu } from "./SidebarOptionsMenu.tsx";
 import { Collapsible, StatusDot } from "./ui.tsx";
 
 export type NavView =
-  | { kind: "trigger"; id:string; owner:string }
   | { kind: "inbox" }
   | { kind: "lane"; laneId: string }
   | { kind: "project"; projectId: string; mateId: string }
@@ -28,7 +27,6 @@ interface Props {
   hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
   mergeQueue?: import("../types.ts").BootstrapPayload["mergeQueue"];
-  triggers:import("../types.ts").Trigger[];
   initiatives: Initiative[];
   diagnostics?: DiagnosticsReport;
   theme: "dark" | "light";
@@ -130,7 +128,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
 }
 
 export function Sidebar({
-  view, onSelect, pulse, lanes, cards, reviewProgress, triggers, mergeQueue, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
+  view, onSelect, pulse, lanes, cards, reviewProgress, mergeQueue, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, sseConnected,
   onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false,
 }: Props) {
   const [addingLane, setAddingLane] = useState(false);
@@ -217,7 +215,7 @@ export function Sidebar({
               />
             </form>
           </Collapsible>
-          <MateTree mergeQueue={mergeQueue} triggers={triggers} view={view} onSelect={onSelect} lanes={lanes} cards={cards} reviewProgress={reviewProgress} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
+          <MateTree mergeQueue={mergeQueue} view={view} onSelect={onSelect} lanes={lanes} cards={cards} reviewProgress={reviewProgress} repos={repos} hosts={hosts} localHostId={diagnostics?.server.localHostId ?? ""} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
         </div>
       </div>
 

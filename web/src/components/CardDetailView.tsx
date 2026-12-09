@@ -16,7 +16,7 @@ import { WorkerTrace } from "./WorkerTrace.tsx";
 import { Badge, Button, SegmentedControl, SidebarOpenButton } from "./ui.tsx";
 
 interface Props {
-  mergeQueue?: import("../types.ts").BootstrapPayload["mergeQueue"]; waitingOnTriggers?:string[]; cardId: string; initialCard?: Card; initiatives?: Initiative[]; boardCards?: Card[]; refreshTick: number;
+  mergeQueue?: import("../types.ts").BootstrapPayload["mergeQueue"]; cardId: string; initialCard?: Card; initiatives?: Initiative[]; boardCards?: Card[]; refreshTick: number;
   sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onBack: () => void;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -74,7 +74,7 @@ function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply
   );
 }
 
-export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, initialCard, initiatives = [], boardCards = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
+export function CardDetailView({ mergeQueue, cardId, initialCard, initiatives = [], boardCards = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const [tab, setTab] = useState<"trace" | "summary">(
     !initialCard?.conversationId || (initialCard.state === "held" && initialCard.holder === "captain") ? "summary" : "trace",
   );
@@ -122,7 +122,6 @@ export function CardDetailView({ mergeQueue, waitingOnTriggers = [], cardId, ini
           <button type="button" onClick={onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] place-items-center rounded-lg sm:size-8 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
           <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
           <h1 className="min-w-0 flex-1 text-[14px] font-semibold tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">{card.title}</h1>
-          {waitingOnTriggers.length>0 && <p className="text-xs text-[var(--text-muted)]">Waiting on trigger {waitingOnTriggers.join(", ")}</p>}
           {queued ? <Badge>{queued.label}</Badge> : <CardStatusLabel card={card} pill />}
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0 empty:hidden">

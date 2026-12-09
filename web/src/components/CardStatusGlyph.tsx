@@ -20,7 +20,6 @@ const shapes: Record<CardStatus, ReactNode> = {
   "on-hold": ring,
   queued: ring,
   waiting: ring,
-  "declared-wait": ring,
   held: attention,
   captain: <circle cx="7" cy="7" r="5.75" fill="currentColor" stroke="none" />,
   snoozed: ring,

@@ -92,8 +92,7 @@ const setup = {
 type SetupAction = keyof typeof setup;
 const aliases: Record<string, string> = { decide: "emit", view: "card" };
 const effects = new Set(["dispatch", "close", "cancel", "merge", "emit", "needs", "escalate", "return", "handoff", "report", "ui", "initiative", "alert"]);
-const triggerChanges = new Set(["add", "pause", "resume", "rm"]);
-const booleanFlags = new Set(["all", "full", "probe", "probe-machines", "force-ask", "cancel-exclusive-needs", "sandbox", "guide", "clear", "repeat"]);
+const booleanFlags = new Set(["all", "full", "probe", "probe-machines", "force-ask", "cancel-exclusive-needs", "sandbox", "guide"]);
 const string = (value: unknown) => typeof value === "string" && !value.includes(dynamic) ? value : undefined;
 const cardId = (value: unknown) => typeof value === "string" && /^c-\d+$/u.test(value) ? value : undefined;
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -112,7 +111,7 @@ function invocation(words: string[]): Invocation | undefined {
   if (bin !== "fleet" && bin !== "fleet-worker" && bin !== "fleet-dreamer") return;
   const raw = words[i++] ?? (bin === "fleet-worker" ? "card" : "cards");
   const cmd = Object.hasOwn(aliases, raw) ? aliases[raw]! : raw;
-  const sub = cmd === "setup" || cmd === "trigger" ? (words[i++] ?? "").replaceAll("_", "-") : "";
+  const sub = cmd === "setup" ? (words[i++] ?? "").replaceAll("_", "-") : "";
   const flags = new Map<string, string[]>(), args: string[] = [];
   let help = raw.startsWith("-") || raw === "help" || sub === "--help" || sub === "-h";
   let positional = false;
@@ -139,9 +138,7 @@ function hasEffect(call: Invocation) {
   if (call.help) return false;
   switch (call.command) {
     case "setup": return updatesConfig(call);
-    case "trigger": return triggerChanges.has(call.sub);
     case "review": return call.has("fix") || call.has("decline");
-    case "wait": return call.has("on") || call.flag("clear")?.toLowerCase() === "true";
     default: return effects.has(call.command);
   }
 }
@@ -167,7 +164,7 @@ function replies(output: string) {
     if (!key) continue;
     // Most replies start with status, but older replies can put message first.
     // Only split at status if the earlier fields are already a complete reply.
-    const startsReply = ["error", "count", "bin", "queue", "triggers", "trigger", "reviews", "waits"].includes(key)
+    const startsReply = ["error", "count", "bin", "queue", "reviews"].includes(key)
       || field.startsWith("card:\n")
       || (key === "cards" && (reply.status !== undefined || reply.card !== undefined))
       || (key === "id" && fields[index + 1]?.startsWith("op:"));
@@ -184,7 +181,7 @@ function replies(output: string) {
 }
 
 function isCompleteReply(r: Record<string, unknown>) {
-  return ["status", "error", "cards", "server", "wait", "initiative", "trigger", "triggers", "queue", "reviews", "waits", "op"].some((key) => Object.hasOwn(r, key)) || Boolean(cardId(record(r.card).id));
+  return ["status", "error", "cards", "server", "initiative", "queue", "reviews", "op"].some((key) => Object.hasOwn(r, key)) || Boolean(cardId(record(r.card).id));
 }
 
 function matches(call: Invocation, r: Record<string, unknown>) {
@@ -201,14 +198,9 @@ function matches(call: Invocation, r: Record<string, unknown>) {
     case "merge": return Boolean((id ?? call.card) && (r.status === "ok" || r.status === "merged" || r.status === "pending" || r.status === "failed"));
     case "needs": return r.status === "updated" && (r.needs !== undefined || !string(r.message)?.startsWith("Recorded decision for"));
     case "review": return hasEffect(call) ? r.status === "updated" : r.reviews !== undefined;
-    case "wait": return hasEffect(call) ? Boolean(id && r.wait !== undefined) : r.waits !== undefined;
     case "escalate": return r.status === "escalated";
     case "return": return r.status === "returned";
     case "initiative": return Boolean(id && r.initiative !== undefined);
-    case "trigger":
-      if (call.sub === "add") return r.trigger !== undefined && r.log === undefined;
-      if (triggerChanges.has(call.sub)) return r.op === call.sub;
-      return call.sub === "show" ? r.trigger !== undefined && r.log !== undefined : r.triggers !== undefined;
     case "queue": return r.queue !== undefined;
     case "alert": return r.status === "ok";
     case "emit": return r.status === "surfaced" || r.status === "ok" || (r.status === "failed" && r.card === undefined);
@@ -289,14 +281,7 @@ function describe(call: Invocation, r: Record<string, unknown>, state: "running"
       else text = config ? `${config[0]}${targetId ? ` ${line(targetId)}` : ""}${sub === "update-repo" && call.has("startup-script") ? " (startup script)" : ""}` : "Ran Fleet setup";
       break;
     }
-    case "wait": text = r.wait === "cleared" ? item("Cleared wait for") : item("Set wait for", string(record(r.wait).reason) ?? flag("on")); break;
     case "initiative": text = item("Updated initiative for", string(r.initiative)); break;
-    case "trigger": {
-      const triggerId = string(r.id) ?? string(record(r.trigger).id);
-      const verb = sub === "add" ? "Added" : sub === "rm" ? "Removed" : sub === "pause" ? "Paused" : "Resumed";
-      text = `${verb} trigger${triggerId ? ` ${line(triggerId)}` : ""}`;
-      break;
-    }
     case "handoff": text = item("Handed off", flag("summary"), 60); break;
     case "report": text = item(`Reported ${string(r.report) ?? flag("status") ?? "update"} on`, flag("summary"), 60); break;
     case "ui": text = item("Attached visual evidence to").replace(/ to$/u, ""); tone = "quiet"; break;

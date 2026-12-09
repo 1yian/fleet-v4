@@ -2,7 +2,7 @@ import { reviewBuilderId, type ReviewProgress } from "../../src/board/reviewPres
 import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
 import type { Card, Initiative, LaneConfig, RepoConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "wait" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "verify" | "branchFrom" | "createdBy">;
+type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "verify" | "branchFrom" | "createdBy">;
 
 export interface Prerequisite {
   id: string;
@@ -145,7 +145,7 @@ export function navigationTree(
   const laneIds = new Set(lanes.map((lane) => lane.id));
   const cardRow = (c: TreeCard, builder?: TreeCard) => mk(`card:${c.id}`, c.title, {
     card: c, cardCount: 1, closedCount: Number(isClosed(c)),
-    status: !builder && !isClosed(c) && c.wait ? "declared-wait" : cardStatus(c, now, laneIds, builder, reviewProgress?.[c.id]),
+    status: cardStatus(c, now, laneIds, builder, reviewProgress?.[c.id]),
   });
   for (const c of cardsById.values()) {
     const closed = isClosed(c);

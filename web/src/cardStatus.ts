@@ -1,14 +1,13 @@
 import { reviewBuilderId, type ReviewProgress } from "../../src/board/reviewPresentation.ts";
 import type { Card } from "./types.ts";
 
-export type CardStatus = Card["state"] | "captain" | "snoozed" | "declared-wait" | "on-hold"
+export type CardStatus = Card["state"] | "captain" | "snoozed" | "on-hold"
   | "reviewing" | "review-builder" | "review-mate" | "review-passed" | "review-blocked";
 
 export const CARD_STATUS_LABELS: Record<CardStatus, string> = {
   running: "Running",
   queued: "Queued",
   waiting: "Waiting on dependencies",
-  "declared-wait": "Waiting",
   "on-hold": "On hold",
   held: "Needs mate attention",
   captain: "Waiting on captain",
@@ -63,7 +62,6 @@ export const STATUS_URGENCY: Record<CardStatus, number> = {
   reviewing: 5,
   queued: 4,
   waiting: 3,
-  "declared-wait": 3,
   "on-hold": 3,
   "review-builder": 3,
   "review-blocked": 3,

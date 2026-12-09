@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { encode as encodeToon } from "@toon-format/toon";
 import { EVIDENCE_KINDS, readEvidence, type Card, type CardAction, type Entry, type Evidence, type FleetPulse, type GenerativeUiSpec } from "../board/types.ts";
-import { CHECK_RESULTS, formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema, reportWaitError, type WorkerReport } from "../board/reports.ts";
+import { CHECK_RESULTS, formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema, type WorkerReport } from "../board/reports.ts";
 import { readSkill, skillsFor } from "./skills.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 
@@ -54,12 +54,11 @@ export interface AxiEvidenceInput {
 export type ActionReply = Record<string, unknown> & { readonly status: string; readonly message: string };
 
 export interface AxiBackend {
-  readonly trigger:(owner:string,op:string,id:string,flags:Record<string,unknown>)=>Record<string,unknown>;
   readonly getPulse: () => FleetPulse;
   readonly listQueue: (project?: string) => import("../board/mergeQueue.ts").MergeItem[];
   readonly manageQueue: (mate: string, project: string, id: string, action: "up" | "down" | "yield") => boolean;
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
-  readonly getCardDetail: (cardId: string) => { readonly waitingOnTriggers?:readonly string[]; readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
+  readonly getCardDetail: (cardId: string) => { readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
   readonly getModels?: () => Promise<Record<string, unknown>>;
   readonly getAccounts: () => Promise<readonly unknown[]>;
   readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
@@ -67,14 +66,13 @@ export interface AxiBackend {
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
   readonly routeHold: (id: string, mate: string, command: "return" | "escalate", summary?: string) => Card;
-  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly reviewFindingId?: string }) => Promise<ActionReply>;
+  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean; readonly reviewFindingId?: string }) => Promise<ActionReply>;
   readonly settleReview: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, findingId: string, declined: boolean, answer: string) => ActionReply;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly requestMerge: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string) => Promise<ActionReply>;
   readonly recordEvidence: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, args: AxiEvidenceInput) => Promise<ActionReply>;
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
-  readonly setWait: (cardId: string, mate: string, input: { reason: string; until?: number; trigger?: string } | null) => Card;
   readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => string;
   readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport, ui?: { readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }) => ActionReply;
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
@@ -271,9 +269,7 @@ function renderCardDetailOutput(
       holder: card.holder,
       project: card.project ?? "none",
       branch: card.branchName ?? "none",
-      ...(detail.waitingOnTriggers?.length ? { waiting_on_trigger:detail.waitingOnTriggers.join(", ") } : {}),
       verify: formatVerifySummary(card),
-      ...(card.wait ? { wait: card.wait } : {}),
       ...(card.needs.length ? { needs: card.needs.join(", ") } : {}),
       ...(unblocks.length ? { unblocks: unblocks.map((u) => `${u.id} (${u.state})`).join(", ") } : {}),
       ...(initiative ? { initiative: initiative.title } : {}),
@@ -358,7 +354,7 @@ async function runWorkerAxi(
     "commands:",
     "  skill [name [file]]  List skills or read skill files",
     "  card      View your assigned card and history (default)",
-    "  report    Record progress, a tracked wait, or a handoff. Use done with --checks for host-only verification.",
+    "  report    Record progress or a handoff. Use done with --checks for host-only verification.",
     "  handoff   Alias for report --status done or needs-decision",
     "  ui        Attach visual evidence to your card (or print schema with --guide)",
     "examples:",
@@ -416,7 +412,7 @@ async function runWorkerAxi(
         actions: { type: "string", desc: "JSON decision choices [{id,label,style,isDefault,declines,effect}]" },
         spec: { type: "string", desc: "JSON Generative UI spec object with blocks array" },
         html: { type: "string", desc: "Sandboxed HTML/SVG visual evidence" },
-      } as const : { until: { type: "string" as const, desc: "ISO 8601 timestamp with timezone, required only for paused (within 24 hours)" } }),
+      } as const : {}),
     };
     const help = formatCommandHelp(`${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report. If only verification needs the host, build and commit the change, run all checks you can, and report done with host-only commands in --checks. Use blocked or needs-decision to stop early only when implementation cannot proceed.", flags, [
       `${bin} ${cmd}${alias ? "" : " --status done"} --summary "Implemented the fix; E2E needs the host" --commit <sha> --checks "bun run lint=pass; bun run e2e=not-runnable-in-sandbox"`,
@@ -432,19 +428,13 @@ async function runWorkerAxi(
     if (!specParsed.ok) return specParsed.res;
     const status = get("status") ?? (get("recommendation") || get("needs") || get("actions") ? "needs-decision" : "done");
     if (alias && status !== "done" && status !== "needs-decision") return usageErr("handoff accepts only done or needs-decision.", help);
-    const until = get("until");
-    if (until !== undefined && !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/u.test(until)) {
-      return usageErr("--until must be an ISO 8601 timestamp with a timezone.", help);
-    }
     const rawChecks = get("checks");
     const checks = rawChecks === undefined ? undefined : parseReportChecks(rawChecks);
     if (checks === null) return usageErr("--checks expects at least one command.", help);
     const parsed = WorkerReportSchema.safeParse({ status, summary: get("summary"), evidence: get("evidence"), commit: get("commit"), checks,
-      until: until === undefined ? undefined : Date.parse(until), needs: get("needs") ?? get("recommendation"), pr: get("pr"), replyTo: get("reply-to"),
+      needs: get("needs") ?? get("recommendation"), pr: get("pr"), replyTo: get("reply-to"),
     });
     if (!parsed.success) return usageErr(parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "), help);
-    const invalidWait = reportWaitError(parsed.data);
-    if (invalidWait) return usageErr(invalidWait, help);
     const res = backend.workerReport(principal, parsed.data, alias ? { actions: normalizeActions(actionsParsed.value as never), spec: specParsed.value, html: get("html") } : undefined);
     if (res.status === "failed") return cmdErr(res.message);
     return ok(alias ? { ...res, status: "handed_off" } : res);
@@ -569,14 +559,12 @@ async function runMateAxi(
     "commands:",
     "  cards              List cards",
     "  card <id>          Inspect a card's details, entries, and verification",
-    "  trigger            Manage your watches and automations",
     "  dispatch           Create a flat card and dispatch a worker or child lane",
     "  initiative <id>    Assign an initiative ID or none (manual override)",
-    "  wait <id>          Declare or clear an external wait (default backstop: 4h)",
     "  needs <id>         Add prerequisite card IDs to an open card",
     "  return             Return a held card to its owning mate with guidance",
-    "  escalate           Pass a held card to your parent mate",
-    "  emit               Surface a decision or proof card to the captain",
+    "  escalate           Pass a held card up one level (to captain's Inbox from First Mate)",
+    "  emit               Surface a decision or proof card to the captain's Inbox",
     "  review <id>        Settle a pending review question without asking the captain",
     "  evidence <id>      Attach host verification evidence at the card's current head",
     "  merge <id>         Run verification and merge gate for a card branch",
@@ -646,15 +634,6 @@ async function runMateAxi(
     return ok(renderCardDetailOutput(detail, Boolean(p.parsed.flags["full"]), `${bin} card ${id} --full`));
   }
 
-  if (cmd === "trigger") {
-    const flags:FlagMap = Object.fromEntries(["when","every","note","timezone","machine","until","mode","do","project","body","rigor"].map(k=>[k,{type:"string",desc:k}]));
-    const spec:FlagMap={...flags,"timeout-ms":{type:"number",desc:"Check timeout (100–300000 ms)"},repeat:{type:"boolean",desc:"Repeat after firing"},link:{type:"list",desc:"Waiting cards"},"max-fires":{type:"number",desc:"Fire limit"}};
-    const help=formatCommandHelp("fleet trigger add|ls|show|pause|resume|rm [id]", "Manage owned triggers",spec,["fleet trigger add --when 'check:test -f ~/ready' --every 1m --note Ready"]);
-    const p=parseArgs(rest.slice(1),spec,help); if(!p.ok) return p.res; if(p.parsed.help||rest[0]==="--help") return ok(help);
-    const {["max-fires"]:max,["timeout-ms"]:timeout,...input}=p.parsed.flags;
-    if(timeout!==undefined) input['timeoutMs']=timeout;
-    try { return ok(backend.trigger(principal.mateId,rest[0]??"ls",p.parsed.positionals[0]??"",max===undefined?input:{...input,maxFires:max})); } catch(e) { return usageErr(String(e),help); }
-  }
   if (cmd === "models") {
     const help = formatCommandHelp(`${bin} models`, "Show current routing and health (read-only)", {}, []);
     if (rest[0] === "--help") return ok(help);
@@ -738,30 +717,6 @@ async function runMateAxi(
     } catch (err) { return cmdErr(String(err)); }
   }
 
-  if (cmd === "wait") {
-    const flags: FlagMap = { on: { type: "string", desc: "Reason for waiting" }, until: { type: "string", desc: "Duration (s/m/h/d) or ISO timestamp; defaults to 4h" }, trigger: { type: "string", desc: "Linked trigger ID" }, clear: { type: "boolean", desc: "Clear the wait" } };
-    const help = formatCommandHelp(`${bin} wait <card> --on <reason> [--until <duration|time>] [--trigger <id>] | --clear`, "Pause stale reminders", flags, []);
-    const parsed = parseArgs(rest, flags, help);
-    if (!parsed.ok) return parsed.res;
-    const { positionals, flags: f } = parsed.parsed;
-    if (parsed.parsed.help) return ok(help);
-    const id = positionals[0];
-    if (!id || positionals.length !== 1) return usageErr("Expected one card ID", help);
-    const reason = (f["on"] as string | undefined)?.trim();
-    if (f["clear"] ? Object.keys(f).length !== 1 : !reason) return usageErr("Specify --on or --clear", help);
-    let until: number | undefined;
-    if (f["until"] !== undefined) {
-      const value = String(f["until"]);
-      const duration = /^(\d+(?:\.\d+)?)([smhd])$/u.exec(value);
-      until = duration ? Date.now() + Number(duration[1]) * ({ s: 1000, m: 60000, h: 3600000, d: 86400000 }[duration[2]!]!) : Date.parse(value);
-      if (!Number.isFinite(until) || until <= Date.now()) return usageErr("Expected a future deadline", help);
-    }
-    try {
-      const card = backend.setWait(id, principal.mateId, reason ? { reason, until, trigger: f["trigger"] as string | undefined } : null);
-      return ok({ card: id, wait: card.wait ?? "cleared" });
-    } catch (err) { return cmdErr(String(err)); }
-  }
-
   if (cmd === "needs") {
     const flags: FlagMap = { add: { type: "list", required: true, desc: "Prerequisite card ids (comma-separated or repeatable)" } };
     const help = formatCommandHelp(`${bin} needs <card_id> --add <id1,id2>`, "Attach prerequisite cards to an open card", flags, [`${bin} needs c-5 --add c-3,c-4`]);
@@ -777,7 +732,7 @@ async function runMateAxi(
   if (cmd === "escalate" || cmd === "return") {
     const returning = cmd === "return";
     const flags: FlagMap = { summary: { type: "string", required: returning, desc: "Decision and context for the receiving mate" } };
-    const help = formatCommandHelp(`${bin} ${cmd} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return your resolution to the owning mate" : "Pass your hold one level up", flags, []);
+    const help = formatCommandHelp(`${bin} ${cmd} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return your resolution to the owning mate" : "Pass your hold one level up (or to captain's Inbox from First Mate)", flags, []);
     const p = parseArgs(rest, flags, help);
     if (!p.ok) return p.res;
     if (p.parsed.help) return ok(help);
@@ -794,6 +749,7 @@ async function runMateAxi(
       title: { type: "string", required: true, desc: "Short decision or milestone title" },
       summary: { type: "string", required: true, desc: "Concise summary for the recipient" },
       card: { type: "string", desc: "Existing card id to update" },
+      blocks: { type: "list", desc: "Open card IDs blocked on this decision (comma-separated or repeatable; they wait until captain answers)" },
       "review-finding": { type: "string", desc: "One pending review finding ID on the builder's --card" },
       project: { type: "string", desc: "Project id for the decision (inferred if omitted)" },
       initiative: { type: "string", desc: "Initiative id for a standalone decision" },
@@ -816,6 +772,7 @@ async function runMateAxi(
     if (!specParsed.ok) return specParsed.res;
     const reply = await backend.emitCard(principal, {
       cardId: p.parsed.flags["card"] as string | undefined,
+      blocks: p.parsed.flags["blocks"] as string[] | undefined,
       project: p.parsed.flags["project"] as string | undefined,
       initiativeId: p.parsed.flags["initiative"] as string | undefined,
       title: p.parsed.flags["title"] as string,
@@ -1013,7 +970,7 @@ async function runMateAxi(
     return ok({ ...reply, action });
   }
 
-  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, wait, needs, escalate, return, emit, review, evidence, merge, close, cancel, status, skill, setup, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, needs, escalate, return, emit, review, evidence, merge, close, cancel, queue, models, accounts, status, skill, setup, ui)`, topHelp);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {

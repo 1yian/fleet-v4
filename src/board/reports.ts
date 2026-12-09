@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { CARD_STATES, type CardState, type Entry } from "./types.ts";
 
-export const REPORT_STATUSES = ["working", "note", "paused", "blocked", "needs-decision", "resolved", "in-review", "done", "merged", "failed", "stopped"] as const;
+export const REPORT_STATUSES = ["working", "note", "blocked", "needs-decision", "resolved", "in-review", "done", "merged", "failed", "stopped"] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
 
 export const CHECK_RESULTS = ["pass", "fail", "blocked", "not-run", "not-runnable-in-sandbox"] as const;
@@ -13,7 +13,6 @@ export const WorkerReportSchema = z.object({
   commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i, "Use the full commit SHA from git rev-parse HEAD").transform((s) => s.toLowerCase()).optional(),
   checks: z.array(z.object({ command: z.string().trim().min(1), result: z.enum(CHECK_RESULTS) }))
     .describe("List one exact command per check. Record commands that passed as pass and commands that need a host run as blocked or not-runnable-in-sandbox.").optional(),
-  until: z.number().int().optional(),
   needs: z.string().trim().min(1).optional(),
   pr: z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[0-9]+$/, "Use a full GitHub pull request URL").optional(),
   replyTo: z.string().trim().min(1).optional(),
@@ -21,7 +20,7 @@ export const WorkerReportSchema = z.object({
 export type WorkerReport = z.infer<typeof WorkerReportSchema>;
 
 const recordedReportSchema = WorkerReportSchema.omit({ summary: true }).extend({
-  status: z.enum([...REPORT_STATUSES, "paused-expired"]),
+  status: z.enum(REPORT_STATUSES),
   epoch: z.number().int(),
   stateAfter: z.enum(CARD_STATES),
 });
@@ -29,18 +28,12 @@ export type RecordedReport = z.infer<typeof recordedReportSchema>;
 
 export const REPORT_EFFECTS = {
   working: "continue", note: "continue", resolved: "continue", "in-review": "continue",
-  paused: "wait", blocked: "hold", "needs-decision": "hold", failed: "hold", stopped: "hold",
+  blocked: "hold", "needs-decision": "hold", failed: "hold", stopped: "hold",
   done: "verify", merged: "verify",
-} as const satisfies Record<ReportStatus, "continue" | "wait" | "hold" | "verify">;
+} as const satisfies Record<ReportStatus, "continue" | "hold" | "verify">;
 
-const wakingStatuses: ReadonlySet<RecordedReport["status"]> = new Set(["blocked", "needs-decision", "failed", "stopped", "paused-expired"]);
+const wakingStatuses: ReadonlySet<RecordedReport["status"]> = new Set(["blocked", "needs-decision", "failed", "stopped"]);
 export const reportWakesMate = (status: RecordedReport["status"]) => wakingStatuses.has(status);
-
-export function reportWaitError(report: WorkerReport, now = Date.now()): string | undefined {
-  if (report.status !== "paused") return report.until === undefined ? undefined : "--until is only valid for paused.";
-  if (report.until === undefined || report.until <= now || report.until > now + 86_400_000) return "paused requires --until in the future and no more than 24 hours away.";
-  return undefined;
-}
 
 export function readReport(entry: Entry): RecordedReport | undefined {
   if (entry.kind !== "report") return undefined;
@@ -68,7 +61,6 @@ export function formatReportLine(cardId: string, summary: string, report: Record
     + (report.commit ? ` (${report.commit.slice(0, 12)})` : "")
     + (report.pr ? ` (${compact(report.pr, 180)})` : "")
     + ` (card now ${report.stateAfter})`
-    + (report.status === "paused" && report.until ? ` (until ${new Date(report.until).toISOString()})` : "")
     + (report.needs ? ` (needs ${compact(report.needs, 160)})` : "")
     + (unrun ? ` (host run needed: ${compact(unrun, 160)})` : "")
     + (report.replyTo ? ` (replies ${compact(report.replyTo, 80)})` : "");
@@ -83,10 +75,8 @@ export function formatReportEvidence(report: Pick<RecordedReport, "commit" | "ch
 }
 
 export function reportAdvice(status: ReportStatus, state: CardState): string {
-  if (state === "running") return "Keep working; end the turn with a handoff or a tracked wait.";
-  switch (REPORT_EFFECTS[status]) {
-    case "verify": return "Ready for Fleet verification. Do not merge the branch yourself.";
-    case "wait": return "Wait recorded. Your mate will be notified when it expires.";
-    default: return "Handed back to your mate. Stop work until resumed.";
-  }
+  if (state === "running") return "Keep working; end the turn with a handoff report.";
+  return REPORT_EFFECTS[status] === "verify"
+    ? "Ready for Fleet verification. Do not merge the branch yourself."
+    : "Handed back to your mate. Stop work until resumed.";
 }

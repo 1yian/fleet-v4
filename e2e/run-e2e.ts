@@ -1547,13 +1547,38 @@ async function run(): Promise<void> {
       assert(autoRt.dreaming.readScope("global").handbook.includes("Prefer E2E tests"), "Continuous dreaming must populate MEMORY.md automatically");
 
       const chatBeforeWakes = autoRt.getChatHistory("firstmate").length;
-      const waitCard = autoRt.cards.create({ mate: "firstmate", title: "Wait stability check", body: "Ensure verify metadata does not break wait", project: "demo-app", state: "running" });
-      autoRt.cards.setWait(waitCard.id, "firstmate", { until: Date.now() + 60_000, reason: "Waiting on builder" });
-      autoRt.cards.updateExecution(waitCard.id, { verify: { status: "running", reviewRounds: 0, updatedAt: Date.now() } });
-      assert(autoRt.cards.get(waitCard.id)?.wait !== null, "Non-terminal verify update must not clear card wait");
-      autoRt.cards.updateExecution(waitCard.id, { verify: { status: "passed", reviewRounds: 1, updatedAt: Date.now() } });
-      assert(autoRt.cards.get(waitCard.id)?.wait !== null, "Passing verify update must not clear card wait");
-      autoRt.cards.closeCard(waitCard.id, "Merged cleanly", "system:landing");
+      const autoMateToken = autoRt.mintAxiToken({ role: "mate", mateId: "firstmate" });
+      const removedWait = await autoRt.executeAxi(autoMateToken, ["wait", "c-1", "--on", "captain"]);
+      assert(removedWait.exitCode === 2 && removedWait.stdout.includes("unknown command 'wait'"), "fleet wait must be removed");
+      const removedTrigger = await autoRt.executeAxi(autoMateToken, ["trigger", "ls"]);
+      assert(removedTrigger.exitCode === 2 && removedTrigger.stdout.includes("unknown command 'trigger'"), "fleet trigger must be removed");
+
+      const directEscCard = autoRt.cards.create({ mate: "firstmate", title: "Direct escalate card", body: "Needs captain input", project: "demo-app", state: "held", holder: "firstmate" });
+      const escRes = await autoRt.executeAxi(autoMateToken, ["escalate", directEscCard.id, "--summary", "Which option should we ship?"]);
+      assert(escRes.exitCode === 0 && escRes.stdout.includes("holder: captain"), `First Mate escalate must move card to captain inbox: ${escRes.stdout}`);
+      assert(autoRt.cards.listInbox("active").some((c) => c.id === directEscCard.id), "Escalated card must appear in captain inbox");
+      assert(autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Escalating to inbox must not duplicate a chat message");
+      autoRt.cards.cancelCard(directEscCard.id, "Cleanup", "captain");
+
+      const blockedA = autoRt.cards.create({ mate: "firstmate", title: "Blocked task A", body: "Needs dealership", project: "demo-app", state: "held", holder: "firstmate" });
+      const blockedB = autoRt.cards.create({ mate: "firstmate", title: "Blocked task B", body: "Also needs dealership", project: "demo-app", state: "held", holder: "firstmate" });
+      const sharedEmit = await autoRt.executeAxi(autoMateToken, ["emit", "--blocks", `${blockedA.id},${blockedB.id}`, "--title", "Which dealership?", "--summary", "Both seller tasks need the dealership name.", "--force-ask"]);
+      assert(sharedEmit.exitCode === 0 && sharedEmit.stdout.includes("status: surfaced"), `Shared decision emit failed: ${sharedEmit.stdout}`);
+      const decisionId = /card:\s*(c-\d+)/u.exec(sharedEmit.stdout)?.[1];
+      assert(decisionId, `Expected decision card id in emit output: ${sharedEmit.stdout}`);
+      assert(autoRt.cards.listInbox("active").some((c) => c.id === decisionId), "Shared decision card must appear in captain inbox");
+      assert(autoRt.cards.get(blockedA.id)?.state === "waiting" && autoRt.cards.get(blockedA.id)?.needs.includes(decisionId), "Blocked task A must wait on decision card");
+      assert(autoRt.cards.get(blockedB.id)?.state === "waiting" && autoRt.cards.get(blockedB.id)?.needs.includes(decisionId), "Blocked task B must wait on decision card");
+      assert(autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Emitting inbox decision must not duplicate a chat message");
+      await autoRt.resolveCaptainCard(decisionId, { promptId: autoRt.cards.get(decisionId)?.cardUi?.promptId, reply: "Santa Barbara Honda" });
+      assert(autoRt.cards.get(decisionId)?.state === "done", "Shared decision card must close once captain answers");
+      assert(autoRt.cards.get(blockedA.id)?.state === "queued" && autoRt.cards.listEntries(blockedA.id).some((e) => e.by === "captain" && e.text.includes("Santa Barbara Honda")), "Blocked task A must receive captain answer and unblock");
+      assert(autoRt.cards.get(blockedB.id)?.state === "queued" && autoRt.cards.listEntries(blockedB.id).some((e) => e.by === "captain" && e.text.includes("Santa Barbara Honda")), "Blocked task B must receive captain answer and unblock");
+      autoRt.cards.cancelCard(blockedA.id, "Cleanup", "captain");
+      autoRt.cards.cancelCard(blockedB.id, "Cleanup", "captain");
+
+      const landedCard = autoRt.cards.create({ mate: "firstmate", title: "Quiet landing check", body: "Verify landing wakes stay quiet", project: "demo-app", state: "running" });
+      autoRt.cards.closeCard(landedCard.id, "Merged cleanly", "system:landing");
       assert(autoRt.cards.nextWakeBatch("firstmate") === null, "Routine system:landing close must enqueue a quiet wake only");
 
       autoRt.cards.enqueueSystemWake("firstmate", "housekeeping.check", "Routine housekeeping check");
@@ -1576,7 +1601,7 @@ async function run(): Promise<void> {
       assert(!autoRt.getChatHistory("firstmate").some((m) => m.role === "system" && m.id.startsWith("fleet-wake-")), "Chat history must never contain internal fleet-wake-* system messages");
 
       await autoRt.stop();
-      console.log("   PASS: Auto-compaction, continuous Dreaming, silent wakes & wait stability verified.");
+      console.log("   PASS: Auto-compaction, continuous Dreaming, unified inbox escalation & silent wakes verified.");
     }
 
     const remoteCard = runtime.cards.create({ mate: "firstmate", title: "Remote host task", body: "Runs on build-box", project: "demo-app", host: "build-box", state: "queued" });
