@@ -1,23 +1,15 @@
 import { useState } from "react";
 import { Check, Maximize2, Minimize2, Search } from "lucide-react";
-import { StoredBlock } from "../../../src/board/visualCatalog.ts";
+import { StoredBlock } from "../../../src/board/types.ts";
 import type { GenerativeUiSpec } from "../types.ts";
 
-interface Props {
-  spec?: GenerativeUiSpec;
-  html?: string;
-  uiState?: Record<string, unknown>;
-  onStateChange?: (patch: Record<string, unknown>) => void;
-}
-
+interface Props { spec?: GenerativeUiSpec; html?: string; uiState?: Record<string, unknown>; onStateChange?: (patch: Record<string, unknown>) => void; }
 const str = (v: unknown, fb = "") => (typeof v === "string" ? v : typeof v === "number" ? String(v) : fb);
 const arr = <T = Record<string, unknown>>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 const TONE: Record<string, string> = { good: "text-[var(--ok)]", warn: "text-[var(--warn)]", bad: "text-[var(--danger)]" };
 
 function SearchableTable({ columns, rows, searchable }: { columns: string[]; rows: string[][]; searchable?: boolean }) {
-  const [query, setQuery] = useState("");
-  const q = query.trim().toLowerCase();
-  const filtered = q ? rows.filter((r) => r.some((c) => c.toLowerCase().includes(q))) : rows;
+  const [query, setQuery] = useState(""), q = query.trim().toLowerCase(), filtered = q ? rows.filter((r) => r.some((c) => c.toLowerCase().includes(q))) : rows;
   return (
     <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
       {(searchable || rows.length > 5) && (
@@ -40,23 +32,20 @@ function SearchableTable({ columns, rows, searchable }: { columns: string[]; row
   );
 }
 
-function RenderBlock({ block, uiState, onStateChange }: { block: Record<string, unknown>; uiState: Record<string, unknown>; onStateChange: (patch: Record<string, unknown>) => void }) {
-  switch (block?.type) {
-    case "metric": block = { type: "metrics", items: block.items ?? [block] }; break;
-    case "code": block = { ...block, title: block.title ?? block.filename }; break;
-    case "diff": block = { ...block, hunks: block.hunks ?? block.patch }; break;
-    case "options": block = { ...block, options: block.options ?? block.items }; break;
-  }
+function RenderBlock({ block, uiState, onStateChange }: { block: Record<string, unknown>; uiState: Record<string, unknown>; onStateChange: (p: Record<string, unknown>) => void }) {
+  if (block?.type === "metric") block = { type: "metrics", items: block.items ?? [block] };
+  else if (block?.type === "code") block = { ...block, title: block.title ?? block.filename };
+  else if (block?.type === "diff") block = { ...block, hunks: block.hunks ?? block.patch };
+  else if (block?.type === "options") block = { ...block, options: block.options ?? block.items };
   const result = StoredBlock.safeParse(block);
   if (!result.success) return <pre className="whitespace-pre-wrap break-words text-xs font-mono text-[var(--text-secondary)]">{JSON.stringify(block, null, 2)}</pre>;
   const data = result.data;
 
   if (data.type === "metrics") {
-    const items = data.items;
-    const cols = items.length <= 1 ? "grid-cols-1" : items.length === 2 ? "grid-cols-1 sm:grid-cols-2" : items.length === 3 ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-4";
+    const cols = data.items.length <= 1 ? "grid-cols-1" : data.items.length === 2 ? "grid-cols-1 sm:grid-cols-2" : data.items.length === 3 ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-4";
     return (
       <div className={`grid ${cols} gap-2`}>
-        {items.map((it, i) => (
+        {data.items.map((it, i) => (
           <div key={i} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5">
             <div className="text-[11px] font-medium text-[var(--text-muted)] truncate">{str(it.label)}</div>
             <div className={`mt-1 text-base font-semibold tracking-tight tabular-nums ${TONE[str(it.tone)] ?? "text-[var(--text-primary)]"}`}>{str(it.value)}</div>
@@ -68,13 +57,12 @@ function RenderBlock({ block, uiState, onStateChange }: { block: Record<string, 
   }
   if (data.type === "table") return <SearchableTable columns={data.columns.map(String)} rows={data.rows.map((r) => r.map((c) => String(c ?? "")))} searchable={Boolean(data.searchable)} />;
   if (data.type === "chart") {
-    const items = data.items;
-    const maxVal = Math.max(1, ...items.map((it) => it.max ?? it.value));
+    const maxVal = Math.max(1, ...data.items.map((it) => it.max ?? it.value));
     return (
       <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5">
         {Boolean(data.title) && <div className="text-xs font-medium text-[var(--text-secondary)]">{str(data.title)}</div>}
         <div className="space-y-2">
-          {items.map((it, i) => (
+          {data.items.map((it, i) => (
             <div key={i} className="space-y-1">
               <div className="flex items-center justify-between text-xs"><span className="text-[var(--text-primary)]">{str(it.label)}</span><span className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">{str(it.display, String(it.value))}</span></div>
               <div className="h-1.5 w-full rounded-full bg-[var(--border-subtle)] overflow-hidden"><div className="h-full rounded-full bg-zinc-400 dark:bg-zinc-300 transition-all duration-300" style={{ width: `${Math.max(2, Math.min(100, (it.value / maxVal) * 100))}%` }} /></div>
@@ -87,11 +75,7 @@ function RenderBlock({ block, uiState, onStateChange }: { block: Record<string, 
   if (data.type === "code") {
     return (
       <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-        {(Boolean(data.title) || Boolean(data.language)) && (
-          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11px] font-mono text-[var(--text-muted)]">
-            <span>{str(data.title, str(data.language))}</span>{Boolean(data.language) && <span>{str(data.language)}</span>}
-          </div>
-        )}
+        {(Boolean(data.title) || Boolean(data.language)) && <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11px] font-mono text-[var(--text-muted)]"><span>{str(data.title, str(data.language))}</span>{Boolean(data.language) && <span>{str(data.language)}</span>}</div>}
         <pre className="p-3 text-xs font-mono text-[var(--text-primary)] overflow-x-auto max-h-72">{data.code}</pre>
       </div>
     );
@@ -101,30 +85,23 @@ function RenderBlock({ block, uiState, onStateChange }: { block: Record<string, 
       <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
         <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11px] font-mono text-[var(--text-secondary)]">{str(data.filename, "diff")}</div>
         <pre className="p-2.5 text-[11.5px] leading-relaxed font-mono overflow-x-auto max-h-72">
-          {data.hunks.split("\n").map((l, i) => (
-            <span key={i} className={l.startsWith("+") && !l.startsWith("+++") ? "bg-emerald-500/10 text-emerald-400 block px-1 -mx-1" : l.startsWith("-") && !l.startsWith("---") ? "bg-rose-500/10 text-rose-400 block px-1 -mx-1" : l.startsWith("@@") ? "text-sky-400 block px-1 -mx-1" : "text-[var(--text-secondary)] block"}>{l || " "}</span>
-          ))}
+          {data.hunks.split("\n").map((l, i) => <span key={i} className={l.startsWith("+") && !l.startsWith("+++") ? "bg-emerald-500/10 text-emerald-400 block px-1 -mx-1" : l.startsWith("-") && !l.startsWith("---") ? "bg-rose-500/10 text-rose-400 block px-1 -mx-1" : l.startsWith("@@") ? "text-sky-400 block px-1 -mx-1" : "text-[var(--text-secondary)] block"}>{l || " "}</span>)}
         </pre>
       </div>
     );
   }
-  const key = str(data.stateKey, "selectedOption");
-  const selected = str(uiState[key]);
+  const key = str(data.stateKey, "selectedOption"), selected = str(uiState[key]);
   return (
     <div className="space-y-2">
       {Boolean(data.prompt) && <div className="text-xs font-medium text-[var(--text-secondary)]">{str(data.prompt)}</div>}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {arr(data.options).map((opt, i) => {
-          const id = str(opt["id"], String(i));
-          const active = selected === id || (!selected && Boolean(opt["recommended"]));
+          const id = str(opt["id"], String(i)), active = selected === id || (!selected && Boolean(opt["recommended"]));
           return (
             <button key={id} type="button" onClick={() => onStateChange({ [key]: id })} className={`rounded-lg border px-3 py-2.5 text-left transition-all ${active ? "border-[var(--text-primary)] bg-[var(--bg-active)]" : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]"}`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[var(--text-primary)]">{str(opt["label"])}</span>
-                <div className="flex items-center gap-1.5">
-                  {Boolean(opt["recommended"]) && <span className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-emerald-500/15 text-emerald-400">Recommended</span>}
-                  {active && <Check className="h-3.5 w-3.5 text-[var(--text-primary)]" />}
-                </div>
+                <div className="flex items-center gap-1.5">{Boolean(opt["recommended"]) && <span className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-emerald-500/15 text-emerald-400">Recommended</span>}{active && <Check className="h-3.5 w-3.5 text-[var(--text-primary)]" />}</div>
               </div>
               {Boolean(opt["description"]) && <div className="mt-1 text-[11.5px] text-[var(--text-secondary)]">{str(opt["description"])}</div>}
             </button>
@@ -138,47 +115,29 @@ function RenderBlock({ block, uiState, onStateChange }: { block: Record<string, 
 function normalizeSpec(raw: unknown): GenerativeUiSpec | null {
   let obj = raw;
   if (typeof obj === "string") try { obj = JSON.parse(obj); } catch { return null; }
-  if (!obj || typeof obj !== "object") return null;
+  if (!obj || typeof obj !== "object" || !Array.isArray((obj as Record<string, unknown>)["blocks"])) return null;
   const r = obj as Record<string, unknown>;
-  if (!Array.isArray(r["blocks"])) return null;
-  return {
-    title: typeof r["title"] === "string" ? r["title"] : undefined,
-    subtitle: typeof r["subtitle"] === "string" ? r["subtitle"] : undefined,
-    layout: r["layout"] === "grid" ? "grid" : "stack",
-    blocks: r["blocks"] as Array<Record<string, unknown>>,
-  };
+  return { title: typeof r["title"] === "string" ? r["title"] : undefined, subtitle: typeof r["subtitle"] === "string" ? r["subtitle"] : undefined, layout: r["layout"] === "grid" ? "grid" : "stack", blocks: r["blocks"] as Array<Record<string, unknown>> };
 }
 
 export function GenerativeUI({ spec, html, uiState = {}, onStateChange }: Props) {
-  const [localState, setLocalState] = useState<Record<string, unknown>>(uiState);
-  const [expandedHtml, setExpandedHtml] = useState(false);
+  const [localState, setLocalState] = useState<Record<string, unknown>>(uiState), [expandedHtml, setExpandedHtml] = useState(false);
   const normalized = normalizeSpec(spec);
   if (!normalized && !html) return null;
-  const merged = { ...uiState, ...localState };
-  const handle = (patch: Record<string, unknown>) => { setLocalState((p) => ({ ...p, ...patch })); onStateChange?.(patch); };
-
+  const merged = { ...uiState, ...localState }, handle = (patch: Record<string, unknown>) => { setLocalState((p) => ({ ...p, ...patch })); onStateChange?.(patch); };
   return (
     <div className="space-y-3">
       {normalized && (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-3">
-          {(normalized.title || normalized.subtitle) && (
-            <div className="border-b border-[var(--border-subtle)] pb-2.5">
-              {normalized.title && <div className="text-[13px] font-semibold text-[var(--text-primary)]">{normalized.title}</div>}
-              {normalized.subtitle && <div className="text-xs text-[var(--text-secondary)] mt-0.5">{normalized.subtitle}</div>}
-            </div>
-          )}
-          <div className={normalized.layout === "grid" ? "grid grid-cols-1 md:grid-cols-2 gap-3" : "space-y-3"}>
-            {normalized.blocks.map((b, i) => <RenderBlock key={i} block={b} uiState={merged} onStateChange={handle} />)}
-          </div>
+          {(normalized.title || normalized.subtitle) && <div className="border-b border-[var(--border-subtle)] pb-2.5">{normalized.title && <div className="text-[13px] font-semibold text-[var(--text-primary)]">{normalized.title}</div>}{normalized.subtitle && <div className="text-xs text-[var(--text-secondary)] mt-0.5">{normalized.subtitle}</div>}</div>}
+          <div className={normalized.layout === "grid" ? "grid grid-cols-1 md:grid-cols-2 gap-3" : "space-y-3"}>{normalized.blocks.map((b, i) => <RenderBlock key={i} block={b} uiState={merged} onStateChange={handle} />)}</div>
         </div>
       )}
       {html && (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
           <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5">
             <span className="text-[11px] font-mono text-[var(--text-muted)]">Sandboxed Preview</span>
-            <button type="button" onClick={() => setExpandedHtml((v) => !v)} className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
-              {expandedHtml ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />} {expandedHtml ? "Compact" : "Expand"}
-            </button>
+            <button type="button" onClick={() => setExpandedHtml((v) => !v)} className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">{expandedHtml ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />} {expandedHtml ? "Compact" : "Expand"}</button>
           </div>
           <iframe title="Fleet Sandboxed Preview" sandbox="allow-scripts" srcDoc={html} className={`w-full border-0 bg-white dark:bg-[#0d0d10] transition-all ${expandedHtml ? "h-[460px]" : "h-[240px]"}`} />
         </div>
