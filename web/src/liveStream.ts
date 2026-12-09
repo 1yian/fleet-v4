@@ -5,7 +5,10 @@ const streams = new Map<string, LiveStreamState>();
 const pending = new Map<string, LiveStreamState>();
 const listeners = new Map<string, Set<() => void>>();
 let frame = 0;
-export function publishStream(stream: LiveStreamState) {
+let serverOffset = 0;
+export const serverNow = () => performance.now() + serverOffset;
+export function publishStream(stream: LiveStreamState, serverTime: number) {
+  serverOffset = serverTime - performance.now();
   pending.set(stream.mateId, stream);
   if (!frame) frame = requestAnimationFrame(() => {
     frame = 0;
