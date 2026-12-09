@@ -31,8 +31,16 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
       msg = toolResults === 0
         ? fauxAssistantMessage([fauxToolCall("codemode", { code: 'const r = await tools.bash({ command: "fleet cards" }); return { exitCode: r.exitCode, len: r.output.length };' })], { stopReason: "toolUse" })
         : fauxAssistantMessage("Executed codemode bash call for fleet cards with exit code 0.");
-    } else if (userText.includes("Fleet inbox for firstmate") || userText.includes("Background board update for firstmate")) {
-      msg = fauxAssistantMessage(userText.includes("Routine housekeeping") ? "FLEET_SILENT" : "Acknowledged wake notification and reviewed open cards.");
+    } else if (userText.includes("Inspect your role prompt")) {
+      const role = sysText.includes("# Lane Mate") ? "lane" : sysText.includes("# First Mate") ? "firstmate" : "unknown";
+      const hasFde = sysText.includes("forward-deployed engineer (FDE)");
+      const hasYield = sysText.includes("- yield:");
+      const hasLegacySilent = sysText.includes("FLEET_SILENT");
+      msg = fauxAssistantMessage(`role=${role} fde=${hasFde} yield=${hasYield} legacySilent=${hasLegacySilent}`);
+    } else if (userText.includes("Fleet inbox for ") || userText.includes("Background board update for ")) {
+      msg = userText.includes("Routine housekeeping")
+        ? fauxAssistantMessage([fauxToolCall("yield", { reason: "routine housekeeping" })], { stopReason: "toolUse" })
+        : fauxAssistantMessage("Acknowledged wake notification and reviewed open cards.");
     } else if (isMultiplyTask(userText)) {
       if (toolResults === 0) {
         msg = fauxAssistantMessage([

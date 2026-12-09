@@ -84,7 +84,7 @@ export class OptChatArchive {
 const PI_PREAMBLE = "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.";
 const BASE_TOOLS = "- read: Read file contents\n- write: Create or overwrite files\n- edit: Make precise file edits with exact text replacement\n- bash: Execute bash commands (ls, grep, find, etc.)\n- web_fetch: Fetch a public HTTP(S) URL as readable text";
 const ROLE_TOOLS: Record<"mate" | "worker" | "dreamer", string> = {
-  mate: `${BASE_TOOLS}\n- zoom: Open folded conversation history\n- codemode: Run JavaScript in a sandbox that composes tool calls`,
+  mate: `${BASE_TOOLS}\n- zoom: Open folded conversation history\n- yield: End a turn silently without sending a chat message\n- codemode: Run JavaScript in a sandbox that composes tool calls`,
   worker: `${BASE_TOOLS}\n- codemode: Run JavaScript in a sandbox that composes tool calls`,
   dreamer: "- read: Read file contents\n- bash: Execute read-only bash commands (ls, rg, find, etc.)\n- web_fetch: Fetch a public HTTP(S) URL as readable text\n- codemode: Run JavaScript in a sandbox that composes tool calls",
 };
@@ -105,7 +105,7 @@ const isInside = (target: string, root: string) => { const rel = relative(resolv
 const resolvedWritePath = (p: string): string => (existsSync(p) ? realpathSync(p) : join(resolvedWritePath(dirname(p)), basename(p)));
 const readAgentsFile = (p: string, s: SecretScrubber) => { if (!existsSync(p)) return undefined; try { const t = s.scrubText(readFileSync(p, "utf8")).trim(); return t ? t.slice(0, 8_000) : undefined; } catch { return undefined; } };
 
-export function createPiBaseExtension(opts: { readonly router?: ModelRouter; readonly fleetHome: string; readonly scrubber: SecretScrubber; readonly callbacks: FleetHarnessCallbacks; readonly matePrompt: string; readonly workerPrompt: string; readonly dreamerPrompt: string }): Extension {
+export function createPiBaseExtension(opts: { readonly router?: ModelRouter; readonly fleetHome: string; readonly scrubber: SecretScrubber; readonly callbacks: FleetHarnessCallbacks; readonly firstmatePrompt: string; readonly lanePrompt: string; readonly workerPrompt: string; readonly dreamerPrompt: string }): Extension {
   const { fleetHome, scrubber, callbacks } = opts;
   type NestedTrace = Pick<ChatToolTrace, "id" | "name" | "input" | "output" | "summary" | "startedAt" | "status"> & { parentCallId: string };
   const workerNestedFleet = new Map<string, Map<string, NestedTrace>>(), secretDirs = [resolve(fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
@@ -118,7 +118,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
       section("tools", (i) => ROLE_TOOLS[metaOf(i)?.role ?? "mate"]),
       section("rules", (i) => (metaOf(i)?.role === "dreamer" ? READONLY_RULES : FULL_RULES)),
       section("cwd", (i) => (metaOf(i)?.worktreePath ?? homedir()).replaceAll("\\", "/")),
-      section("role", (i) => { const m = metaOf(i); return !m ? opts.matePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : opts.matePrompt.replaceAll("$FLEET_MATE", m.mateId).replaceAll("$FLEET_PARENT", m.parentId); }),
+      section("role", (i) => { const m = metaOf(i); return !m ? opts.firstmatePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : (m.mateId === "firstmate" ? opts.firstmatePrompt : opts.lanePrompt).replaceAll("$FLEET_MATE", m.mateId).replaceAll("$FLEET_PARENT", m.parentId); }),
       section("skills", (i) => skillPrompt(metaOf(i)?.skills ?? [])),
       section("agents", (i) => {
         const m = metaOf(i); if (!m || m.role === "dreamer") return undefined;
@@ -179,8 +179,11 @@ export const createWebFetchExtension = (scrubber: SecretScrubber): Extension => 
   })],
 });
 
-export const createHistoryExtension = (opts: { readonly optchat: OptChatArchive; readonly scrubber: SecretScrubber; readonly getMeta: (id: string) => ConversationMeta | undefined }): Extension => defineExtension({
+export const createHistoryExtension = (opts: { readonly optchat: OptChatArchive; readonly scrubber: SecretScrubber; readonly getMeta: (id: string) => ConversationMeta | undefined; readonly onYield?: (conversationId: string) => void }): Extension => defineExtension({
   name: "history",
-  tools: [defineTool({ name: "zoom", description: "Inspect an archived history entry or summarized range.", parameters: obj({ id: num(), n: opt(num()) }), replay: "safe", execute: async (a, api) => { const k = String(api.conversationId), m = opts.getMeta(k); return textOut(opts.scrubber.scrubText(opts.optchat.zoom(m?.role === "mate" ? m.mateId : k, Math.floor(a.id), Math.floor(a.n ?? 1)))); } })],
+  tools: [
+    defineTool({ name: "zoom", description: "Inspect an archived history entry or summarized range.", parameters: obj({ id: num(), n: opt(num()) }), replay: "safe", execute: async (a, api) => { const k = String(api.conversationId), m = opts.getMeta(k); return textOut(opts.scrubber.scrubText(opts.optchat.zoom(m?.role === "mate" ? m.mateId : k, Math.floor(a.id), Math.floor(a.n ?? 1)))); } }),
+    defineTool({ name: "yield", description: "End this turn silently without sending a chat message to the captain. Call this after handling routine background board updates via tools when the captain does not need to decide something or hear a major outcome.", parameters: obj({ reason: opt(str({ description: "Optional internal note on why no captain message is needed" })) }), replay: "safe", execute: async (a, api) => { opts.onYield?.(String(api.conversationId)); return { output: [{ type: "text" as const, text: a.reason ? `Yielded silently: ${a.reason}` : "Yielded silently." }], control: { terminate: true } }; } }),
+  ],
   sections: [section("history", (i) => { const m = opts.getMeta(String(i.conversationId)); if (m?.role !== "mate") return undefined; const view = opts.optchat.renderCompactView(m.mateId); return view ? `Folded conversation history (use zoom(id, n) to inspect):\n${view}` : undefined; })],
 });

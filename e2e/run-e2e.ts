@@ -495,7 +495,7 @@ async function run() {
     })();
 
     const axiAndDreamerPromise = (async () => {
-      assert(JSON.stringify([...runtime.getRegisteredTools("mate")].sort()) === JSON.stringify(["bash", "codemode", "edit", "read", "web_fetch", "write", "zoom"]), "Unexpected Mate tools");
+      assert(JSON.stringify([...runtime.getRegisteredTools("mate")].sort()) === JSON.stringify(["bash", "codemode", "edit", "read", "web_fetch", "write", "yield", "zoom"]), "Unexpected Mate tools");
       assert(JSON.stringify([...runtime.getRegisteredTools("worker")].sort()) === JSON.stringify(["bash", "codemode", "edit", "read", "web_fetch", "write"]), "Unexpected Worker tools");
       assert(JSON.stringify([...runtime.getRegisteredTools("dreamer")].sort()) === JSON.stringify(["bash", "codemode", "read", "web_fetch"]), "Unexpected Dreamer tools");
       const runShim = (role: "mate" | "worker" | "dreamer", bin: string, args: string[], token: string) => runCmd([join(runtime.configStore.shimsDir, role, bin), ...args], undefined, { ...process.env, FLEET_API_URL: baseUrl, FLEET_AXI_TOKEN: token, FLEET_HOME: E2E_HOME });
@@ -822,6 +822,15 @@ async function run() {
       for (const end = Date.now() + 2_000; Date.now() < end && autoRt.getChatHistory("firstmate").length === chatBeforeWakes; ) { autoRt["tick"](); await Bun.sleep(15); }
       const afterWake = autoRt.getChatHistory("firstmate").slice(chatBeforeWakes);
       assert(afterWake.length === 1 && afterWake[0]?.role === "assistant" && !autoRt.getChatHistory("firstmate").some((m) => m.role === "system" && m.id.startsWith("fleet-wake-")), "Non-silent wake check failed");
+      const fmRoleReply = await autoRt.sendChatMessage("firstmate", "Inspect your role prompt");
+      assert(fmRoleReply.text.includes("role=firstmate fde=false yield=true legacySilent=false"), `First Mate prompt mismatch: ${fmRoleReply.text}`);
+      autoRt.configStore.upsertLane({ id: "cleo", name: "Cleo", description: "Cleo product FDE lane", allowedRepos: [], tier: "fast" });
+      const laneRoleReply = await autoRt.sendChatMessage("cleo", "Inspect your role prompt");
+      assert(laneRoleReply.text.includes("role=lane fde=true yield=true legacySilent=false"), `Lane Mate prompt mismatch: ${laneRoleReply.text}`);
+      const cleoChatBeforeWake = autoRt.getChatHistory("cleo").length;
+      autoRt.cards.enqueueSystemWake("cleo", "housekeeping.check", "Routine housekeeping check");
+      for (const end = Date.now() + 2_000; Date.now() < end && !autoEvents.some((e) => e.type === "mate.wake_silent" && e.data["mateId"] === "cleo"); ) { autoRt["tick"](); await Bun.sleep(15); }
+      assert(autoEvents.some((e) => e.type === "mate.wake_silent" && e.data["mateId"] === "cleo") && autoRt.getChatHistory("cleo").length === cleoChatBeforeWake, "Lane silent yield wake failed");
       await autoRt.stop();
       console.log("   PASS: Auto-compaction, continuous Dreaming, unified inbox escalation & silent wakes verified.");
     }
