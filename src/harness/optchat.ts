@@ -197,8 +197,8 @@ export class OptChatMemory {
   append(kind: OptChatKind, rawText: string, date = new Date().toISOString()): OptChatEntry {
     const text = this.scrub(rawText);
     const entry: OptChatEntry = { i: this.entries.length, kind, text, date };
+    appendFileSync(this.logPath, `${JSON.stringify(entry)}\n`, "utf8");
     this.entries.push(entry);
-    try { appendFileSync(this.logPath, `${JSON.stringify(entry)}\n`, "utf8"); } catch {}
     this.pushPart(entry.i);
     if (this.fit()) this.saveView();
     this.schedule();
