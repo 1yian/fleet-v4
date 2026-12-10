@@ -49,7 +49,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   const hostname = opts?.host ?? cfg.host ?? "127.0.0.1", port = opts?.port ?? cfg.port ?? 4100;
   const notifyCfg = async (kind: string, id?: string) => { await runtime.runDiagnostics(); runtime.bus.publish("config.updated", id ? { kind, id } : { kind }); };
   const requireOperator = (req: Request) => { const op = runtime.getOperatorToken(); return !op || req.headers.get("authorization") !== `Bearer ${op}` ? json({ error: "Captain operator token required" }, 403) : null; };
-  const signIn = new AccountSignIn(runtime.router);
+  const signIn = new AccountSignIn(runtime.router, runtime.scrubber.scrubText);
 
   type Ctx = { req: Request; url: URL; m: RegExpExecArray };
   const routes: Array<[string, RegExp, (ctx: Ctx) => Response | Promise<Response>]> = [
@@ -75,7 +75,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       try {
         const { provider, account } = z.object({ provider: z.enum(["openai-codex", "anthropic", "xai"]), account: z.string().optional() }).parse(await req.json());
         if (account && !(await runtime.router.getAccountStatuses()).some((a) => a.id === account)) return notFound();
-        return json(signIn.start(provider, account), 201);
+        const flow = signIn.start(provider, account);
+        return flow ? json(flow, 201) : json({ error: "Another sign-in is in progress. Finish or cancel it before starting a new one." }, 409);
       } catch { return json({ error: "Cannot start provider sign-in" }, 400); }
     }],
     ["GET", /^\/api\/accounts\/login\/([\w-]+)$/u, ({ m }) => { const v = signIn.view(dec(m)); return v ? Response.json(v, { headers: { "Cache-Control": "no-store" } }) : notFound(); }],
