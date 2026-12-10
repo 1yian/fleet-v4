@@ -4,7 +4,8 @@ import { join } from "node:path";
 export interface SecretMeta { readonly scope: string; readonly name: string; readonly masked: string; readonly updatedAt: number; }
 type SecretVault = Record<string, Record<string, { readonly value: string; readonly updatedAt: number }>>;
 const maskSecret = (v: string) => (v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
-const isServiceToken = (value: unknown): value is string => typeof value === "string" && value.length <= 512 && /^[A-Za-z0-9._~+/-]+=*$/u.test(value);
+const token = /^[A-Za-z0-9._~+/-]+=*$/u;
+const isServiceToken = (name: string, value: unknown): value is string => typeof value === "string" && value.length <= 512 && (name === "GROQ_API_KEY" ? value.startsWith("gsk_") && token.test(value.slice(4)) : token.test(value));
 
 export class SecretStore {
   readonly secretsDir: string;
@@ -28,7 +29,7 @@ export class SecretStore {
       try {
         const parsed: unknown = JSON.parse(readFileSync(this.servicesPath, "utf8"));
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          this.services = Object.fromEntries(Object.entries(parsed).filter(([, value]) => isServiceToken(value)));
+          this.services = Object.fromEntries(Object.entries(parsed).filter(([name, value]) => isServiceToken(name, value)));
         }
       } catch {}
     }
@@ -40,7 +41,7 @@ export class SecretStore {
   }
 
   setService(name: string, value: string | undefined) {
-    if (value !== undefined && !isServiceToken(value)) throw Error("Enter a valid API key with no spaces or line breaks.");
+    if (value !== undefined && !isServiceToken(name, value)) throw Error(name === "GROQ_API_KEY" ? "Enter a valid Groq API key beginning with gsk_." : "Enter a valid API key with no spaces or line breaks.");
     const next = { ...this.services };
     if (value === undefined) delete next[name];
     else next[name] = value;

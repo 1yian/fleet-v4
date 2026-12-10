@@ -19,9 +19,9 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [test, setTest] = useState<{ text: string; ms: number }>();
   const downloading = status?.provider === "local" && (status.busy || status.models.some(model => model.downloading));
   const dirty = loaded !== wanted;
-  const selectedHost = data.config.hosts.find(host => host.enabled && host.id === status?.host);
+  const selectedHost = status?.hosts.some(host => host.id === status.host);
   const probeFailed = status?.provider === "local" && !status.observed && !!selectedHost;
-  const hostsKey = JSON.stringify(data.config.hosts.map(host => [host.id, host.enabled, host.sshTarget, host.fleetHome]));
+  const hostsKey = JSON.stringify(data.config.hosts.map(host => [host.id, host.label, host.enabled, host.sshTarget, host.fleetHome]));
   const locked = busy || stale;
   const shownError = error || loadError;
 
@@ -31,7 +31,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     const timer = window.setTimeout(() => {
       void api.voice().then(next => {
         if (cancelled) return;
-        setStatus(prev => prev && next.provider === "local" && (!next.observed || next.busy) && prev.route === next.route ? { ...prev, observed: next.observed, busy: next.busy, error: next.error, models: prev.models.map(model => { const live = next.models.find(item => item.id === model.id); return { ...model, known: false, downloading: !!live?.downloading, progress: live?.downloading ? live.progress : model.progress }; }) } : next); setStale(false); setHoldMic(false); setLoaded(wanted); setAttempt(0); setLoadError("");
+        setStatus(prev => prev && next.provider === "local" && (!next.observed || next.busy) && prev.route === next.route ? { ...prev, hosts: next.hosts, observed: next.observed, busy: next.busy, error: next.error, models: prev.models.map(model => { const live = next.models.find(item => item.id === model.id); return { ...model, known: false, downloading: !!live?.downloading, progress: live?.downloading ? live.progress : model.progress }; }) } : next); setStale(false); setHoldMic(false); setLoaded(wanted); setAttempt(0); setLoadError("");
       }, err => {
         if (cancelled) return;
         setLoadError(err instanceof Error ? err.message : String(err)); setAttempt(n => n + 1);
@@ -57,7 +57,6 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     finally { setBusy(false); }
   }
 
-  const hosts = data.config.hosts.filter(host => host.enabled);
   const installed = status?.models.find(model => model.known && model.downloaded);
   const active = status?.models.find(model => model.id === status.active && model.downloaded);
   const canTest = status?.provider === "groq" ? status.keyConfigured : !!active;
@@ -71,7 +70,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
         {status.provider === "local" ? <SettingRow label="Machine" description={status.hardware}>
           <Select aria-label="Voice machine" className="max-w-full" disabled={locked} value={status.host} onChange={e => void change({ action: "machine", host: e.target.value })}>
             {!selectedHost && <option value={status.host} disabled>Machine unavailable</option>}
-            {hosts.map(host => <option key={host.id} value={host.id}>{host.label}</option>)}
+            {status.hosts.map(host => <option key={host.id} value={host.id}>{host.label}</option>)}
           </Select>
         </SettingRow> : <SettingRow label="Groq API key" description={status.keyConfigured ? "A key is saved in Fleet’s secret store." : "Add a key to use Whisper Large V3 Turbo."} vertical>
           <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); if (key.trim()) void change({ action: "key", key }); }}>

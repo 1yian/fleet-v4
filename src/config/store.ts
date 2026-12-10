@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { FleetConfigSchema, type FleetConfig, type HostConfig, type LaneConfig, type RepoConfig } from "./schema.ts";
+import { fleetConfigSchema, type FleetConfig, type HostConfig, type LaneConfig, type RepoConfig } from "./schema.ts";
 
 export const expandHome = (raw: string) => (raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : resolve(raw));
 export const resolveFleetHome = (explicitHome?: string) => expandHome(explicitHome ?? process.env["FLEET_HOME"] ?? "~/.fleet-v4");
@@ -39,8 +39,17 @@ export class ConfigStore {
 
   private defaultLocalHost(): HostConfig { const id = hostname().split(".")[0] || "local"; return { id, label: `${id} (local)`, sshTarget: null, fleetHome: this.fleetHome, enabled: true, tags: ["local", "primary"], maxConcurrentWorkers: 8, heavyCommandSlots: 2 }; }
 
+  voiceHosts = (hosts = this.get().hosts): HostConfig[] => {
+    if (hosts.some(host => !host.sshTarget)) return hosts;
+    const local = this.defaultLocalHost();
+    for (let i = 1; hosts.some(host => host.id === local.id); i++) local.id = `local-${i}`;
+    return [...hosts, local];
+  };
+
+  private readonly schema = fleetConfigSchema(hosts => this.voiceHosts(hosts));
+
   private parseDisk(startup = false): FleetConfig {
-    const parsed = FleetConfigSchema.parse(parseYaml(readFileSync(this.configPath, "utf8")) ?? {}), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
+    const parsed = this.schema.parse(parseYaml(readFileSync(this.configPath, "utf8")) ?? {}), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
     if (cfg.repos.some((r) => r.cloneHostId === undefined)) { cfg.repos = cfg.repos.map((r) => (r.cloneHostId !== undefined ? r : { ...r, cloneHostId: r.hostId, hostId: ["fleet-v4", "cleo"].includes(r.id) ? "" : r.hostId })); this.writeConfig(cfg); }
     if (!startup) cfg.lanes = withBackgroundLanes(cfg.lanes);
     const folded = startup ? foldLegacyBackgroundTiers(cfg.tiers, cfg.lanes) : null;
@@ -55,7 +64,7 @@ export class ConfigStore {
 
   private loadOrInit(): FleetConfig {
     if (existsSync(this.configPath)) { try { this.lastMtimeMs = statSync(this.configPath).mtimeMs; } catch {} return this.parseDisk(true); }
-    const initial = FleetConfigSchema.parse({ dataDir: this.fleetHome, hosts: [this.defaultLocalHost()], lanes: [], repos: [] });
+    const initial = this.schema.parse({ dataDir: this.fleetHome, hosts: [this.defaultLocalHost()], lanes: [], repos: [] });
     this.writeConfig(initial);
     this.ensureCharter("firstmate", "# First Mate Charter\n\nYou are First Mate, the captain's top-level orchestrator across engineering, infrastructure, and personal operations.\n- Keep Fleet healthy: proactively notice unconfigured repos, broken credentials, or unreachable machines, and offer or apply fixes.\n- Handle quick reads, diagnostics, configuration, and small bounded edits inline.\n- Dispatch parallel isolated Workers across local and remote SSH machines for repo changes and heavy verification.\n- Interrupt the captain only for real decisions, irreversible external actions, or milestone proof.\n");
     return initial;
@@ -73,7 +82,7 @@ export class ConfigStore {
   }
 
   get = (): FleetConfig => { this.reloadIfChanged(); return this.current; };
-  update(patch: Partial<FleetConfig>): FleetConfig { const next = FleetConfigSchema.parse({ ...this.current, ...patch }); this.writeConfig(next); this.current = next; return next; }
+  update(patch: Partial<FleetConfig>): FleetConfig { const next = this.schema.parse({ ...this.current, ...patch }); this.writeConfig(next); this.current = next; return next; }
   getLocalHost = (): HostConfig => this.current.hosts.find((h) => !h.sshTarget) ?? this.defaultLocalHost();
   getHost = (hostId?: string | null): HostConfig => (hostId && this.current.hosts.find((h) => h.id === hostId)) || this.getLocalHost();
   upsertHost(host: HostConfig): HostConfig { this.update({ hosts: upsertById(this.current.hosts, host) }); return host; }

@@ -55,7 +55,7 @@ export function voiceService(runtime: FleetRuntime) {
   const cfg = () => runtime.configStore.get().voice;
   const unavailable = "Select an available machine in Settings > Voice.";
   const machine = (id: string) => {
-    const host = runtime.configStore.get().hosts.find(v => v.id === id && v.enabled);
+    const host = runtime.configStore.voiceHosts().find(v => v.id === id && v.enabled);
     if (!host) throw Error(unavailable);
     return host;
   };
@@ -69,12 +69,12 @@ export function voiceService(runtime: FleetRuntime) {
     return result.stdout.slice(at + frame.length).trim();
   };
   const snapshot = () => {
-    const config = runtime.configStore.get(), saved = config.voice;
-    const found = saved.host ? config.hosts.find(v => v.id === saved.host) : runtime.configStore.getLocalHost();
+    const config = runtime.configStore.get(), saved = config.voice, hosts = runtime.configStore.voiceHosts(config.hosts);
+    const found = saved.host ? hosts.find(v => v.id === saved.host) : hosts.find(v => !v.sshTarget);
     const host = found?.enabled ? found : undefined, id = found?.id ?? saved.host;
     const destination = host && dest(host), selection = saved.active[id];
     const model = selection && selection.destination === destination ? selection.model : undefined;
-    return { provider: saved.provider, id, host, model, route: saved.provider === "groq" ? `groq:${runtime.secretStore.getServiceRevision()}` : encodeURIComponent(JSON.stringify([id, destination, model])) };
+    return { provider: saved.provider, id, host, hosts, model, route: saved.provider === "groq" ? `groq:${runtime.secretStore.getServiceRevision()}` : encodeURIComponent(JSON.stringify([id, destination, model])) };
   };
   async function status() {
     const snap = snapshot(), host = snap.host;
@@ -90,6 +90,7 @@ export function voiceService(runtime: FleetRuntime) {
     const recommended = !os ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
     return {
       route: snap.route, provider: snap.provider, observed: !!os, setup, busy, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
+      hosts: snap.hosts.filter(v => v.enabled).map(({ id, label }) => ({ id, label })),
       keyConfigured: !!runtime.secretStore.getService(keyName),
       hardware: os ? `${os === "Darwin" ? "macOS" : os} · ${chip} · ${Math.round(Number(ram) / 2 ** 30)} GB RAM${gpuName ? ` · ${gpuName} · ${Math.round(vram / 1024)} GB VRAM` : ""}` : undefined,
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",

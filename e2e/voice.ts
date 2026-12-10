@@ -6,7 +6,6 @@ import { runOnHost, shellQuote } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import type { VoiceStatus } from "../src/server/voice.ts";
 import { findChromeBinary } from "./cdp.ts";
-import { screenshot } from "./screenshot.ts";
 
 const phrase = "Fleet is ready. Please review the settings and record a short message. The quick brown fox jumps over the lazy dog.";
 const names = { full: "Transcribe 2", nano: "Transcribe 2 Nano" };
@@ -49,7 +48,7 @@ export async function verifyVoice(home: string) {
   process.env.FLEET_VOICE_ORIGIN = `http://127.0.0.1:${configured.port}`;
   let server: ReturnType<typeof startFleetHttpServer> | undefined;
   try {
-    runtime.configStore.upsertHost(remote);
+    runtime.configStore.update({ hosts: [remote] });
     server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
     const url = `http://127.0.0.1:${server.port}`, port = server.port;
     upstream = Number(port);
@@ -62,15 +61,18 @@ export async function verifyVoice(home: string) {
       const sent: string[] = [], uploads: string[] = [];
       page.on("request", request => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/voice/transcribe") { uploads.push(request.url()); } if (request.method() === "POST" && /\/api\/chats\/[^/]+\/messages$/u.test(new URL(request.url()).pathname)) sent.push(request.url()); });
       const draft = page.getByRole("textbox", { name: "Message First Mate" });
-      await screenshot(url, join(dir, "desktop-composer.png"), 'textarea[aria-label="Message First Mate"]');
-      await page.goto(`http://fleet-insecure.test:${port}`);
+      const visit = (at: string) => page.goto(at, { waitUntil: "domcontentloaded" });
+      await visit(url);
+      await draft.waitFor();
+      await page.screenshot({ path: join(dir, "desktop-composer.png") });
+      await visit(`http://fleet-insecure.test:${port}`);
       await page.getByRole("button", { name: "Dictate message" }).click();
       const help = page.getByRole("alert").filter({ hasText: "Microphone access requires HTTPS or localhost" });
       await help.waitFor();
       await page.screenshot({ path: join(dir, "desktop-insecure.png") });
       const openVoice = async (base = url) => {
         await page.setViewportSize({ width: 1280, height: 1000 });
-        await page.goto(base);
+        await visit(base);
         await page.getByRole("button", { name: "Settings", exact: true }).first().click();
         await page.getByRole("button", { name: "Voice", exact: true }).click();
       };
@@ -101,7 +103,7 @@ export async function verifyVoice(home: string) {
         const width = index ? "phone" : "desktop";
         if (index) await page.setViewportSize({ width: 390, height: 844 });
         await page.screenshot({ path: join(dir, `${width}-settings.png`) });
-        await page.goto(url);
+        await visit(url);
         await draft.fill("Draft:");
         const baseline = uploads.length;
         await page.getByRole("button", { name: "Dictate message" }).click();
@@ -147,6 +149,20 @@ export async function verifyVoice(home: string) {
         const transcript = await page.locator('p[role="status"]').innerText();
         if (words(transcript) !== words(phrase)) throw Error(`${host.id}: Settings test heard: ${transcript}`);
         await page.screenshot({ path: join(dir, `${width}-settings-test.png`) });
+        if (index) {
+          const replacement = { ...remote, label: `${remote.label} replacement`, fleetHome: `${remote.fleetHome}/replacement` };
+          const weights = `voice/${Buffer.from(remote.id).toString("hex")}`;
+          const file = `${weights}/${name === names.full ? "full" : "nano"}.gguf`;
+          const linked = await runOnHost(remote, `mkdir -p ${shellQuote(`${replacement.fleetHome}/${weights}`)} && ln ${shellQuote(`${remote.fleetHome}/${file}`)} ${shellQuote(`${replacement.fleetHome}/${file}`)}`);
+          if (!linked.ok) throw Error(`Could not prepare model weights at replacement destination: ${linked.stderr}`);
+          const result = await page.request.post(`${url}/api/hosts`, { data: { ...replacement, bootstrap: false } });
+          if (result.status() !== 201) throw Error(`Replacing the machine returned ${result.status()}.`);
+          await page.getByRole("option", { name: replacement.label, exact: true }).waitFor({ state: "attached" });
+          if (await select.inputValue() !== remote.id) throw Error("Voice stopped selecting the replaced machine ID.");
+          await available.waitFor();
+          await available.click();
+          await row.getByText("Active", { exact: true }).waitFor();
+        }
         const deleteModel = row.getByRole("button", { name: `Delete ${name}`, exact: true });
         const staged = `${runtime.configStore.configPath}.${process.pid}.tmp`;
         mkdirSync(staged);
@@ -186,7 +202,7 @@ export async function verifyVoice(home: string) {
         await page.getByLabel("Groq API key").fill(syntheticKey);
         await page.getByRole("button", { name: "Save key", exact: true }).click();
         await page.getByText("A key is saved in Fleet’s secret store.").waitFor();
-        await page.goto(proxyUrl);
+        await visit(proxyUrl);
         await draft.fill("Draft:");
         await page.getByRole("button", { name: "Dictate message" }).click();
         const hostedStop = page.getByRole("button", { name: "Stop recording" });
