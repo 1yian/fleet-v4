@@ -140,7 +140,8 @@ export class ModelRouter {
     this.piTiersSig = piTiersSignature(this.piTiersPath);
     const loaded = readPiTiers(this.piTiersPath);
     for (const [alias, ids] of Object.entries(loaded.accounts)) { this.accountAliases.set(alias, ids); this.piAccountAliases.set(alias, ids); }
-    Object.assign(this.piTiers, loaded.tiers);
+    const piOwned = new Set(Object.values(TIERS).flatMap((t) => (t.storage === "pi" && t.pi ? [t.pi] : [])));
+    for (const [name, chain] of Object.entries(loaded.tiers)) if (!piOwned.has(name)) this.piTiers[name] = chain;
     this.loadPiTierChains(loaded.tiers);
     this.applyTiers(config.tiers);
   }
@@ -324,7 +325,7 @@ export class ModelRouter {
       });
       const resolvedModel = resolved ? this.models.getModel(resolved.provider, resolved.modelId) : undefined;
       const live = resolved ? { index: liveIndex, provider: resolved.provider, accountName: accountById.get(resolved.provider)?.name ?? resolved.provider, model: resolved.modelId, name: resolvedModel ? named(resolvedModel) : modelName(resolved.modelId), effort: resolved.thinkingLevel } : null;
-      return { id, group, label, storage, description, chain, entries, overridden, source: !piNative && overridden ? "fleet.yaml" : inherited ? `Pi tiers.json${pi === id ? "" : ` · ${pi}`}` : "Built-in", live, failover: !!live && live.index !== 0, usage: this.recent.get(id) ?? null };
+      return { id, group, label, storage, description, chain, entries, overridden, source: !piNative && overridden ? "fleet.yaml" : inherited ? `Pi tiers.json${pi === id ? "" : ` · ${pi}`}` : "Built-in", live, failover: !!live && live.index !== 0, usage: piNative ? null : this.recent.get(id) ?? null };
     });
     const keys = new Set(["claude", ...this.accountAliases.keys(), ...catalog.map((m) => m.provider), ...catalog.map((m) => accountBase(m.provider) ?? m.provider)]);
     const piKeys = new Set(["claude", ...this.piAccountAliases.keys(), ...catalog.map((m) => m.provider)]);
