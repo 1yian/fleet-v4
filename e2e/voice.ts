@@ -1,9 +1,10 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
 import { runOnHost, shellQuote } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
+import type { VoiceStatus } from "../src/server/voice.ts";
 import { findChromeBinary } from "./cdp.ts";
 import { screenshot } from "./screenshot.ts";
 
@@ -16,6 +17,15 @@ const expectedModel = (envName: string, alias: string) => {
   return names[id];
 };
 const words = (text: string) => text.toLowerCase().match(/[a-z]+/gu)?.join(" ");
+
+export async function wireFileType(req: Request) {
+  const boundary = /;\s*boundary=(?:"([^"]+)"|([^;\s]+))/iu.exec(req.headers.get("content-type") ?? "");
+  if (!boundary) return "";
+  const wire = Buffer.from(await req.clone().arrayBuffer()).toString("latin1");
+  const headers = wire.split(`\r\n--${boundary[1] ?? boundary[2]}`).map(part => part.split("\r\n\r\n", 1)[0] ?? "")
+    .find(part => /^content-disposition:[^\r\n]*;[ \t]*name="file"(?:;|\r?$)/imu.test(part));
+  return /^content-type:[ \t]*([^\r\n]+)/imu.exec(headers ?? "")?.[1]?.trim() ?? "";
+}
 
 export async function verifyVoice(home: string) {
   const dir = resolve("artifacts/voice"), wav = resolve(process.env.FLEET_VOICE_WAV || join(dir, "sample.wav"));
@@ -137,16 +147,30 @@ export async function verifyVoice(home: string) {
         const transcript = await page.locator('p[role="status"]').innerText();
         if (words(transcript) !== words(phrase)) throw Error(`${host.id}: Settings test heard: ${transcript}`);
         await page.screenshot({ path: join(dir, `${width}-settings-test.png`) });
-        await row.getByRole("button", { name: `Delete ${name}`, exact: true }).click();
+        const deleteModel = row.getByRole("button", { name: `Delete ${name}`, exact: true });
+        const staged = `${runtime.configStore.configPath}.${process.pid}.tmp`;
+        mkdirSync(staged);
+        try {
+          const [failed] = await Promise.all([
+            page.waitForResponse(res => new URL(res.url()).pathname === "/api/voice" && res.request().method() === "POST"),
+            deleteModel.click(),
+          ]);
+          if (failed.status() !== 422) throw Error(`${host.id}: deleting the active model without a writable config returned ${failed.status()}.`);
+          const state: VoiceStatus = await (await fetch(`${url}/api/voice`)).json();
+          if (!state.models.some(model => model.id === state.active && model.name === name && model.downloaded)) throw Error(`${host.id}: failed delete did not preserve the active model and its weights.`);
+        } finally { rmdirSync(staged); }
+        await deleteModel.click();
         await row.getByText(/Not downloaded/u).waitFor();
         await page.getByText("Download and activate a model first.", { exact: true }).waitFor();
       }
       const syntheticKey = "gsk_synthetic_e2e_key_0000";
       const groqCalls: { authorization: string | null; contentType: string | null; model: unknown; language: unknown; name: string; type: string; bytes: Uint8Array }[] = [];
       const receiver = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async req => {
+        const type = await wireFileType(req);
+        const contentType = req.headers.get("content-type");
         const form = await req.formData(), sent = form.get("file");
         if (!(sent instanceof File)) return Response.json({ error: "no file" }, { status: 400 });
-        groqCalls.push({ authorization: req.headers.get("authorization"), contentType: req.headers.get("content-type"), model: form.get("model"), language: form.get("language"), name: sent.name, type: sent.type, bytes: new Uint8Array(await sent.arrayBuffer()) });
+        groqCalls.push({ authorization: req.headers.get("authorization"), contentType, model: form.get("model"), language: form.get("language"), name: sent.name, type, bytes: new Uint8Array(await sent.arrayBuffer()) });
         return Response.json({ text: phrase });
       } });
       const realFetch = globalThis.fetch;

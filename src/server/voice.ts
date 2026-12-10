@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { FleetRuntime } from "../harness/runtime.ts";
-import type { HostConfig } from "../config/schema.ts";
+import { voiceDestination as dest, voiceHome, type HostConfig } from "../config/schema.ts";
 import { resolveRemotePathExpr, runOnHost, shellQuote } from "../runner/hosts.ts";
 
 const models = {
@@ -54,8 +54,6 @@ export function voiceService(runtime: FleetRuntime) {
   };
   const cfg = () => runtime.configStore.get().voice;
   const unavailable = "Select an available machine in Settings > Voice.";
-  const home = (host: HostConfig) => (host.fleetHome.trim() || "~/.fleet-v4").replace(/\/+$/u, "") || "/";
-  const dest = (host: HostConfig) => JSON.stringify([host.id, host.sshTarget?.trim() || null, home(host)]);
   const machine = (id: string) => {
     const host = runtime.configStore.get().hosts.find(v => v.id === id && v.enabled);
     if (!host) throw Error(unavailable);
@@ -63,7 +61,7 @@ export function voiceService(runtime: FleetRuntime) {
   };
   const run = async (host: HostConfig | undefined, command: string, stdin?: Blob, timeoutMs = 12_000) => {
     if (!host) throw Error(unavailable);
-    const root = resolveRemotePathExpr(`${home(host)}/voice/${Buffer.from(host.id).toString("hex")}`);
+    const root = resolveRemotePathExpr(`${voiceHome(host)}/voice/${Buffer.from(host.id).toString("hex")}`);
     const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; case "$root" in /*) ;; *) root="$(pwd)/$root" ;; esac; export root; printf '%s\\n' ${shellQuote(frame)}; ${command}`, { timeoutMs, stdin });
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
     const at = result.stdout.lastIndexOf(frame);
@@ -73,8 +71,10 @@ export function voiceService(runtime: FleetRuntime) {
   const snapshot = () => {
     const config = runtime.configStore.get(), saved = config.voice;
     const found = saved.host ? config.hosts.find(v => v.id === saved.host) : runtime.configStore.getLocalHost();
-    const host = found?.enabled ? found : undefined, id = found?.id ?? saved.host, model = saved.active[id];
-    return { provider: saved.provider, id, host, model, route: saved.provider === "groq" ? `groq:${runtime.secretStore.getServiceRevision()}` : encodeURIComponent(JSON.stringify([id, host && dest(host), model])) };
+    const host = found?.enabled ? found : undefined, id = found?.id ?? saved.host;
+    const destination = host && dest(host), selection = saved.active[id];
+    const model = selection && selection.destination === destination ? selection.model : undefined;
+    return { provider: saved.provider, id, host, model, route: saved.provider === "groq" ? `groq:${runtime.secretStore.getServiceRevision()}` : encodeURIComponent(JSON.stringify([id, destination, model])) };
   };
   async function status() {
     const snap = snapshot(), host = snap.host;
@@ -136,11 +136,12 @@ export function voiceService(runtime: FleetRuntime) {
           await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
           current();
           const latest = cfg();
-          runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host.id]: id } } });
+          runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host.id]: { model: id, destination: key } } } });
           bump();
         } else {
           const latest = cfg();
-          const wasActive = latest.active[host.id] === id;
+          const selection = latest.active[host.id];
+          const wasActive = selection?.destination === key && selection.model === id;
           if (wasActive) {
             const active = { ...latest.active };
             delete active[host.id];
