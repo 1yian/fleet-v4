@@ -171,6 +171,13 @@ function FleetWakeRow({ msg, wake, mateName, enter }: { msg: ChatMessage; wake: 
   </div>;
 }
 
+function cardDecisionDisplay(msg: ChatMessage) {
+  if (!msg.cardReply?.kind) return null;
+  const body = displayText(msg.text, msg.attachments ?? []);
+  const label = msg.cardReply.kind === "picked" ? "You picked:" : "You decided:";
+  return { label, body };
+}
+
 const msgCopyText = (m: ChatMessage) => (m.text?.trim() ? m.text : m.turnContent?.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n") ?? "");
 const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
   ? (m.id.endsWith("-card") && !!m.cardId && m.text.startsWith(`Dispatched ${m.cardId}: `)) || m.text.startsWith("Background board update for ")
@@ -183,14 +190,30 @@ const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOp
   if (msg.role === "system") {
     return <div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div>;
   }
-  if (msg.role === "user") return <div className={`group flex flex-col items-end ${enter}`}>
-    <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">
-      {msg.cardReply && <div className="mb-1 text-[11.5px] font-medium leading-snug text-[var(--text-secondary)]">From card {msg.cardReply.id} · {msg.cardReply.title}</div>}
-      {displayText(msg.text, msg.attachments ?? [])}<AttachmentChips files={msg.attachments} />
-    </div>
-    {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{(msg.delivery === "steer" || msg.delivery === "followUp") && <button type="button" className="ml-2 underline" onClick={() => void api.withdrawChat(msg.mateId, msg.id)}>Remove</button>}</small>}
-    <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
-  </div>;
+  if (msg.role === "user") {
+    const decision = cardDecisionDisplay(msg);
+    const body = decision ? decision.body : displayText(msg.text, msg.attachments ?? []);
+    return <div className={`group flex flex-col items-end ${enter}`}>
+      <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">
+        {decision ? (
+          <>
+            <div><span className="font-medium text-[var(--text-secondary)]">{decision.label}</span>{body ? ` ${body}` : ""}</div>
+            <AttachmentChips files={msg.attachments} />
+            <div className="mt-1 whitespace-normal text-[11.5px] leading-snug text-[var(--text-muted)] [overflow-wrap:anywhere]">
+              <span className="font-mono">{msg.cardReply!.id}</span> · {msg.cardReply!.title}
+            </div>
+          </>
+        ) : (
+          <>
+            {msg.cardReply && <div className="mb-1 text-[11.5px] font-medium leading-snug text-[var(--text-secondary)]">From card {msg.cardReply.id} · {msg.cardReply.title}</div>}
+            {body}<AttachmentChips files={msg.attachments} />
+          </>
+        )}
+      </div>
+      {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{(msg.delivery === "steer" || msg.delivery === "followUp") && <button type="button" className="ml-2 underline" onClick={() => void api.withdrawChat(msg.mateId, msg.id)}>Remove</button>}</small>}
+      <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
+    </div>;
+  }
   const copy = msgCopyText(msg), time = fmtTime(msg.ts);
   const { fleet, other, hiddenSummaries } = splitTools(msg.tools);
   return <div className={`group space-y-3 ${enter}`}>

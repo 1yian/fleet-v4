@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -96,6 +96,9 @@ export class OptChatMemory {
   private readonly failed = new Set<number>();
   private readonly chat: SawtoothView;
   private readonly compaction: SawtoothView;
+  private logEnd = 0;
+  private logNeedsNewline = false;
+  private readonly skippedLogIndexes = new Set<number>();
   private scheduled = false;
   private stopped = false;
 
@@ -118,11 +121,24 @@ export class OptChatMemory {
 
   private loadDisk() {
     if (existsSync(this.logPath)) {
-      for (const line of readFileSync(this.logPath, "utf8").split("\n").filter(Boolean)) {
+      const log = readFileSync(this.logPath);
+      for (let start = 0; start < log.length;) {
+        const newline = log.indexOf(10, start), end = newline === -1 ? log.length : newline;
+        if (newline !== -1) this.logEnd = newline + 1;
         try {
-          const e = JSON.parse(line) as OptChatEntry;
-          if (Number.isSafeInteger(e.i) && e.i === this.entries.length && typeof e.text === "string") this.entries.push(e);
-        } catch {}
+          const e = JSON.parse(log.toString("utf8", start, end)) as OptChatEntry;
+          if (e && Number.isSafeInteger(e.i) && typeof e.text === "string") {
+            if (e.i === this.entries.length) this.entries.push(e);
+            else this.skippedLogIndexes.add(e.i);
+            if (newline === -1) {
+              this.logNeedsNewline = true;
+              this.logEnd = end;
+            }
+          }
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+        }
+        start = end + 1;
       }
     }
     if (existsSync(this.treePath)) {
@@ -194,11 +210,41 @@ export class OptChatMemory {
     return merged || compacted;
   }
 
+  private repairLogTail(fd: number, size: number) {
+    const tail = Buffer.alloc(size - this.logEnd);
+    if (readSync(fd, tail, 0, tail.length, this.logEnd) !== tail.length) throw new Error("OptChat log changed while reading its tail");
+    const start = this.logNeedsNewline && tail[0] === 10 ? 1 : 0;
+    if (start) {
+      this.logEnd++;
+      this.logNeedsNewline = false;
+    }
+    if (start === tail.length) return;
+    if (tail.indexOf(10, start) === -1) {
+      try { JSON.parse(tail.toString("utf8", start)); }
+      catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        ftruncateSync(fd, this.logEnd);
+        return;
+      }
+    }
+    throw new Error("OptChat log has records beyond its loaded history");
+  }
+
   append(kind: OptChatKind, rawText: string, date = new Date().toISOString()): OptChatEntry {
+    if (this.skippedLogIndexes.has(this.entries.length)) throw new Error("OptChat log has an index discontinuity");
     const text = this.scrub(rawText);
     const entry: OptChatEntry = { i: this.entries.length, kind, text, date };
+    const fd = openSync(this.logPath, "a+");
+    try {
+      const { size } = fstatSync(fd);
+      if (size < this.logEnd) throw new Error("OptChat log is shorter than its loaded history");
+      if (size > this.logEnd) this.repairLogTail(fd, size);
+      const line = `${this.logNeedsNewline ? "\n" : ""}${JSON.stringify(entry)}\n`;
+      appendFileSync(fd, line, "utf8");
+      this.logEnd += byteLen(line);
+      this.logNeedsNewline = false;
+    } finally { closeSync(fd); }
     this.entries.push(entry);
-    try { appendFileSync(this.logPath, `${JSON.stringify(entry)}\n`, "utf8"); } catch {}
     this.pushPart(entry.i);
     if (this.fit()) this.saveView();
     this.schedule();
