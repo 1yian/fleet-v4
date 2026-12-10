@@ -25,7 +25,8 @@ interface ChatProps {
 export type FleetNav = Partial<Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">>;
 type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
 const fmtDur = (ms?: number) => (!ms || ms < 100 ? "<0.1s" : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
-const fmtTime = (ts?: number) => { try { return ts ? new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""; } catch { return ""; } };
+const chatTime = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+const fmtTime = (ts?: number) => ts ? chatTime.format(ts) : "";
 
 function CopyButton({ text, label = "Copy", compact = false }: { text: string; label?: string; compact?: boolean }) {
   const [copied, setCopied] = useState(false);
@@ -129,29 +130,32 @@ function FleetWakeRow({ msg, wake, mateName, enter }: { msg: ChatMessage; wake: 
   const firstNote = msg.text.split("\n", 1)[0]?.replace(/^- /u, "");
   return <div className={`space-y-1.5 ${enter}`}>
     <details data-fleet-wake className="group/wake rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-muted)]">
-      <summary className="flex min-h-9 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-xl px-2.5 py-1.5 hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-9 cursor-pointer list-none flex-wrap items-center gap-x-1.5 gap-y-1 rounded-xl px-2.5 py-1.5 hover:bg-[var(--bg-hover)] sm:gap-x-2 [&::-webkit-details-marker]:hidden">
         <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 group-open/wake:rotate-90" />
         <Radio aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="shrink-0 font-medium text-[var(--text-secondary)]">Fleet wake</span>
         <span className="max-w-full rounded-full border border-[var(--border-hairline)] px-1.5 leading-4.5 [overflow-wrap:anywhere]">{status}</span>
         <time className="ml-auto shrink-0 tabular-nums sm:order-last" dateTime={new Date(msg.ts).toISOString()}>{fmtTime(msg.ts)}</time>
-        <span className="basis-full truncate pl-11 group-open/wake:hidden sm:min-w-0 sm:flex-1 sm:basis-0 sm:pl-0">{firstNote}</span>
+        <span className="basis-full truncate pl-10 group-open/wake:hidden sm:min-w-0 sm:flex-1 sm:basis-0 sm:pl-0">{firstNote}</span>
       </summary>
       <div className="space-y-2 border-t border-[var(--border-hairline)] px-3 py-2.5 [overflow-wrap:anywhere]">
         {wake.status === "skipped" && <p><strong className="font-medium text-[var(--text-secondary)]">Skip reason:</strong> {wake.reason}</p>}
         <p className="whitespace-pre-wrap text-[var(--text-secondary)]">{msg.text}</p>
       </div>
     </details>
-    <ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={msg.tools} durationMs={msg.durationMs} />
+    {(msg.thinking?.trim() || !!msg.tools?.length) && <div className="ml-4 border-l border-[var(--border-subtle)] pl-3"><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={msg.tools} durationMs={msg.durationMs} /></div>}
   </div>;
 }
 
 const msgCopyText = (m: ChatMessage) => (m.text?.trim() ? m.text : m.turnContent?.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n") ?? "");
+const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
+  ? (m.id.endsWith("-card") && !!m.cardId && m.text.startsWith(`Dispatched ${m.cardId}: `)) || m.text.startsWith("Background board update for ")
+  : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
+const isBackgroundMessage = (m: ChatMessage) => !!m.fleetWake || (m.role === "assistant" && !msgCopyText(m).trim() && !m.ui?.spec && !m.ui?.html && !m.turnContent?.some((b) => b.type === "visual"));
 const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState }: { msg: ChatMessage; mateName: string; animate: boolean; last: boolean } & FleetNav & Partial<Pick<ChatProps, "onChatUiState">>) {
   const enter = animate ? "fleet-msg-enter" : "";
   if (msg.fleetWake) return <FleetWakeRow msg={msg} wake={msg.fleetWake} mateName={mateName} enter={enter} />;
   if (msg.role === "system") {
-    if ((msg.id.endsWith("-card") && msg.cardId && msg.text.startsWith(`Dispatched ${msg.cardId}: `)) || msg.text.startsWith("Background board update for ")) return null;
     return <div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div>;
   }
   if (msg.role === "user") return <div className={`group flex flex-col items-end ${enter}`}>
@@ -160,7 +164,6 @@ const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOp
     <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
   </div>;
   const copy = msgCopyText(msg), time = fmtTime(msg.ts);
-  if (!copy && !msg.tools?.length && !msg.thinking && !msg.ui && msg.turnContent?.length && msg.turnContent.every((b) => b.type === "card")) return null;
   const { fleet, other, hiddenSummaries } = splitTools(msg.tools);
   return <div className={`group space-y-3 ${enter}`}>
     <div><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} /><TurnContent fleet={fleet} blocks={msg.turnContent} state={msg.ui?.uiState} patch={(p) => void onChatUiState?.(msg.id, p)} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} /></div>
@@ -169,11 +172,45 @@ const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOp
   </div>;
 });
 
+function FleetActivityGroup({ messages, children }: { messages: ChatMessage[]; children: React.ReactNode }) {
+  const wakes = messages.filter((m) => m.fleetWake), skipped = wakes.filter((m) => m.fleetWake?.status === "skipped").length;
+  const label = wakes.length ? `${wakes.length} Fleet ${wakes.length === 1 ? "wake" : "wakes"} · ${skipped} skipped` : "Background activity";
+  const time = chatTime.formatRange(messages[0]!.ts, messages.at(-1)!.ts).replace(/\s*\u2013\s*/gu, "-");
+  return <details data-fleet-activity className="group/activity rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-muted)]">
+    <summary className="flex min-h-9 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-xl px-2.5 py-1.5 hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden">
+      <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 group-open/activity:rotate-90" />
+      <Radio aria-hidden="true" className="size-3.5 shrink-0" />
+      <span className="font-medium text-[var(--text-secondary)]">{label}</span>
+      <span className="ml-auto shrink-0 tabular-nums">{time}</span>
+    </summary>
+    <div className="space-y-2 border-t border-[var(--border-hairline)] p-2.5">{children}</div>
+  </details>;
+}
+
 type DecisionRow = { ts: number; element: React.ReactElement };
-const ChatMessages = memo(function ChatMessages({ messages, decisions, animateAfterId, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; animateAfterId?: string } & Pick<ChatProps, "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState">>) {
-  const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLastIndex((m) => m.role === "assistant");
-  const rows = messages.map((msg, idx) => ({ ts: msg.ts, element: <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={idx === lastAssistant} {...rest} /> }));
-  return [...rows, ...decisions].sort((a, b) => a.ts - b.ts).map((r) => r.element);
+const ChatMessages = memo(function ChatMessages({ messages, decisions, animateAfterId, mateId, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; animateAfterId?: string } & Pick<ChatProps, "mateId" | "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState">>) {
+  const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
+  const render = (msg: ChatMessage) => <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} {...rest} />;
+  const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
+  const output: React.ReactElement[] = [];
+  let background: ChatMessage[] = [];
+  const flush = () => {
+    const first = background[0];
+    if (!first) return;
+    output.push(background.length === 1 ? render(first) : <FleetActivityGroup key={first.id} messages={background}>{background.map(render)}</FleetActivityGroup>);
+    background = [];
+  };
+  for (const row of rows) {
+    if ("msg" in row && mateId === "firstmate" && isBackgroundMessage(row.msg)) {
+      background.push(row.msg);
+      if (row.msg.fleetWake?.status === "delivered") flush();
+    } else {
+      flush();
+      output.push("msg" in row ? render(row.msg) : row.element);
+    }
+  }
+  flush();
+  return output;
 });
 
 const composerAction = (busy: boolean, text: string, trigger: "button" | "enter" | "escape" = "button") => trigger === "escape" ? (busy ? "stop" : "none") : text.trim() ? "send" : busy && trigger === "button" ? "stop" : "none";
@@ -268,7 +305,7 @@ export function ChatView(p: ChatProps) {
       }} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           <ActivityTranscript key={p.mateId}>
-            <PreservePageAnchor first={p.messages[0]?.id} viewport={scrollRef}><ChatMessages mateName={p.mateName} messages={p.messages} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} /></PreservePageAnchor>
+            <PreservePageAnchor first={p.messages[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={p.messages} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} /></PreservePageAnchor>
             <MateReply mateId={p.mateId} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
           </ActivityTranscript>
           <div className="h-1" />
