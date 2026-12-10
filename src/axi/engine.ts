@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { encode as encodeToon } from "@toon-format/toon";
 import {
   formatReportLine, readReport, REPORT_STATUSES, visualError, WorkerReportSchema,
-  type Card, type CardAction, type Entry, type FleetPulse, type GenerativeUiSpec, type RepoLock, type StructuredAction, type WorkerReport,
+  type Card, type CardAction, type Entry, type FleetPulse, type GenerativeUiSpec, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 import { readSkill, skillsFor } from "./skills.ts";
@@ -41,7 +41,6 @@ export interface AxiBackend {
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
   readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => string;
   readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport, ui?: { readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }) => ActionReply;
-  readonly mergeLock: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, op: "acquire" | "release" | "status", project?: string) => { readonly ok: boolean; readonly message: string; readonly lock?: RepoLock | null };
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
 }
 
@@ -175,43 +174,34 @@ const SETUP_SPECS: Record<string, readonly [string, FlagMap]> = {
 };
 
 async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "worker" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet-worker", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Interact with your assigned task card\ncommands:\n  skill [name [file]] | card | report | handoff | lock <acquire|release|status> | ui`;
+  const bin = "fleet-worker", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Interact with your assigned task card\ncommands:\n  skill [name [file]] | card | report | handoff | ui`;
   if (!cmd) {
     const detail = backend.getCardDetail(principal.cardId);
     if (!detail) return cmdErr(`Assigned card ${principal.cardId} not found.`);
     const view = renderCardDetail(detail, false, `${bin} card --full`);
-    return ok({ bin: `~/.fleet-v4/shims/worker/${bin}`, description: "Interact with your assigned task card", ...view, help: [...(Array.isArray(view.help) ? (view.help as string[]) : []), `Use \`${bin} report --status in-review --summary "..."\` while running validation/no-mistakes, \`--status merged\` once landed, or \`--status done|blocked|needs-decision\` to hand back to your mate.`] });
+    return ok({ bin: `~/.fleet-v4/shims/worker/${bin}`, description: "Interact with your assigned task card", ...view, help: [...(Array.isArray(view.help) ? (view.help as string[]) : []), `Use \`${bin} report --status in-review --summary "..."\` while running validation/no-mistakes, \`--status ready-to-merge\` when verified and ready for your mate to merge, \`--status merged\` once landed on approval, or \`--status done|blocked|needs-decision\` to hand back to your mate.`] });
   }
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
   if (cmd === "card" || cmd === "view") return handleCardView(backend, bin, rest, principal.cardId);
   if (cmd === "ui") return handleUi(principal, backend, bin, rest);
-  if (cmd === "lock") {
-    const p = parseCmd(rest, `${bin} lock <acquire|release|status> [--project <id>]`, "Serialize pushes and merges on a project repo", { project: ["string", "Project id (defaults to card project)"] });
-    if (!p.ok) return p.res;
-    const op = p.pos[0];
-    if (op !== "acquire" && op !== "release" && op !== "status") return usageErr("Expected acquire, release, or status", p.help);
-    const res = backend.mergeLock(principal, op, p.f.project as string | undefined);
-    const action: StructuredAction = { kind: "merge-lock", text: `${op === "acquire" ? "Acquired" : op === "release" ? "Released" : "Checked"} merge lock`, cardId: principal.cardId, tone: res.ok ? "quiet" : "error" };
-    return res.ok ? ok({ status: op, ok: true, message: res.message, ...(res.lock ? { lock: res.lock } : {}) }, action) : cmdErr(res.message, undefined, action);
-  }
   if (cmd === "report" || cmd === "handoff") {
     const alias = cmd === "handoff";
-    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"], ...(alias ? { recommendation: ["string", "Recommended path"] as const, actions: ["string", "JSON decision choices"] as const, spec: ["string", "JSON Generative UI spec"] as const, html: ["string", "Sandboxed HTML/SVG"] as const } : {}) });
+    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"], ...(alias ? { recommendation: ["string", "Recommended path"] as const, actions: ["string", "JSON decision choices"] as const, spec: ["string", "JSON Generative UI spec"] as const, html: ["string", "Sandboxed HTML/SVG"] as const } : {}) });
     if (!p.ok) return p.res;
     if (p.pos.length) return usageErr("Unexpected positional arguments.", p.help);
     const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help), specParsed = parseVisualArg(p.f.spec, p.help);
     if (!actionsParsed.ok) return actionsParsed.res;
     if (!specParsed.ok) return specParsed.res;
     const status = (p.f.status as string | undefined) ?? (p.f.recommendation || p.f.needs || p.f.actions ? "needs-decision" : "done");
-    if (alias && status !== "done" && status !== "merged" && status !== "needs-decision") return usageErr("handoff accepts only done, merged, or needs-decision.", p.help);
+    if (alias && status !== "ready-to-merge" && status !== "done" && status !== "merged" && status !== "needs-decision") return usageErr("handoff accepts only ready-to-merge, done, merged, or needs-decision.", p.help);
     const parsed = WorkerReportSchema.safeParse({ status, summary: p.f.summary, evidence: p.f.evidence, commit: p.f.commit, needs: p.f.needs ?? p.f.recommendation, pr: p.f.pr, replyTo: p.f["reply-to"] });
     if (!parsed.success) return usageErr(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), p.help);
     const res = backend.workerReport(principal, parsed.data, alias ? { actions: normalizeActions(actionsParsed.value as never), spec: specParsed.value, html: p.f.html as string | undefined } : undefined);
     const action: StructuredAction = { kind: "report", text: `Reported ${parsed.data.status}`, cardId: principal.cardId, tone: res.status === "failed" ? "error" : "neutral" };
     return res.status === "failed" ? cmdErr(res.message, undefined, action) : ok(alias ? { ...res, status: "handed_off" } : res, action);
   }
-  return usageErr(`unknown command '${cmd}' (valid: card, report, handoff, lock, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: card, report, handoff, ui)`, topHelp);
 }
 
 async function runDreamerAxi(principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {

@@ -8,7 +8,7 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 
 - **Agents own judgment**: task decomposition, testing, code review (e.g. via `no-mistakes`), rebasing, PR creation, merging, conflict resolution, and designing clear decision cards.
 - **Jev owns fast contextual screening**: full-context wake filtering, stale-held-card resurfacing, task-tier routing, worker host placement, initiative grouping, and repeat-decision bounce screening - always with abstention/fallback so no ball is ever dropped.
-- **Code owns durable mechanics**: SQLite board & card state, git worktrees across local & SSH machines, per-project merge locks, secret storage & output scrubbing, real LLM-folded OptChat memory trees, model routing & account failover, and the web UI / SSE transport.
+- **Code owns durable mechanics**: SQLite board & card state, git worktrees across local & SSH machines, secret storage & output scrubbing, real LLM-folded OptChat memory trees, model routing & account failover, and the web UI / SSE transport.
 
 ## Components
 
@@ -18,13 +18,13 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 - Every dispatch and mate/captain reply automatically stamps the current First Mate OptChat message ID (`captainMsgId` / `[Captain chat anchor: #N]`) so workers can inspect the captain's exact words on demand without automatic excerpt injection.
 - Dreamer has its own custom instructions charter (`charters/dreamer.md`, editable in Settings -> Lanes & Memory) applied to both proactive runs and memory synthesis, plus its own `"dreamer"` OptChat scope recording checkpoints and alerts across runs.
 
-### 2. Workers & Worker-Owned Delivery
+### 2. Workers & Mate-Authorized Delivery
 - Workers run in isolated git worktrees (local or over SSH on remote machines) with CoW dependency caches, project startup scripts, and write-only project/global secrets scrubbed from all outputs.
-- No OS sandbox or hardcoded mechanical merge/review/PR state machine: workers run real builds, tests, browsers, `git`, `gh`, and `no-mistakes` directly.
-- Workers coordinate concurrent landing via a lightweight SQLite per-project lock (`fleet-worker lock acquire | release | status`).
-- Workers report status via `fleet-worker report --status <working|note|in-review|done|merged|blocked|needs-decision|failed|stopped>`.
+- No OS sandbox, merge locks, or hardcoded mechanical merge/review/PR state machine: workers run real builds, tests, browsers, `git`, `gh`, and `no-mistakes` directly, then hand off `ready-to-merge` so the parent mate sequences and authorizes every merge (merging a clean PR directly or resuming the worker via `fleet return` to rebase and land).
+- Workers report status via `fleet-worker report --status <working|note|in-review|ready-to-merge|done|merged|blocked|needs-decision|failed|stopped>`.
   - `in-review` renders **In review** in the UI while the worker continues (e.g. running `no-mistakes`).
-  - `merged` closes the card, releases its lock, unblocks dependents, and cleans up the worktree.
+  - `ready-to-merge` holds the card for the parent mate with an explicit **Ready to merge** status and terminal wake.
+  - `merged` closes the card, unblocks dependents, and cleans up the worktree.
   - `done`, `blocked`, `needs-decision`, `failed`, `stopped` hold the card for the owning mate.
 
 ### 3. Decision Cards & Inbox

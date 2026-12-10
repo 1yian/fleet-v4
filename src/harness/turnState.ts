@@ -117,7 +117,7 @@ export class MateTurns {
   }
 }
 
-export const workerNudge = "End this turn with a fleet-worker report: merged once landed, done when ready for your mate, or blocked/needs-decision if you cannot proceed. Otherwise keep working in this conversation.";
+export const workerNudge = "End this turn with a fleet-worker report: ready-to-merge when verified and ready for your mate to land, merged once landed on mate approval, done for non-merge work, or blocked/needs-decision if you cannot proceed. Otherwise keep working in this conversation.";
 
 export function workerSettlement(turn: { status: string; reason?: string; detail?: unknown }, continuations: number, transientRetries = 0): { action: "stop" | "fail"; message: string } | { action: "continue"; message: string; delayMs: number } {
   const detail = typeof turn.detail === "string" ? turn.detail : JSON.stringify(turn.detail), message = turn.status === "done" ? "Worker replied without a handoff report" : `Worker turn ended ${turn.status} (${turn.reason ?? "unknown reason"}${detail ? `: ${detail}` : ""})`;

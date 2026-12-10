@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   CardUiPayloadSchema, EventBus, formatReportLine, REPORT_EFFECTS, reportIsTerminal,
   type BoardEvent, type CaptainDecision, type Card, type CardAttachment, type CardState, type CardUiPayload,
-  type Entry, type EntryKind, type FleetPulse, type Initiative, type RecordedReport, type RepoLock, type WakeLogRecord, type WorkerReport, type WorkerStatus,
+  type Entry, type EntryKind, type FleetPulse, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
 } from "./types.ts";
 
 type Row = Record<string, unknown>;
@@ -40,7 +40,6 @@ CREATE TABLE IF NOT EXISTS mate_inbox (seq INTEGER PRIMARY KEY, mate TEXT NOT NU
 CREATE INDEX IF NOT EXISTS idx_mate_inbox ON mate_inbox(mate, seq);
 CREATE TABLE IF NOT EXISTS wake_log (id INTEGER PRIMARY KEY AUTOINCREMENT, mate TEXT NOT NULL, batch_id INTEGER NOT NULL, notes_json TEXT NOT NULL, delivered_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_wake_log_delivered ON wake_log(delivered_at DESC);
-CREATE TABLE IF NOT EXISTS repo_locks (project TEXT PRIMARY KEY, owner_id TEXT NOT NULL, acquired_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_captain_decisions_time ON events(created_at) WHERE ${CAPTAIN_DECISION_EVENT};
 CREATE INDEX IF NOT EXISTS idx_captain_decisions_card ON events(card_id, seq DESC) WHERE ${CAPTAIN_DECISION_EVENT};`;
@@ -168,38 +167,6 @@ export class CardStore {
   }
 
   listRecentWakes = (limit = 40): WakeLogRecord[] => (this.db.query("SELECT id, mate, batch_id, notes_json, delivered_at FROM wake_log ORDER BY id DESC LIMIT ?").all(limit) as Row[]).map((r) => ({ id: r.id as number, mate: r.mate as string, batchId: r.batch_id as number, notes: parseJson<string[]>(r.notes_json, []), deliveredAt: r.delivered_at as number }));
-
-  acquireRepoLock(project: string, ownerId: string, ttlMs = 15 * 60_000): { readonly acquired: boolean; readonly lock: RepoLock } {
-    return this.db.transaction(() => {
-      const now = Date.now(), expiresAt = now + ttlMs;
-      const cur = this.db.query("SELECT project, owner_id, acquired_at, expires_at FROM repo_locks WHERE project = ?").get(project) as { project: string; owner_id: string; acquired_at: number; expires_at: number } | null;
-      if (cur && cur.owner_id !== ownerId && cur.expires_at > now) {
-        return { acquired: false, lock: { project: cur.project, ownerId: cur.owner_id, acquiredAt: cur.acquired_at, expiresAt: cur.expires_at } };
-      }
-      this.db.query("INSERT OR REPLACE INTO repo_locks (project, owner_id, acquired_at, expires_at) VALUES (?, ?, ?, ?)").run(project, ownerId, cur?.owner_id === ownerId ? cur.acquired_at : now, expiresAt);
-      const lock: RepoLock = { project, ownerId, acquiredAt: cur?.owner_id === ownerId ? cur.acquired_at : now, expiresAt };
-      this.bus.publish("repo_lock.updated", { project, ownerId, acquired: true });
-      return { acquired: true, lock };
-    })();
-  }
-
-  releaseRepoLock(project: string, ownerId: string): boolean {
-    const { changes } = this.db.query("DELETE FROM repo_locks WHERE project = ? AND owner_id = ?").run(project, ownerId);
-    if (changes > 0) this.bus.publish("repo_lock.updated", { project, ownerId, acquired: false });
-    return changes > 0;
-  }
-
-  releaseOwnerLocks(ownerId: string): void {
-    const held = this.db.query("SELECT project FROM repo_locks WHERE owner_id = ?").all(ownerId) as Array<{ project: string }>;
-    if (!held.length) return;
-    this.db.query("DELETE FROM repo_locks WHERE owner_id = ?").run(ownerId);
-    for (const r of held) this.bus.publish("repo_lock.updated", { project: r.project, ownerId, acquired: false });
-  }
-
-  getRepoLock(project: string): RepoLock | null {
-    const now = Date.now(), cur = this.db.query("SELECT project, owner_id, acquired_at, expires_at FROM repo_locks WHERE project = ? AND expires_at > ?").get(project, now) as { project: string; owner_id: string; acquired_at: number; expires_at: number } | null;
-    return cur ? { project: cur.project, ownerId: cur.owner_id, acquiredAt: cur.acquired_at, expiresAt: cur.expires_at } : null;
-  }
 
   listStaleHeldCards(olderThanMs: number): Card[] {
     const cutoff = Date.now() - olderThanMs, now = Date.now();
@@ -488,7 +455,6 @@ export class CardStore {
       if (holder === "captain" || !ownerReturn) this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
       if (existing.state !== "held" && holder !== existing.mate) throw new Error("Hold with the card's mate first.");
       if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") this.addEntry(id, { by, kind: "status", text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}` });
-      this.releaseOwnerLocks(id);
       this.patchCard(id, { state: "held", holder, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, card_ui_json: opts?.cardUi ? uiJson(opts.cardUi) : existing.cardUi ? JSON.stringify(existing.cardUi) : null, ...(opts?.title !== undefined ? { title: opts.title } : {}), ...(opts?.searchDescription !== undefined ? { search_description: opts.searchDescription.slice(0, 140) } : {}) });
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;
@@ -510,11 +476,9 @@ export class CardStore {
         if (input.status === "in-review") patch.worker_status = "in-review";
         else if (input.status === "working") patch.worker_status = "working";
       } else if (effect === "done") {
-        this.releaseOwnerLocks(id);
         Object.assign(patch, { state: "done", result: summary, worker_status: null, lease_until: null, claim_by: null, snooze_until: null });
       } else {
-        this.releaseOwnerLocks(id);
-        Object.assign(patch, { state: "held", holder: live.mate, worker_status: null, lease_until: null, claim_by: null, snooze_until: null });
+        Object.assign(patch, { state: "held", holder: live.mate, worker_status: input.status === "ready-to-merge" ? "ready-to-merge" : null, lease_until: null, claim_by: null, snooze_until: null });
         if (opts?.cardUi) patch.card_ui_json = uiJson(opts.cardUi);
       }
       const card = Object.keys(patch).length ? this.patchCard(id, patch)! : live;
@@ -571,7 +535,6 @@ export class CardStore {
   closeCard(id: string, result: string, by = "firstmate") {
     return this.db.transaction(() => {
       if (!this.get(id)) return null;
-      this.releaseOwnerLocks(id);
       this.patchCard(id, { state: "done", result, worker_status: null, claim_by: null, lease_until: null, snooze_until: null });
       if (result) this.addEntry(id, { by, kind: "status", text: result });
       const card = this.get(id)!;
@@ -585,7 +548,6 @@ export class CardStore {
     return this.db.transaction(() => {
       const target = this.get(id);
       if (!target) return null;
-      this.releaseOwnerLocks(id);
       this.patchCard(id, { state: "canceled", result: reason, worker_status: null, claim_by: null, lease_until: null, snooze_until: null });
       if (reason) this.addEntry(id, { by, kind: "status", text: `Canceled: ${reason}` });
       const card = this.get(id)!;
@@ -609,7 +571,6 @@ export class CardStore {
           if (!need || need.state === "done" || need.state === "canceled") continue;
           const active = this.listDependents(nid).filter((d) => d.id !== id && d.state !== "done" && d.state !== "canceled");
           if (active.length) continue;
-          this.releaseOwnerLocks(nid);
           const canceled = this.patchCard(nid, { state: "canceled", result: `Exclusive prerequisite of canceled ${id}`, worker_status: null, claim_by: null, lease_until: null })!;
           this.addEntry(nid, { by, kind: "status", text: `Canceled as exclusive prerequisite of ${id}.` });
           this.emit("card.canceled", nid, { card: canceled, reason: `Exclusive prerequisite of canceled ${id}` });
@@ -625,7 +586,7 @@ export class CardStore {
 
   private mapCard(r: Row): Card {
     const rawWs = r.worker_status as string | null;
-    const workerStatus: WorkerStatus = rawWs === "working" || rawWs === "in-review" ? rawWs : null;
+    const workerStatus: WorkerStatus = rawWs === "working" || rawWs === "in-review" || rawWs === "ready-to-merge" ? rawWs : null;
     return {
       id: r.id as string, initiativeId: (r.initiative_id as string | null) ?? null, initiativeSource: r.initiative_source === "manual" ? "manual" : "auto",
       branchFrom: (r.branch_from as string | null) ?? null, mate: r.mate as string, title: r.title as string, searchDescription: (r.search_description as string) ?? "",

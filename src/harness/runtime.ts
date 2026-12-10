@@ -400,22 +400,6 @@ export class FleetRuntime {
         sink(cleanSpec);
         return "Generative UI attached to this turn.";
       },
-      mergeLock: (p, op, explicitProject) => {
-        const card = this.cards.get(p.cardId), project = explicitProject?.trim() || card?.project;
-        if (!project) return { ok: false, message: "No project associated with this card." };
-        if (op === "status") {
-          const lock = this.cards.getRepoLock(project);
-          return { ok: true, lock, message: lock ? `Project '${project}' merge lock held by ${lock.ownerId} until ${new Date(lock.expiresAt).toISOString()}.` : `Project '${project}' merge lock is free.` };
-        }
-        if (op === "release") {
-          const released = this.cards.releaseRepoLock(project, p.cardId);
-          return { ok: true, message: released ? `Released merge lock on '${project}'.` : `No active merge lock held by ${p.cardId} on '${project}'.` };
-        }
-        const res = this.cards.acquireRepoLock(project, p.cardId);
-        return res.acquired
-          ? { ok: true, lock: res.lock, message: `Acquired merge lock on '${project}' until ${new Date(res.lock.expiresAt).toISOString()}.` }
-          : { ok: false, lock: res.lock, message: `Merge lock on '${project}' is currently held by ${res.lock.ownerId} (expires ${new Date(res.lock.expiresAt).toISOString()}). Wait briefly and retry.` };
-      },
       workerReport: (p, report, ui) => {
         const opt = (text?: string) => (text === undefined ? undefined : this.scrub(text));
         const clean: WorkerReport = { ...report, summary: opt(report.summary)!, evidence: opt(report.evidence), needs: opt(report.needs), pr: opt(report.pr) === report.pr ? report.pr : undefined, replyTo: opt(report.replyTo) };
