@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { Check, Pin, Trash2, X } from "lucide-react";
 import { readSourceTarget } from "@openuidev/react-lang";
 import type { CanvasAnnotation } from "../types.ts";
@@ -9,6 +10,7 @@ export interface PendingPin {
   targetLabel: string;
   selector?: string;
   quote?: string;
+  anchor?: { x: number; y: number };
 }
 
 export interface HoverBox {
@@ -126,7 +128,7 @@ export function useDomAnnotator({
     if (!enabled) setHoverBox(null);
   }, [enabled]);
 
-  const resolvePin = (el: Element, quote?: string): PendingPin => {
+  const resolvePin = (el: Element, quote?: string, anchor?: { x: number; y: number }): PendingPin => {
     const root = rootRef.current;
     const openUiContainer = el.closest("[data-fleet-openui]") as HTMLElement | null;
     const inOpenUi = Boolean(openUiContainer);
@@ -140,6 +142,7 @@ export function useDomAnnotator({
       targetLabel: label,
       selector: selector || undefined,
       quote: textSnippet || undefined,
+      anchor,
     };
   };
 
@@ -183,7 +186,8 @@ export function useDomAnnotator({
 
   const onMouseUp = (ev: React.MouseEvent<HTMLDivElement>) => {
     if (!enabled) return;
-    const sel = window.getSelection()?.toString().trim() || "";
+    const selObj = window.getSelection();
+    const sel = selObj?.toString().trim() || "";
     if (sel.length < 2) return;
     const root = rootRef.current;
     const raw = ev.target as Element | null;
@@ -192,7 +196,9 @@ export function useDomAnnotator({
     if (!el) return;
     suppressClickRef.current = true;
     window.setTimeout(() => { suppressClickRef.current = false; }, 0);
-    onPinRequest(resolvePin(el, sel.slice(0, 180)));
+    const rect = selObj && selObj.rangeCount > 0 ? selObj.getRangeAt(0).getBoundingClientRect() : null;
+    const anchor = rect && rect.width > 0 ? { x: rect.right, y: rect.bottom } : { x: ev.clientX, y: ev.clientY };
+    onPinRequest(resolvePin(el, sel.slice(0, 180), anchor));
   };
 
   const onClickCapture = (ev: React.MouseEvent<HTMLDivElement>) => {
@@ -213,7 +219,10 @@ export function useDomAnnotator({
     if (moved > 6 && sel.length < 2) return;
     ev.preventDefault();
     ev.stopPropagation();
-    onPinRequest(resolvePin(el, sel || undefined));
+    const rect = el.getBoundingClientRect();
+    const x = ev.clientX || rect.left + rect.width / 2;
+    const y = ev.clientY || rect.top + rect.height / 2;
+    onPinRequest(resolvePin(el, sel || undefined, { x, y }));
   };
 
   return {
@@ -312,17 +321,63 @@ export function PinComposer({
   onCommit: () => void;
   onCancel: () => void;
 }) {
-  return (
-    <div data-fleet-pin-ui className="rounded-xl border border-[var(--brand-border)] bg-[var(--bg-surface)] p-3 space-y-2 shadow-sm">
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>(() => {
+    const ax = pendingPin.anchor?.x ?? (typeof window !== "undefined" ? window.innerWidth / 2 : 300);
+    const ay = pendingPin.anchor?.y ?? (typeof window !== "undefined" ? window.innerHeight / 2 : 200);
+    return { left: ax + 14, top: ay + 14 };
+  });
+
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el || typeof window === "undefined") return;
+    const pad = 12;
+    const offset = 14;
+    const r = el.getBoundingClientRect();
+    const ax = pendingPin.anchor?.x ?? window.innerWidth / 2;
+    const ay = pendingPin.anchor?.y ?? window.innerHeight / 2;
+    let left = ax + offset;
+    if (left + r.width > window.innerWidth - pad) left = ax - r.width - offset;
+    left = Math.max(pad, Math.min(window.innerWidth - r.width - pad, left));
+    let top = ay + offset;
+    if (top + r.height > window.innerHeight - pad) top = ay - r.height - offset;
+    top = Math.max(pad, Math.min(window.innerHeight - r.height - pad, top));
+    setPos({ left, top });
+  }, [pendingPin.anchor?.x, pendingPin.anchor?.y, pendingPin.targetLabel, pendingPin.quote]);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") onCancel(); };
+    const onOutside = (ev: PointerEvent) => {
+      const target = ev.target as Element | null;
+      if (target && cardRef.current?.contains(target)) return;
+      onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onOutside, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onOutside, true);
+    };
+  }, [onCancel]);
+
+  const popover = (
+    <div
+      ref={cardRef}
+      data-fleet-pin-ui
+      data-fleet-pin-popover
+      aria-label={`Pin #${pinNumber} on ${pendingPin.targetLabel}`}
+      className="fixed z-[70] w-[min(360px,calc(100vw-24px))] rounded-xl border border-[var(--brand-border)] bg-[var(--bg-surface)] p-3 space-y-2"
+      style={{ left: pos.left, top: pos.top, boxShadow: "var(--shadow-popover, 0 12px 32px rgba(0,0,0,0.35))" }}
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--brand)]">
+          <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--brand)] max-w-full">
             <Pin className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">Pin #{pinNumber} · {pendingPin.targetLabel}</span>
           </div>
           {pendingPin.quote && <div className="mt-1 text-[11.5px] text-[var(--text-muted)] line-clamp-2 italic">"{pendingPin.quote}"</div>}
         </div>
-        <button type="button" aria-label="Cancel pin" onClick={onCancel} className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"><X className="h-3.5 w-3.5" /></button>
+        <button type="button" aria-label="Cancel pin" onClick={onCancel} className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"><X className="h-3.5 w-3.5" /></button>
       </div>
       <div className="flex items-center gap-2">
         <input
@@ -334,7 +389,7 @@ export function PinComposer({
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onCommit(); }
             if (e.key === "Escape") onCancel();
           }}
-          placeholder="What should change here? (Enter to queue)"
+          placeholder="Add a note... (Enter)"
           className="flex-1 min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--brand)]"
         />
         <button type="button" disabled={!draft.trim()} onClick={onCommit} className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand)] px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-40 cursor-pointer shrink-0">
@@ -343,6 +398,8 @@ export function PinComposer({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(popover, document.body) : popover;
 }
 
 export function AnnotationsTray({

@@ -257,13 +257,17 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
 
   document.addEventListener("mouseup", (ev) => {
     if (!annotateMode) return;
-    const sel = window.getSelection()?.toString().trim() || "";
+    const selObj = window.getSelection();
+    const sel = selObj?.toString().trim() || "";
     if (sel.length < 2) return;
     const el = pickAnnotatable(ev.target);
     if (!el || isInteractive(el)) return;
     suppressNextClick = true;
     setTimeout(() => { suppressNextClick = false; }, 0);
-    post({ type: "fleet:pin-request", targetLabel: targetLabel(el), selector: cssPath(el), quote: sel.slice(0, 180) });
+    const rect = selObj && selObj.rangeCount > 0 ? selObj.getRangeAt(0).getBoundingClientRect() : null;
+    const x = rect && rect.width > 0 ? rect.right : ev.clientX;
+    const y = rect && rect.height > 0 ? rect.bottom : ev.clientY;
+    post({ type: "fleet:pin-request", targetLabel: targetLabel(el), selector: cssPath(el), quote: sel.slice(0, 180), clientX: x, clientY: y });
   }, true);
 
   document.addEventListener("click", (ev) => {
@@ -278,7 +282,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     ev.preventDefault();
     ev.stopPropagation();
     const snippet = sel || (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 140);
-    post({ type: "fleet:pin-request", targetLabel: targetLabel(el), selector: cssPath(el), quote: snippet });
+    post({ type: "fleet:pin-request", targetLabel: targetLabel(el), selector: cssPath(el), quote: snippet, clientX: ev.clientX, clientY: ev.clientY });
   }, true);
 
   document.addEventListener("change", (ev) => {
