@@ -618,17 +618,17 @@ export class FleetRuntime {
         const role = cleanText.trim() || hasVisual ? "assistant" : "system", transcript = hasVisual ? turnTranscript(turnContent) : deliveredText;
         const id = wakeRequest ? `${wakeRequest}-a` : `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
         const wakeStatus = settled.status !== "done" ? "incomplete" : silentWake ? "quiet" : role === "assistant" ? "delivered" : "incomplete";
-        const recordWake = () => {
+        const recordWake = (trace?: Pick<ChatMessage, "startedAt" | "durationMs" | "thinking" | "tools">) => {
           const row = wakeRequest && this.getChatHistory(mateId).find((m) => m.id === wakeRequest);
-          if (row) this.appendChatMessage(mateId, { ...row, fleetWake: { status: wakeStatus } });
+          if (row) this.appendChatMessage(mateId, { ...row, ...trace, fleetWake: { status: wakeStatus } });
         };
         if (existing) { recordWake(); if (answerId !== undefined) seen.add(answerId); return existing; }
         const startedAt = watch.value.entries.find(e => e.id === settled.entry)?.model?.[0]?.timestamp;
         const durationMs = startedAt === undefined ? undefined : Math.max(1, Date.now() - startedAt);
-        const msg: ChatMessage = silentWake
-          ? { id, mateId, role: "assistant", text: "", ts: Date.now(), startedAt, model: selectionLabel, durationMs }
-          : this.appendChatMessage(mateId, { id, mateId, role, text: transcript, turnContent, ts: Date.now(), startedAt, model: selectionLabel, thinking: this.scrub(stream.finish(answer)) || undefined, durationMs, tools: toolsList.length ? toolsList : undefined });
-        recordWake();
+        const trace = { startedAt, durationMs, thinking: this.scrub(stream.finish(answer)) || undefined, tools: toolsList.length ? toolsList : undefined };
+        const response: ChatMessage = { id, mateId, role, text: silentWake ? "" : transcript, turnContent: silentWake ? undefined : turnContent, ts: Date.now(), model: selectionLabel, ...trace };
+        const msg = silentWake ? response : this.appendChatMessage(mateId, response);
+        recordWake(silentWake ? trace : undefined);
         if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, transcript, Boolean(wakeRequest));
         if (answerId !== undefined) {
           const u = modelMessage?.usage, prevTokens = this.mateContext.get(mateId)?.tokens ?? 0, tokens = u ? u.input + u.cacheRead + u.cacheWrite : prevTokens;
