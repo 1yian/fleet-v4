@@ -693,8 +693,12 @@ export class FleetRuntime {
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
     const msg = deliver ? row : this.reconcileCardArchive(row);
-    if (!this.trySaveCardReply(msg)) return;
-    if (!kind) this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, msg.text));
+    if (entry.kind === "decision") {
+      if (!this.trySaveCardReply(msg)) return;
+    } else {
+      this.appendChatMessage(mateId, msg);
+      this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, msg.text));
+    }
     if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg)).catch((error) => this.reportCardReplyError(msg, error));
   }
 
@@ -712,8 +716,12 @@ export class FleetRuntime {
     const prompt = cardReply
       ? `Captain message from card ${cardReply.id} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}\n\n${text}`
       : resumeNote ?? text;
+    const replyRow = (id = requestId) => {
+      const row = this.getChatHistory(mateId).find((m) => m.id === id);
+      return row && id === requestId && cardReply?.kind && !row.cardReply?.kind ? { ...row, cardReply } : row;
+    };
     const ack = (id: string) => {
-      const msg = this.getChatHistory(mateId).find((m) => m.id === id);
+      const msg = replyRow(id);
       if (!msg?.awaitingReply) return;
       const cleared = { ...msg, awaitingReply: undefined, delivery: undefined };
       if (msg.cardReply?.kind) this.trySaveCardReply(cleared);
@@ -802,7 +810,7 @@ export class FleetRuntime {
         if (!resumeNote || settled.status !== "unanswered" || settled.reason === "aborted" || this.stopped) return settled;
         if (!isDecision) return waitForMateInput(await submitAck(`${requestId}-ack-resume-${crypto.randomUUID()}`));
         const id = `${retryPrefix}-${crypto.randomUUID()}`;
-        const row = this.getChatHistory(mateId).find((m) => m.id === requestId);
+        const row = replyRow();
         if (row) this.appendChatMessage(mateId, { ...row, awaitingReply: id });
         const retried = await waitForMateInput(await submitAck(id));
         if (retried.status === "unanswered" && retried.reason !== "aborted" && !this.stopped) throw new Error(`Card acknowledgement not delivered (${retried.reason})`);
@@ -872,7 +880,7 @@ export class FleetRuntime {
           if (row) this.appendChatMessage(mateId, { ...row, ...trace, fleetWake: { status: wakeStatus } });
         };
         if (acknowledgeCard && isDecision) {
-          const row = this.getChatHistory(mateId).find((m) => m.id === requestId);
+          const row = replyRow();
           if (row) {
             const archived = this.reconcileCardArchive(row);
             if (archived !== row) this.trySaveCardReply(archived);

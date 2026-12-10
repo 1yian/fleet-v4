@@ -42,6 +42,7 @@ let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<voi
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { entered.resolve(); await release.promise; return new Response("ok"); } });
 let blockAckOnGate = false, expectRestartAck = false, failRestartAck = false, confirmDeliveries = 0, midTurnArchivedDuringOwnTurn = false, restartAckDecisionDeliveries = 0, failedAckCalls = 0;
 const midTurnContextCounts: number[] = [];
+let beforeVisibleRestartAck: (() => void) | undefined;
 
 const optchatVerbatimEntries = (runtime: Awaited<ReturnType<typeof createFleetInstance>>, mateId: string) => {
   const latest = runtime.optchat.latestId(mateId), entries: string[] = [];
@@ -110,6 +111,7 @@ const start = async () => {
             return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Invalid model request" });
           }
           expectRestartAck = false;
+          beforeVisibleRestartAck?.();
           return fauxAssistantMessage(restartAckVisible);
         }
         return undefined;
@@ -453,8 +455,19 @@ try {
   await fixture.close();
   fixture = undefined;
   failRestartAck = false;
+  const chatBeforeRecovery = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  writeFileSync(chatFile, JSON.stringify(chatBeforeRecovery.map((m) => m.id === decisionId && m.cardReply
+    ? { ...m, cardReply: { ...m.cardReply, kind: undefined }, awaitingReply: `${decisionId}-ack-retry-${crypto.randomUUID()}` }
+    : m)));
+  mkdirSync(chatTempPath);
+  beforeVisibleRestartAck = () => rmdirSync(chatTempPath);
   fixture = await start();
-  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `captain-${restartAckEntry.id}-a`), "recovered card reply ack after restart");
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `${decisionId}-a`) &&
+    fixture!.runtime.getChatHistory("firstmate").find((m) => m.id === decisionId)?.awaitingReply === undefined, "recovered card reply ack and cleanup after restart");
+  assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === restartAckCard.id), "Startup could not backfill the legacy caption before the acknowledgement");
+  const completedDecision = (JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[]).find((m) => m.id === decisionId);
+  assert.equal(completedDecision?.cardReply?.kind, "decided", "Completing the acknowledgement persists the recovered caption when writes return");
+  assert.equal(completedDecision?.awaitingReply, undefined);
   const recoveredMsg = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === `captain-${restartAckEntry.id}-a`);
   assert.equal(recoveredMsg?.role, "assistant");
   assert.equal(recoveredMsg?.text, restartAckVisible);
@@ -499,11 +512,17 @@ try {
 
   const blockedOrdinary = fixture.runtime.cards.create({ mate: "firstmate", title: "Select a maintenance window", body: "Choose when to pause traffic.", state: "held", holder: "captain",
     cardUi: { actions: [{ id: "midnight", label: "Pause at midnight", effect: "reply", style: "primary", isDefault: true, declines: false }], uiState: {} } });
+  const blockedComment = fixture.runtime.cards.create({ mate: "firstmate", title: "Discuss maintenance coverage", body: "Leave a comment for First Mate.", state: "held", holder: "firstmate" });
   const blockedSource = fixture.runtime.cards.create({ mate: "firstmate", title: `${dependencyTitle} during a chat outage`, body: "Select a region without a writable chat transcript.", state: "held", holder: "captain" });
   const blockedDependent = fixture.runtime.cards.create({ mate: "ops", title: outageDependentTitle, body: "Deploy after approval.", needs: [blockedSource.id] });
   const chatBeforeOutage = readFileSync(chatFile, "utf8");
   mkdirSync(chatTempPath);
   try {
+    const commentResponse = await fetch(`${fixture.url}/api/cards/${blockedComment.id}/reply`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Keep a backup on call." }),
+    });
+    assert.equal(commentResponse.status, 500, "An ordinary comment must not report successful delivery when saving chat fails");
+    assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === blockedComment.id), "A failed comment never appears in live chat");
     assert.equal((await resolveCard(blockedOrdinary.id, { actionId: "midnight" })).status, 200);
     assert.equal(fixture.runtime.cards.get(blockedOrdinary.id)?.holder, "firstmate");
     assert.deepEqual(fixture.runtime.cards.get(blockedOrdinary.id)?.cardUi?.actions, []);
