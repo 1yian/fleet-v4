@@ -63,13 +63,19 @@ async function verifyFluidPlacement() {
   chmodSync(join(bin, "ssh"), 0o755); process.env["PATH"] = `${bin}:${prevPath}`;
   const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+  let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), gateHits = 0;
+  const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { gateHits++; entered.resolve(); await release.promise; return new Response("ok"); } });
+  let restarted: Awaited<ReturnType<typeof createFleetInstance>> | null = null, restartedServer: ReturnType<typeof startFleetHttpServer> | null = null;
   let nextPlacement = "";
   try {
     installFauxE2eProviders(runtime.router.models, {
       workerCommit,
-      scenario: (user, tools) => user.includes("Card #") && tools === 0
-        ? fauxAssistantMessage([fauxToolCall("bash", { command: `test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && echo ok > done.txt && ${workerCommit} && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" })
-        : undefined,
+      scenario: (user, tools) => {
+        if (user.includes("Hold tool across offline restart") && tools === 0)
+          return fauxAssistantMessage([fauxToolCall("bash", { command: `echo offline-edit >> README.md && curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
+        if (user.includes("Card #") && tools === 0)
+          return fauxAssistantMessage([fauxToolCall("bash", { command: `test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && echo ok > done.txt && ${workerCommit} && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
+      },
     });
     const prevDecide = runtime.decisions.decide.bind(runtime.decisions);
     const tierDecisions: Array<{ value: string; outcome: string; fallbackCalls: number }> = [];
@@ -121,9 +127,53 @@ async function verifyFluidPlacement() {
     runtime.cards.queue(child.id);
     const resumed = runtime.cards.claimCard(child.id)!; await runtime.runWorkerCard(resumed);
     const afterResume = runtime.cards.get(child.id)!;
-    assert(afterResume.host === local.id && afterResume.worktreePath && fixture.git(afterResume.worktreePath, "rev-parse", "HEAD") === parentHead, "Offline worker did not resume from its managed checkpoint");
-    console.log("PASS: Classifier placement, offline exclusion, remote SSH env/shim/startup/cache, cross-machine parent HEAD & checkpoint failover.");
-  } finally { server.stop(true); process.env["PATH"] = prevPath; await runtime.stop(); runtime.cards.close(); }
+    assert(afterResume.state === "queued" && afterResume.host === child.host && afterResume.worktreePath === child.worktreePath && afterResume.conversationId === child.conversationId, "Offline worktree owner must retain queued work");
+    runtime.configStore.upsertHost({ ...runtime.configStore.getHost("peer"), sshTarget: "peer.test" });
+    nextPlacement = local.id;
+    const claim = runtime.cards.claimCard(child.id)!;
+    const first = runtime.runWorkerCard(claim), duplicate = runtime.runWorkerCard(claim);
+    await Promise.all([first, duplicate]);
+    const returned = runtime.cards.get(child.id)!;
+    assert(first === duplicate && returned.host === child.host && returned.conversationId === child.conversationId && returned.worktreePath === child.worktreePath, "Repeated start must join the returned worker on its original host");
+    runtime.cards.queue(child.id);
+    const inflight = runtime.cards.claimCard(child.id)!;
+    const inflightRun = runtime.runWorkerCard(inflight, "Hold tool across offline restart");
+    await entered.promise;
+    server.stop(true);
+    const stopping = runtime.stop();
+    await Bun.sleep(20);
+    release.resolve();
+    await stopping;
+    runtime.cards.close();
+    await inflightRun;
+    restarted = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
+    restartedServer = startFleetHttpServer(restarted, { host: "127.0.0.1", port: 0 });
+    restarted.configStore.upsertHost({ ...restarted.configStore.getHost("peer"), sshTarget: "offline.test" });
+    let offlineWorkerCalls = 0;
+    installFauxE2eProviders(restarted.router.models, {
+      workerCommit,
+      scenario: (user, tools) => {
+        if (user.includes("Hold tool across offline restart")) {
+          offlineWorkerCalls++;
+          return fauxAssistantMessage("Unexpected resumed offline worker turn.");
+        }
+        if (user.includes("Resume after offline owner returns") && tools === 0)
+          return fauxAssistantMessage([fauxToolCall("bash", { command: 'test "$(tail -n 1 README.md)" = "offline-edit" && ! git diff --quiet -- README.md && fleet-worker report --status done --summary "restored after offline restart"' })], { stopReason: "toolUse" });
+      },
+    });
+    gateHits = 0;
+    await restarted.start();
+    await Bun.sleep(150);
+    const offlineRestarted = restarted.cards.get(child.id)!;
+    assert(offlineRestarted.state === "queued" && offlineRestarted.host === child.host && offlineRestarted.worktreePath === child.worktreePath && offlineRestarted.conversationId === child.conversationId, "Restart with offline owner must abort and re-queue without losing pin");
+    assert(gateHits === 0 && offlineWorkerCalls === 0, `Offline owner durable submission must not run in background (gateHits=${gateHits}, offlineWorkerCalls=${offlineWorkerCalls})`);
+    restarted.configStore.upsertHost({ ...restarted.configStore.getHost("peer"), sshTarget: "peer.test" });
+    const returnedAfterRestart = restarted.cards.claimCard(child.id)!;
+    await restarted.runWorkerCard(returnedAfterRestart, "Resume after offline owner returns");
+    const finalChild = restarted.cards.get(child.id)!;
+    assert(finalChild.state === "held" && finalChild.host === child.host && finalChild.worktreePath === child.worktreePath && finalChild.conversationId === child.conversationId && gateHits === 0 && offlineWorkerCalls === 0, "Worker must resume once on its original host and restore uncommitted edits after offline restart");
+    console.log("PASS: Classifier placement, offline exclusion, remote SSH env/shim/startup/cache, cross-machine parent HEAD & pinned return after offline retry and restart.");
+  } finally { release.resolve(); gate.stop(true); server.stop(true); restartedServer?.stop(true); process.env["PATH"] = prevPath; await runtime.stop().catch(() => {}); try { runtime.cards.close(); } catch {} await restarted?.stop().catch(() => {}); try { restarted?.cards.close(); } catch {} }
 }
 
 async function verifyJarvisCore() {

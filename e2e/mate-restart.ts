@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { serveFleet } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
+import type { Card } from "../src/board/types.ts";
 import type { ChatMessage } from "../src/harness/runtime.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
@@ -18,12 +19,12 @@ if (import.meta.main) {
         if (text.includes("Use the captain's correction")) return fauxAssistantMessage("Verification resumed with the captain's correction.");
         if (text.includes("Check the host")) return round || text.includes("Continuing:") ? fauxAssistantMessage("Host verification finished.") : fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${process.env.PROOF_GATE}` })], { stopReason: "toolUse" });
         if (text.includes("Drain worker tool across restart")) {
-          if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${process.env.PROOF_GATE} > tool-output.txt` })], { stopReason: "toolUse" });
+          if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `echo edited >> README.md && echo pending >> draft.txt && curl -fsS ${process.env.PROOF_GATE} > tool-output.txt` })], { stopReason: "toolUse" });
           return fauxAssistantMessage("Unexpected extra round before restart.");
         }
         if (text.includes("Fleet restarted cleanly after your previous tool finished")) {
           return round === 0
-            ? fauxAssistantMessage([fauxToolCall("bash", { command: 'test "$(cat tool-output.txt)" = "Verified" && fleet-worker report --status merged --summary "Worker resumed after tool drain"' })], { stopReason: "toolUse" })
+            ? fauxAssistantMessage([fauxToolCall("bash", { command: 'test "$(cat tool-output.txt)" = "Verified" && test "$(tail -n +2 README.md)" = edited && test "$(cat draft.txt)" = pending && test "$(git ls-files --others --exclude-standard draft.txt)" = draft.txt && ! git diff --quiet -- README.md && fleet-worker report --status merged --summary "Worker resumed after tool drain"' })], { stopReason: "toolUse" })
             : fauxAssistantMessage("Done.");
         }
       },
@@ -97,18 +98,28 @@ export async function verifyMateRestart(root: string) {
     assert.equal(cardRes.status, 201, cardBody);
     const { card: workerCard } = JSON.parse(cardBody) as { card: { id: string } };
     await entered.promise;
+    const summaryUrl = `${baseUrl}/api/cards/${workerCard.id}/summary`;
+    const { card: before } = await (await fetch(summaryUrl)).json() as { card: Card };
+    assert(before.conversationId && before.worktreePath);
     child.kill("SIGTERM");
     await Bun.sleep(150);
     assert.equal(child.exitCode, null, "SIGTERM must wait for in-flight worker tool call to finish");
     release.resolve();
     assert.equal(await child.exited, 0);
+    const config = new ConfigStore(join(root, "restart-home")), owner = config.getLocalHost();
+    config.upsertHost({ ...owner, maxConcurrentWorkers: 1 });
+    config.upsertHost({ ...owner, id: "idle-peer", label: "Idle peer" });
     child = start();
     chat = await ready();
     for (;;) {
-      const detail = (await (await fetch(`${baseUrl}/api/cards/${workerCard.id}/summary`)).json()) as { card: { state: string; result: string } };
+      const detail = (await (await fetch(`${baseUrl}/api/cards/${workerCard.id}/summary`)).json()) as { card: Card };
       if (detail.card.state === "done") {
-        assert(detail.card.result.includes("Worker resumed after tool drain"), `Unexpected worker result: ${detail.card.result}`);
-        console.log("Mate & worker restart proof passed: deploy drained both mate and in-flight worker commands, then resumed cleanly.");
+        assert.equal(detail.card.host, before.host);
+        assert.equal(detail.card.worktreePath, before.worktreePath);
+        assert.equal(detail.card.conversationId, before.conversationId);
+        assert.equal(detail.card.epoch, before.epoch);
+        assert(detail.card.result?.includes("Worker resumed after tool drain"), `Unexpected worker result: ${detail.card.result}`);
+        console.log("Mate & worker restart proof passed: same host, worktree, conversation and epoch with an idle peer; tracked and untracked worker edits survived SIGTERM.");
         return;
       }
       assert(detail.card.state !== "canceled", "Worker card must not be canceled");

@@ -58,7 +58,7 @@ See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
 - **AXI (`src/axi/`)**: Token-efficient TOON Agent eXperience Interfaces (`fleet` for Mates/operators, scoped `fleet-worker` for Workers, read-only `fleet-dreamer` for Proactive Dreamer) enforced server-side with per-role capability tokens and typed `StructuredAction` chips emitted directly on tool traces.
 - **Board (`src/board/`)**: SQLite WAL Card store with Initiatives, branch chaining (`branch_from`), dependency gates, silent captain deferral (`Not now`), and real-time SSE `EventBus`.
 - **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, OpenCode, xAI, TypeSafe, Google Vertex) with sticky cache routing, Jev full-context wake screening (with OpenCode Google/OpenAI and routed LLM fallbacks), stale-held-card resurfacing, and repeat-decision bounce screening.
-- **Worktrees, SSH Placement & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, local and SSH multi-machine worker placement/failover, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
+- **Worktrees, SSH Placement & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, local and SSH multi-machine worker placement with host-pinned worktree resume, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
 - **Memory & Dreaming (`src/memory/`)**: Global and per-Lane `memory_summary.md` + `MEMORY.md` handbooks, immediate captain remember/forget overrides, and First Mate read-only proactive Dreamer checkpoints (14-day rolling).
 - **Web App (`web/`)**: Three-pane Linear/ChatGPT React 19 + Tailwind v4 UI with inline + Inbox dual-view Decision Cards, declarative + sandboxed-HTML Generative UI with persistent `ui_state`, `Cmd+K` palette, dark/light themes, and mobile slide-over drawer.
 
@@ -70,7 +70,7 @@ bun run e2e:shots  # regenerate the demo screenshots in e2e/screenshots/
 bun run e2e:live   # opt in to real model accounts and local discovery
 ```
 
-The suite exercises the HTTP/SSE server, SQLite durable harness, real OptChat folding and `captain_zoom`, Jev wake screening and stale-card resurfacing, Git worktrees and SSH placement/failover, `ready-to-merge` mate-authorized landing, secret scrubbing, QuickJS codemode, AXI shims, and the React web UI in real Chrome.
+The suite exercises the HTTP/SSE server, SQLite durable harness, real OptChat folding and `captain_zoom`, Jev wake screening and stale-card resurfacing, Git worktrees and SSH placement with host-pinned resume, `ready-to-merge` mate-authorized landing, secret scrubbing, QuickJS codemode, AXI shims, and the React web UI in real Chrome.
 
 To probe an SSH host in live mode, set `FLEET_E2E_SSH_TARGET` to a target you control. `bun run e2e:live --shots` saves images to a temporary directory; live captures can include personal setup details and should not be committed.
 

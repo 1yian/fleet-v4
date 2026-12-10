@@ -262,7 +262,9 @@ export class FleetRuntime {
         const convKey = String(conversationId), m = this.conversationMeta.get(convKey), axiToken = this.convAxiToken.get(convKey) ?? "";
         if (m?.role === "worker" && m.worktreePath) {
           const canonical = m.repoId ? this.configStore.getRepo(m.repoId) : undefined;
-          const host = this.configStore.getHost((m.cardId && this.cards.get(m.cardId)?.host) || canonical?.cloneHostId);
+          const owner = m.cardId && this.cards.get(m.cardId)?.host;
+          const host = this.configStore.get().hosts.find((h) => h.id === owner && h.enabled);
+          if (!host) throw Error(`Worktree owner ${owner} unavailable for ${m.cardId}.`);
           const extraEnv = { ...(canonical && this.secretStore.getEnvForRepo(canonical.id)), FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath, FLEET_BRANCH: m.branchName ?? "", FLEET_API_URL: host.sshTarget ? this.diagnostics.getRemoteApiUrl() : this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken };
           return host.sshTarget
             ? createRemoteWorkerExecutionEnv({ host, worktreePath: m.worktreePath, extraEnv })
@@ -274,6 +276,8 @@ export class FleetRuntime {
     }, BACKGROUND_CONTEXT);
 
     for (const [mate, id] of this.mateConversations) this.bindMate(mate, String(id));
+    await this.resumeWorkers(beforeResume);
+    this.harness.resume();
     this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
     for (const file of readdirSync(this.chatLogDir).filter((f) => f.endsWith(".json"))) {
       for (const msg of this.getChatHistory(file.slice(0, -5)).filter((m) => m.awaitingReply)) {
@@ -282,9 +286,6 @@ export class FleetRuntime {
         void this.mateTurns.run(msg.mateId, () => this.runMateTurn(msg.mateId, msg, note)).catch((e) => this.bus.publish("chat.resume_error", { mateId: msg.mateId, reason: this.scrub(String(e)) }));
       }
     }
-    beforeResume?.();
-    await this.resumeWorkers();
-    this.harness.resume();
     this.dreaming.seedScheduleIfNew();
     await diagPromise;
     this.stopDreamCardWatch = this.bus.subscribe((e) => {
@@ -1114,24 +1115,50 @@ export class FleetRuntime {
     }
   }
 
-  private async resumeWorkers(): Promise<void> {
-    const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT);
-    for (const card of this.cards.list({ state: "running" })) {
-      if (this.activeWorkers.has(card.id)) continue;
-      const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
-      if (repo && card.conversationId && card.worktreePath && card.branchName) {
-        const skills = await provisionSkills(this.cardHost(card, repo), card.worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
-        this.bindWorker(card, card.conversationId, this.configStore.executionRepo(repo, this.cardHost(card, repo).id), card.worktreePath, card.branchName, skills);
-      }
-    }
+  private async abortWorkerConversation(convId: string | null | undefined): Promise<void> {
+    if (!convId) return;
+    await (await this.harness.conversation(Number(convId) as ConversationId, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
+    this.revokeConvAxiToken(convId);
+    this.conversationMeta.delete(convId);
+  }
+
+  private async resumeWorkers(beforeResume?: () => void): Promise<void> {
+    const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT), restored = new Set<string>();
     for (const card of this.cards.listExpiredRunning(now)) {
-      if (card.conversationId) { await (await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT); this.revokeConvAxiToken(card.conversationId); }
+      await this.abortWorkerConversation(card.conversationId);
       await this.checkpointWorkerFiles(card).catch((err) => this.reportCheckpointFailure(card, err));
     }
     this.reapExpiredLeases(now);
     for (const card of this.cards.list({ state: "running" })) {
       if (this.activeWorkers.has(card.id)) continue;
-      void this.runWorkerCard(card, undefined, submissions.find((s) => s.type === "input" && !s.requestId && String(s.conversationId) === card.conversationId)?.id);
+      const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
+      if (!repo) { await this.abortWorkerConversation(card.conversationId); continue; }
+      if (card.worktreePath) {
+        const owner = this.configStore.get().hosts.find((h) => h.id === card.host && h.enabled);
+        if (!owner || !(await probeHost(owner)).reachable) {
+          await this.abortWorkerConversation(card.conversationId);
+          this.placementRetries.set(card.id, Date.now() + 15_000);
+          this.cards.queue(card.id);
+          continue;
+        }
+        if (card.conversationId && card.branchName && (owner.sshTarget || existsSync(card.worktreePath)) && await restoreCheckpointCommit(owner, card.worktreePath, card.branchName).then(() => true, () => false)) {
+          restored.add(card.id);
+          const skills = await provisionSkills(owner, card.worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
+          this.bindWorker(card, card.conversationId, repo, card.worktreePath, card.branchName, skills);
+          continue;
+        }
+      }
+      if (card.conversationId) {
+        await this.abortWorkerConversation(card.conversationId);
+        this.placementRetries.set(card.id, Date.now() + 15_000);
+        this.cards.queue(card.id);
+      }
+    }
+    beforeResume?.();
+    for (const card of this.cards.list({ state: "running" })) {
+      if (this.activeWorkers.has(card.id)) continue;
+      const isRestored = restored.has(card.id);
+      void this.runWorkerCard(card, undefined, isRestored ? submissions.find((s) => s.type === "input" && !s.requestId && String(s.conversationId) === card.conversationId)?.id : undefined, isRestored);
     }
   }
 
@@ -1140,8 +1167,10 @@ export class FleetRuntime {
     this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
   }
 
-  runWorkerCard = (card: Card, resumeMessage?: string, pendingId?: SubmissionId): Promise<void> => {
-    const promise = this.driveWorker(card, resumeMessage, pendingId).finally(() => {
+  runWorkerCard = (card: Card, resumeMessage?: string, pendingId?: SubmissionId, restored = false): Promise<void> => {
+    const active = this.activeWorkers.get(card.id);
+    if (active) return active;
+    const promise = this.driveWorker(card, resumeMessage, pendingId, restored).finally(() => {
       this.activeWorkers.delete(card.id);
       if (this.deferredCleanup.delete(card.id)) { const latest = this.cards.get(card.id); if (latest) this.removeCardWorktree(latest); }
     });
@@ -1160,7 +1189,8 @@ export class FleetRuntime {
   private async checkpointWorkerFiles(card: Card) {
     const canonical = card.project ? this.configStore.getRepo(card.project) : undefined;
     if (!canonical || !card.worktreePath || !card.branchName || card.state === "done" || card.state === "canceled") return;
-    const host = this.cardHost(card, canonical);
+    const host = this.configStore.get().hosts.find((h) => h.id === card.host);
+    if (!host) throw Error(`Worktree owner ${card.host} unavailable for ${card.id}.`);
     if (!host.sshTarget && !existsSync(card.worktreePath)) return;
     const note = await checkpointWorktree(host, card.worktreePath, card.branchName);
     if (note) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: note });
@@ -1178,17 +1208,24 @@ export class FleetRuntime {
     const run = this.placementLock.then(async (): Promise<Card | null> => {
       const live = this.cards.get(card.id);
       if (!live || live.state !== card.state || live.epoch !== card.epoch) return null;
+      if (live.worktreePath) {
+        const owner = this.configStore.get().hosts.find((h) => h.id === live.host && h.enabled);
+        if (!owner || !(await probeHost(owner)).reachable) return null;
+        const current = this.cards.get(card.id);
+        return !this.stopped && current?.state === live.state && current.epoch === live.epoch ? current : null;
+      }
       const choice = await choosePlacement(live, repo, this.configStore.get().hosts, () => [...this.cards.list({ state: "running" }), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
       if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch) return null;
       if (choice.host === live.host) return live;
-      const placed = this.cards.updateExecution(card.id, { host: choice.host, ...(card.host && card.host !== choice.host ? { worktreePath: null, conversationId: null } : {}) });
+      const placed = this.cards.updateExecution(card.id, { host: choice.host });
       this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });
       return placed;
     });
     this.placementLock = run.catch(() => {}); return run;
   }
 
-  private async driveWorker(card: Card, resumeMessage?: string, pendingId?: SubmissionId): Promise<void> {
+  private async driveWorker(card: Card, resumeMessage: string | undefined, pendingId: SubmissionId | undefined, restored: boolean): Promise<void> {
+    let workspace: Card | null = null;
     let lastRenewAt = 0, watch: Awaited<ReturnType<Conversation["watch"]>> | undefined, workerConvKey: string | undefined, stopMonitor: (() => void) | undefined;
     const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < 5_000)) return; lastRenewAt = now; this.cards.renewLease(card.id, leaseMs); };
     this.workerLeaseRenewers.set(card.id, renew); renew(WORKER_ACTIVE_LEASE_MS, true);
@@ -1201,7 +1238,7 @@ export class FleetRuntime {
       if (!canonical) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
       const placed = await this.placeWorker(card, canonical);
       if (!placed) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
-      const moved = !!placed.branchName && !placed.worktreePath; card = placed;
+      const moved = !!placed.branchName && !placed.worktreePath; card = placed; workspace = placed;
       const host = this.configStore.getHost(card.host), repo = this.configStore.executionRepo(canonical, host.id), home = this.homeHost(canonical);
       let { worktreePath, branchName } = card;
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
@@ -1220,14 +1257,14 @@ export class FleetRuntime {
         }
         const prov = await provisionWorktree({ workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, warmCache: host.id !== home.id, resumeRef: moved ? snapshot : null, branchFromRef: parent ? (host.id === home.id ? parentRef : `fleet-parent/${card.id}`) : null, branchFromWorktree: !moved && parent?.host === host.id && parentRef === parent.branchName ? parent.worktreePath : null, secretStore: this.secretStore, scrubber: this.scrubber });
         ({ worktreePath, branchName } = prov);
-        const provisioned = this.cards.updateExecution(card.id, { worktreePath, branchName }); if (provisioned) await this.saveManagedBranch(provisioned);
+        const provisioned = this.cards.updateExecution(card.id, { worktreePath, branchName }); if (provisioned) { workspace = provisioned; await this.saveManagedBranch(provisioned); }
         this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Provisioned worktree ${branchName} on ${host.id} (CoW: ${prov.cowCloned.join(", ") || "none"}, startup: ${prov.startupOk ? "ok" : "failed"} in ${prov.startupDurationMs}ms).` });
         if (prov.startupLog) this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-startup`, mateId: card.mate, role: "system", text: `Startup script output:\n${prov.startupLog}`, ts: Date.now(), cardId: card.id });
         if (this.stopped) return;
         if (moved) await restoreCheckpointCommit(host, worktreePath, branchName);
         if (!prov.startupOk) { this.cards.hold(card.id, card.mate, { reason: `Startup script failed:\n${prov.startupLog}`, by: "system:runner" }); return; }
         renew(WORKER_ACTIVE_LEASE_MS, true);
-      } else await restoreCheckpointCommit(host, worktreePath, branchName).catch(() => false);
+      } else if (!restored) await restoreCheckpointCommit(host, worktreePath, branchName);
 
       const skills = await provisionSkills(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
       const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
@@ -1318,7 +1355,9 @@ export class FleetRuntime {
       }
     } finally {
       stopMonitor?.();
-      await this.checkpointWorkerFiles(this.cards.get(card.id) ?? card).catch((err) => this.reportCheckpointFailure(card, err));
+      if (!workerConvKey && restored && card.conversationId && !this.stopped) await this.abortWorkerConversation(card.conversationId).catch(() => {});
+      const latest = this.cards.get(card.id);
+      if (workspace && latest && latest.epoch === workspace.epoch) await this.checkpointWorkerFiles({ ...workspace, state: latest.state }).catch((err) => this.reportCheckpointFailure(card, err));
       if (workerConvKey) { this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.terminateConvs.delete(workerConvKey); }
       await watch?.stop().catch(() => {});
       this.inFlightWorkerTools.delete(card.id);
