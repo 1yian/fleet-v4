@@ -300,7 +300,7 @@ function TierEditor({
     [piTier, data.groups, data.piGroups, data.models],
   );
 
-  const pickerModels = useMemo(() => (piTier ? data.models.flatMap((m) => (m.piProvider === null ? [] : [{ ...m, provider: m.piProvider }])) : data.models), [piTier, data.models]);
+  const pickerModels = useMemo(() => (piTier ? data.models.flatMap((m) => m.piProviders.map((provider) => ({ ...m, provider }))) : data.models), [piTier, data.models]);
 
   const resolveModelInfo = useCallback(
     (provider: string, pin: string, modelId: string) => {

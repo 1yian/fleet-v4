@@ -35,8 +35,7 @@ function extractAccounts(raw: unknown): Record<string, readonly string[]> {
   const accounts: Record<string, readonly string[]> = {};
   for (const [alias, members] of Object.entries(raw)) {
     if (!Array.isArray(members)) continue;
-    const valid = members.filter((m): m is string => typeof m === "string" && m.length > 0);
-    if (valid.length) accounts[alias] = valid;
+    accounts[alias] = members.filter((m): m is string => typeof m === "string" && m.length > 0);
   }
   return accounts;
 }

@@ -180,7 +180,10 @@ export class ModelRouter {
   getTierChain = (tier: string) => this.tierChains.get(tier) ?? [];
   private inheritedChain = (pi: string | null) => (pi ? this.piTiers[pi] : undefined);
   private piAccountsRecord = (): Record<string, readonly string[]> => Object.fromEntries(this.piAccountAliases.entries());
-  private piProviderOf = (account: string) => [...this.piAccountAliases].find(([, members]) => members.includes(account))?.[0] ?? (this.piAccountAliases.has(account) ? null : account);
+  private piProvidersOf = (account: string): string[] => {
+    const aliases = [...this.piAccountAliases].filter(([, members]) => members.includes(account)).map(([alias]) => alias);
+    return aliases.length || this.piAccountAliases.has(account) ? aliases : [account];
+  };
 
   private subscriptions() {
     const entries = readJsonFile<{ subscriptions?: { provider: string; index: number; label?: string }[] }>(this.multiPassPath, {}).subscriptions;
@@ -325,7 +328,7 @@ export class ModelRouter {
       groups: Object.fromEntries([...keys].map((k) => [k, this.expandEntry(`${k}/_`, true).map((c) => c.provider)])),
       piAliases: [...this.piAccountAliases.keys()],
       piGroups: Object.fromEntries([...piKeys].map((k) => [k, this.expandEntry(`${k}/_`, true, true).map((c) => c.provider)])),
-      models: catalog.map((m) => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, piProvider: this.piProviderOf(m.provider), id: m.id, name: named(m), efforts: getSupportedThinkingLevels(m) })),
+      models: catalog.map((m) => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, piProviders: this.piProvidersOf(m.provider), id: m.id, name: named(m), efforts: getSupportedThinkingLevels(m) })),
     };
   }
 
