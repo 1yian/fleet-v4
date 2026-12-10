@@ -273,7 +273,7 @@ export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig
     id: `ssh:${opts.host.id}`, cwd: opts.worktreePath,
     exec: async (command: string | readonly string[], options: ShellExecOptions | undefined, context: Context): Promise<Result<ShellExecResult, ExecutionError>> => {
       const cmdText = typeof command === "string" ? command : command.map(shellQuote).join(" ");
-      const res = await run(`export PATH=${shimsDirExpr}:"$PATH"; ${cmdText}`, { cwd: options?.cwd ?? opts.worktreePath, env: { ...opts.extraEnv, ...options?.env }, timeoutMs: options?.timeout ?? 120_000 });
+      const res = await run(`export PATH=${shimsDirExpr}:"$PATH"; ${cmdText}`, { cwd: options?.cwd ?? opts.worktreePath, env: { ...opts.extraEnv, ...options?.env }, timeoutMs: options?.timeout ? options.timeout * 1000 : 120_000 });
       if (res.stdout) options?.onOutput?.(res.stdout, context, { stream: "stdout" });
       if (res.stderr) options?.onOutput?.(res.stderr, context, { stream: "stderr" });
       return { ok: true, value: { exitCode: res.exitCode } };
