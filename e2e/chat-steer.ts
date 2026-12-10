@@ -205,6 +205,36 @@ try {
 
     if (opts.width <= 400) {
       assert.equal(await page!.eval(`innerWidth === ${opts.width} && document.documentElement.scrollWidth === innerWidth`), true, `${opts.prefix}: phone viewport must not overflow horizontally`);
+      const rows = await page!.eval<{
+        done: { chevronRight: number; rowH: number };
+        running: { textOverflow: string; overflowX: string; whiteSpace: string; children: number; scrollW: number; clientW: number; chevronRight: number; rowH: number };
+      }>(`(() => {
+        const btns = [...document.querySelectorAll('main .space-y-2 > div > button')];
+        const find = (needle) => btns.findLast((b) => b.textContent?.includes(needle));
+        const measure = (btn) => {
+          const span = btn.querySelector('span.fleet-shimmer') ?? btn.querySelector('span.truncate');
+          const svg = [...btn.querySelectorAll('svg')].at(-1);
+          const cs = getComputedStyle(span);
+          return {
+            textOverflow: cs.textOverflow,
+            overflowX: cs.overflowX,
+            whiteSpace: cs.whiteSpace,
+            children: span.children.length,
+            scrollW: span.scrollWidth,
+            clientW: span.clientWidth,
+            chevronRight: svg.getBoundingClientRect().right,
+            rowH: btn.getBoundingClientRect().height,
+          };
+        };
+        return { done: measure(find(${JSON.stringify(opts.gate1)})), running: measure(find(${JSON.stringify(opts.gate2)})) };
+      })()`);
+      assert.equal(rows.running.textOverflow, "ellipsis", `${opts.prefix}: running tool row must truncate with ellipsis`);
+      assert.equal(rows.running.overflowX, "hidden", `${opts.prefix}: running tool row must clip overflow`);
+      assert.equal(rows.running.whiteSpace, "nowrap", `${opts.prefix}: running tool row must stay single-line`);
+      assert.equal(rows.running.children, 0, `${opts.prefix}: running tool row must not wrap shimmer in a separate box`);
+      assert(rows.running.scrollW > rows.running.clientW, `${opts.prefix}: running tool row should overflow on phone width`);
+      assert(Math.abs(rows.running.chevronRight - rows.done.chevronRight) <= 1, `${opts.prefix}: running chevron must align with finished row`);
+      assert(Math.abs(rows.running.rowH - rows.done.rowH) <= 1, `${opts.prefix}: running row height must match finished row`);
     }
     if (shots) await page!.screenshot(join(shots, `${opts.prefix}-pending.png`));
 
