@@ -18,7 +18,7 @@ import { skillsFor, type Skill } from "../axi/skills.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   latestWorkerReport, referencedCards, REPORT_EFFECTS, reportAdvice, visualError,
-  type Card, type CardAction, type CardUiPayload, type EventBus, type GenerativeUiSpec, type StructuredAction, type WorkerReport,
+  type Card, type CardAction, type CardUiPayload, type Entry, type EventBus, type GenerativeUiSpec, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
 import { HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -53,6 +53,7 @@ type FleetWake = { readonly status: "screening" | "pending" | "delivered" | "qui
   | { readonly status: "skipped"; readonly source: string; readonly reason: string };
 export interface ChatMessage {
   readonly fleetWake?: FleetWake;
+  readonly cardReply?: Pick<Card, "id" | "title">;
   readonly attachments?: Attachment[]; readonly awaitingReply?: string; readonly delivery?: BusyMode | "withdrawn" | "failed";
   readonly id: string; readonly mateId: string; readonly role: "user" | "assistant" | "system"; readonly text: string;
   readonly ts: number; readonly startedAt?: number; readonly model?: string; readonly thinking?: string; readonly durationMs?: number;
@@ -147,6 +148,7 @@ export class FleetRuntime {
     this.convMapPath = join(deps.configStore.fleetHome, "harness", "conversations.json");
     mkdirSync(this.chatLogDir, { recursive: true });
     this.hostId = deps.configStore.getLocalHost().id;
+    this.cards.onCaptainReply = (card, entry) => this.receiveCaptainCardReply(card, entry);
     if (existsSync(this.convMapPath)) try { for (const [k, v] of Object.entries(JSON.parse(readFileSync(this.convMapPath, "utf8")) as Record<string, number>)) this.mateConversations.set(k, Number(v) as ConversationId); } catch {}
   }
 
@@ -542,6 +544,17 @@ export class FleetRuntime {
     return msg;
   }
 
+  private receiveCaptainCardReply(card: Card, entry: Entry) {
+    const mateId = "firstmate", id = `captain-${entry.id}`, cardReply = { id: card.id, title: this.scrub(card.title) };
+    const msg = this.appendChatMessage(mateId, {
+      id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ts: entry.createdAt, awaitingReply: id,
+      attachments: entry.meta?.attachments as Attachment[] | undefined,
+    });
+    this.archiveChat(mateId, "user", `From card ${cardReply.id} · ${cardReply.title}\n${msg.text}`);
+    if (this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg))
+      .catch((error) => this.bus.publish("chat.card_reply_error", { mateId, cardId: card.id, reason: this.scrub(String(error)) }));
+  }
+
   private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake); }
 
   private async runMateTurn(mateId: string, msg: ChatMessage, resumeNote?: string): Promise<ChatMessage> {
@@ -552,7 +565,10 @@ export class FleetRuntime {
   }
 
   private async driveMateTurn(mateId: string, input: ChatMessage, inbox: CaptainInbox, resumeNote?: string): Promise<ChatMessage> {
-    const { id: requestId, text } = input, wake = input.role === "system";
+    const { id: requestId, text, cardReply } = input, wake = input.role === "system";
+    const prompt = cardReply
+      ? `Captain message from card ${cardReply.id} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}\n\n${text}`
+      : resumeNote ?? text;
     const ack = (id: string) => { const msg = this.getChatHistory(mateId).find((m) => m.id === id); if (msg?.awaitingReply) this.appendChatMessage(mateId, { ...msg, awaitingReply: undefined, delivery: undefined }); };
     const { conv, selectionLabel, tier } = await this.ensureMateConversation(mateId), prevCtx = this.mateContext.get(mateId);
     if (prevCtx && prevCtx.tokens >= this.coldCompactMinTokens && Date.now() - prevCtx.lastTurnAt >= this.cacheColdMs) await this.performMateCompaction(mateId, "cache_cold", conv);
@@ -562,35 +578,52 @@ export class FleetRuntime {
     if (!wake) this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     const watch = await conv.watch(BACKGROUND_CONTEXT);
     let stream = new ChatTurnStream(watch.value), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.scrub);
-    this.visualSink.set(convKey, (spec) => { activity.observe(watch.value.entries); activity.visual(spec); if (!wake) this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks([...liveTools.values()]) }); });
+    this.visualSink.set(convKey, (spec) => { activity.observe(watch.value.entries); activity.visual(spec); if (!wake && !cardReply) this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks([...liveTools.values()]) }); });
     watch.start(async (call) => {
       if (call.kind !== "value") return;
       activity.observe(call.value.entries);
       const firstEntry = (call.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
       const startedAt = firstEntry === undefined ? undefined : call.value.entries.find(e => e.id >= firstEntry && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
       const { partialText, partialThinking, thinkingActive } = stream.update(call.value);
-      if (!wake) this.setLiveStream({ mateId, busy: true, partialText: this.scrub(partialText), turnContent: activity.blocks([...liveTools.values()]), partialThinking: this.scrub(partialThinking), thinkingActive, activeTools: [...liveTools.values()], model: selectionLabel, startedAt });
+      if (!wake) this.setLiveStream({ mateId, busy: true, partialText: cardReply ? "" : this.scrub(partialText), turnContent: cardReply ? undefined : activity.blocks([...liveTools.values()]), partialThinking: this.scrub(partialThinking), thinkingActive, activeTools: [...liveTools.values()], model: selectionLabel, startedAt });
     });
     try {
       detachActivity = (await this.harness.observeConversation(conv.id, {
         advance: (c) => { if (c.kind !== "value") return; activity.observe(c.value.entries); for (const e of c.value.entries) if (e.kind === "fleet.captain" && typeof e.data === "string" && inbox.placed(e.data)) this.updateDelivery(mateId, e.data); },
         end: () => {},
       }, BACKGROUND_CONTEXT)).detach;
-      const primary = await conv.submit({ type: "input", content: resumeNote ?? text, requestId: input.awaitingReply ?? requestId, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
+      const primary = await conv.submit({ type: "input", content: prompt, requestId: input.awaitingReply ?? requestId, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
       inbox.open(conv);
       let first = await waitForMateInput(primary);
       if (resumeNote && first.status === "unanswered" && first.reason !== "aborted" && !this.stopped) {
         const retryId = `${requestId}-resume-${crypto.randomUUID()}`;
         this.appendChatMessage(mateId, { ...input, awaitingReply: retryId });
-        first = await waitForMateInput(await conv.submit({ type: "input", content: resumeNote, requestId: retryId }, BACKGROUND_CONTEXT));
+        first = await waitForMateInput(await conv.submit({ type: "input", content: prompt, requestId: retryId }, BACKGROUND_CONTEXT));
       }
       const seen = new Set<EntryId>();
-      let pendingCompactReason: "tokens" | "cache_cold" | undefined;
-      const finish = async (settled: typeof first, wakeRequest?: string) => {
-        if (this.stopped) throw new Error("Mate turn checkpointed for restart");
+      const readAnswer = async (settled: typeof first) => {
         const answerId = settled.status === "done" && settled.type === "input" ? settled.answer : undefined;
         const answer = answerId !== undefined ? (watch.value.entries.find((e) => e.id === answerId) ?? await conv.commit((tx) => tx.entry(AssistantEntry, answerId), BACKGROUND_CONTEXT)) : undefined;
-        const modelMessage = answer?.model?.findLast((m) => m.role === "assistant"), cleanText = this.scrub(extractBlocks(modelMessage?.content, "text"));
+        const modelMessage = answer?.model?.findLast((m) => m.role === "assistant");
+        return { answerId, answer, modelMessage, text: this.scrub(extractBlocks(modelMessage?.content, "text")) };
+      };
+      let pendingCompactReason: "tokens" | "cache_cold" | undefined;
+      const finish = async (settled: typeof first, wakeRequest?: string, acknowledgeCard = false) => {
+        if (this.stopped) throw new Error("Mate turn checkpointed for restart");
+        const fixedId = wakeRequest || acknowledgeCard ? `${wakeRequest ?? requestId}-a` : undefined;
+        let reply = await readAnswer(settled);
+        if (acknowledgeCard && !this.getChatHistory(mateId).some((m) => m.id === fixedId) && !this.stopped && settled.status === "done" && isSilentWakeReply(reply.text)) {
+          if (reply.answerId !== undefined) seen.add(reply.answerId);
+          const content = "The captain's card reply needs a visible acknowledgement. Without repeating the work, tell the captain briefly what you did and what happens next. If you took no action, say so.";
+          settled = await waitForMateInput(await conv.submit({ type: "input", content, requestId: `${requestId}-ack` }, BACKGROUND_CONTEXT));
+          if (resumeNote && settled.status === "unanswered" && settled.reason !== "aborted" && !this.stopped) {
+            settled = await waitForMateInput(await conv.submit({ type: "input", content, requestId: `${requestId}-ack-resume-${crypto.randomUUID()}` }, BACKGROUND_CONTEXT));
+          }
+          reply = await readAnswer(settled);
+        }
+        if (this.stopped) throw new Error("Mate turn checkpointed for restart");
+        const { answerId, answer, modelMessage, text: modelText } = reply;
+        const cleanText = acknowledgeCard && settled.status === "done" && isSilentWakeReply(modelText) ? "I received your card reply, but couldn't confirm what happened next." : modelText;
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
         const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText }), hasVisual = turnContent?.some((b) => b.type === "visual");
         const silentWake = Boolean(wakeRequest && !hasVisual && (settled.status === "done" ? isSilentWakeReply(cleanText) : !cleanText.trim()));
@@ -600,7 +633,7 @@ export class FleetRuntime {
           this.setLiveStream({ ...this.getLiveStream(mateId), turnContent: tail?.type === "text" ? turnContent.slice(0, -1) : turnContent, partialText: tail?.type === "text" ? tail.text : "", thinkingActive: false, activeTools: toolsList });
         }
         const role = cleanText.trim() || hasVisual ? "assistant" : "system", transcript = hasVisual ? turnTranscript(turnContent) : deliveredText;
-        const id = wakeRequest ? `${wakeRequest}-a` : `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
+        const id = fixedId ?? `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
         const wakeStatus = settled.status !== "done" ? "incomplete" : silentWake ? "quiet" : role === "assistant" ? "delivered" : "incomplete";
         const recordWake = (trace?: Pick<ChatMessage, "startedAt" | "durationMs" | "thinking" | "tools">) => {
           const row = wakeRequest && this.getChatHistory(mateId).find((m) => m.id === wakeRequest);
@@ -626,7 +659,7 @@ export class FleetRuntime {
         stream = new ChatTurnStream(watch.value); activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.scrub); liveTools.clear();
         return msg;
       };
-      const result = await finish(first, wake ? requestId : undefined);
+      const result = await finish(first, wake ? requestId : undefined, Boolean(cardReply));
       this.updateDelivery(mateId, requestId); ack(requestId);
       for (let next; (next = inbox.next());) {
         const sub = await next.handle.catch(() => undefined); if (!sub) continue;
@@ -810,7 +843,7 @@ export class FleetRuntime {
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
     const declining = action?.effect === "decline" || action?.declines;
     const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState };
-    this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision }, standalone && waitingDeps.length > 0 && !declining ? null : undefined);
+    this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision });
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
     const resumeOrHold = (reason: string) => {
       const stamped = this.stampAnchor(reason);

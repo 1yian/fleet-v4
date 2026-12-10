@@ -52,6 +52,7 @@ const uiJson = (ui: CardUiPayload) => JSON.stringify(CardUiPayloadSchema.parse({
 export class CardStore {
   readonly triggers: TriggerStore;
   readonly dbPath: string;
+  onCaptainReply?: (card: Card, entry: Entry) => void;
   private readonly db: Database;
   private counter = 0;
 
@@ -379,14 +380,16 @@ export class CardStore {
     this.db.query("UPDATE cards SET updated_at = ? WHERE id = ?").run(now, cardId);
     const entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
     const card = this.get(cardId);
-    const autoWake = wake === undefined && !input.internal && input.by === "captain" && card
-      ? (input.kind === "decision"
-        ? { mate: card.mate, note: `${card.id} ${card.title} - captain decision: ${input.text.slice(0, 200)}`, terminal: true }
-        : (input.kind === "reply" || input.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain" && card.holder !== "worker"
-          ? { mate: card.holder, note: `${card.id} ${card.title} - captain ${input.kind}: ${input.text.slice(0, 200)}`, terminal: true }
-          : undefined)
+    const captainCard = wake === undefined && !entry.internal && entry.by === "captain" && card
+      && (entry.kind === "decision" || ((entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain" && card.holder !== "worker"))
+      ? card
+      : null;
+    const targetMate = captainCard ? (entry.kind === "decision" ? captainCard.mate : captainCard.holder) : undefined;
+    const autoWake = captainCard && targetMate && targetMate !== "firstmate"
+      ? { mate: targetMate, note: `${captainCard.id} ${captainCard.title} - captain ${entry.kind}: ${entry.text.slice(0, 200)}`, terminal: true }
       : wake ?? undefined;
     this.emit("card.entry", cardId, { entry }, autoWake);
+    if (captainCard) this.onCaptainReply?.(captainCard, entry);
     return entry;
   }
 
