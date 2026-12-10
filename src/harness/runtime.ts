@@ -1115,27 +1115,50 @@ export class FleetRuntime {
     }
   }
 
+  private async abortWorkerConversation(convId: string | null | undefined): Promise<void> {
+    if (!convId) return;
+    await (await this.harness.conversation(Number(convId) as ConversationId, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
+    this.revokeConvAxiToken(convId);
+    this.conversationMeta.delete(convId);
+  }
+
   private async resumeWorkers(beforeResume?: () => void): Promise<void> {
-    const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT);
-    for (const card of this.cards.list({ state: "running" })) {
-      if (this.activeWorkers.has(card.id)) continue;
-      const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
-      if (repo && card.conversationId && card.worktreePath && card.branchName) {
-        const owner = this.configStore.get().hosts.find((h) => h.id === card.host && h.enabled);
-        if (owner) await restoreCheckpointCommit(owner, card.worktreePath, card.branchName);
-        const skills = owner ? await provisionSkills(owner, card.worktreePath, skillsFor("worker")).catch(() => skillsFor("worker")) : skillsFor("worker");
-        this.bindWorker(card, card.conversationId, repo, card.worktreePath, card.branchName, skills);
-      }
-    }
-    beforeResume?.();
+    const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT), restored = new Set<string>();
     for (const card of this.cards.listExpiredRunning(now)) {
-      if (card.conversationId) { await (await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT); this.revokeConvAxiToken(card.conversationId); }
+      await this.abortWorkerConversation(card.conversationId);
       await this.checkpointWorkerFiles(card).catch((err) => this.reportCheckpointFailure(card, err));
     }
     this.reapExpiredLeases(now);
     for (const card of this.cards.list({ state: "running" })) {
       if (this.activeWorkers.has(card.id)) continue;
-      void this.runWorkerCard(card, undefined, submissions.find((s) => s.type === "input" && !s.requestId && String(s.conversationId) === card.conversationId)?.id, Boolean(card.conversationId && card.worktreePath && card.branchName));
+      const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
+      if (!repo) { await this.abortWorkerConversation(card.conversationId); continue; }
+      if (card.worktreePath) {
+        const owner = this.configStore.get().hosts.find((h) => h.id === card.host && h.enabled);
+        if (!owner || !(await probeHost(owner)).reachable) {
+          await this.abortWorkerConversation(card.conversationId);
+          this.placementRetries.set(card.id, Date.now() + 15_000);
+          this.cards.queue(card.id);
+          continue;
+        }
+        if (card.conversationId && card.branchName && (owner.sshTarget || existsSync(card.worktreePath)) && await restoreCheckpointCommit(owner, card.worktreePath, card.branchName).then(() => true, () => false)) {
+          restored.add(card.id);
+          const skills = await provisionSkills(owner, card.worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
+          this.bindWorker(card, card.conversationId, repo, card.worktreePath, card.branchName, skills);
+          continue;
+        }
+      }
+      if (card.conversationId) {
+        await this.abortWorkerConversation(card.conversationId);
+        this.placementRetries.set(card.id, Date.now() + 15_000);
+        this.cards.queue(card.id);
+      }
+    }
+    beforeResume?.();
+    for (const card of this.cards.list({ state: "running" })) {
+      if (this.activeWorkers.has(card.id)) continue;
+      const isRestored = restored.has(card.id);
+      void this.runWorkerCard(card, undefined, isRestored ? submissions.find((s) => s.type === "input" && !s.requestId && String(s.conversationId) === card.conversationId)?.id : undefined, isRestored);
     }
   }
 
@@ -1332,6 +1355,7 @@ export class FleetRuntime {
       }
     } finally {
       stopMonitor?.();
+      if (!workerConvKey && restored && card.conversationId && !this.stopped) await this.abortWorkerConversation(card.conversationId).catch(() => {});
       const latest = this.cards.get(card.id);
       if (workspace && latest && latest.epoch === workspace.epoch) await this.checkpointWorkerFiles({ ...workspace, state: latest.state }).catch((err) => this.reportCheckpointFailure(card, err));
       if (workerConvKey) { this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.terminateConvs.delete(workerConvKey); }

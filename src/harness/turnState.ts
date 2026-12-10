@@ -144,7 +144,8 @@ export async function checkpointWorktree(host: HostConfig, cwd: string, branch: 
 
 export async function restoreCheckpointCommit(host: HostConfig, cwd: string, branch: string): Promise<boolean> {
   const r = await runOnHost(host, `sh -c ${shellQuote(`set -eu; unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE; test "$(git symbolic-ref -q HEAD)" = ${shellQuote(`refs/heads/${branch}`)} || exit 0; case "$(git log -1 --format=%s HEAD 2>/dev/null || true)" in "WIP: checkpoint "*) git rev-parse --verify HEAD~1 >/dev/null 2>&1 && git reset --mixed -q HEAD~1 && echo restored ;; esac`)}`, { cwd });
-  return r.ok && r.stdout.trim() === "restored";
+  if (!r.ok) throw new Error(`WIP checkpoint restore failed on ${branch} (exit ${r.exitCode}). ${r.stderr.trim()}`);
+  return r.stdout.trim() === "restored";
 }
 
 export async function progressSignature(host: HostConfig, cwd: string): Promise<string> {
