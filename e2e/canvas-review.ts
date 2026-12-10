@@ -158,25 +158,45 @@ try {
   console.log("PASS: Interactive controls work natively while annotation is enabled by default.");
 
   await page.clickText("[data-fleet-openui] h3", "Rollout Metrics");
-  await page.waitForSelector('input[aria-label="Annotation comment"]');
+  await page.waitForSelector('[data-fleet-pin-popover] input[aria-label="Annotation comment"]');
+  const inlinePosCheck = await page.eval<string>(`(() => {
+    const h = document.querySelector('[data-fleet-openui] h3')?.getBoundingClientRect();
+    const p = document.querySelector('[data-fleet-pin-popover]')?.getBoundingClientRect();
+    if (!h || !p) return JSON.stringify({ ok: false });
+    const dx = Math.abs(p.left - (h.left + h.width / 2));
+    const dy = Math.abs(p.top - (h.top + h.height / 2));
+    return JSON.stringify({ ok: dx < 260 && dy < 180 && p.left >= 8 && p.right <= window.innerWidth - 8 && p.top >= 8 && p.bottom <= window.innerHeight - 8, dx, dy });
+  })()`);
+  assert(JSON.parse(inlinePosCheck).ok, `Inline pin popover not positioned near click: ${inlinePosCheck}`);
+  if (SHOTS) await page.screenshot(join(SHOTS_DIR, "canvas-01-inline.png"));
   await page.fill('input[aria-label="Annotation comment"]', "Tighten Phase 2 and document rollback switch");
   await page.clickText("button", "Add pin");
   await page.waitForText("Tighten Phase 2 and document rollback switch");
 
   await page.clickText('[data-section="Suites"]', "7 passing");
-  await page.waitForSelector('input[aria-label="Annotation comment"]');
+  await page.waitForSelector('[data-fleet-pin-popover] input[aria-label="Annotation comment"]');
   await page.fill('input[aria-label="Annotation comment"]', "Include mobile viewport screenshot too");
   await page.clickText("button", "Add pin");
   await page.waitForText("Include mobile viewport screenshot too");
   await page.waitForText("Send 2 annotations");
 
-  if (SHOTS) await page.screenshot(join(SHOTS_DIR, "canvas-01-inline.png"));
-
   await page.clickText("button", "Expand");
   await page.waitForSelector('div[role="dialog"]');
   await page.waitForText("Annotations (2)");
   await page.waitForText("To First Mate");
+  await page.clickText('div[role="dialog"] [data-section="Canvas Engine"]', "TSX + UI SDK");
+  await page.waitForSelector('[data-fleet-pin-popover] input[aria-label="Annotation comment"]');
+  const modalPosCheck = await page.eval<string>(`(() => {
+    const t = document.querySelector('div[role="dialog"] [data-section="Canvas Engine"]')?.getBoundingClientRect();
+    const p = document.querySelector('[data-fleet-pin-popover]')?.getBoundingClientRect();
+    const aside = document.querySelector('div[role="dialog"] aside')?.getBoundingClientRect();
+    if (!t || !p || !aside) return JSON.stringify({ ok: false });
+    const dy = Math.abs(p.top - (t.top + t.height / 2));
+    return JSON.stringify({ ok: dy < 200 && p.left < aside.left, dy, pLeft: p.left, asideLeft: aside.left });
+  })()`);
+  assert(JSON.parse(modalPosCheck).ok, `Expanded pin popover not positioned near click instead of sidebar: ${modalPosCheck}`);
   if (SHOTS) await page.screenshot(join(SHOTS_DIR, "canvas-02-modal-dark.png"));
+  await page.clickText('[data-fleet-pin-popover] button[aria-label="Cancel pin"]', "");
 
   await page.clickText('div[role="dialog"] button', "Revise in place");
   await page.waitForText("Sent feedback to First Mate.");

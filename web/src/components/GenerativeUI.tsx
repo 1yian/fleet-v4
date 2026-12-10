@@ -66,12 +66,17 @@ function CanvasIframe({
       }
       if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") onStatePatch(d.patch as Record<string, unknown>);
       if (d.type === "fleet:pin-request") {
+        const rect = iframeRef.current?.getBoundingClientRect();
+        const anchor = rect && typeof d.clientX === "number" && typeof d.clientY === "number"
+          ? { x: rect.left + d.clientX, y: rect.top + d.clientY }
+          : rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
         onPinRequest({
           source: "canvas",
           version,
           targetLabel: String(d.targetLabel || "Canvas"),
           selector: typeof d.selector === "string" ? d.selector : undefined,
           quote: typeof d.quote === "string" ? d.quote : undefined,
+          anchor,
         });
       }
       if (d.type === "fleet:pin-focus" && typeof d.id === "string") onPinFocus(d.id);
@@ -275,17 +280,7 @@ export function GenerativeUI({
             <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand)]">To {targetMateLabel}</span>
           </div>
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            {pendingPin && (
-              <PinComposer
-                pendingPin={pendingPin}
-                pinNumber={pins.length + 1}
-                draft={pinDraft}
-                onDraftChange={setPinDraft}
-                onCommit={commitPin}
-                onCancel={() => { setPendingPin(null); setPinDraft(""); }}
-              />
-            )}
-            {pins.length === 0 && !pendingPin && (
+            {pins.length === 0 && (
               <p className="text-[12.5px] text-[var(--text-muted)] leading-relaxed">
                 Click any screenshot, block, row, or diagram element - or highlight text - to stack annotations and send them together to {targetMateLabel}.
               </p>
@@ -360,11 +355,23 @@ export function GenerativeUI({
     document.body,
   );
 
+  const activePinComposer = pendingPin && (
+    <PinComposer
+      pendingPin={pendingPin}
+      pinNumber={pins.length + 1}
+      draft={pinDraft}
+      onDraftChange={setPinDraft}
+      onCommit={commitPin}
+      onCancel={() => { setPendingPin(null); setPinDraft(""); }}
+    />
+  );
+
   if (frameless) {
     return (
       <>
         {renderVisualBlocks(false)}
         {modal}
+        {activePinComposer}
       </>
     );
   }
@@ -397,16 +404,7 @@ export function GenerativeUI({
         </div>
       </div>
 
-      {pendingPin && !expanded && (
-        <PinComposer
-          pendingPin={pendingPin}
-          pinNumber={pins.length + 1}
-          draft={pinDraft}
-          onDraftChange={setPinDraft}
-          onCommit={commitPin}
-          onCancel={() => { setPendingPin(null); setPinDraft(""); }}
-        />
-      )}
+      {activePinComposer}
 
       {!expanded && (
         <AnnotationsTray
