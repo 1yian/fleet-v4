@@ -175,7 +175,12 @@ export class FleetRuntime {
   private scrub = (s: string) => this.scrubber.scrubText(s);
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private cardHost = (card: Card, repo: RepoConfig) => this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
-  private captainAnchorNote = () => { const id = this.optchat.latestId("firstmate"); return id >= 0 ? `[Captain chat anchor: #${id}]` : ""; };
+  private captainAnchorNote = () => {
+    try {
+      const id = this.optchat.latestId("firstmate");
+      return id >= 0 ? `[Captain chat anchor: #${id}]` : "";
+    } catch { return ""; }
+  };
   private stampAnchor = (text: string) => { const note = this.captainAnchorNote(); return note && !text.includes("[Captain chat anchor:") ? `${note}\n${text}` : text; };
   private async notifyConfig(kind: string, id: string) { await this.diagnostics.run(); this.bus.publish("config.updated", { kind, id }); }
   private closeAndCleanup(cardId: string, result: string, by: string) { const closed = this.cards.closeCard(cardId, result, by); if (closed) this.cleanupCardWorktreeIfPresent(closed.card); return closed; }
@@ -654,16 +659,17 @@ export class FleetRuntime {
     return msg;
   }
 
-  private receiveCaptainCardReply(card: Card, entry: Entry) {
+  private receiveCaptainCardReply(card: Card, entry: Entry, deliver = true) {
     const mateId = "firstmate", id = `captain-${entry.id}`;
     const kind = cardDecisionKind(entry);
     const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title), ...(kind ? { kind } : {}) };
-    const msg = this.appendChatMessage(mateId, {
-      id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: id,
+    const row: ChatMessage = {
+      id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: deliver ? id : undefined,
       attachments: entry.meta?.attachments as Attachment[] | undefined,
-    });
+    };
+    const msg = this.appendChatMessage(mateId, deliver ? row : this.reconcileCardArchive(row));
     if (!kind) this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, msg.text));
-    if (this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg))
+    if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg))
       .catch((error) => this.bus.publish("chat.card_reply_error", { mateId, cardId: card.id, reason: this.scrub(String(error)) }));
   }
 
@@ -1072,7 +1078,7 @@ export class FleetRuntime {
     if (input.mode === "iterate") {
       if (!feedbackText) return card;
       if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
-      this.optchat.append("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${feedbackText}`);
+      this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${feedbackText}`);
       const stamped = this.stampAnchor(feedbackText);
       const wakeTarget = card.mate || "firstmate";
       this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: stamped, meta: { attachments, annotations, uiState: input.uiState, mode: "iterate" } }, { mate: wakeTarget, note: `${card.id} ${card.title} - captain sent visual feedback (keep card open & revise with \`fleet ui --card ${card.id}\` or act):\n${stamped}`, terminal: true });
@@ -1089,10 +1095,10 @@ export class FleetRuntime {
     const standalone = card.kindSource === "mate:emit" || (!card.project && !card.conversationId);
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
     const declining = action?.effect === "decline" || action?.declines;
-    const suppressReply = standalone && waitingDeps.length > 0 && !declining;
-    if (suppressReply) this.archiveChat("firstmate", "user", `Decision on ${card.id} (${card.title}): ${summary}`);
+    const routeToDependents = waitingDeps.length > 0 && !declining;
     const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
-    this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision }, suppressReply ? null : undefined);
+    const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision }, routeToDependents ? null : undefined);
+    if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
     const resumeOrHold = (reason: string) => {
       const stamped = this.stampAnchor(reason);
