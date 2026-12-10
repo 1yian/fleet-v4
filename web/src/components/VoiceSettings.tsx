@@ -8,6 +8,7 @@ import { Badge, Button, Input, Select, SettingRow, SettingSection } from "./ui.t
 export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [status, setStatus] = useState<VoiceStatus>();
   const [busy, setBusy] = useState(false);
+  const [holdMic, setHoldMic] = useState(false);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(true);
   const [wanted, setWanted] = useState(0);
@@ -16,7 +17,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [loadError, setLoadError] = useState("");
   const [key, setKey] = useState("");
   const [test, setTest] = useState<{ text: string; ms: number }>();
-  const downloading = status?.models.some(model => model.downloading);
+  const downloading = status?.provider === "local" && status.models.some(model => model.downloading);
   const probeFailed = status?.provider === "local" && !status.hardware;
   const dirty = loaded !== wanted;
   const hostsKey = JSON.stringify(data.config.hosts.map(host => [host.id, host.enabled, host.sshTarget, host.fleetHome]));
@@ -29,7 +30,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     const timer = window.setTimeout(() => {
       void api.voice().then(next => {
         if (cancelled) return;
-        setStatus(next); setStale(false); setLoaded(wanted); setAttempt(0); setLoadError("");
+        setStatus(next); setStale(false); setHoldMic(false); setLoaded(wanted); setAttempt(0); setLoadError("");
       }, err => {
         if (cancelled) return;
         setLoadError(err instanceof Error ? err.message : String(err)); setAttempt(n => n + 1);
@@ -42,14 +43,15 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   useEffect(() => setWanted(n => n + 1), [data.voiceRevision, hostsKey]);
 
   async function change(body: VoiceChange) {
-    setTest(undefined);
+    const keepsRoute = body.action === "download" || (body.action === "delete" && body.model !== status?.active);
+    if (!keepsRoute) { setTest(undefined); setHoldMic(true); }
     setBusy(true);
     setError("");
     try {
       await api.setVoice(body);
       if (body.action === "key") setKey("");
       setStale(true);
-    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    } catch (err) { setHoldMic(false); setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   }
 
@@ -95,7 +97,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     </SettingSection>}
     {status && <SettingSection title="Try your microphone" description="Record a short clip to check the transcript and how long it takes.">
       <SettingRow label="Test dictation" description={!secure ? microphoneHelp : !canTest ? status.provider === "local" ? "Download and activate a model first." : "Save an API key first." : test ? `${(test.ms / 1000).toFixed(2)} s from stop to transcript` : "This test won’t send a chat message."} vertical>
-        {secure && canTest && !locked && <VoiceMic key={status.route} route={status.route} label="Record test clip" onText={(text, ms) => setTest({ text, ms })} />}
+        {secure && canTest && !holdMic && <VoiceMic key={status.route} route={status.route} label="Record test clip" onText={(text, ms) => setTest({ text, ms })} />}
         {test && <p role="status" className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{test.text}</p>}
       </SettingRow>
     </SettingSection>}
