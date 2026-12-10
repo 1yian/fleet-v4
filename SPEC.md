@@ -1,4 +1,4 @@
-# Fleet — Architecture Spec (Jarvis Core)
+# Fleet - Architecture Spec (Jarvis Core)
 
 ## Philosophy
 
@@ -7,7 +7,7 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 **Core principle: trust contextual intelligence; keep code for durable state, isolation of checkouts, and true safety invariants.**
 
 - **Agents own judgment**: task decomposition, testing, code review (e.g. via `no-mistakes`), rebasing, PR creation, merging, conflict resolution, and designing clear decision cards.
-- **Jev owns fast contextual screening**: full-context wake filtering, stale-held-card resurfacing, task-tier routing, worker host placement, initiative grouping, and repeat-decision bounce screening — always with abstention/fallback so no ball is ever dropped.
+- **Jev owns fast contextual screening**: full-context wake filtering, stale-held-card resurfacing, task-tier routing, worker host placement, initiative grouping, and repeat-decision bounce screening - always with abstention/fallback so no ball is ever dropped.
 - **Code owns durable mechanics**: SQLite board & card state, git worktrees across local & SSH machines, per-project merge locks, secret storage & output scrubbing, real LLM-folded OptChat memory trees, model routing & account failover, and the web UI / SSE transport.
 
 ## Components
@@ -41,5 +41,5 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 - A periodic stale-held-card sweep asks Jev whether a held card was dropped or is intentionally waiting, resurfacing dropped balls automatically.
 
 ### 6. Structured Action Chips & Web UI
-- Fleet AXI commands emit typed `StructuredAction` metadata directly onto the active `ChatToolTrace.actions` — no shell-command scraping.
+- Fleet AXI commands emit typed `StructuredAction` metadata directly onto the active `ChatToolTrace.actions` - no shell-command scraping.
 - Real-time SSE updates, paginated chat with timestamp-ordered inline captain decisions, live worker traces, multi-machine SSH management, write-only secrets, memory/dreaming controls, and model routing/account management.
