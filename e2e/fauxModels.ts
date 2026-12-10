@@ -115,6 +115,7 @@ export function installFauxE2eProviders(models: MutableModels, { workerCommit = 
   };
   models.setProvider(createProvider({ id: "anthropic", name: "Anthropic (E2E)", auth, models: makeChatModels("anthropic", "anthropic-messages", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-4-5"]), api: { stream, streamSimple: stream } }));
   models.setProvider(createProvider({ id: "openai-codex", name: "OpenAI Codex (E2E)", auth, models: makeChatModels("openai-codex", "openai-codex-responses", ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]), api: { stream, streamSimple: stream } }));
+  models.setProvider(createProvider({ id: "google-vertex", name: "Vertex (E2E)", auth, models: makeChatModels("google-vertex", "google-vertex", ["gemini-4-neon"]), api: { stream, streamSimple: stream } }));
   const jevModel: ClassifierModel<"typesafe-system-one"> = { type: "classifier", id: "jev-latest", name: "Jev (E2E)", api: "typesafe-system-one", provider: "typesafe", baseUrl: "http://127.0.0.1:0", input: ["text"], cost: ZERO_COST, contextWindow: 32_768 };
   models.setProvider(createProvider({
     id: "typesafe", name: "TypeSafe (E2E)", auth, models: [jevModel],
@@ -127,7 +128,8 @@ export function installFauxE2eProviders(models: MutableModels, { workerCommit = 
             ? (stateStr.includes("Routine noise") ? "ignore" : wakeChoice)
             : keys.includes("dropped") && keys.includes("waiting")
               ? staleChoice
-              : keys.includes("standard") ? "standard" : keys.includes("new") ? "new" : (keys[0] ?? "standard");
+              : keys.includes("visual") && stateStr.includes("Restyle the landing page") ? "visual"
+                : keys.includes("standard") ? "standard" : keys.includes("new") ? "new" : (keys[0] ?? "standard");
           return { api: model.api, provider: model.provider, model: model.id, answers: { choice: { type: "choice", choice, confidence: 0.99, probabilities: { [choice]: 0.99 } } }, stopReason: "stop", timestamp: Date.now() };
         },
       },

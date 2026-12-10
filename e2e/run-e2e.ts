@@ -60,7 +60,7 @@ async function verifyFluidPlacement() {
   fixture.init(src); commit(src, "README.md", "init");
   writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\nexec /bin/sh -c "$1"\n`);
   chmodSync(join(bin, "ssh"), 0o755); process.env["PATH"] = `${bin}:${prevPath}`;
-  const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false });
+  const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   let nextPlacement = "";
   try {
@@ -80,9 +80,19 @@ async function verifyFluidPlacement() {
     runtime.configStore.upsertHost({ id: "offline", label: "Offline", sshTarget: "offline.test", fleetHome: join(dir, "offline"), enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     const runPlaced = async (title: string, extra?: { branchFrom?: string }) => {
       const card = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title, body: title, branchFrom: extra?.branchFrom ?? null });
-      const claimed = runtime.cards.claimCard(card.id)!; await runtime.runWorkerCard(claimed); return runtime.cards.get(card.id)!;
+      const claimed = runtime.cards.claimCard(card.id);
+      assert(claimed, `Expected a queued card for ${title}, got ${runtime.cards.get(card.id)?.state}`);
+      await runtime.runWorkerCard(claimed); return runtime.cards.get(card.id)!;
     };
-    const parent = await runPlaced("Parent work");
+    const parent = await runPlaced("Validate missing environment variables in the backup CLI");
+    const visual = await runPlaced("Restyle the landing page and verify the mobile layout with screenshots");
+    const workerRoute = (id: string) => runtime.cards.listEntries(id).findLast((e) => e.by === "system:runner" && e.meta?.tier)?.meta;
+    assert(workerRoute(parent.id)?.tier === "default" && workerRoute(parent.id)?.model === "openai-codex/gpt-6.2-sol", "Non-visual card must use the standard worker route");
+    assert(workerRoute(visual.id)?.tier === "visual" && workerRoute(visual.id)?.model === "google-vertex/gemini-4-neon", "Visual card must use the Visual worker route and its first model");
+    const token = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+    const models = await runtime.executeAxi(token, ["models"]);
+    assert(models.exitCode === 0 && models.stdout.includes("Workers - visual") && models.stdout.includes("claude/claude-opus-5-5:xhigh"), "fleet models must expose the Visual chain");
+    console.log("PASS: Visual landing page card routed to visual/Neon; backup CLI card routed to default/Sol; fleet models lists Visual.");
     assert(parent.host === local.id && parent.state === "held", `Offline peer received work or report failed: host=${parent.host} state=${parent.state}`);
     const parentHead = fixture.git(parent.worktreePath!, "rev-parse", "HEAD");
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remote, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
@@ -485,6 +495,24 @@ async function run() {
     await page.waitForText("Focus on Demo App PRs and CI");
     if (SHOTS) await page.screenshot(join(SHOTS_DIR, "06b-settings-lanes.png"));
     await page.clickText("nav button", "Models"); await page.waitForText("Connected model accounts"); await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
+    if (!LIVE) {
+      const visualRow = 'article[aria-label="Workers - visual"]';
+      await page.waitForText("3. openai-codex/gpt-6.2-astra:high");
+      if (SHOTS) {
+        await page.eval(`document.querySelector('${visualRow}').scrollIntoView({ block: 'center' })`);
+        await page.screenshot(join(REPO_ROOT, "artifacts", "visual-routing-desktop.png"));
+      }
+      await page.clickText(`${visualRow} button`, "Edit");
+      await page.selectOption(`${visualRow} select[aria-label="Reasoning 1"]`, "medium");
+      if (SHOTS) {
+        await page.setViewport(390, 844, 2);
+        await page.eval(`document.querySelector('${visualRow}').scrollIntoView({ block: 'center' })`);
+        await page.screenshot(join(REPO_ROOT, "artifacts", "visual-routing-phone.png"));
+        await page.setViewport(1440, 900, 2);
+      }
+      await page.clickText(`${visualRow} button`, "Save chain");
+      await page.waitForText("1. google-vertex/gemini-4-neon:medium");
+    }
 
     const history = (project: string) => Array.from({ length: 11 }, (_, i) => runtime.cards.create({ mate: "firstmate", project, title: `${project} closed ${i}`, body: "Sidebar history fixture", state: i % 2 ? "canceled" : "done" }));
     const primaryProject = "sidebar-primary", primaryHistory = history(primaryProject), secondaryHistory = history("sidebar-secondary");
@@ -610,6 +638,11 @@ async function run() {
     server.stop(true); runtime.cards.close();
     const restarted = await createFleetInstance({ fleetHome: E2E_HOME, peerDiscovery: () => [], startScheduler: false });
     try {
+      if (!LIVE) {
+        const visual = (await restarted.routingStatus()).rows.find((row) => row.tier === "visual");
+        assert(visual?.overridden && visual.chain[0] === "google-vertex/gemini-4-neon:medium", "Browser edit must persist across Fleet restart");
+        console.log("PASS: Visual chain edited in Settings and persisted across Fleet restart.");
+      }
       const parked = restarted.cards.get(parkCard.id)!;
       assert(parked.state === "running" && parked.attempts === 1 && parked.leaseUntil === null && !restarted.cards.listEntries(parkCard.id).some((e) => e.text.includes("Harness is closed")), "Restart recovery check failed");
       restarted.cards.cancelCard(parkCard.id, "Cleanup after restart check", "captain");

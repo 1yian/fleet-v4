@@ -102,9 +102,9 @@ export class DecisionLayer {
     } catch (err) { return this.finish("failed", question.abstain, "adapted", started, err instanceof Error && err.name === "TimeoutError" ? "timeout" : "provider"); }
   }
 
-  classifyTaskTier = (taskText: string) => this.decide<"trivial" | "standard" | "hard" | "unclear">({
-    id: "task-tier", instructions: "Classify the complexity of this engineering task for model routing.",
-    criteria: { trivial: "Small bounded chore with obvious path: typo, rename, simple doc/config tweak.", standard: "Typical feature, bug fix, or scoped code change with clear requirements.", hard: "Complex architecture, subtle root-cause debugging, security, or multi-system design.", unclear: "Insufficient detail or borderline between tiers." },
+  classifyTaskTier = (taskText: string) => this.decide<"trivial" | "standard" | "hard" | "visual" | "unclear">({
+    id: "task-tier", instructions: "Classify this task for model routing. Choose visual when acceptance depends on visual quality or judgment, regardless of complexity. Otherwise classify by engineering complexity.",
+    criteria: { trivial: "Small bounded chore with obvious path: typo, rename, simple doc/config tweak.", standard: "Typical feature, bug fix, or scoped code change with clear requirements.", hard: "Complex architecture, subtle root-cause debugging, security, or multi-system design.", visual: "Work whose acceptance depends on visual quality or visual judgment: UI and UX, layout, styling, copy and design passes, landing pages and websites (including building the real site or app screens from approved designs, checked by screenshots), design systems, motion graphics, ads, video, or other creative media.", unclear: "Insufficient detail or borderline between tiers." },
     abstain: "unclear", state: { task: taskText.slice(0, 4000) },
   });
 
