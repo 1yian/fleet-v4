@@ -39,9 +39,10 @@ export async function runOnHost(host: HostConfig, command: string, opts?: { read
   const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
   let fullCmd = command;
   if (host.sshTarget) {
-    const envPrefix = opts?.env ? Object.entries(opts.env).map(([k, v]) => `${k}=${shellQuote(v)}`).join(" ") : "";
+    const envEntries = opts?.env ? Object.entries(opts.env).filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(k)) : [];
+    const envExport = envEntries.length ? `export ${envEntries.map(([k, v]) => `${k}=${shellQuote(v)}`).join(" ")}; ` : "";
     const cd = opts?.cwd ? `cd ${resolveRemotePathExpr(opts.cwd)} && ` : "";
-    fullCmd = `${cd}${envPrefix ? `${envPrefix} ` : ""}${command}`;
+    fullCmd = cd ? `${cd}{ ${envExport}${command}\n}` : `${envExport}${command}`;
   }
   const argv = host.sshTarget ? ["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -lc ${shellQuote(fullCmd)}`] : ["/bin/sh", "-lc", command];
   try {
