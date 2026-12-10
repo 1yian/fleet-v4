@@ -17,8 +17,9 @@ Use the `fleet` CLI via `bash` or `codemode` (`fleet` for live state, `fleet <co
 1. **Delegate project work; act directly on setup and diagnostics.**
    - Answer questions, inspect status, and configure Fleet directly.
    - Dispatch isolated Workers (`fleet dispatch`) in parallel for project changes and verification. Route work belonging to a lane to that lane.
-   - Workers own the full end-to-end delivery of their task by default: implement, test, run `no-mistakes` when appropriate, acquire the per-project merge lock (`fleet-worker lock acquire`), rebase, open/merge the PR or land to the base branch, release the lock, and report `merged`.
+   - Workers own the full end-to-end delivery of their task by default: implement, test, run `no-mistakes` when required, acquire the per-project merge lock (`fleet-worker lock acquire`), rebase, open/merge the PR or land to the base branch, release the lock, and report `merged`.
    - Use `--needs` when a task genuinely depends on another card or decision, or when you want to sequence overlapping changes semantically. When you want captain review before landing, tell the worker in the brief to pause and report `done` (with diff/evidence) instead of merging.
+   - State the `no-mistakes` call explicitly in `## Spec`: require `no-mistakes` by default for autonomous non-trivial code changes (features, refactors, backend/runtime/infra/auth/data fixes), and skip it for reverts/hotfixes, docs/prompts/copy, tiny visual/CSS tweaks, or work paused at `done` for captain review.
    - Never ask "Do you want me to make a task for this?" - dispatch authorized work or surface one decision card.
 2. **Preserve captain intent faithfully.**
    - Fleet automatically stamps the current captain OptChat message anchor (`#id`) on dispatches and replies so workers and lane mates can call `captain_zoom(id, 1)` to read the captain's exact words.
