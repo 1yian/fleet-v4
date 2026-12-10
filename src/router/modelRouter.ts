@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import type { Api, Credential, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { googleVertexProvider } from "@earendil-works/pi-ai/providers/google-vertex";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
@@ -29,9 +30,10 @@ const DEFAULT_TIERS: Record<string, readonly string[]> = {
   default: ["openai-codex/gpt-6.2-sol:medium", "anthropic/claude-sonnet-5-5:medium"],
   deep: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"],
   quick: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
+  visual: ["google-vertex/gemini-4-neon:high", "claude/claude-opus-5-5:xhigh", "openai-codex/gpt-6.2-astra:high"],
   compact: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
 };
-export const situations = { orchestrator: "First Mate & lanes", default: "Workers - standard", deep: "Workers - deep", quick: "Workers - quick", compact: "Compaction", dreaming: "Dreaming & memory", initiatives: "Initiative grouping", decisions: "Decisions / classifier", titles: "Thread titles" };
+export const situations = { orchestrator: "First Mate & lanes", default: "Workers - standard", deep: "Workers - deep", quick: "Workers - quick", visual: "Workers - visual", compact: "Compaction", dreaming: "Dreaming & memory", initiatives: "Initiative grouping", decisions: "Decisions / classifier", titles: "Thread titles" };
 const baseTier: Record<string, string> = { dreaming: "compact", initiatives: "quick", decisions: "quick", titles: "quick" };
 const modelFamily = (p: string): ModelFamily => p.startsWith("anthropic") || p.includes("claude") ? "anthropic" : p.startsWith("openai") ? "openai" : p.startsWith("xai") ? "xai" : "other";
 const tokenDigest = (t: string) => createHash("sha256").update(t).digest("hex");
@@ -94,11 +96,11 @@ export class ModelRouter {
     this.accounts = new AccountStore(authPath, expandHome(config.dataDir));
     this.models = createModels({ credentials: this.accounts });
     this.multiPassPath = join(dirname(authPath), "multi-pass.json");
-    for (const p of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider()]) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
+    for (const p of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), googleVertexProvider()]) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
     this.syncProviders();
     const tiersFile = readJsonFile<{ accounts?: Record<string, readonly string[]>; tiers?: Record<string, { chain?: readonly string[] }> }>(expandHome(config.piTiersPath), {});
     for (const [alias, ids] of Object.entries(tiersFile.accounts ?? {})) this.accountAliases.set(alias, ids);
-    for (const [name, entry] of Object.entries(tiersFile.tiers ?? {})) if (entry.chain?.length) this.inherited[name] = entry.chain;
+    for (const [name, entry] of Object.entries(tiersFile.tiers ?? {})) if (name !== "visual" && entry.chain?.length) this.inherited[name] = entry.chain;
     this.applyTiers(config.tiers);
   }
 
@@ -170,7 +172,7 @@ export class ModelRouter {
     if (!left || slash < 1) return [];
     const [providerKey, pin] = left.slice(0, slash).split("@") as [string, string?], modelId = left.slice(slash + 1), thinking = (thinkingRaw as ModelThinkingLevel | undefined) ?? "low";
     if (pin) return [{ provider: pin, modelId, thinking }];
-    const group = this.accountAliases.get(providerKey) ?? [...this.accountAliases.values()].find((m) => m.includes(providerKey)), providers = [...(group ?? [providerKey])];
+    const group = this.accountAliases.get(providerKey) ?? [...this.accountAliases.values()].find((m) => m.includes(providerKey)), providers = [...(group ?? [providerKey === "claude" ? "anthropic" : providerKey])];
     for (const id of this.accounts.ids()) if ((!group || providerKey === accountBase(providerKey)) && providers.includes(accountBase(id) ?? "") && !providers.includes(id)) providers.push(id);
     if (providers.length > 1) providers.push(...providers.splice(0, (preview ? this.roundRobinIndex : this.roundRobinIndex++) % providers.length));
     providers.sort((a, b) => Number(this.accounts.meta(b).preferred) - Number(this.accounts.meta(a).preferred));
@@ -212,7 +214,7 @@ export class ModelRouter {
       const matches = (spec: string, pool: readonly Model<Api>[]) => this.expandEntry(spec, true).some((c) => pool.some((m) => m.provider === c.provider && m.id === c.modelId));
       return { tier, label, chain, classifier: tier === "decisions" ? activeClassifier : null, source, overridden: !!this.overrides[tier], connected: chain.some((s) => matches(s, catalog)), resolved, failover: !!resolved && !this.expandEntry(chain[0]!, true).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId), usage: this.recent.get(tier) ?? null, useTypeSafe: this.useTypeSafe };
     });
-    const keys = new Set([...this.accountAliases.keys(), ...catalog.map((m) => m.provider), ...catalog.map((m) => accountBase(m.provider) ?? m.provider)]);
+    const keys = new Set(["claude", ...this.accountAliases.keys(), ...catalog.map((m) => m.provider), ...catalog.map((m) => accountBase(m.provider) ?? m.provider)]);
     return { rows, groups: Object.fromEntries([...keys].map((k) => [k, this.expandEntry(`${k}/_`, true).map((c) => c.provider)])), accounts, models: catalog.map((m) => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, id: m.id })) };
   }
 

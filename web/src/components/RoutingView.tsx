@@ -66,7 +66,7 @@ export function RoutingView() {
       {data && (
         <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-subtle)]">
           {data.rows.map((row) => (
-            <article key={row.tier} className="p-3 space-y-2">
+            <article key={row.tier} aria-label={row.label} className="p-3 space-y-2">
               <header className="flex items-center gap-2">
                 <strong className="text-sm">{row.label}</strong>
                 <code className="text-xs text-[var(--text-muted)]">{row.tier}</code>
