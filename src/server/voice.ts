@@ -167,7 +167,7 @@ export function voiceService(runtime: FleetRuntime) {
       const data = new FormData();
       data.set("model", "whisper-large-v3-turbo");
       data.set("language", "en");
-      data.set("file", audio, `clip.${extension}`);
+      data.set("file", new File([audio], `clip.${extension}`, { type }));
       const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: data, signal: AbortSignal.timeout(90_000) });
       if (!response.ok) throw Error(response.status === 401 ? "Groq rejected the API key. Update it in Settings > Voice." : `Groq transcription failed (${response.status}). Try again.`);
       text = z.object({ text: z.string() }).parse(await response.json()).text;

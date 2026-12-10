@@ -32,8 +32,9 @@ export async function verifyVoice(home: string) {
   if (!temp.ok || !/^\/tmp\/fleet-voice-e2e\.\w+$/u.test(tempDir)) throw Error(`Cannot create remote test directory on ${target}: ${temp.stderr}`);
   remote.fleetHome = tempDir;
   let upstream = 0;
-  const proxied = () => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async req => { const at = new URL(req.url); return fetch(`http://127.0.0.1:${upstream}${at.pathname}${at.search}`, { method: req.method, headers: req.headers, body: req.method === "GET" ? undefined : await req.arrayBuffer(), redirect: "manual" }); } });
-  const configured = proxied(), unconfigured = proxied();
+  const audioIngress: Uint8Array[] = [];
+  const proxied = (capture = false) => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async req => { const at = new URL(req.url), body = req.method === "GET" ? undefined : await req.arrayBuffer(); if (capture && body && at.pathname === "/api/voice/transcribe") audioIngress.push(new Uint8Array(body)); return fetch(`http://127.0.0.1:${upstream}${at.pathname}${at.search}`, { method: req.method, headers: req.headers, body, redirect: "manual" }); } });
+  const configured = proxied(true), unconfigured = proxied();
   const originalOrigin = process.env.FLEET_VOICE_ORIGIN;
   process.env.FLEET_VOICE_ORIGIN = `http://127.0.0.1:${configured.port}`;
   let server: ReturnType<typeof startFleetHttpServer> | undefined;
@@ -48,8 +49,8 @@ export async function verifyVoice(home: string) {
       page.setDefaultTimeout(20_000);
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
-      const sent: string[] = [], uploads: string[] = [], uploadBodies: (Buffer | null)[] = [];
-      page.on("request", request => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/voice/transcribe") { uploads.push(request.url()); uploadBodies.push(request.postDataBuffer()); } if (request.method() === "POST" && /\/api\/chats\/[^/]+\/messages$/u.test(new URL(request.url()).pathname)) sent.push(request.url()); });
+      const sent: string[] = [], uploads: string[] = [];
+      page.on("request", request => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/voice/transcribe") { uploads.push(request.url()); } if (request.method() === "POST" && /\/api\/chats\/[^/]+\/messages$/u.test(new URL(request.url()).pathname)) sent.push(request.url()); });
       const draft = page.getByRole("textbox", { name: "Message First Mate" });
       await screenshot(url, join(dir, "desktop-composer.png"), 'textarea[aria-label="Message First Mate"]');
       await page.goto(`http://fleet-insecure.test:${port}`);
@@ -57,9 +58,9 @@ export async function verifyVoice(home: string) {
       const help = page.getByRole("alert").filter({ hasText: "Microphone access requires HTTPS or localhost" });
       await help.waitFor();
       await page.screenshot({ path: join(dir, "desktop-insecure.png") });
-      const openVoice = async () => {
+      const openVoice = async (base = url) => {
         await page.setViewportSize({ width: 1280, height: 1000 });
-        await page.goto(url);
+        await page.goto(base);
         await page.getByRole("button", { name: "Settings", exact: true }).first().click();
         await page.getByRole("button", { name: "Voice", exact: true }).click();
       };
@@ -152,13 +153,14 @@ export async function verifyVoice(home: string) {
         groqCalls.push({ authorization: new Headers(init?.headers).get("authorization"), model: form.get("model"), language: form.get("language"), name: sent.name, type: sent.type, bytes: new Uint8Array(await sent.arrayBuffer()) });
         return Response.json({ text: phrase });
       }) as typeof fetch;
+      const proxyUrl = `http://127.0.0.1:${configured.port}`;
       try {
-        await openVoice();
+        await openVoice(proxyUrl);
         await page.getByLabel("Transcription provider").selectOption("groq");
         await page.getByLabel("Groq API key").fill(syntheticKey);
         await page.getByRole("button", { name: "Save key", exact: true }).click();
         await page.getByText("A key is saved in Fleet’s secret store.").waitFor();
-        await page.goto(url);
+        await page.goto(proxyUrl);
         await draft.fill("Draft:");
         await page.getByRole("button", { name: "Dictate message" }).click();
         const hostedStop = page.getByRole("button", { name: "Stop recording" });
@@ -169,11 +171,11 @@ export async function verifyVoice(home: string) {
         const hostedText = await draft.inputValue();
         if (!hostedText.startsWith("Draft: ") || words(hostedText) !== words(`Draft: ${phrase}`)) throw Error(`hosted: ${hostedText} ${(await page.getByRole("alert").allTextContents()).join(" ")}`);
         if (sent.length) throw Error(`Hosted dictation sent a chat message: ${sent.join(" ")}`);
-        const call = groqCalls[0], uploaded = uploadBodies.at(-1);
+        const call = groqCalls[0], uploaded = audioIngress.at(-1);
         const ascii = (from: number, to: number) => call ? String.fromCharCode(...call.bytes.slice(from, to)) : "";
         const container = !call ? "" : call.bytes[0] === 0x1a && call.bytes[1] === 0x45 && call.bytes[2] === 0xdf && call.bytes[3] === 0xa3 ? "webm" : ascii(0, 4) === "OggS" ? "ogg" : ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE" ? "wav" : ascii(4, 8) === "ftyp" ? "m4a" : "";
         const mimes: Record<string, string> = { webm: "audio/webm", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4" };
-        if (groqCalls.length !== 1 || !call || call.authorization !== `Bearer ${syntheticKey}` || call.model !== "whisper-large-v3-turbo" || call.language !== "en" || !container || !call.name.endsWith(`.${container}`) || call.type.split(";")[0] !== mimes[container] || !uploaded || !Buffer.from(call.bytes).equals(uploaded)) throw Error(`hosted request contract: ${JSON.stringify(groqCalls.map(c => ({ authorization: c.authorization, model: c.model, language: c.language, name: c.name, type: c.type, size: c.bytes.length, container })))}`);
+        if (groqCalls.length !== 1 || !call || call.authorization !== `Bearer ${syntheticKey}` || call.model !== "whisper-large-v3-turbo" || call.language !== "en" || !container || !call.name.endsWith(`.${container}`) || call.type.split(";")[0] !== mimes[container] || !uploaded || !Buffer.from(call.bytes).equals(Buffer.from(uploaded))) throw Error(`hosted request contract: ${JSON.stringify(groqCalls.map(c => ({ authorized: c.authorization === `Bearer ${syntheticKey}`, model: c.model, language: c.language, name: c.name, type: c.type, size: c.bytes.length, container })))}`);
         await openVoice();
         await page.getByRole("button", { name: "Remove key", exact: true }).click();
         await page.getByText("Add a key to use Whisper Large V3 Turbo.").waitFor();

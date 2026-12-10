@@ -41,7 +41,8 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   }, [busy, stale, dirty, wanted, downloading, probeFailed, status, attempt]);
 
   useEffect(() => setTest(undefined), [status?.route]);
-  useEffect(() => setWanted(n => n + 1), [data.voiceRevision, hostsKey]);
+  const voiceKey = JSON.stringify(data.config.voice);
+  useEffect(() => setWanted(n => n + 1), [data.voiceRevision, hostsKey, voiceKey]);
 
   async function change(body: VoiceChange) {
     const keepsRoute = body.action === "download" || body.action === "repair" || body.action === "discard" || (body.action === "delete" && body.model !== status?.active);
