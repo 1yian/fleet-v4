@@ -116,6 +116,7 @@ export class FleetRuntime {
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>(); private readonly chatMessages = new Map<string, ChatMessage[]>();
   private readonly liveStreams = new Map<string, LiveStreamState>();
   private readonly activeWorkers = new Map<string, Promise<void>>(); private readonly deferredCleanup = new Set<string>();
+  private readonly inFlightWorkerTools = new Map<string, Set<string>>();
   private readonly workerCheckpoints = new Map<string, () => void>(); private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
   private readonly workerLeaseRenewers = new Map<string, (leaseMs: number, immediate?: boolean) => void>();
   private readonly workerLogByCard = new Map<string, ChatMessage[]>(); private readonly dreamerAlerts = new Map<string, string[]>();
@@ -222,9 +223,20 @@ export class FleetRuntime {
       matePrompt: PROMPT("mate.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
         getMeta: (id) => this.conversationMeta.get(id), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
-        onToolStart: (convId, info) => { renewIfWorker(convId, WORKER_TOOL_LEASE_MS); updateTools(convId, (map) => { const shell = info.name === "bash" && typeof info.args.command === "string" ? this.scrub(info.args.command) : undefined; map.set(info.id, { id: info.id, name: info.name, parentCallId: info.parentCallId, status: "running", summary: this.scrub(summarizeToolCall(info.name, shell === undefined ? info.args : { command: shell })), input: shell ?? this.scrub(JSON.stringify(info.args, null, 2)).slice(0, 4000), output: "", startedAt: Date.now() }); }); },
-        onToolEnd: (convId, info) => { renewIfWorker(convId, WORKER_ACTIVE_LEASE_MS); updateTools(convId, (map) => { const prev = map.get(info.id), now = Date.now(); map.set(info.id, { id: info.id, name: info.name, parentCallId: prev?.parentCallId, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrub(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1, actions: prev?.actions }); }); },
+        onToolStart: (convId, info) => {
+          const m = this.conversationMeta.get(convId);
+          if (m?.role === "worker" && m.cardId) { let set = this.inFlightWorkerTools.get(m.cardId); if (!set) { set = new Set(); this.inFlightWorkerTools.set(m.cardId, set); } set.add(info.id); }
+          renewIfWorker(convId, WORKER_TOOL_LEASE_MS);
+          updateTools(convId, (map) => { const shell = info.name === "bash" && typeof info.args.command === "string" ? this.scrub(info.args.command) : undefined; map.set(info.id, { id: info.id, name: info.name, parentCallId: info.parentCallId, status: "running", summary: this.scrub(summarizeToolCall(info.name, shell === undefined ? info.args : { command: shell })), input: shell ?? this.scrub(JSON.stringify(info.args, null, 2)).slice(0, 4000), output: "", startedAt: Date.now() }); });
+        },
+        onToolEnd: (convId, info) => {
+          const m = this.conversationMeta.get(convId);
+          if (m?.role === "worker" && m.cardId) { const set = this.inFlightWorkerTools.get(m.cardId); set?.delete(info.id); if (set && set.size === 0) this.inFlightWorkerTools.delete(m.cardId); }
+          renewIfWorker(convId, WORKER_ACTIVE_LEASE_MS);
+          updateTools(convId, (map) => { const prev = map.get(info.id), now = Date.now(); map.set(info.id, { id: info.id, name: info.name, parentCallId: prev?.parentCallId, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrub(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1, actions: prev?.actions }); });
+        },
         consumeTerminateTurn: (convId) => this.terminateConvs.delete(convId),
+        isDraining: () => this.draining,
       },
     });
     const codingExt = createCodingTools(images ? { images } : undefined), webExt = createWebFetchExtension(this.scrubber);
@@ -427,7 +439,21 @@ export class FleetRuntime {
     };
   }
 
-  async stopAtQuietPoint(timeoutMs = 600_000): Promise<void> { this.draining = true; let timer: ReturnType<typeof setTimeout> | undefined; try { await Promise.race([this.mateTurns.drain(), new Promise<void>((r) => { timer = setTimeout(r, timeoutMs); })]); } finally { clearTimeout(timer); } await this.stop(); }
+  async stopAtQuietPoint(timeoutMs = 600_000): Promise<void> {
+    this.draining = true;
+    const waitWorkers = async () => {
+      const seen = new Set<string>();
+      for (;;) {
+        const pending = [...this.inFlightWorkerTools.keys()].filter((id) => !seen.has(id));
+        if (!pending.length) break;
+        for (const id of pending) seen.add(id);
+        await Promise.allSettled(pending.map((id) => this.activeWorkers.get(id)).filter((p): p is Promise<void> => Boolean(p)));
+      }
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { await Promise.race([Promise.all([this.mateTurns.drain(), waitWorkers()]), new Promise<void>((r) => { timer = setTimeout(r, timeoutMs); })]); } finally { clearTimeout(timer); }
+    await this.stop();
+  }
 
   async stop(): Promise<void> {
     if (this.stopped) return;
@@ -1068,13 +1094,15 @@ export class FleetRuntime {
         ? this.stampAnchor(`Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}Latest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`)
         : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n"));
       const baseId = `worker-${card.id}-${card.epoch}`, checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:runner" && e.meta?.workerRun === baseId);
+      const restartResumeStep = checkpoint && checkpoint.meta?.restartResume ? Number(checkpoint.meta.continuation) : -1;
       let step = checkpoint ? Number(checkpoint.meta?.continuation) : 0, transientRetries = Number(checkpoint ? checkpoint.meta?.transientRetries ?? 0 : 0), nudges = Number(checkpoint ? checkpoint.meta?.nudges ?? 0 : 0);
-      const stillRunning = () => { const live = this.cards.get(card.id); return !this.stopped && live?.state === "running" && live.epoch === card.epoch; };
+      const stillRunning = () => { const live = this.cards.get(card.id); return !this.stopped && !this.draining && live?.state === "running" && live.epoch === card.epoch; };
       stopMonitor = monitorWorker(async () => `${await progressSignature(host, worktreePath)}:${latestWorkerReport(this.cards.listEntries(card.id), card.epoch)?.entry.id ?? ""}`, () => {
         if (stillRunning()) this.cards.enqueueSystemWake(card.mate, "worker.no_progress", `${card.id}: no observed file changes, commits or reports for 30 minutes. Worker is still running.`, { cardId: card.id }, { terminal: false });
       });
       while (stillRunning()) {
-        const startedAt = Date.now(), pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined, content = step ? workerNudge : await remoteAttachmentRefs(host, localPrompt);
+        const startedAt = Date.now(), pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
+        const content = step ? (step === restartResumeStep ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : workerNudge) : await remoteAttachmentRefs(host, localPrompt);
         this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
         const settled = await (pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
         let replyText = "", thinkingText = "";
@@ -1086,6 +1114,16 @@ export class FleetRuntime {
         const cleanReply = this.scrub(replyText);
         this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrub(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
         workerTools.clear();
+        if (this.stopped) return;
+        if (this.draining) {
+          const live = this.cards.get(card.id);
+          if (live?.state === "running" && live.epoch === card.epoch) {
+            step++;
+            this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Paused for graceful Fleet restart after completing tool work (continuation ${step}).`, meta: { workerRun: baseId, continuation: step, transientRetries, nudges, restartResume: true } });
+            renew(WORKER_ACTIVE_LEASE_MS, true);
+          }
+          return;
+        }
         if (!stillRunning()) return;
         if (cleanReply) this.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: cleanReply });
         const decision = workerSettlement(settled, nudges, transientRetries), message = this.scrub(decision.message);
@@ -1114,6 +1152,7 @@ export class FleetRuntime {
       await this.checkpointWorkerFiles(this.cards.get(card.id) ?? card).catch((err) => this.reportCheckpointFailure(card, err));
       if (workerConvKey) { this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.terminateConvs.delete(workerConvKey); }
       await watch?.stop().catch(() => {});
+      this.inFlightWorkerTools.delete(card.id);
       this.workerLeaseRenewers.delete(card.id); this.activeWorkerAborts.delete(card.id); this.workerCheckpoints.delete(card.id);
     }
   }
