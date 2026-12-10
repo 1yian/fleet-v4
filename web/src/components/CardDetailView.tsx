@@ -13,7 +13,7 @@ import { Badge, Button, SegmentedControl, SidebarOpenButton } from "./ui.tsx";
 
 interface Props {
   cardId: string; initialCard?: Card; initiatives?: Initiative[]; refreshTick: number;
-  sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onBack: () => void;
+  onBack: () => void;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>; onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard: (cardId: string) => void; onOpenFleetSetup: ComponentProps<typeof WorkerTrace>["onOpenFleetSetup"]; onRefresh: () => Promise<void>;
@@ -45,7 +45,7 @@ function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply
   );
 }
 
-export function CardDetailView({ cardId, initialCard, initiatives = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
+export function CardDetailView({ cardId, initialCard, initiatives = [], refreshTick, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const [tab, setTab] = useState<"trace" | "summary">(!initialCard?.conversationId || (initialCard.state === "held" && initialCard.holder === "captain") ? "summary" : "trace");
   const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]), [needsCards, setNeedsCards] = useState<Card[]>([]), [unblocksCards, setUnblocksCards] = useState<Card[]>([]);
   const [workerLogs, setWorkerLogs] = useState<ChatMessage[]>([]), [diff, setDiff] = useState<{ stat: string; diff: string; files: string[]; dirty: boolean } | null>(null), [diffState, setDiffState] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -72,7 +72,7 @@ export function CardDetailView({ cardId, initialCard, initiatives = [], refreshT
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
       <header className="flex shrink-0 flex-col gap-2 border-b border-[var(--border-hairline)] px-4 py-2 sm:min-h-14 sm:flex-row sm:items-center sm:justify-between sm:px-7">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <SidebarOpenButton show={sidebarCollapsed} onClick={onToggleSidebar} />
+          <SidebarOpenButton />
           <button type="button" onClick={onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] place-items-center rounded-lg sm:size-8 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
           <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
           <h1 className="min-w-0 flex-1 text-[14px] font-semibold tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">{card.title}</h1>

@@ -12,7 +12,7 @@ import { CardDetailView } from "./components/CardDetailView.tsx";
 import { BoardCardStatus, boardCardStatus } from "./cardStatus.ts";
 import { publishStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
-import { FleetMark } from "./components/ui.tsx";
+import { FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/ui.tsx";
 
 const SettingsView = lazy(() => import("./components/SettingsView.tsx").then((m) => ({ default: m.SettingsView })));
 const upsert = <T extends { id: string; updatedAt: number }>(rows: T[], changed: T) =>
@@ -36,7 +36,8 @@ export function App() {
   const [view, setView] = useState<NavView>({ kind: "chat", mateId: "firstmate" });
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("fleet-theme") === "light" ? "light" : "dark"));
   const [paletteOpen, setPaletteOpen] = useState(false), [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("fleet-sidebar-collapsed") === "1");
+  const sidebarToggle = useSidebarToggle(theme);
+  const { toggle: toggleSidebar } = sidebarToggle;
   const mobileDrawer = useRef<HTMLDialogElement>(null), mobileNavTrigger = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!mobileNavOpen || !mobileDrawer.current) return;
@@ -77,7 +78,6 @@ export function App() {
   }, []);
 
   useEffect(() => { document.documentElement.classList.toggle("dark", theme === "dark"); localStorage.setItem("fleet-theme", theme); }, [theme]);
-  useEffect(() => { localStorage.setItem("fleet-sidebar-collapsed", sidebarCollapsed ? "1" : "0"); }, [sidebarCollapsed]);
   useEffect(() => { void refreshBootstrap(); }, [refreshBootstrap]);
   const loadEarlier = useCallback(async (mateId: string) => {
     const before = oldest.current[mateId]; if (!before) return;
@@ -93,10 +93,10 @@ export function App() {
       if (!(e.metaKey || e.ctrlKey)) return;
       const k = e.key.toLowerCase();
       if (k === "k") { e.preventDefault(); setPaletteOpen((v) => !v); }
-      else if (k === "b" || k === "\\") { e.preventDefault(); setSidebarCollapsed((v) => !v); }
+      else if (k === "b" || k === "\\") { e.preventDefault(); toggleSidebar(); }
     };
     window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [toggleSidebar]);
 
   useEffect(() => {
     const es = new EventSource("/api/events");
@@ -153,7 +153,6 @@ export function App() {
     await api.saveLane({ id, name, parentMateId: "firstmate", description: "", allowedRepos: [], tier: "orchestrator" });
     await refreshBootstrap(); selectView({ kind: "lane", laneId: id });
   };
-  const toggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), []);
   const renameInitiative = useCallback(async (id: string, title: string) => { await api.renameInitiative(id, title); await refreshBootstrap(); }, [refreshBootstrap]);
   const deleteInitiative = useCallback(async (id: string) => { await api.deleteInitiative(id); await refreshBootstrap(); }, [refreshBootstrap]);
   const activeMateId = view.kind === "chat" ? view.mateId : "firstmate";
@@ -177,37 +176,40 @@ export function App() {
 
   return (
     <BoardCardStatus.Provider value={boardCardStatus(data.cards, new Set(data.config.lanes.map((l) => l.id)))}>
-      <div className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
-        <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <button ref={mobileNavTrigger} type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
-            <FleetMark theme={theme} />
-            <span className="text-[15px] font-semibold tracking-tight [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
+      <SidebarToggleContext.Provider value={sidebarToggle.context}>
+        <div className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
+          <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button ref={mobileNavTrigger} type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
+              <FleetMark theme={theme} />
+              <span className="text-[15px] font-semibold tracking-tight [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {data.pulse.needsYou > 0 && <button type="button" onClick={() => selectView({ kind: "inbox" })} className="rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--warn)] cursor-pointer">{data.pulse.needsYou} inbox</button>}
+              <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            {data.pulse.needsYou > 0 && <button type="button" onClick={() => selectView({ kind: "inbox" })} className="rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--warn)] cursor-pointer">{data.pulse.needsYou} inbox</button>}
-            <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
-          </div>
+          <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={sidebarToggle.collapse} />
+          {mobileNavOpen && (
+            <dialog ref={mobileDrawer} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }} onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }} className="fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none bg-[var(--bg-sidebar)] text-[var(--text-primary)] backdrop:bg-black/45">
+              <Sidebar {...sharedSidebarProps} onCollapse={() => setMobileNavOpen(false)} mobile onOpenPalette={() => { setMobileNavOpen(false); setPaletteOpen(true); }} />
+            </dialog>
+          )}
+          <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
+            <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
+              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, mode, attachments) => handleSendChat(activeMateId, text, mode, attachments)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
+              {view.kind === "lane" && <LaneView key={view.laneId} id={view.laneId} config={data.config} cards={data.cards} charterRevision={charterRevision} onSelect={selectView} />}
+              {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
+              {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
+              {view.kind === "routines" && <RoutinesView routines={data.triggers} lanes={data.config.lanes} />}
+              {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives} cardId={view.cardId} refreshTick={refreshTick} onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={openCard} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup} />}
+              {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onOpenLane={(laneId) => selectView({ kind: "lane", laneId })} onToggleTheme={setTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
+            </div>
+          </main>
+          {sidebarToggle.overlay}
+          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} lanes={data.config.lanes} cards={data.cards} theme={theme} onSelect={selectView} onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />
         </div>
-        <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarCollapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={() => setSidebarCollapsed(true)} />
-        {mobileNavOpen && (
-          <dialog ref={mobileDrawer} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }} onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }} className="fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none bg-[var(--bg-sidebar)] text-[var(--text-primary)] backdrop:bg-black/45">
-            <Sidebar {...sharedSidebarProps} onCollapse={() => setMobileNavOpen(false)} mobile onOpenPalette={() => { setMobileNavOpen(false); setPaletteOpen(true); }} />
-          </dialog>
-        )}
-        <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarCollapsed ? "md:pl-1.5" : ""}`}>
-          <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
-            {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSend={(text, mode, attachments) => handleSendChat(activeMateId, text, mode, attachments)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
-            {view.kind === "lane" && <LaneView key={view.laneId} id={view.laneId} config={data.config} cards={data.cards} charterRevision={charterRevision} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />}
-            {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />}
-            {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
-            {view.kind === "routines" && <RoutinesView routines={data.triggers} lanes={data.config.lanes} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />}
-            {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives} cardId={view.cardId} refreshTick={refreshTick} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={openCard} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup} />}
-            {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onOpenLane={(laneId) => selectView({ kind: "lane", laneId })} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onToggleTheme={setTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
-          </div>
-        </main>
-        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} lanes={data.config.lanes} cards={data.cards} theme={theme} onSelect={selectView} onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />
-      </div>
+      </SidebarToggleContext.Provider>
     </BoardCardStatus.Provider>
   );
 }

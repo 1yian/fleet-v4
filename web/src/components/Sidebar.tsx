@@ -1,11 +1,11 @@
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties } from "react";
-import { Check, Ellipsis, House, Inbox, Moon, PanelLeftClose, Plus, Repeat, Search, Settings, Sun, X } from "lucide-react";
+import { Check, Ellipsis, House, Inbox, Moon, Plus, Repeat, Search, Settings, Sun, X } from "lucide-react";
 import { BoardCardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
-import { Collapsible, FleetMark, StatusDot } from "./ui.tsx";
+import { Collapsible, FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
 
 export type NavView =
   | { kind: "inbox" } | { kind: "routines" } | { kind: "lane"; laneId: string } | { kind: "project"; projectId: string; mateId: string }
@@ -58,6 +58,7 @@ function SidebarOptionsMenu({ options }: { options: Array<{ label: string; check
 }
 
 export function DesktopSidebar({ collapsed, ...props }: Props & { collapsed: boolean }) {
+  const sidebarToggle = useSidebarToggleContext();
   const [preferredWidth, setPreferredWidth] = useState(() => { try { const s = Number(localStorage.getItem(WIDTH_KEY)); if (Number.isFinite(s) && s > 0) return clampWidth(s); } catch {} return DEFAULT_WIDTH; });
   const [maxWidth, setMaxWidth] = useState(viewportMax), [resizing, setResizing] = useState(false);
   const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
@@ -65,7 +66,7 @@ export function DesktopSidebar({ collapsed, ...props }: Props & { collapsed: boo
   useEffect(() => { const u = () => setMaxWidth(viewportMax()); window.addEventListener("resize", u); return () => window.removeEventListener("resize", u); }, []);
   useEffect(() => { if (!resizing) try { localStorage.setItem(WIDTH_KEY, String(preferredWidth)); } catch {} }, [preferredWidth, resizing]);
   return (
-    <div className="fleet-sidebar-shell relative hidden md:flex h-full shrink-0" data-collapsed={collapsed} data-resizing={resizing} inert={collapsed} style={{ "--sidebar-width": `${width}px` } as CSSProperties}>
+    <div ref={sidebarToggle?.registerShell} className="fleet-sidebar-shell relative hidden md:flex h-full shrink-0" data-collapsed={collapsed} data-resizing={resizing} inert={collapsed} style={{ "--sidebar-width": `${width}px` } as CSSProperties}>
       <Sidebar {...props} />
       <div role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin={MIN_WIDTH} aria-valuemax={maxWidth} aria-valuenow={width} aria-valuetext={`${width} pixels`} tabIndex={0} title="Drag to resize; double-click to reset" className="fleet-sidebar-handle absolute inset-y-0 right-0 w-2 touch-none cursor-col-resize"
         onPointerDown={(e) => { if (e.button !== 0 || drag.current) return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = { pointerId: e.pointerId, x: e.clientX, width }; setResizing(true); }}
@@ -93,6 +94,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
 }
 
 export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false }: Props) {
+  const sidebarToggle = useSidebarToggleContext();
   const [addingLane, setAddingLane] = useState(false), [newLaneName, setNewLaneName] = useState("");
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox", statusOf = useContext(BoardCardStatus);
@@ -104,15 +106,24 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
   return (
     <aside className="fleet-sidebar w-[min(260px,90vw)] shrink-0 h-full bg-[var(--bg-sidebar)] flex flex-col select-none">
       <div className="h-14 shrink-0 px-3 flex items-center justify-between gap-1">
-        <button type="button" onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className="fleet-press flex items-center gap-2 rounded-lg px-1.5 py-1 text-left cursor-pointer hover:bg-[var(--bg-hover)]">
-          <FleetMark theme={theme} />
-          <span className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)] [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
+        <button
+          ref={mobile ? undefined : sidebarToggle?.registerSidebarButton}
+          type="button"
+          onClick={mobile ? () => onSelect({ kind: "chat", mateId: "firstmate" }) : onCollapse}
+          title={mobile ? undefined : "Close sidebar (Cmd+B)"}
+          aria-label={mobile ? undefined : "Close sidebar"}
+          aria-expanded={mobile ? undefined : !(sidebarToggle?.collapsed ?? false)}
+          data-sidebar-toggle={mobile ? undefined : "close"}
+          className={`fleet-press fleet-sidebar-toggle flex items-center gap-2 rounded-lg px-1.5 py-1 text-left cursor-pointer${!mobile && sidebarToggle?.flightHidden ? "" : " hover:bg-[var(--bg-hover)]"}`}
+        >
+          <FleetMark theme={theme} svgRef={mobile ? undefined : sidebarToggle?.registerSidebarMark} className={`h-[23px] w-[23px] shrink-0${!mobile && sidebarToggle?.flightHidden ? " opacity-0" : ""}`} />
+          <span className="fleet-brand-wordmark text-[15px] font-semibold tracking-tight text-[var(--text-primary)] [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
         </button>
         <div className="flex items-center gap-1">
           <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"><Search className="h-3.5 w-3.5" /><span className="font-mono text-[11px]">⌘K</span></button>
-          {onCollapse && (
-            <button type="button" onClick={onCollapse} title={mobile ? undefined : "Close sidebar (Cmd+B)"} aria-label={mobile ? "Close navigation" : "Close sidebar"} className={`fleet-press items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer ${mobile ? "inline-flex size-[44px]" : "hidden p-1.5 md:inline-flex"}`}>
-              {mobile ? <X aria-hidden className="h-5 w-5" /> : <PanelLeftClose aria-hidden className="h-4 w-4" />}
+          {mobile && onCollapse && (
+            <button type="button" onClick={onCollapse} aria-label="Close navigation" className="fleet-press inline-flex size-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
+              <X aria-hidden className="h-5 w-5" />
             </button>
           )}
         </div>

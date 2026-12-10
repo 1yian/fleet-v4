@@ -4,8 +4,8 @@ import type { CaptainAnswer, Card } from "../types.ts";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { SegmentedControl, SidebarOpenButton } from "./ui.tsx";
 
-export function InboxView({ inbox, snoozed, sidebarCollapsed, onToggleSidebar, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: {
-  inbox: Card[]; snoozed: Card[]; sidebarCollapsed?: boolean; onToggleSidebar?: () => void;
+export function InboxView({ inbox, snoozed, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: {
+  inbox: Card[]; snoozed: Card[];
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>; onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>; onOpenCard: (cardId: string) => void;
 }) {
@@ -13,8 +13,8 @@ export function InboxView({ inbox, snoozed, sidebarCollapsed, onToggleSidebar, o
   const list = tab === "active" ? inbox : snoozed;
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="shrink-0 px-4 sm:px-7 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5 min-h-14">
-        <div className="flex items-center gap-2"><SidebarOpenButton show={sidebarCollapsed} onClick={onToggleSidebar} /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">Inbox</h1></div>
+      <header className="shrink-0 px-4 sm:px-7 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5 sm:py-0 min-h-14">
+        <div className="flex items-center gap-2"><SidebarOpenButton /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">Inbox</h1></div>
         <nav className="w-full sm:w-auto" aria-label="Inbox views">
           <SegmentedControl ariaLabel="Inbox views" size="xs" value={tab} onChange={setTab} options={[{ value: "active", label: `Needs you (${inbox.length})` }, { value: "snoozed", label: <><Clock aria-hidden className="hidden sm:block h-3.5 w-3.5" /> Snoozed ({snoozed.length})</> }]} />
         </nav>

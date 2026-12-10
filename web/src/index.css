@@ -72,6 +72,35 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 @keyframes fleet-view-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes fleet-pop-in { from { opacity: 0; transform: scale(0.84); } to { opacity: 1; transform: scale(1); } }
 @keyframes fleet-stream-dot { 0%, 100% { opacity: 0.9; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.76); } }
+@keyframes fleet-mark-glide {
+  0% { transform: translate3d(var(--dx), var(--dy), 0) scale(1); }
+  38% { transform: translate3d(calc(var(--dx) * 0.32), calc(var(--dy) * 0.32 - 3px), 0) scale(1.16); }
+  100% { transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes fleet-needle-close {
+  0% { transform: rotate(0deg); }
+  70% { transform: rotate(-370deg); }
+  88% { transform: rotate(-357deg); }
+  100% { transform: rotate(-360deg); }
+}
+@keyframes fleet-needle-open {
+  0% { transform: rotate(0deg); }
+  70% { transform: rotate(370deg); }
+  88% { transform: rotate(357deg); }
+  100% { transform: rotate(360deg); }
+}
+@keyframes fleet-fins-close {
+  0% { transform: rotate(0deg) scale(1); }
+  35% { transform: rotate(45deg) scale(0.62); }
+  80% { transform: rotate(-4deg) scale(1.06); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+@keyframes fleet-fins-open {
+  0% { transform: rotate(0deg) scale(1); }
+  35% { transform: rotate(-45deg) scale(0.62); }
+  80% { transform: rotate(4deg) scale(1.06); }
+  100% { transform: rotate(0deg) scale(1); }
+}
 
 .animate-pulse-soft { animation: pulse-soft 2s ease-in-out 2; }
 .fleet-msg-enter { animation: fleet-msg-in var(--dur-enter) var(--ease-enter) both; }
@@ -99,6 +128,20 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-sidebar-handle::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 1px; background: var(--border-hairline); }
 .fleet-sidebar-handle:is(:hover, :focus-visible)::after, .fleet-sidebar-shell[data-resizing="true"] .fleet-sidebar-handle::after { width: 2px; background: var(--brand); }
 .fleet-sidebar-handle:focus-visible { outline-offset: -2px; }
+
+.fleet-mark-needle, .fleet-mark-fins { transform-box: view-box; transform-origin: 32px 32px; transition: transform 220ms var(--ease-enter); }
+.fleet-sidebar-toggle[data-sidebar-toggle="close"]:hover .fleet-mark-needle { transform: rotate(-12deg); }
+.fleet-sidebar-toggle[data-sidebar-toggle="close"]:hover .fleet-mark-fins { transform: rotate(8deg) scale(0.94); }
+.fleet-sidebar-toggle[data-sidebar-toggle="open"]:hover .fleet-mark-needle { transform: rotate(12deg); }
+.fleet-sidebar-toggle[data-sidebar-toggle="open"]:hover .fleet-mark-fins { transform: rotate(-8deg) scale(1.06); }
+.fleet-brand-wordmark { transition: transform 240ms var(--ease-enter), opacity 180ms var(--ease-enter); }
+.fleet-sidebar-shell[data-collapsed="true"] .fleet-brand-wordmark { transform: translateX(-6px); opacity: 0; }
+.fleet-mark-flight { will-change: transform; animation: fleet-mark-glide 280ms var(--ease-enter) both; }
+.fleet-mark-flight .fleet-mark-needle, .fleet-mark-flight .fleet-mark-fins { transition: none; }
+.fleet-mark-flight[data-fleet-mark-flight="close"] .fleet-mark-needle { animation: fleet-needle-close 280ms var(--ease-enter) both; }
+.fleet-mark-flight[data-fleet-mark-flight="close"] .fleet-mark-fins { animation: fleet-fins-close 280ms var(--ease-enter) both; }
+.fleet-mark-flight[data-fleet-mark-flight="open"] .fleet-mark-needle { animation: fleet-needle-open 280ms var(--ease-enter) both; }
+.fleet-mark-flight[data-fleet-mark-flight="open"] .fleet-mark-fins { animation: fleet-fins-open 280ms var(--ease-enter) both; }
 
 .fleet-scroll-btn { opacity: 0; transform: translate(-50%, 10px) scale(0.9); pointer-events: none; transition: opacity 200ms var(--ease-enter), transform 240ms var(--ease-enter), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease; }
 .fleet-scroll-btn[data-visible="true"] { opacity: 1; transform: translate(-50%, 0) scale(1); pointer-events: auto; }
@@ -145,4 +188,6 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
   .fleet-shimmer { animation: none; background: none; -webkit-text-fill-color: currentColor; }
+  .fleet-sidebar-toggle:hover .fleet-mark-needle, .fleet-sidebar-toggle:hover .fleet-mark-fins { transform: none; }
+  .fleet-sidebar-shell[data-collapsed="true"] .fleet-brand-wordmark { transform: none; }
 }
