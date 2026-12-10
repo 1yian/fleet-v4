@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface SecretMeta { readonly scope: string; readonly name: string; readonly masked: string; readonly updatedAt: number; }
@@ -37,10 +37,17 @@ export class SecretStore {
     const next = { ...this.services };
     if (value) next[name] = value;
     else delete next[name];
-    writeFileSync(this.servicesPath, JSON.stringify(next, null, 2), { mode: 0o600 });
+    const staged = `${this.servicesPath}.${process.pid}.tmp`;
+    try {
+      writeFileSync(staged, JSON.stringify(next, null, 2), { mode: 0o600 });
+      chmodSync(staged, 0o600);
+      renameSync(staged, this.servicesPath);
+    } catch (error) {
+      rmSync(staged, { force: true });
+      throw error;
+    }
     this.services = next;
     this.revision++;
-    try { chmodSync(this.servicesPath, 0o600); } catch {}
   }
 
   getService = (name: string): string | undefined => this.services[name];
