@@ -8,13 +8,13 @@ import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { Button, SettingSection, SidebarOpenButton, Textarea } from "./ui.tsx";
 
-interface NavProps { sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onSelect: (view: NavView) => void; }
+interface NavProps { onSelect: (view: NavView) => void; }
 
-function WorkspaceDetail({ title, action, sidebarCollapsed, onToggleSidebar, children }: { title: string; action?: ReactNode; children: ReactNode } & Pick<NavProps, "sidebarCollapsed" | "onToggleSidebar">) {
+function WorkspaceDetail({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div className="h-full overflow-y-auto bg-[var(--bg-canvas)]">
       <header className="h-14 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex justify-between gap-3 items-center">
-        <div className="flex items-center gap-2"><SidebarOpenButton show={sidebarCollapsed} onClick={onToggleSidebar} /><span className="text-[14.5px] font-medium text-[var(--text-secondary)]">{title}</span></div>
+        <div className="flex items-center gap-2"><SidebarOpenButton /><span className="text-[14.5px] font-medium text-[var(--text-secondary)]">{title}</span></div>
         {action}
       </header>
       <article className="fleet-view-enter mx-auto max-w-3xl p-5 sm:p-8 space-y-7 text-[14px]">{children}</article>
@@ -64,14 +64,14 @@ export function InstructionsSection({ mateId, mateName, charterRevision, title =
   );
 }
 
-export function LaneView({ id, config, cards, charterRevision, sidebarCollapsed, onToggleSidebar, onSelect }: { id: string; config: FleetConfig; cards: Card[]; charterRevision: number } & NavProps) {
+export function LaneView({ id, config, cards, charterRevision, onSelect }: { id: string; config: FleetConfig; cards: Card[]; charterRevision: number } & NavProps) {
   const lane = config.lanes.find((l) => l.id === id);
   if (!lane) return <p className="p-6 text-[var(--text-muted)]">This lane no longer exists.</p>;
   const parent = config.lanes.find((l) => l.id === lane.parentMateId), children = config.lanes.filter((l) => l.parentMateId === id);
   const active = cards.filter((c) => c.mate === id && !isClosed(c)), repos = lane.allowedRepos.length ? lane.allowedRepos : config.repos.map((r) => r.id);
   const link = "cursor-pointer text-[var(--brand)] hover:underline text-left";
   return (
-    <WorkspaceDetail title="Lane configuration" sidebarCollapsed={sidebarCollapsed} onToggleSidebar={onToggleSidebar} action={<Button size="sm" onClick={() => onSelect({ kind: "chat", mateId: id })}>Open lane chat</Button>}>
+    <WorkspaceDetail title="Lane configuration" action={<Button size="sm" onClick={() => onSelect({ kind: "chat", mateId: id })}>Open lane chat</Button>}>
       <div className="space-y-2">
         <button type="button" className={link} onClick={() => onSelect(parent ? { kind: "lane", laneId: parent.id } : { kind: "chat", mateId: "firstmate" })}>Parent: {parent?.name ?? "First Mate"}</button>
         <div className="flex items-baseline gap-2.5 flex-wrap"><h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">{lane.name}</h1><code className="font-mono text-[12.5px] text-[var(--text-muted)]">{id}</code></div>
@@ -93,7 +93,7 @@ export function LaneView({ id, config, cards, charterRevision, sidebarCollapsed,
   );
 }
 
-export const ProjectView = memo(function ProjectView({ id, config, cards, secrets, sidebarCollapsed, onToggleSidebar, onSelect }: { id: string; config: Pick<FleetConfig, "repos" | "hosts">; cards: Card[]; secrets: Pick<SecretMeta, "scope" | "name">[] } & NavProps) {
+export const ProjectView = memo(function ProjectView({ id, config, cards, secrets, onSelect }: { id: string; config: Pick<FleetConfig, "repos" | "hosts">; cards: Card[]; secrets: Pick<SecretMeta, "scope" | "name">[] } & NavProps) {
   const repo = config.repos.find((r) => r.id === id), hostId = repo?.hostId, machine = config.hosts.find((h) => h.id === hostId)?.label ?? (hostId || "Automatic");
   const { active, recent } = useMemo(() => { const pc = cards.filter((c) => c.project === id).sort((a, b) => b.updatedAt - a.updatedAt); return { active: pc.filter((c) => !isClosed(c)), recent: pc.filter(isClosed).slice(0, 10) }; }, [id, cards]);
   const secretNames = [...new Set(secrets.filter((s) => s.scope === "global" || s.scope === id).map((s) => s.name))].sort();
@@ -103,7 +103,7 @@ export const ProjectView = memo(function ProjectView({ id, config, cards, secret
     ["Copy-on-write paths", repo.cowPaths.join(", ") || "None"],
   ] : [];
   return (
-    <WorkspaceDetail title="Project configuration" sidebarCollapsed={sidebarCollapsed} onToggleSidebar={onToggleSidebar}>
+    <WorkspaceDetail title="Project configuration">
       <div className="flex items-baseline gap-2.5 flex-wrap"><h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">{repo?.name ?? id}</h1>{repo && repo.name !== id && <code className="font-mono text-[12.5px] text-[var(--text-muted)]">{id}</code>}</div>
       {repo ? <>
         <SettingSection title="Configuration" description="Read-only project settings.">

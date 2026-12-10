@@ -10,7 +10,7 @@ import { Badge, Button, Input, SegmentedControl, Select, SettingRow, SettingSect
 export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models" | "accounts";
 interface Props {
   data: BootstrapPayload; initialTab?: SettingsTab; projectId?: string; theme: "dark" | "light";
-  sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onToggleTheme: (next: "dark" | "light") => void;
+  onToggleTheme: (next: "dark" | "light") => void;
   charterRevision: number; onOpenLane: (id: string) => void; onRefresh: () => Promise<void>; onAskFirstMate: (prompt: string) => void;
 }
 const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }> = [
@@ -19,11 +19,11 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }>
 ];
 const Notice = ({ text }: { text: string | null }) => text ? <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] text-[var(--text-secondary)]">{text}</div> : null;
 
-export function SettingsView({ data, initialTab = "general", projectId, theme, sidebarCollapsed, onToggleSidebar, onToggleTheme, charterRevision, onOpenLane, onRefresh, onAskFirstMate }: Props) {
+export function SettingsView({ data, initialTab = "general", projectId, theme, onToggleTheme, charterRevision, onOpenLane, onRefresh, onAskFirstMate }: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   useEffect(() => setTab(initialTab), [initialTab]);
   return <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-    <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center gap-2"><SidebarOpenButton show={sidebarCollapsed} onClick={onToggleSidebar} /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1></header>
+    <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center gap-2"><SidebarOpenButton /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1></header>
     <div className="flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-5 sm:px-7 py-7 flex flex-col md:flex-row gap-7 md:gap-10">
       <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0">
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className="h-4.5 w-4.5 text-[var(--text-muted)] shrink-0" /><span>{label}</span></button>)}
