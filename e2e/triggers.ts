@@ -6,7 +6,7 @@ import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
-export async function verifyTriggers(root: string, screenshot = false) {
+export async function verifyTriggers(root: string) {
   const home = join(root, "trigger-home"), ready = join(root, "ready");
   const start = async () => {
     const runtime = await createFleetInstance({ fleetHome: home, pollIntervalMs: 50, minWakeGapMs: 5, wakeCoalesceMs: 5, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
@@ -38,10 +38,6 @@ export async function verifyTriggers(root: string, screenshot = false) {
     await app.cli("pause", timer);
     const removed = await add(`check:test -f '${ready}'`, "Removed watch", "--every", "1s"); await app.cli("rm", removed);
     const event = await add("event:merge.landed project=demo", "Landing ready {{event.card.id}}");
-    if (screenshot) {
-      const shot = Bun.spawn([process.execPath, "e2e/screenshot.ts", app.server.url.href, "artifacts/triggers.png", "section[aria-label=Triggers]"], { stdout: "inherit", stderr: "inherit" });
-      assert.equal(await shot.exited, 0);
-    }
     await app.stop(); writeFileSync(ready, "ready"); app = await start();
     await app.expectWake("Watch ready");
     const land = async (project: string) => {

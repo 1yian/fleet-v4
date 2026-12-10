@@ -2,7 +2,7 @@ import { useContext, useEffect, useId, useRef, useState, type CSSProperties } fr
 import { Check, Ellipsis, House, Inbox, Moon, PanelLeftClose, Plus, Repeat, Search, Settings, Sun, X } from "lucide-react";
 import { BoardCardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
-import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig, TriggerSummary } from "../types.ts";
+import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, StatusDot } from "./ui.tsx";
@@ -13,7 +13,7 @@ export type NavView =
 
 interface Props {
   view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; lanes: LaneConfig[]; cards: Card[];
-  triggers?: TriggerSummary[]; repos: RepoConfig[]; hosts: HostConfig[];
+  repos: RepoConfig[]; hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
   initiatives: Initiative[]; diagnostics?: DiagnosticsReport; theme: "dark" | "light";
   onToggleTheme: () => void; onOpenPalette: () => void; onCreateLane: (name: string) => Promise<void>;
@@ -92,7 +92,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
   return null;
 }
 
-export function Sidebar({ view, onSelect, pulse, lanes, cards, triggers = [], repos, hosts, navigationPrefs, initiatives, diagnostics, theme, onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false }: Props) {
+export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false }: Props) {
   const [addingLane, setAddingLane] = useState(false), [newLaneName, setNewLaneName] = useState("");
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox", statusOf = useContext(BoardCardStatus);
@@ -151,17 +151,6 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, triggers = [], re
           </Collapsible>
           <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
         </div>
-        {triggers.length > 0 && <section aria-label="Triggers" className="space-y-1 px-3">
-          <h2 className="mb-2 text-[12px] font-medium text-[var(--text-muted)]">Triggers</h2>
-          {triggers.map((t) => <details key={t.id} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[12px]">
-            <summary className="cursor-pointer break-words text-[var(--text-secondary)]">{t.note}</summary>
-            <div className="mt-2 space-y-1 text-[var(--text-muted)]">
-              <p>{t.owner === "firstmate" ? "First Mate" : t.owner} · {t.state} · {t.fires} {t.fires === 1 ? "fire" : "fires"}</p>
-              <code className="block break-all select-text">{t.when}</code>
-              <span className="select-text">{t.id}</span>
-            </div>
-          </details>)}
-        </section>}
       </div>
 
       <div className="p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-1">
