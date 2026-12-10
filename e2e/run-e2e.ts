@@ -121,8 +121,15 @@ async function verifyFluidPlacement() {
     runtime.cards.queue(child.id);
     const resumed = runtime.cards.claimCard(child.id)!; await runtime.runWorkerCard(resumed);
     const afterResume = runtime.cards.get(child.id)!;
-    assert(afterResume.host === local.id && afterResume.worktreePath && fixture.git(afterResume.worktreePath, "rev-parse", "HEAD") === parentHead, "Offline worker did not resume from its managed checkpoint");
-    console.log("PASS: Classifier placement, offline exclusion, remote SSH env/shim/startup/cache, cross-machine parent HEAD & checkpoint failover.");
+    assert(afterResume.state === "queued" && afterResume.host === child.host && afterResume.worktreePath === child.worktreePath && afterResume.conversationId === child.conversationId, "Offline worktree owner must retain queued work");
+    runtime.configStore.upsertHost({ ...runtime.configStore.getHost("peer"), sshTarget: "peer.test" });
+    nextPlacement = local.id;
+    const claim = runtime.cards.claimCard(child.id)!;
+    const first = runtime.runWorkerCard(claim), duplicate = runtime.runWorkerCard(claim);
+    await Promise.all([first, duplicate]);
+    const returned = runtime.cards.get(child.id)!;
+    assert(first === duplicate && returned.host === child.host && returned.conversationId === child.conversationId && returned.worktreePath === child.worktreePath, "Repeated start must join the returned worker on its original host");
+    console.log("PASS: Classifier placement, offline exclusion, remote SSH env/shim/startup/cache, cross-machine parent HEAD & pinned return after offline retry.");
   } finally { server.stop(true); process.env["PATH"] = prevPath; await runtime.stop(); runtime.cards.close(); }
 }
 
