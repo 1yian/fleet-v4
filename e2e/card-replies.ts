@@ -15,7 +15,8 @@ const shots = process.argv[2], home = mkdtempSync(join(tmpdir(), "fleet-card-rep
 const config = new ConfigStore(home), firstMateCharter = "Coordinate the release export with the captain.";
 config.update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
 config.saveCharter("firstmate", firstMateCharter);
-const exportTitle = "Choose a format for the release export", choice = "Continue with CSV for the sample export";
+const exportTitle = "Choose a format for the release export", choice = "Continue";
+const isExportDecisionPrompt = (text: string) => text.startsWith("Captain message from card ") && text.includes(exportTitle) && text.endsWith(`\n\n${choice}`);
 const rolloutTitle = "Choose a rollout plan", direction = "Start with the pilot group and show me their feedback.";
 const confirmTitle = "Confirm worker restart policy", confirmLabel = "Confirm";
 const defaultApproveTitle = "Approve default action card", defaultApproveAck = "Approved via the default card button.";
@@ -65,7 +66,7 @@ const start = async () => {
           extractionPrompts.push(text);
           return fauxAssistantMessage('{"items":[]}');
         }
-        if (text.startsWith("Captain message from card ") && text.includes(exportTitle) && text.endsWith(choice)) {
+        if (isExportDecisionPrompt(text)) {
           owesExportAck = true;
           return fauxAssistantMessage("`FLEET_SILENT`");
         }
@@ -568,7 +569,7 @@ try {
   fixture = undefined;
   assert.equal(routedDecisionPrompts, 0, "Routing through the dependent does not also submit a First Mate decision turn");
 
-  assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.includes(choice)).length, 1, "First Mate received the original export choice once before retention");
+  assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && isExportDecisionPrompt(text)).length, 1, "First Mate received the original export choice once before retention");
   const retentionRequestStart = modelRequests.length;
   const retentionChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
   const exportAckId = retentionChat.find((m) => m.role === "assistant" && m.text === exportAck)?.id;
@@ -604,9 +605,7 @@ try {
   assert.equal(followUp.status, 200, await followUp.text());
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text === retentionFollowUpReply), "First Mate follow-up after the retention restart");
   const retentionRequests = modelRequests.slice(retentionRequestStart).filter(({ firstMate }) => firstMate).map(({ text }) => text);
-  assert.equal(retentionRequests.filter((text) => text === retentionFollowUp).length, 1, "The provider observed the follow-up turn");
-  assert.equal(retentionRequests.filter((text) => text.includes(choice)).length, 0, "Neither retention restart redelivers the export choice");
-  assert.equal(retentionRequests.filter((text) => text.includes("visible acknowledgement")).length, 0, "Neither retention restart requests another acknowledgement");
+  assert.deepEqual(retentionRequests, [retentionFollowUp], "Only the explicit follow-up reaches First Mate across both retention restarts");
   const afterFollowUp = await (await fetch(`${fixture.url}/api/chats/firstmate?limit=0`)).json() as { messages: ChatMessage[] };
   const savedIds = new Set(afterChurn.map((m) => m.id));
   assert.deepEqual(afterFollowUp.messages.filter((m) => m.role === "assistant" && !savedIds.has(m.id)).map((m) => m.text), [retentionFollowUpReply], "Only the follow-up adds an assistant row");
