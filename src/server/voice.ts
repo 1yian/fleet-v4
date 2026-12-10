@@ -107,7 +107,7 @@ export function voiceService(runtime: FleetRuntime) {
           downloads.set(slot, job);
           bump();
           const install = `want="transcribe-cpp==0.6.0 $(if ${cudaAvailable}; then echo cuda; else echo cpu; fi)"; test -x env/bin/python && test "$(cat env/.voice-setup 2>/dev/null)" = "$want" || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; rm -f env/.voice-setup; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; echo "$want" > env/.voice-setup; }`;
-          const body = `set -eu; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${install}`)}; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
+          const body = `set -eu; cd "$root"; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${install}`)}; test ! -f ${id}.gguf || exit 0; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
           void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
         } else if (b.action === "activate") {
           await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
@@ -149,7 +149,7 @@ export function voiceService(runtime: FleetRuntime) {
       text = z.object({ text: z.string() }).parse(await response.json()).text;
     } else {
       if (!snap.model) throw Error("Download and activate a local model in Settings > Voice.");
-      text = await run(snap.host, under('"$root/use.lock"', "SH", 30, "The voice runtime is being updated. Try recording again.", `cd "$root"; backend=auto; if ${cudaAvailable}; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${snap.model}.gguf "$backend"`), audio, 110_000);
+      text = await run(snap.host, under('"$root/use.lock"', "SH", 30, "The voice runtime is being updated. Try recording again.", `cd "$root"; backend=auto; if ${cudaAvailable} && grep -q " cuda$" env/.voice-setup 2>/dev/null; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${snap.model}.gguf "$backend"`), audio, 110_000);
     }
     if (!text.trim()) throw Error("No speech detected. Try recording again.");
     return { text: text.trim() };

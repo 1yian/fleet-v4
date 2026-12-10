@@ -26,9 +26,11 @@ export async function verifyVoice(home: string) {
   const target = process.env.FLEET_VOICE_REMOTE || "maverick";
   const remoteId = target.replace(/^.*@/u, "").replace(/[^a-z0-9_.-]/giu, "-");
   const remote = { ...local, id: remoteId, label: remoteId, sshTarget: target };
-  const temp = await runOnHost(remote, "mktemp -d /tmp/fleet-voice-e2e.XXXXXXXX");
-  if (!temp.ok || !/^\/tmp\/fleet-voice-e2e\.\w+$/u.test(temp.stdout.trim())) throw Error(`Cannot create remote test directory on ${target}: ${temp.stderr}`);
-  remote.fleetHome = temp.stdout.trim();
+  const frame = "@@fleet-voice-e2e@@";
+  const temp = await runOnHost(remote, `printf '%s\\n' ${frame}; mktemp -d /tmp/fleet-voice-e2e.XXXXXXXX`);
+  const tempDir = temp.stdout.slice(temp.stdout.lastIndexOf(frame) + frame.length).trim();
+  if (!temp.ok || !/^\/tmp\/fleet-voice-e2e\.\w+$/u.test(tempDir)) throw Error(`Cannot create remote test directory on ${target}: ${temp.stderr}`);
+  remote.fleetHome = tempDir;
   let server: ReturnType<typeof startFleetHttpServer> | undefined;
   try {
     runtime.configStore.upsertHost(remote);
