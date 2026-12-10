@@ -5,7 +5,7 @@ import { useMateStream } from "../liveStream.ts";
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
-import { Collapsible, StatusDot } from "./ui.tsx";
+import { Collapsible, FleetMark, StatusDot } from "./ui.tsx";
 
 export type NavView =
   | { kind: "inbox" } | { kind: "routines" } | { kind: "lane"; laneId: string } | { kind: "project"; projectId: string; mateId: string }
@@ -104,9 +104,9 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
   return (
     <aside className="fleet-sidebar w-[min(260px,90vw)] shrink-0 h-full bg-[var(--bg-sidebar)] flex flex-col select-none">
       <div className="h-14 shrink-0 px-3 flex items-center justify-between gap-1">
-        <button type="button" onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className="fleet-press flex items-center gap-2.5 rounded-lg px-1.5 py-1 text-left cursor-pointer hover:bg-[var(--bg-hover)]">
-          <span className="h-6 w-6 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] flex items-center justify-center text-[13px] font-semibold tracking-tighter">F</span>
-          <span className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">Fleet</span>
+        <button type="button" onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className="fleet-press flex items-center gap-2 rounded-lg px-1.5 py-1 text-left cursor-pointer hover:bg-[var(--bg-hover)]">
+          <FleetMark theme={theme} />
+          <span className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)] [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
         </button>
         <div className="flex items-center gap-1">
           <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"><Search className="h-3.5 w-3.5" /><span className="font-mono text-[11px]">⌘K</span></button>
