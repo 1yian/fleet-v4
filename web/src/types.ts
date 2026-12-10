@@ -18,7 +18,9 @@ import type { AccountStatus } from "../../src/router/modelRouter.ts";
 import type { SecretMeta } from "../../src/security/secretStore.ts";
 import type { DiagnosticsReport } from "../../src/system/diagnostics.ts";
 
+export interface TriggerSummary { id: string; owner: string; state: string; fires: number; note: string; when: string }
 export interface BootstrapPayload {
+  triggers: TriggerSummary[];
   config: FleetConfig; pulse: FleetPulse; cards: Card[]; initiatives: Initiative[]; inbox: Card[]; snoozed: Card[];
   captainDecisions: CaptainDecision[];
   accounts: AccountStatus[]; jev: DecisionStats;

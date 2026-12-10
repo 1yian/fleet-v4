@@ -10,6 +10,7 @@ import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders, isMultiplyTask } from "./fauxModels.ts";
+import { verifyTriggers } from "./triggers.ts";
 import { verifyMateRestart } from "./mate-restart.ts";
 
 const LIVE = process.argv.includes("--live") || process.env["FLEET_E2E_LIVE"] === "1";
@@ -556,7 +557,7 @@ async function run() {
       while (Date.now() < dl && !autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests")) await Bun.sleep(20);
       assert(autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests") && autoRt.dreaming.readScope("global").handbook.includes("Prefer E2E tests"), "Continuous dreaming failed");
       const chatBeforeWakes = autoRt.getChatHistory("firstmate").length, autoMateToken = autoRt.mintAxiToken({ role: "mate", mateId: "firstmate" });
-      assert((await autoRt.executeAxi(autoMateToken, ["wait", "c-1", "--on", "captain"])).exitCode === 2 && (await autoRt.executeAxi(autoMateToken, ["trigger", "ls"])).exitCode === 2, "Removed commands must fail");
+      assert((await autoRt.executeAxi(autoMateToken, ["wait", "c-1", "--on", "captain"])).exitCode === 2, "Removed wait command must fail");
       const directEscCard = autoRt.cards.create({ mate: "firstmate", title: "Direct escalate card", body: "Needs captain input", project: "demo-app", state: "held", holder: "firstmate" });
       const escRes = await autoRt.executeAxi(autoMateToken, ["escalate", directEscCard.id, "--summary", "Which option should we ship?"]);
       assert(escRes.exitCode === 0 && escRes.stdout.includes("holder: captain") && autoRt.cards.listInbox("active").some((c) => c.id === directEscCard.id) && autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Direct escalate failed");
@@ -613,10 +614,11 @@ async function run() {
 
 try {
   if (!LIVE && !fixtureChild) await launchFastFixture();
+  else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT, process.argv.includes("--shots"));
   else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
   else {
     const startedAt = performance.now();
-    if (!LIVE) { await verifyFluidPlacement(); await verifyJarvisCore(); }
+    if (!LIVE) { await verifyTriggers(E2E_ROOT); await verifyFluidPlacement(); await verifyJarvisCore(); }
     if (!process.argv.includes("--placement-only")) {
       await verifyMateRestart(E2E_ROOT); await run();
       if (!process.exitCode) console.log(`[6/6] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${((performance.now() - startedAt) / 1000).toFixed(2)}s!`);

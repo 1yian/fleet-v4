@@ -24,7 +24,10 @@ export async function createFleetInstance(opts?: {
 }): Promise<FleetRuntime> {
   const fleetHome = resolveFleetHome(opts?.fleetHome), configStore = new ConfigStore(fleetHome), cfg = configStore.get(), secretStore = new SecretStore(fleetHome), bus = new EventBus();
   const scrubber = new SecretScrubber(secretStore, (e) => bus.publish("security.redacted", { count: e.count, names: e.names }));
-  const cards = new CardStore(fleetHome, bus, (mate) => configStore.get().lanes.find((l) => l.id === mate)?.parentMateId ?? "firstmate");
+  const cards = new CardStore(fleetHome, bus, (mate) => configStore.get().lanes.find((l) => l.id === mate)?.parentMateId ?? "firstmate", (owner, project) => {
+    const lane = configStore.get().lanes.find((l) => l.id === owner);
+    if (!configStore.getRepo(project) || (owner !== "firstmate" && (!lane || (lane.allowedRepos.length && !lane.allowedRepos.includes(project))))) throw Error("Project unavailable to trigger owner");
+  }, (text) => scrubber.scrubText(text));
   const router = new ModelRouter(cfg), decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
   const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming, peerDiscovery: opts?.peerDiscovery, pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs, compactTokenThreshold: opts?.compactTokenThreshold, cacheColdMs: opts?.cacheColdMs, coldCompactMinTokens: opts?.coldCompactMinTokens, dreamEveryNTurns: opts?.dreamEveryNTurns, dreamEveryNCards: opts?.dreamEveryNCards, optchatBudget: opts?.optchatBudget, staleCardThresholdMs: opts?.staleCardThresholdMs });
@@ -65,14 +68,14 @@ async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
   } catch { process.stdout.write(`error: Fleet daemon unreachable at ${apiUrl}\nhelp: Start Fleet with \`fleet daemon start\` or \`fleet up\`\n`); return 1; }
 }
 
-const AXI_COMMANDS = new Set(["models", "cards", "card", "view", "dispatch", "initiative", "needs", "escalate", "return", "emit", "decide", "close", "cancel", "setup", "ui", "status"]);
+const AXI_COMMANDS = new Set(["trigger", "models", "cards", "card", "view", "dispatch", "initiative", "needs", "escalate", "return", "emit", "decide", "close", "cancel", "setup", "ui", "status"]);
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === "-v" || args[0] === "-V" || args[0] === "--version")) { console.log(FLEET_AXI_VERSION); return; }
   const cmd = args[0] ?? "up";
   if (AXI_COMMANDS.has(cmd)) { process.exitCode = await forwardAxiToDaemon(args); return; }
-  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet models | cards | card <id> | dispatch | initiative | needs | escalate | return | emit | close | cancel | status | setup | ui"); return; }
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet trigger | models | cards | card <id> | dispatch | initiative | needs | escalate | return | emit | close | cancel | status | setup | ui"); return; }
   if (cmd === "daemon") {
     const sub = args[1] ?? "status", fleetHome = resolveFleetHome();
     if (sub === "logs") { const raw = flagVal(args, "--lines") ?? flagVal(args, "-n"); return showDaemonLogs(fleetHome, { lines: raw ? Number(raw) || 100 : 100, follow: args.includes("--follow") || args.includes("-f") }); }

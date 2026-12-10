@@ -1,3 +1,4 @@
+import { TriggerStore } from "./triggers.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -50,15 +51,31 @@ const parseJson = <T>(raw: unknown, fb: T): T => { if (typeof raw !== "string" |
 const uiJson = (ui: CardUiPayload) => JSON.stringify(CardUiPayloadSchema.parse({ ...ui, promptId: randomUUID() }));
 
 export class CardStore {
+  readonly triggers: TriggerStore;
   readonly dbPath: string;
   private readonly db: Database;
   private counter = 0;
 
-  constructor(fleetHome: string, private readonly bus: EventBus, private readonly laneParent: (mate: string) => string = () => "firstmate") {
+  constructor(fleetHome: string, private readonly bus: EventBus, private readonly laneParent: (mate: string) => string = () => "firstmate", validateProject: (owner: string, project: string) => void, scrub: (text: string) => string) {
     this.dbPath = join(fleetHome, "board", "fleet.db");
     this.db = new Database(this.dbPath, { create: true });
     this.db.run("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.run(SCHEMA_SQL);
+    this.triggers = new TriggerStore(this.db, (trigger, event) => {
+      const render = (text: string) => scrub(text.replace(/\{\{event\.([\w.]+)\}\}/gu, (_, path: string) => {
+        let value: unknown = event;
+        for (const key of path.split(".")) value = value && typeof value === "object" && Object.hasOwn(value, key) ? (value as Row)[key] : undefined;
+        return typeof value === "string" || typeof value === "number" ? String(value) : "";
+      }));
+      const { spec, owner, id } = trigger, note = render(spec.note);
+      let cardId: string | undefined;
+      if (spec.do === "dispatch") {
+        validateProject(owner, spec.project!);
+        cardId = this.create({ mate: owner, title: note, body: render(spec.body!), project: spec.project, createdBy: `trigger:${id}` }).id;
+      }
+      this.emit("trigger.fired", null, { id, mate: owner }, { mate: owner, note: cardId ? `${note} (dispatched ${cardId})` : note, terminal: true });
+      return cardId ?? "wake";
+    }, () => this.bus.publish("trigger.updated", {}), validateProject);
     const addCol = (table: string, col: string, def: string, backfill?: string) => {
       if ((this.db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some((c) => c.name === col)) return;
       this.db.transaction(() => { this.db.run(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`); if (backfill) this.db.run(backfill); })();
@@ -508,6 +525,7 @@ export class CardStore {
       if (input.status === "failed") this.emit("card.failed", id, { card: updated });
       if (effect === "done") {
         this.emit("card.done", id, { card: updated, result: summary });
+        if (input.status === "merged") this.emit("merge.landed", id, { card: updated, commit: input.commit, pr: input.pr });
         unlocked = this.unlockDependents(id);
       } else if (effect === "hold") {
         this.emit("card.held", id, { card: updated, holder: updated.holder });

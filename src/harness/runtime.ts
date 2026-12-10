@@ -27,7 +27,7 @@ import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, InitiativeGrouping, type Drea
 import type { ModelRouter } from "../router/modelRouter.ts";
 import {
   bootstrapRemoteHost, createLocalWorkerExecutionEnv, createRemoteWorkerExecutionEnv, discoverGitReposOnHost,
-  inspectRepoOnHost, probeHost, provisionSkills, remoteAttachmentRefs, remoteCleanupScript, runOnHost, shellQuote,
+  inspectRepoOnHost, probeHost, provisionSkills, remoteAttachmentRefs, remoteCleanupScript, runHostCheck, runOnHost, shellQuote,
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult, type PeerDiscovery,
 } from "../runner/hosts.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, provisionWorktree, transferBranch } from "../runner/worktree.ts";
@@ -317,6 +317,7 @@ export class FleetRuntime {
 
   private createAxiBackend(_principal: AxiPrincipal): AxiBackend {
     return {
+      trigger: (owner, op, id, spec) => op === "add" ? { trigger: this.cards.triggers.add(owner, spec) } : op === "ls" ? { triggers: this.cards.triggers.list(owner) } : this.cards.triggers.manage(id, op, owner),
       getPulse: () => this.cards.getPulse(),
       listCards: (filter) => this.cards.list(filter),
       getCardDetail: (cardId) => {
@@ -857,6 +858,12 @@ export class FleetRuntime {
     if (this.stopped) return;
     for (const [id, abort] of this.activeWorkerAborts) if (this.cards.get(id)?.state !== "running") void abort();
     this.reapExpiredLeases();
+    const checks = this.cards.triggers.tick(async (spec) => {
+      const host = this.configStore.get().hosts.find((h) => h.id === (spec.machine ?? this.hostId));
+      if (!host?.enabled) throw Error("Machine unavailable");
+      return runHostCheck(host, spec.when.slice(6), spec.timeoutMs);
+    }, this.scrub).catch((err) => { this.bus.publish("trigger.error", { reason: this.scrub(String(err)) }); });
+    this.backgroundTicks.add(checks); void checks.finally(() => this.backgroundTicks.delete(checks));
     this.cards.resurfaceExpiredSnoozes();
     if (!this.draining) {
       const mates = new Set(["firstmate", ...this.configStore.get().lanes.map((l) => l.id)]);

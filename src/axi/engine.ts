@@ -24,6 +24,7 @@ export interface AxiSetupInput {
 export type ActionReply = Record<string, unknown> & { readonly status: string; readonly message: string };
 export interface AxiResult { readonly exitCode: 0 | 1 | 2; readonly stdout: string; readonly action?: StructuredAction; }
 export interface AxiBackend {
+  readonly trigger: (owner: string, op: string, id: string, spec: Record<string, unknown>) => Record<string, unknown>;
   readonly getPulse: () => FleetPulse;
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
   readonly getCardDetail: (cardId: string) => { readonly card: Card; readonly entries: readonly Entry[]; readonly initiative: { readonly id: string; readonly title: string } | null; readonly unblocks: readonly { readonly id: string; readonly title: string; readonly state: string }[] } | null;
@@ -229,7 +230,7 @@ const setupSettingsTab = (action: string): StructuredAction["settings"] =>
   action.includes("machine") ? "machines" : action.includes("repo") ? "projects" : action.includes("lane") ? "lanes" : "general";
 
 async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, projects, machines, and lanes\ncommands:\n  cards | card <id> | dispatch | initiative <id> | needs <id> | return | escalate | emit | close <id> | cancel <id> | models | accounts | status | skill [name [file]] | setup <action> | ui`;
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, projects, machines, and lanes\ncommands:\n  cards | card <id> | dispatch | trigger | initiative <id> | needs <id> | return | escalate | emit | close <id> | cancel <id> | models | accounts | status | skill [name [file]] | setup <action> | ui`;
   if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects, machines, and lanes", [`Run \`${bin} card <id>\` to inspect a card`, `Run \`${bin} dispatch --project <id> --body "<task>"\` to start work`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
@@ -237,6 +238,20 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
   if (cmd === "card" || cmd === "view") return handleCardView(backend, bin, rest);
   if (cmd === "status") return handleStatus(backend, bin, rest);
   if (cmd === "ui") return handleUi(principal, backend, bin, rest);
+  if (cmd === "trigger") {
+    const p = parseCmd(rest, "fleet trigger add|ls|show|pause|resume|rm [id]", "Manage your watches and scheduled wakes", {
+      when: ["string", "check:command, at:time, every:interval, cron:expression or event:type [filters]"], note: ["string", "Wake message"],
+      every: ["string", "Check interval (s/m/h/d)"], until: ["string", "Expire after duration"], timezone: ["string", "Schedule timezone (default UTC)"],
+      mode: ["string", "Check for success or changed stdout"], machine: ["string", "Host for shell checks"], "timeout-ms": ["number", "Check deadline"],
+      repeat: ["boolean", "Keep firing"], "max-fires": ["number", "Limit repeat fires"], do: ["string", "wake or dispatch"], project: ["string", "Dispatch project"], body: ["string", "Dispatch brief"],
+    });
+    if (!p.ok) return p.res;
+    const [op = "ls", id = ""] = p.pos;
+    if (!["add","ls","show","pause","resume","rm"].includes(op) || (op === "add" || op === "ls" ? p.pos.length > 1 : p.pos.length !== 2) || (op !== "add" && Object.keys(p.f).length)) return usageErr("Invalid trigger command", p.help);
+    const { ["max-fires"]: maxFires, ["timeout-ms"]: timeoutMs, ...spec } = p.f;
+    try { return ok(backend.trigger(principal.mateId, op, id, { ...spec, maxFires, timeoutMs })); }
+    catch (err) { return usageErr(String(err), p.help); }
+  }
   if (cmd === "models") { const p = parseCmd(rest, `${bin} models`, "Show current routing and health (read-only)", {}); return !p.ok ? p.res : p.pos.length || !backend.getModels ? usageErr("Read-only command", p.help) : ok(await backend.getModels(), { kind: "models", text: "Checked models", settings: "models", tone: "quiet" }); }
   if (cmd === "accounts") { const p = parseCmd(rest, `${bin} accounts [list|status]`, "List account status (read-only)", {}); return !p.ok ? p.res : p.pos.length > 1 || (p.pos[0] && !["list", "status"].includes(p.pos[0])) ? usageErr("Read-only command", p.help) : ok({ accounts: await backend.getAccounts() }); }
   if (cmd === "dispatch") {

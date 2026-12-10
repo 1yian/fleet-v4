@@ -165,7 +165,7 @@ export function App() {
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const sharedSidebarProps = {
     view, onSelect: selectView, pulse: data.pulse, lanes: data.config.lanes, cards: data.cards,
-    repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs, diagnostics: data.diagnostics, theme,
+    triggers: data.triggers, repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs, diagnostics: data.diagnostics, theme,
     onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")), onCreateLane: handleCreateLane, onRenameInitiative: renameInitiative, onDeleteInitiative: deleteInitiative,
   };
 

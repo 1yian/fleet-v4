@@ -37,6 +37,23 @@ fleet-worker lock release
 
 Workers report progress and completion with `fleet-worker report --status <working|note|in-review|done|merged|blocked|needs-decision|failed|stopped>`. Reporting `in-review` marks the card **In review** while the worker continues; reporting `merged` closes the card, releases its lock, unblocks dependents, and cleans up the worktree.
 
+## Triggers
+
+A mate can leave a watch on the board and end its turn. When it fires, the owning mate gets a wake without Jev screening.
+
+```sh
+fleet trigger add --when 'check:test -f ~/ready' --every 1m --until 24h --note 'Build is ready'
+fleet trigger add --when 'cron:0 9 * * 1-5' --timezone America/New_York --repeat --note 'Morning review'
+fleet trigger add --when 'event:merge.landed project=my-app' --do dispatch --project my-app --body 'Review {{event.card.id}}' --note 'Review the landing'
+fleet trigger ls
+fleet trigger show t-12345678
+```
+
+- Use `at:2027-01-08T09:00`, `every:2h`, or `cron:` with a five-field expression. Wall-clock schedules default to UTC. Missed intervals coalesce. Triggers fire once unless given `--repeat`; bound repeats with `--max-fires N` or expire after a duration with `--until`.
+- Checks run as the selected host user (`--machine ID`, default local), in its home with a clean environment. Use trusted predicates without credentials. Exit 1 means not ready; other errors back off. With `--mode changed`, the first successful stdout sets a baseline. The default timeout is 30000 ms; override with `--timeout-ms`. Remote checks require Perl.
+- Events replay from a persisted cursor: `card.done`, `card.canceled`, `card.closed` (either), `card.held`, `card.failed`, and `merge.landed` (a merged worker report). Filter on exact `project=`, `holder=`, and `mate=` values.
+- Inspect watches in the sidebar. Use `fleet trigger show <id>` for recent results, and `pause`, `resume`, or `rm` to manage your watches. Paused event triggers skip events received while paused.
+
 ## Architecture
 
 See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
