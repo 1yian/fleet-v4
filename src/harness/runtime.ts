@@ -49,7 +49,10 @@ export interface ChatToolTrace {
   readonly input: string; readonly output: string; readonly startedAt: number; readonly durationMs?: number;
   readonly actions?: readonly StructuredAction[];
 }
+type FleetWake = { readonly status: "screening" | "pending" | "delivered" | "quiet" | "incomplete" }
+  | { readonly status: "skipped"; readonly source: string; readonly reason: string };
 export interface ChatMessage {
+  readonly fleetWake?: FleetWake;
   readonly attachments?: Attachment[]; readonly awaitingReply?: string; readonly delivery?: BusyMode | "withdrawn" | "failed";
   readonly id: string; readonly mateId: string; readonly role: "user" | "assistant" | "system"; readonly text: string;
   readonly ts: number; readonly startedAt?: number; readonly model?: string; readonly thinking?: string; readonly durationMs?: number;
@@ -529,6 +532,8 @@ export class FleetRuntime {
     return msg;
   }
 
+  private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake); }
+
   private async runMateTurn(mateId: string, msg: ChatMessage, resumeNote?: string): Promise<ChatMessage> {
     const inbox = new CaptainInbox(); this.captainInboxes.set(mateId, inbox);
     try { return await this.driveMateTurn(mateId, msg, inbox, resumeNote); }
@@ -586,12 +591,18 @@ export class FleetRuntime {
         }
         const role = cleanText.trim() || hasVisual ? "assistant" : "system", transcript = hasVisual ? turnTranscript(turnContent) : deliveredText;
         const id = wakeRequest ? `${wakeRequest}-a` : `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
-        if (existing) { if (answerId !== undefined) seen.add(answerId); return existing; }
+        const wakeStatus = settled.status !== "done" ? "incomplete" : silentWake ? "quiet" : role === "assistant" ? "delivered" : "incomplete";
+        const recordWake = () => {
+          const row = wakeRequest && this.getChatHistory(mateId).find((m) => m.id === wakeRequest);
+          if (row) this.appendChatMessage(mateId, { ...row, fleetWake: { status: wakeStatus } });
+        };
+        if (existing) { recordWake(); if (answerId !== undefined) seen.add(answerId); return existing; }
         const startedAt = watch.value.entries.find(e => e.id === settled.entry)?.model?.[0]?.timestamp;
         const durationMs = startedAt === undefined ? undefined : Math.max(1, Date.now() - startedAt);
         const msg: ChatMessage = silentWake
           ? { id, mateId, role: "assistant", text: "", ts: Date.now(), startedAt, model: selectionLabel, durationMs }
           : this.appendChatMessage(mateId, { id, mateId, role, text: transcript, turnContent, ts: Date.now(), startedAt, model: selectionLabel, thinking: this.scrub(stream.finish(answer)) || undefined, durationMs, tools: toolsList.length ? toolsList : undefined });
+        recordWake();
         if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, transcript, Boolean(wakeRequest));
         if (answerId !== undefined) {
           const u = modelMessage?.usage, prevTokens = this.mateContext.get(mateId)?.tokens ?? 0, tokens = u ? u.input + u.cacheRead + u.cacheWrite : prevTokens;
@@ -635,7 +646,7 @@ export class FleetRuntime {
   private scheduleMateDream(mateId: string) {
     if (this.stopped || this.mateDreamInFlight.has(mateId)) return;
     this.mateDreamInFlight.add(mateId); this.dreaming.resetMateCounters(mateId);
-    const scope = mateId === "firstmate" ? "global" : mateId, excerpt = this.dreaming.buildRolloutExcerpt(mateId, this.getChatHistory(mateId).slice(-24)), dreamerCharter = this.configStore.getCharter("dreamer");
+    const scope = mateId === "firstmate" ? "global" : mateId, excerpt = this.dreaming.buildRolloutExcerpt(mateId, this.conversationHistory(mateId).slice(-24)), dreamerCharter = this.configStore.getCharter("dreamer");
     void Promise.all([excerpt.trim() ? this.dreaming.synthesizeRollout(scope, excerpt, dreamerCharter) : Promise.resolve(), this.dreaming.clusterInitiatives(mateId)])
       .then(() => { const id = this.mateConversations.get(mateId); if (id !== undefined) this.dreaming.refreshFrozenSummary(String(id), scope); })
       .catch((e) => this.reportDreamError(e)).finally(() => this.mateDreamInFlight.delete(mateId));
@@ -664,7 +675,7 @@ export class FleetRuntime {
   async dreamMate(mateId: string): Promise<ChatMessage> {
     const scope = mateId === "firstmate" ? "global" : mateId, dreamerCharter = this.configStore.getCharter("dreamer");
     this.dreaming.resetMateCounters(mateId);
-    const [res, clustered] = await Promise.all([this.dreaming.synthesizeRollout(scope, this.dreaming.buildRolloutExcerpt(mateId, this.getChatHistory(mateId).slice(-30)), dreamerCharter), this.dreaming.clusterInitiatives(mateId)]);
+    const [res, clustered] = await Promise.all([this.dreaming.synthesizeRollout(scope, this.dreaming.buildRolloutExcerpt(mateId, this.conversationHistory(mateId).slice(-30)), dreamerCharter), this.dreaming.clusterInitiatives(mateId)]);
     const convId = this.mateConversations.get(mateId); if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
     return this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-sys`, mateId, role: "system", text: `Memory updated (${scope}): ${res.changesSummary}${clustered.created || clustered.assigned ? ` Grouped ${clustered.assigned} card(s) across ${clustered.initiatives.length} initiative(s).` : ""}`, ts: Date.now() });
   }
@@ -679,7 +690,7 @@ export class FleetRuntime {
     if (kind === "heartbeat") await this.dreaming.clusterInitiatives();
     const dreamerCharter = this.configStore.getCharter("dreamer"), sel = await this.router.resolve("dreaming");
     if (!sel) {
-      const startedAt = new Date(), recentText = this.getChatHistory("firstmate").slice(-25).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
+      const startedAt = new Date(), recentText = this.conversationHistory("firstmate").slice(-25).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
       const saved = await this.dreaming.runProactiveDreamer(kind, recentText, dreamerCharter);
       this.recordDreamerHistory(kind, saved, startedAt);
       return saved;
@@ -707,7 +718,7 @@ export class FleetRuntime {
     await this.dreaming.clusterInitiatives();
     const dreamerCharter = this.configStore.getCharter("dreamer");
     for (const { mateId, scope } of [{ mateId: "firstmate", scope: "global" }, ...this.configStore.get().lanes.map((l) => ({ mateId: l.id, scope: l.id }))]) {
-      const history = this.getChatHistory(mateId);
+      const history = this.conversationHistory(mateId);
       if ((history.at(-1)?.ts ?? 0) > this.dreaming.readScope(scope).updatedAt) {
         await this.dreaming.synthesizeRollout(scope, history.slice(-40).map((m) => `${m.role}: ${m.text}`).join("\n"), dreamerCharter).catch((e) => this.reportDreamError(e));
         const convId = this.mateConversations.get(mateId); if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
@@ -830,7 +841,7 @@ export class FleetRuntime {
 
   private buildFullMateContext(mateId: string) {
     const optchatView = this.optchat.renderView(mateId);
-    const recentMessages = this.getChatHistory(mateId).slice(-24).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
+    const recentMessages = this.conversationHistory(mateId).slice(-24).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
     const openCards = this.cards.list({ mate: mateId }).filter((c) => c.state !== "done" && c.state !== "canceled");
     const openCardsSummary = openCards.map((c) => `${c.id} (${c.state}${c.workerStatus ? `/${c.workerStatus}` : ""}, holder=${c.holder}): ${c.title}`).join("\n") || "(no open cards)";
     return { optchatView, recentMessages, openCardsSummary };
@@ -868,15 +879,24 @@ export class FleetRuntime {
     if (!this.draining) {
       const mates = new Set(["firstmate", ...this.configStore.get().lanes.map((l) => l.id)]);
       this.mateTurns.poll(this.cards, mates, async (mate, batch) => {
-        if (!batch.terminal) {
+        const wakeId = `fleet-wake-${batch.batchId}`, notes = batch.notes.map((n) => `- ${n}`).join("\n");
+        const row = this.getChatHistory(mate).find((m) => m.id === wakeId && m.fleetWake) ?? this.appendChatMessage(mate, {
+          id: wakeId, mateId: mate, role: "system", text: this.scrub(notes), ts: Date.now(), fleetWake: { status: batch.terminal ? "pending" : "screening" },
+        });
+        const status = row.fleetWake?.status;
+        if (status === "skipped") return false;
+        if (status !== "screening" && status !== "pending") return true;
+        if (status === "screening") {
           const decision = await this.decisions.screenWake({ mateId: mate, ...this.buildFullMateContext(mate), wakeNotes: batch.notes });
           if (decision.value === "ignore") {
+            this.appendChatMessage(mate, { ...row, fleetWake: { status: "skipped", source: decision.source, reason: this.scrub(decision.reason) } });
             this.bus.publish("wake.screened_ignored", { mateId: mate, batchId: batch.batchId, notes: batch.notes, source: decision.source });
             return false;
           }
+          this.appendChatMessage(mate, { ...row, fleetWake: { status: "pending" } });
         }
-        const wakeId = `fleet-wake-${batch.batchId}`, prompt = `Fleet inbox for ${mate}:\n${batch.notes.map((n) => `- ${n}`).join("\n")}\n\nAct on what needs attention, or reply with exactly ${SILENT_WAKE_MARKER} if no message to the captain is needed.`;
-        await this.runMateTurn(mate, { id: wakeId, mateId: mate, role: "system", text: prompt, ts: Date.now() });
+        const prompt = `Fleet inbox for ${mate}:\n${notes}\n\nAct on what needs attention, or reply with exactly ${SILENT_WAKE_MARKER} if no message to the captain is needed.`;
+        await this.runMateTurn(mate, { ...row, text: prompt });
         return true;
       }, (mate, err) => this.bus.publish("wake.error", { mateId: mate, reason: this.scrub(String(err)) }));
     }
