@@ -81,7 +81,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const parsed = z.object({ chain: z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).nullable().optional(), useTypeSafe: z.boolean().optional() }).strict().safeParse(await req.json());
       if (!parsed.success || (parsed.data.chain === undefined && parsed.data.useTypeSafe === undefined) || (parsed.data.useTypeSafe !== undefined && tier !== "background")) return json({ error: "Invalid routing chain" }, 400);
       const tiers = { ...runtime.configStore.get().tiers }, { chain, useTypeSafe } = parsed.data, next = { ...tiers[tier] };
-      if (chain && chain.length > Math.max(64, next.chain?.length ?? 0)) return json({ error: "Invalid routing chain" }, 400);
+      if (chain && chain.length > Math.max(64, runtime.router.getTierChain(tier).length)) return json({ error: "Invalid routing chain" }, 400);
       if (chain === null) { delete next.chain; if (tier !== "background") delete next.useTypeSafe; } else if (chain) next.chain = chain;
       if (useTypeSafe !== undefined) next.useTypeSafe = useTypeSafe;
       if (next.chain || next.useTypeSafe !== undefined) tiers[tier] = next; else delete tiers[tier];

@@ -141,6 +141,7 @@ export class ModelRouter {
     for (const [name, entry] of Object.entries(tiers)) if (entry.chain) this.tierChains.set(name, entry.chain);
   }
 
+  getTierChain = (tier: string) => this.tierChains.get(tier) ?? [];
   private inheritedChain = (pi: string | null) => (pi ? this.piTiers[pi] : undefined);
 
   private subscriptions() {

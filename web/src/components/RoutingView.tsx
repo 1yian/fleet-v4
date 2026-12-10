@@ -9,11 +9,11 @@ interface RoutingSnapshot {
   readonly data: RoutingStatus | null;
   readonly writing: string;
   readonly stale: boolean;
-  readonly editing: string;
   readonly pendingClose: string;
+  readonly closed: { readonly tier: string } | null;
 }
 
-let snapshot: RoutingSnapshot = { data: null, writing: "", stale: false, editing: "", pendingClose: "" };
+let snapshot: RoutingSnapshot = { data: null, writing: "", stale: false, pendingClose: "", closed: null };
 let epoch = 0;
 const listeners = new Set<() => void>();
 const publish = (patch: Partial<RoutingSnapshot>) => {
@@ -36,7 +36,7 @@ async function refreshRouting() {
     throw e;
   }
   if (mine !== epoch) return false;
-  publish({ data: next, stale: false, pendingClose: "", editing: snapshot.editing === snapshot.pendingClose ? "" : snapshot.editing });
+  publish({ data: next, stale: false, pendingClose: "", closed: snapshot.pendingClose ? { tier: snapshot.pendingClose } : snapshot.closed });
   return true;
 }
 
@@ -310,9 +310,9 @@ function TierEditor({
     return resolveModelInfo(p.provider, p.pin, p.modelId).connected;
   });
 
-  const closePicker = () => {
+  const closePicker = (focusUid?: number) => {
     setPickerOpen(false);
-    requestAnimationFrame(() => addRef.current?.focus());
+    requestAnimationFrame(() => (focusUid === undefined ? addRef.current : handleRefs.current[focusUid])?.focus());
   };
 
   const move = (from: number, to: number, focusHandle = false) => {
@@ -344,8 +344,9 @@ function TierEditor({
 
   const addModel = (provider: string, modelId: string, effort: string) => {
     if (atLimit) return;
-    setDraft((prev) => [...prev, { uid: nextUid.current++, spec: buildSpec(provider, "", modelId, effort) }]);
-    closePicker();
+    const uid = nextUid.current++;
+    setDraft((prev) => [...prev, { uid, spec: buildSpec(provider, "", modelId, effort) }]);
+    closePicker(draft.length + 1 >= maxChain ? uid : undefined);
     setAnnouncement(`Added ${resolveModelInfo(provider, "", modelId).name}`);
   };
 
@@ -472,7 +473,7 @@ function TierEditor({
       </div>
 
       {pickerOpen && !atLimit ? (
-        <ModelPicker models={data.models} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={closePicker} />
+        <ModelPicker models={data.models} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={() => closePicker()} />
       ) : (
         <Button ref={addRef} variant="secondary" size="sm" disabled={atLimit} title={atLimit ? `Chains are limited to ${maxChain} models` : undefined} onClick={() => setPickerOpen(true)}>
           <Plus className="h-3.5 w-3.5" /> Add model
@@ -700,8 +701,13 @@ function ClassifierCard({
 }
 
 export function RoutingView() {
-  const { data, writing, stale, editing: editingTier } = useSyncExternalStore(subscribe, () => snapshot);
+  const { data, writing, stale, closed } = useSyncExternalStore(subscribe, () => snapshot);
+  const [editingTier, setEditingTier] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (closed) setEditingTier((current) => (current === closed.tier ? "" : current));
+  }, [closed]);
 
   const poll = useCallback(() => {
     pollRouting().then((applied) => { if (applied) setError(""); }, (e: unknown) => setError(errorMessage(e)));
@@ -780,7 +786,7 @@ export function RoutingView() {
                   tier={tier}
                   data={data}
                   editing={editingTier === tier.id}
-                  onToggleEdit={() => publish({ editing: editingTier === tier.id ? "" : tier.id })}
+                  onToggleEdit={() => setEditingTier(editingTier === tier.id ? "" : tier.id)}
                   saving={writing === tier.id}
                   locked={writing !== "" || stale}
                 />

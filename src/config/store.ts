@@ -12,6 +12,7 @@ const LEGACY_BACKGROUND_TIERS = ["compact", "dreaming", "decisions", "initiative
 export interface TierMigrationNotice { readonly from: readonly string[]; readonly lanes: number }
 
 const isLegacyTier = (t: string) => LEGACY_BACKGROUND_TIERS.some((l) => l === t);
+const withBackgroundLanes = (lanes: FleetConfig["lanes"]) => lanes.map((l) => (isLegacyTier(l.tier) ? { ...l, tier: "background" } : l));
 
 function foldLegacyBackgroundTiers(tiers: FleetConfig["tiers"], lanes: FleetConfig["lanes"]) {
   const legacy = LEGACY_BACKGROUND_TIERS.filter((t) => tiers[t]), movedLanes = lanes.filter((l) => isLegacyTier(l.tier));
@@ -19,7 +20,7 @@ function foldLegacyBackgroundTiers(tiers: FleetConfig["tiers"], lanes: FleetConf
   const rest = Object.fromEntries(Object.entries(tiers).filter(([t]) => t !== "background" && !legacy.some((l) => l === t)));
   const chain = [...new Set([tiers["background"], ...legacy.map((t) => tiers[t])].flatMap((e) => e?.chain ?? []))], useTypeSafe = tiers["background"]?.useTypeSafe ?? tiers["decisions"]?.useTypeSafe;
   const background = { ...(chain.length ? { chain } : {}), ...(useTypeSafe === undefined ? {} : { useTypeSafe }) };
-  return { legacy, movedLanes: movedLanes.length, lanes: lanes.map((l) => (isLegacyTier(l.tier) ? { ...l, tier: "background" } : l)), tiers: Object.keys(background).length ? { ...rest, background } : rest };
+  return { legacy, movedLanes: movedLanes.length, lanes: withBackgroundLanes(lanes), tiers: Object.keys(background).length ? { ...rest, background } : rest };
 }
 
 export class ConfigStore {
@@ -41,6 +42,7 @@ export class ConfigStore {
   private parseDisk(startup = false): FleetConfig {
     const parsed = FleetConfigSchema.parse(parseYaml(readFileSync(this.configPath, "utf8")) ?? {}), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
     if (cfg.repos.some((r) => r.cloneHostId === undefined)) { cfg.repos = cfg.repos.map((r) => (r.cloneHostId !== undefined ? r : { ...r, cloneHostId: r.hostId, hostId: ["fleet-v4", "cleo"].includes(r.id) ? "" : r.hostId })); this.writeConfig(cfg); }
+    if (!startup) cfg.lanes = withBackgroundLanes(cfg.lanes);
     const folded = startup ? foldLegacyBackgroundTiers(cfg.tiers, cfg.lanes) : null;
     if (folded) {
       cfg.tiers = folded.tiers; cfg.lanes = folded.lanes;
@@ -81,7 +83,7 @@ export class ConfigStore {
 
   upsertLane(lane: LaneConfig, charterText?: string): LaneConfig {
     if (lane.id === "firstmate" || lane.id === "dreamer") throw new Error(`${lane.id} is not a lane`);
-    if (isLegacyTier(lane.tier)) lane = { ...lane, tier: "background" };
+    lane = withBackgroundLanes([lane])[0]!;
     const lanes = upsertById(this.current.lanes, lane), seen = new Set([lane.id]);
     for (let parent = lane.parentMateId; parent && parent !== "firstmate"; ) {
       if (seen.has(parent)) throw new Error("Lane hierarchy cannot contain a cycle");
