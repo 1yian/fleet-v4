@@ -51,8 +51,8 @@ try {
         await page.waitForSelector('dialog[open] button[aria-label="Close navigation"]');
       }
       const sidebar = name === "desktop" ? "aside" : "dialog[open] aside";
-      const brand = `Array.from(document.querySelectorAll(${JSON.stringify(`${sidebar} button`)})).find(button => /^F\\s*Fleet$/.test(button.textContent.trim()))`;
-      assert.deepEqual(await page.eval(`Array.from((${brand}).children, el => el.textContent)`), ["F", "Fleet"], `${name}: Fleet brand`);
+      const brand = `Array.from(document.querySelectorAll(${JSON.stringify(`${sidebar} button`)})).find(button => button.textContent?.trim() === "Fleet" && button.querySelector("svg[data-fleet-mark]"))`;
+      assert.deepEqual(await page.eval(`Array.from((${brand}).children, el => el.tagName.toLowerCase() === "svg" ? el.getAttribute("data-fleet-mark") : el.textContent)`), ["dark", "Fleet"], `${name}: Fleet brand`);
       if (name !== "desktop") {
         if (shots) await page.screenshot(join(shots, `${name}-navigation.png`));
         await page.clickSelector('dialog[open] button[aria-label="Close navigation"]');

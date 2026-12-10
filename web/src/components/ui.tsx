@@ -1,5 +1,69 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { ChevronRight, PanelLeftOpen } from "lucide-react";
+
+const MERIDIAN_PALETTE = {
+  light: {
+    neA: ["#818cf8", "#4f46e5"],
+    neB: ["#4338ca", "#1e1b4b"],
+    swA: ["#18181b", "#09090b"],
+    swB: ["#71717a", "#27272a"],
+    fnA: ["#18181b", "#09090b"],
+    fnB: ["#52525b", "#27272a"],
+  },
+  dark: {
+    neA: ["#c7d2fe", "#6366f1"],
+    neB: ["#6366f1", "#312e81"],
+    swA: ["#ffffff", "#cbd5e1"],
+    swB: ["#94a3b8", "#334155"],
+    fnA: ["#f4f4f5", "#a1a1aa"],
+    fnB: ["#71717a", "#3f3f46"],
+  },
+} as const;
+
+export function FleetMark({ theme, className = "h-[23px] w-[23px] shrink-0" }: { theme: "dark" | "light"; className?: string }) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const suffix = theme === "dark" ? "d" : "l";
+  const c = MERIDIAN_PALETTE[theme];
+  const id = (name: string) => `${uid}-${name}-${suffix}`;
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true" data-fleet-mark={theme} className={className}>
+      <defs>
+        <linearGradient id={id("ne-a")} x1="59" y1="5" x2="26" y2="30" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={c.neA[0]} />
+          <stop offset="100%" stopColor={c.neA[1]} />
+        </linearGradient>
+        <linearGradient id={id("ne-b")} x1="59" y1="5" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={c.neB[0]} />
+          <stop offset="100%" stopColor={c.neB[1]} />
+        </linearGradient>
+        <linearGradient id={id("sw-a")} x1="29" y1="26" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={c.swA[0]} />
+          <stop offset="100%" stopColor={c.swA[1]} />
+        </linearGradient>
+        <linearGradient id={id("sw-b")} x1="38" y1="35" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={c.swB[0]} />
+          <stop offset="100%" stopColor={c.swB[1]} />
+        </linearGradient>
+        <linearGradient id={id("fn-a")} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor={c.fnA[0]} />
+          <stop offset="100%" stopColor={c.fnA[1]} />
+        </linearGradient>
+        <linearGradient id={id("fn-b")} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor={c.fnB[0]} />
+          <stop offset="100%" stopColor={c.fnB[1]} />
+        </linearGradient>
+      </defs>
+      <polygon fill={`url(#${id("ne-a")})`} points="59,5 26,18 34.5,29.5" />
+      <polygon fill={`url(#${id("ne-b")})`} points="59,5 46,38 34.5,29.5" />
+      <polygon fill={`url(#${id("sw-a")})`} points="5,59 18,26 29.5,34.5" />
+      <polygon fill={`url(#${id("sw-b")})`} points="5,59 38,46 29.5,34.5" />
+      <polygon fill={`url(#${id("fn-a")})`} points="6,6 24.5,13 18.5,18.5" />
+      <polygon fill={`url(#${id("fn-b")})`} points="6,6 13,24.5 18.5,18.5" />
+      <polygon fill={`url(#${id("fn-a")})`} points="58,58 51,39.5 45.5,45.5" />
+      <polygon fill={`url(#${id("fn-b")})`} points="58,58 39.5,51 45.5,45.5" />
+    </svg>
+  );
+}
 
 export const SidebarOpenButton = ({ show, onClick }: { show?: boolean; onClick?: () => void }) => !show || !onClick ? null : (
   <button type="button" onClick={onClick} title="Open sidebar (Cmd+B)" aria-label="Open sidebar" className="fleet-press fleet-pop-in hidden md:inline-flex items-center justify-center rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><PanelLeftOpen className="h-4.5 w-4.5" /></button>
