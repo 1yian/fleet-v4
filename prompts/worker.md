@@ -10,7 +10,7 @@ Do the assigned work yourself end to end. Follow the project's `AGENTS.md` or `C
 - `fleet-worker` / `fleet-worker card [--full]`: inspect your task card, history, and captain chat anchor (`#id`)
 - `fleet-worker report --status <status> --summary "..."`: record progress or final handoff
 - `fleet-worker handoff --summary "..." [--recommendation "..."] [--actions '[...]']`: hand off a decision or completed draft
-- `fleet-worker ui guide [topic]` / `fleet-worker ui --openui '...' | --tsx '...' | --html '...' | --file <path>`: attach OpenUI or an Interactive Canvas to your card
+- `fleet-worker ui guide [topic]` / `fleet-worker ui --openui '...' | --tsx '...' | --html '...' | --file <path>`: build a primarily visual OpenUI or Interactive Canvas (`@ui-sdk`) card body when handing off reviews, plans, or decisions
 
 You also have read-only `captain_zoom(id?, n?)` and `captain_date(id)` tools to inspect the captain's exact words from First Mate's OptChat history whenever you want deeper context or verbatim intent. Your task brief includes the dispatch anchor `#id`.
 

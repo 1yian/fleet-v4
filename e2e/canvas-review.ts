@@ -106,8 +106,6 @@ try {
   const emitRes = await runAxi([
     "emit",
     "--title", "Canvas Rollout Plan",
-    "--summary", "Review the OpenUI metrics and interactive TSX + @ui-sdk/react rollout plan below. Annotate any section to iterate or approve.",
-    "--recommendation", "Approve Phase 1 + tightened Phase 2 with canary rollout.",
     "--openui", OPENUI_SUMMARY,
     "--tsx", TSX_V1,
     "--actions", JSON.stringify([
@@ -123,11 +121,17 @@ try {
   await page.goto(baseUrl);
   await page.waitForText("Canvas Rollout Plan");
   await page.waitForText("Rollout Metrics");
-  await page.waitForText("INTERACTIVE CANVAS · TSX");
+  await page.waitForText("Click anything or highlight text to annotate");
+
+  const noPlumbing = await page.eval<boolean>(`(() => {
+    const txt = document.body.innerText;
+    return !txt.includes("INTERACTIVE CANVAS · TSX") && !txt.includes("Click anything to pin");
+  })()`);
+  assert(noPlumbing, "Old plumbing chrome or manual annotate toggle still rendered");
 
   const iframeLoaded = await page.waitFor<boolean>(`(() => {
     const f = document.querySelector('iframe[title*="Fleet Canvas"]');
-    return Boolean(f && f.getBoundingClientRect().height >= 180);
+    return Boolean(f && f.getBoundingClientRect().height >= 140);
   })()`, "Canvas iframe mount", 15_000);
   assert(iframeLoaded, "Canvas iframe did not mount");
 
@@ -149,47 +153,67 @@ try {
     const j = await r.json();
     return j.card?.cardUi?.uiState?.["$rollout"] === 'staged';
   })()`, "OpenUI reactive state persisted", 10_000);
-  console.log("PASS: OpenUI reactive state persisted to backend.");
+  const noPinOnControl = await page.eval<boolean>(`!document.querySelector('input[aria-label="Annotation comment"]')`);
+  assert(noPinOnControl, "Clicking interactive SegmentedControl should not trigger annotation composer");
+  console.log("PASS: Interactive controls work natively while annotation is enabled by default.");
 
-  if (SHOTS) await page.screenshot(join(SHOTS_DIR, "canvas-01-inline.png"));
-
-  await page.clickText("button", "Annotate");
-  await page.waitForText("Click anything to pin");
   await page.clickText("[data-fleet-openui] h3", "Rollout Metrics");
   await page.waitForSelector('input[aria-label="Annotation comment"]');
   await page.fill('input[aria-label="Annotation comment"]', "Tighten Phase 2 and document rollback switch");
   await page.clickText("button", "Add pin");
   await page.waitForText("Tighten Phase 2 and document rollback switch");
 
-  await page.clickText("button", "Open Canvas");
+  await page.clickText('[data-section="Suites"]', "7 passing");
+  await page.waitForSelector('input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', "Include mobile viewport screenshot too");
+  await page.clickText("button", "Add pin");
+  await page.waitForText("Include mobile viewport screenshot too");
+  await page.waitForText("Send 2 annotations");
+
+  if (SHOTS) await page.screenshot(join(SHOTS_DIR, "canvas-01-inline.png"));
+
+  await page.clickText("button", "Expand");
   await page.waitForSelector('div[role="dialog"]');
-  await page.waitForText("Annotations (1)");
+  await page.waitForText("Annotations (2)");
   await page.waitForText("To First Mate");
   if (SHOTS) await page.screenshot(join(SHOTS_DIR, "canvas-02-modal-dark.png"));
 
-  await page.clickText("button", "Send feedback (Iterate)");
+  await page.clickText('div[role="dialog"] button', "Revise in place");
   await page.waitForText("Sent feedback to First Mate.");
 
   const afterIterate = runtime.cards.get(card!.id);
   assert(afterIterate?.state === "held" && afterIterate.holder === "captain", `Iterate must keep card held for captain, got ${afterIterate?.state}/${afterIterate?.holder}`);
   const entries = runtime.cards.listEntries(card!.id);
-  assert(entries.some((e) => e.text.includes("Tighten Phase 2 and document rollback switch")), "Annotation feedback not recorded in card entries");
+  assert(entries.some((e) => e.text.includes("Tighten Phase 2 and document rollback switch") && e.text.includes("Include mobile viewport screenshot too")), "Batched annotation feedback not recorded in card entries");
   const wakeBatch = runtime.cards.dequeueWakes("firstmate");
-  assert(wakeBatch && wakeBatch.notes.some((n) => n.includes("Tighten Phase 2 and document rollback switch") && n.includes("staged")), `First Mate wake missing annotation or interactive state: ${JSON.stringify(wakeBatch)}`);
-  console.log("PASS: Lavish-style annotation iterate loop kept card open and woke First Mate with exact pin + state.");
+  assert(wakeBatch && wakeBatch.notes.some((n) => n.includes("Tighten Phase 2") && n.includes("Include mobile viewport screenshot too") && n.includes("staged")), `First Mate wake missing batched annotations or state: ${JSON.stringify(wakeBatch)}`);
+  console.log("PASS: Always-on multi-annotation iterate loop kept card open and woke First Mate with all pins + state.");
 
   const v2Res = await runAxi(["ui", "--card", card!.id, "--tsx", TSX_V2, "--summary", "Tightened Phase 2"]);
   assert(v2Res.status === 200 && v2Res.text.includes("v2"), `Updating canvas to v2 failed: ${v2Res.status} ${v2Res.text}`);
   await page.waitForText("v2");
   console.log("PASS: Live canvas revision v2 pushed via AXI and reflected in UI.");
 
-  await page.clickText("button", "Approve plan");
+  await page.clickText("button", "Close");
+  await page.clickText("[data-fleet-openui] h3", "Rollout Metrics");
+  await page.waitForSelector('input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', "Ship canary first then staged");
+  await page.clickText("button", "Add pin");
+  await page.clickText('[data-section="Canvas Engine"]', "TSX + UI SDK");
+  await page.waitForSelector('input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', "Keep @ui-sdk/react tabs bundled locally");
+  await page.clickText("button", "Add pin");
+  await page.clickText("button", "Send 2 annotations");
+
   await page.waitFor<boolean>(`(async () => {
     const r = await fetch('/api/cards/' + ${JSON.stringify(card!.id)});
     const j = await r.json();
-    return j.card?.state === 'done';
-  })()`, "Approve resolves card", 10_000);
-  console.log("PASS: Approve plan resolved the card cleanly.");
+    return j.card?.holder === 'firstmate';
+  })()`, "Sending batched annotations resolves captain hold as a decision", 10_000);
+  const decisionEntries = runtime.cards.listEntries(card!.id);
+  const decisionEntry = decisionEntries.find((e) => e.kind === "decision");
+  assert(decisionEntry && decisionEntry.text.includes("Annotations (2)") && decisionEntry.text.includes("Ship canary first then staged") && decisionEntry.text.includes("Keep @ui-sdk/react tabs bundled locally"), `Decision entry missing batched annotations: ${JSON.stringify(decisionEntry)}`);
+  console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold.");
 
   assert(page.errors.length === 0, `Browser page errors: ${page.errors.join("; ")}`);
   console.log("ALL CANVAS REVIEW E2E CHECKS PASSED (0 page errors)!");

@@ -254,7 +254,7 @@ const Metric = defineComponent({
   name: "Metric",
   ...FLEET_OPENUI_SCHEMAS.Metric,
   component: ({ props, bindSource }) => (
-    <div {...bindSource?.()} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 min-w-0">
+    <div {...bindSource?.()} data-section={props.label} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 min-w-0">
       <div className="text-[11px] font-medium text-[var(--text-muted)] truncate">{props.label}</div>
       <div className={`mt-1 text-[17px] font-semibold tracking-tight tabular-nums ${TONE_TEXT[props.tone ?? "primary"] ?? "text-[var(--text-primary)]"}`}>{String(props.value)}</div>
       {props.delta && <div className="mt-0.5 text-[11px] text-[var(--text-secondary)] tabular-nums">{props.delta}</div>}

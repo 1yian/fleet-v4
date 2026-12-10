@@ -120,9 +120,8 @@ body { padding: 16px; }
 :where(p, h1, h2, h3, h4, li, td, th) { overflow-wrap: anywhere; }
 :where(img, svg, video, canvas) { max-width: 100%; height: auto; }
 [data-revision] { position: relative; outline: 1px dashed var(--brand-border); outline-offset: 4px; border-radius: 8px; }
-.fleet-annotate-mode * { cursor: crosshair !important; }
-#fleet-hover-ring { position: fixed; pointer-events: none; z-index: 99990; border: 2px solid var(--brand); background: var(--brand-soft); border-radius: 6px; transition: all 60ms ease; display: none; }
-#fleet-hover-tag { position: absolute; top: -22px; left: 0; background: var(--brand); color: #fff; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+#fleet-hover-ring { position: fixed; pointer-events: none; z-index: 99990; border: 1.5px dashed var(--brand); background: var(--brand-soft); border-radius: 6px; transition: all 60ms ease; display: none; }
+#fleet-hover-tag { position: absolute; top: -21px; left: 0; background: var(--brand); color: #fff; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .fleet-pin-dot { position: fixed; z-index: 99995; width: 22px; height: 22px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; border: 2px solid var(--bg-canvas); box-shadow: 0 2px 8px rgba(0,0,0,0.3); cursor: pointer; transform: translate(-50%, -50%); }
 .fleet-pin-pulse { outline: 2px solid var(--brand) !important; outline-offset: 3px !important; transition: outline-color 200ms ease; }
 </style>`;
@@ -133,8 +132,10 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   const channel = params.get("channel") || "";
   if (params.get("theme") === "dark") document.documentElement.classList.add("dark");
   let state = {};
-  let annotateMode = false;
+  let annotateMode = true;
   let pins = [];
+  let pointerDown = null;
+  let suppressNextClick = false;
   const post = (payload) => window.parent && window.parent.postMessage({ ...payload, channel }, "*");
 
   window.fleetCanvas = {
@@ -201,7 +202,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
       const dot = document.createElement("button");
       dot.type = "button";
       dot.className = "fleet-pin-dot";
-      dot.textContent = String(idx + 1);
+      dot.textContent = String(typeof p.num === "number" ? p.num : idx + 1);
       dot.title = p.comment || p.targetLabel || "Annotation";
       dot.style.left = Math.min(window.innerWidth - 14, Math.max(14, r.right - 6)) + "px";
       dot.style.top = Math.max(14, r.top + 6) + "px";
@@ -221,13 +222,31 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   };
 
   const isOverlay = (el) => !el || el === ring || el === tag || (pinLayer && pinLayer.contains(el));
+  const isInteractive = (el) => {
+    if (!el || !el.closest) return false;
+    if (el.closest("button,a[href],input,select,textarea,option,optgroup,label,summary,[contenteditable]:not([contenteditable='false']),[data-fleet-no-annotate]")) return true;
+    const widget = el.closest("[role='button'],[role='checkbox'],[role='combobox'],[role='menuitem'],[role='menuitemcheckbox'],[role='menuitemradio'],[role='option'],[role='radio'],[role='switch'],[role='tab'],[role='slider'],[role='treeitem']");
+    return Boolean(widget);
+  };
+  const pickAnnotatable = (el) => {
+    if (!el || el.nodeType !== 1 || isOverlay(el) || el === document.documentElement || el === document.body) return null;
+    if (el.id === "fleet-canvas-root") return null;
+    return el;
+  };
+
+  document.addEventListener("pointerdown", (ev) => {
+    pointerDown = { x: ev.clientX, y: ev.clientY };
+  }, true);
+
+  document.addEventListener("mouseleave", () => { ring.style.display = "none"; }, true);
 
   document.addEventListener("mousemove", (ev) => {
     if (!annotateMode) { ring.style.display = "none"; return; }
     ensureOverlays();
-    const el = ev.target;
-    if (!el || el.nodeType !== 1 || isOverlay(el) || el === document.documentElement || el === document.body) { ring.style.display = "none"; return; }
+    const el = pickAnnotatable(ev.target);
+    if (!el || (!ev.altKey && isInteractive(el))) { ring.style.display = "none"; return; }
     const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) { ring.style.display = "none"; return; }
     ring.style.display = "block";
     ring.style.left = r.left + "px";
     ring.style.top = r.top + "px";
@@ -236,13 +255,28 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     tag.textContent = targetLabel(el);
   }, true);
 
+  document.addEventListener("mouseup", (ev) => {
+    if (!annotateMode) return;
+    const sel = window.getSelection()?.toString().trim() || "";
+    if (sel.length < 2) return;
+    const el = pickAnnotatable(ev.target);
+    if (!el || isInteractive(el)) return;
+    suppressNextClick = true;
+    setTimeout(() => { suppressNextClick = false; }, 0);
+    post({ type: "fleet:pin-request", targetLabel: targetLabel(el), selector: cssPath(el), quote: sel.slice(0, 180) });
+  }, true);
+
   document.addEventListener("click", (ev) => {
+    if (suppressNextClick) { suppressNextClick = false; return; }
     if (!annotateMode && !ev.altKey) return;
-    const el = ev.target;
-    if (!el || el.nodeType !== 1 || isOverlay(el)) return;
+    const el = pickAnnotatable(ev.target);
+    if (!el) return;
+    if (!ev.altKey && isInteractive(el)) return;
+    const moved = pointerDown ? Math.hypot(ev.clientX - pointerDown.x, ev.clientY - pointerDown.y) : 0;
+    const sel = window.getSelection()?.toString().trim() || "";
+    if (moved > 6 && sel.length < 2) return;
     ev.preventDefault();
     ev.stopPropagation();
-    const sel = window.getSelection()?.toString().trim() || "";
     const snippet = sel || (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 140);
     post({ type: "fleet:pin-request", targetLabel: targetLabel(el), selector: cssPath(el), quote: snippet });
   }, true);

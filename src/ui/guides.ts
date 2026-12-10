@@ -5,12 +5,15 @@ export type UiGuideTopic = (typeof UI_GUIDE_TOPICS)[number];
 
 const INDEX_GUIDE = `# Fleet Visual UI & Canvas Guide
 
-Fleet gives you two visual surfaces, both sharing the same click-to-annotate & text-highlight feedback loop:
+Make captain-facing cards, plans, proposals, comparisons, and merge reviews **primarily visual**.
+When you attach OpenUI or an Interactive Canvas to a card, **that visual IS the entire card body** - do not write a prose wall in \`--summary\` / \`--recommendation\` / \`--consequences\` and bolt a widget underneath. Put the whole review (screenshots, diagrams, metrics, tradeoffs, risks, recommendation callout, interactive controls) directly in the visual surface.
+
+The entire UI is **annotatable by default** (Lavish-style): the captain can click any block, screenshot, row, or diagram node - or highlight any text - to stack multiple numbered annotations and send them all together as a decision (or request a live \`v2\` revision in place).
 
 1. **OpenUI (\`--openui\`)** - Declarative, reactive native Fleet components.
-   Use for: inline chat visuals, metrics, comparison tables, charts, diffs, timelines, checklists, and interactive option pickers with \`$variables\`.
+   Use for: clean visual review cards, screenshot galleries, metrics, comparison tables, charts, diffs, timelines, checklists, and interactive option/scope pickers with \`$variables\`.
 2. **Interactive Canvas (\`--tsx\`, \`--html\`, or \`--file\`)** - File-backed versioned (\`v1\`, \`v2\`, ...) sandboxed TSX/HTML pages with Fleet theme tokens and pre-bundled \`react\`, \`lucide-react\`, \`@ui-sdk/core\`, and \`@ui-sdk/react\`.
-   Use for: plans, scratchpads, architecture diagrams, interactive prototypes, side-by-side mockups, drag-to-reorder roadmaps, pan/zoom boards, and rich merge reviews with screenshots.
+   Use for: rich plans, scratchpads, pan/zoom architecture diagrams, interactive prototypes, side-by-side mockups, drag-to-reorder roadmaps, resizable before/after comparisons, and bespoke visual reviews.
 
 ## Commands
 
@@ -20,8 +23,9 @@ Fleet gives you two visual surfaces, both sharing the same click-to-annotate & t
 - Attach or revise a card's visual / Canvas (\`v1\` -> \`v2\` live reload):
   \`fleet ui --card <card_id> --openui '<openui-lang>'\`
   \`fleet ui --card <card_id> --tsx '<tsx>' | --html '<html>' | --file <path> [--title "..."] [--summary "..."]\`
-- Surface a decision / planning / merge-review card to Captain's Inbox:
-  \`fleet emit --title "..." --summary "..." [--card <id>] [--openui '...' | --tsx '...' | --html '...' | --file <path>] [--actions '[...]']\`
+- Surface a primarily visual decision / planning / merge-review card to Captain's Inbox (\`--summary\` is optional when a visual is attached - omit it or keep it to a 1-line plain-text fallback):
+  \`fleet emit --title "..." --openui '...' [--card <id>] [--actions '[...]']\`
+  \`fleet emit --title "..." --tsx '...' | --file <path> [--card <id>] [--actions '[...]']\`
 - Worker visual attachment:
   \`fleet-worker ui --openui '...' | --tsx '...' | --html '...' | --file <path>\`
 

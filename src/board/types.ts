@@ -60,7 +60,7 @@ export type CanvasMeta = z.infer<typeof CanvasMetaSchema>;
 export const CanvasAnnotationSchema = z.object({
   id: z.string().min(1),
   version: z.number().int().positive().optional(),
-  source: z.enum(["canvas", "openui"]),
+  source: z.enum(["canvas", "openui", "card"]),
   targetLabel: z.string().min(1),
   selector: z.string().optional(),
   quote: z.string().optional(),

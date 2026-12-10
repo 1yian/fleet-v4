@@ -1007,7 +1007,8 @@ export class FleetRuntime {
     const action = card.cardUi?.actions.find((a) => a.id === input.actionId);
     if (input.actionId && !action && input.actionId !== "reply" && (card.cardUi?.actions.length || (input.actionId !== "approve" && input.actionId !== "decline"))) return card;
     if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
-    const summary = feedbackText ? `${action?.label ?? input.actionId ?? "Reply"}:\n${feedbackText}` : (action?.label ?? input.actionId ?? "Reply");
+    const defaultLabel = annotations.length ? `Annotations (${annotations.length})` : "Reply";
+    const summary = feedbackText ? `${action?.label ?? input.actionId ?? defaultLabel}:\n${feedbackText}` : (action?.label ?? input.actionId ?? defaultLabel);
     this.optchat.append("firstmate", "user", `Decision on ${card.id} (${card.title}): ${summary}`);
     const standalone = card.kindSource === "mate:emit" || (!card.project && !card.conversationId);
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
