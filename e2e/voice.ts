@@ -32,6 +32,7 @@ export async function verifyVoice(home: string) {
   if (!await Bun.file(wav).exists()) throw Error("Supply the known speech fixture via FLEET_VOICE_WAV (see docs/voice.md).");
   mkdirSync(dir, { recursive: true });
   const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
+  const localHostname = hostname().split(".")[0] || "local";
   const target = process.env.FLEET_VOICE_REMOTE || "maverick";
   const remoteId = target.replace(/^.*@/u, "").replace(/[^a-z0-9_.-]/giu, "-");
   const remote = { ...runtime.configStore.getLocalHost(), id: remoteId, label: remoteId, sshTarget: target };
@@ -48,7 +49,7 @@ export async function verifyVoice(home: string) {
   process.env.FLEET_VOICE_ORIGIN = `http://127.0.0.1:${configured.port}`;
   let server: ReturnType<typeof startFleetHttpServer> | undefined;
   try {
-    runtime.configStore.update({ hosts: [remote] });
+    runtime.configStore.update({ hosts: [] });
     const local = runtime.configStore.voiceHosts().find(host => !host.sshTarget);
     if (!local) throw Error("Voice did not offer a local machine.");
     server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
@@ -79,10 +80,11 @@ export async function verifyVoice(home: string) {
         await page.getByRole("button", { name: "Voice", exact: true }).click();
       };
       for (const [index, host] of [local, remote].entries()) {
+        if (index) runtime.configStore.update({ hosts: [remote] });
         await openVoice();
         const select = page.getByLabel("Voice machine");
         if (await select.inputValue() !== host.id) await select.selectOption(host.id);
-        const name = index ? expectedModel("FLEET_VOICE_REMOTE_MODEL", host.id) : expectedModel("FLEET_VOICE_LOCAL_MODEL", hostname());
+        const name = index ? expectedModel("FLEET_VOICE_REMOTE_MODEL", host.id) : expectedModel("FLEET_VOICE_LOCAL_MODEL", localHostname);
         const row = page.getByText(name, { exact: true }).locator("../..");
         await row.getByText("Recommended", { exact: true }).waitFor();
         await row.getByRole("button", { name: `Download ${name}`, exact: true }).click();
@@ -102,6 +104,13 @@ export async function verifyVoice(home: string) {
           return { status: res.status, error: (await res.json()).error as string };
         }, before);
         if (stale.status !== 422 || !/Voice settings changed/u.test(stale.error)) throw Error(`${host.id}: stale recording was not rejected: ${JSON.stringify(stale)}`);
+        if (!index) {
+          runtime.configStore.upsertHost({ ...remote, id: localHostname, label: localHostname });
+          await openVoice();
+          await select.getByRole("option", { name: localHostname, exact: true }).waitFor({ state: "attached" });
+          if (await select.inputValue() !== local.id) throw Error("Adding an SSH machine with the server hostname changed the selected local fallback.");
+          await row.getByText("Active", { exact: true }).waitFor();
+        }
         const width = index ? "phone" : "desktop";
         if (index) await page.setViewportSize({ width: 390, height: 844 });
         await page.screenshot({ path: join(dir, `${width}-settings.png`) });

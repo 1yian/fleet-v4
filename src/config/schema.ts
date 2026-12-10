@@ -37,7 +37,7 @@ export const RoutingTierSchema = z.object({ chain: z.array(z.string()).min(1).op
 
 const VoiceModelSchema = z.enum(["nano", "full"]);
 const VoiceSelectionSchema = z.object({ model: VoiceModelSchema, destination: z.string() });
-const VoiceSchema = z.object({ provider: z.enum(["local", "groq"]).default("local"), host: z.string().default(""), active: z.record(z.string(), VoiceSelectionSchema.or(VoiceModelSchema)).default({}) });
+const VoiceSchema = z.object({ provider: z.enum(["local", "groq"]).default("local"), host: z.string().default(""), active: z.record(z.string(), VoiceSelectionSchema).default({}) });
 const FleetConfigInputSchema = z.object({
   voice: VoiceSchema.prefault({}),
   dataDir: z.string().default(""), host: z.string().default("127.0.0.1"), port: z.number().int().positive().default(4100),
@@ -51,7 +51,7 @@ const FleetConfigInputSchema = z.object({
 export const fleetConfigSchema = (voiceHosts: (hosts: HostConfig[]) => HostConfig[]) => FleetConfigInputSchema.transform(config => {
   const hosts = voiceHosts(config.hosts);
   const active = Object.fromEntries(Object.entries(config.voice.active).flatMap(([id, selection]) =>
-    typeof selection !== "string" && hosts.some(host => host.id === id && voiceDestination(host) === selection.destination) ? [[id, selection] as const] : []));
+    hosts.some(host => host.id === id && voiceDestination(host) === selection.destination) ? [[id, selection] as const] : []));
   return { ...config, voice: { ...config.voice, active } };
 });
 export type FleetConfig = z.infer<ReturnType<typeof fleetConfigSchema>>;
