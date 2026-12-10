@@ -56,28 +56,36 @@ export class AccountStore implements CredentialStore {
   async delete(id: string) { await this.queue; const entries = this.entries(); entries[id] = { detached: true }; this.save(entries); }
 }
 
-interface Progress { id: string; state: "starting" | "authorize" | "code" | "done" | "failed"; url?: string; userCode?: string; }
+interface Progress { id: string; state: "starting" | "authorize" | "code" | "verifying" | "done" | "failed"; url?: string; userCode?: string; error?: string; }
 
 export class AccountSignIn {
   private current?: { view: Progress; controller: AbortController; answer?: (value: string) => void };
-  constructor(private router: ModelRouter) {}
+  constructor(private router: ModelRouter, private scrub: (message: string) => string) {}
   view = (id: string) => (this.current?.view.id === id ? this.current.view : null);
   cancel(id: string) { if (this.view(id)) { this.current?.controller.abort(); this.current = undefined; } }
-  submit(id: string, value: string) { if (!this.view(id) || !this.current?.answer) throw new Error("No pending prompt"); this.current.answer(value); this.current.answer = undefined; }
+  submit(id: string, value: string) { if (this.view(id)?.state !== "code" || !this.current?.answer) throw new Error("No pending prompt"); this.current.view.state = "verifying"; this.current.answer(value); this.current.answer = undefined; }
   start(base: string, existing?: string) {
     if (!bases.some((b) => b === base) || (existing && accountBase(existing) !== base)) throw new Error("Invalid provider");
     const oauth = this.router.models.getProvider(base)?.auth.oauth; if (!oauth) throw new Error("Provider unavailable");
-    this.current?.controller.abort();
+    if (this.current && !["done", "failed"].includes(this.current.view.state)) return null;
     const controller = new AbortController(), id = crypto.randomUUID(), flow: NonNullable<typeof this.current> = { view: { id, state: "starting" }, controller };
+    const code = new Promise<string>((resolve) => { flow.answer = resolve; });
     this.current = flow;
+    controller.signal.addEventListener("abort", () => {
+      flow.view = { id, state: "failed", error: "Sign-in expired. Start again." };
+      flow.answer?.("");
+    }, { once: true });
     const timeout = setTimeout(() => controller.abort(), 15 * 60_000); timeout.unref();
     void oauth.login({
       signal: controller.signal,
       prompt: async (p) => {
         if (p.type === "select") { const method = base === "anthropic" ? "copy_code" : "device_code"; if (p.options.some((o) => o.id === method)) return method; }
         if (base !== "anthropic" || !["text", "manual_code", "secret"].includes(p.type)) throw new Error("Unsupported prompt");
-        flow.view.state = "code";
-        return new Promise<string>((resolve, reject) => { controller.signal.throwIfAborted(); controller.signal.addEventListener("abort", () => reject(new Error("Canceled")), { once: true }); flow.answer = resolve; });
+        controller.signal.throwIfAborted();
+        if (flow.view.state !== "verifying") flow.view.state = "code";
+        const input = await code;
+        controller.signal.throwIfAborted();
+        return input;
       },
       notify: (e) => {
         if (e.type !== "device_code" && e.type !== "auth_url") return;
@@ -86,14 +94,26 @@ export class AccountSignIn {
         const allowed = e.type === "device_code" ? ["user_code", "userCode", "code"] : ["client_id", "response_type", "scope", "redirect_uri", "code", "code_challenge", "code_challenge_method", "state"];
         const params = new URLSearchParams(); for (const key of allowed) { const v = url.searchParams.get(key); if (v !== null) params.set(key, v); }
         url.search = params.toString(); url.hash = "";
-        flow.view = { id, state: "authorize", url: url.href, ...(e.type === "device_code" ? { userCode: e.userCode } : {}) };
+        controller.signal.throwIfAborted();
+        flow.view.url = url.href;
+        if (flow.view.state === "starting") flow.view.state = base === "anthropic" ? "code" : "authorize";
+        if (e.type === "device_code") flow.view.userCode = e.userCode;
       },
     }).then((credential) => {
       controller.signal.throwIfAborted();
       if (existing && this.router.accounts.meta(existing).detached) throw new Error("Account disconnected");
       const target = existing ?? `${base}-${id}`;
       this.router.accounts.put(target, credential); this.router.didSignIn(target); flow.view = { id, state: "done" };
-    }).catch(() => { flow.view = { id, state: "failed" }; }).finally(() => clearTimeout(timeout));
+    }).catch(async (err: unknown) => {
+      if (controller.signal.aborted) return;
+      let message = err instanceof Error ? err.message : "Provider unavailable";
+      if (flow.view.state === "verifying") {
+        for (const part of (await code).split("#").filter(Boolean)) message = message.replaceAll(part, "[redacted]");
+      }
+      const status = message.match(/\bstatus=(\d{3})\b/u)?.[1];
+      const reason = this.scrub(message.split(/(?:;|\n|\burl=|\bbody=|\bdetails=)/iu)[0] ?? "").replace(/https?:\/\/\S+|\bBearer\s+\S+|[\w-]+#[\w-]+|\b[\w-]{24,}\b|\b\w+\s*=\s*\S+/giu, "[redacted]").trim().slice(0, 200);
+      flow.view = { id, state: "failed", error: `${reason || "Provider sign-in failed"}${status ? ` (HTTP ${status})` : ""}` };
+    }).finally(() => { flow.answer = undefined; clearTimeout(timeout); });
     return { id };
   }
 }

@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import type { AccountStatus } from "../types.ts";
-import { Badge, Button, SettingSection } from "./ui.tsx";
+import { Badge, Button, Input, SettingSection } from "./ui.tsx";
 
 const providers = [["openai-codex", "Codex", "ChatGPT"], ["xai", "Grok", "xAI"], ["anthropic", "Claude", "Anthropic"]] as const;
-interface Challenge { id: string; state: string; url?: string; userCode?: string; }
+interface Challenge { id: string; state: string; url?: string; userCode?: string; error?: string; }
 
 async function request<T>(path = "", method = "GET", body?: unknown): Promise<T> {
   const r = await fetch(`/api/accounts${path}`, { method, cache: "no-store", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
-  if (!r.ok) throw new Error("Account request failed");
+  if (!r.ok) throw new Error((await r.json()).error || "Account request failed");
   return r.json();
 }
 
@@ -23,7 +23,7 @@ export function AccountsView() {
       try {
         const c = await request<Challenge>(`/login/${flow}`);
         if (!active) return;
-        if (["done", "failed"].includes(c.state)) { setFlow(""); setChallenge(null); setMessage(c.state === "done" ? "Account connected." : "Sign-in did not complete. Try again."); await refresh(); }
+        if (["done", "failed"].includes(c.state)) { setFlow(""); setChallenge(null); setCode(""); setMessage(c.state === "done" ? "Account connected." : `Sign-in failed: ${c.error}`); await refresh(); }
         else { setChallenge(c); timer = setTimeout(poll, 1000); }
       } catch { if (active) { setFlow(""); setChallenge(null); setMessage("Sign-in is no longer available."); } }
     }
@@ -31,8 +31,8 @@ export function AccountsView() {
     return () => { active = false; clearTimeout(timer); void request(`/login/${flow}`, "DELETE").catch(() => {}); };
   }, [flow]);
   const login = async (provider: string, account?: string) => {
-    try { setCode(""); setFlow((await request<{ id: string }>("/login", "POST", { provider, account })).id); setMessage("Waiting for provider…"); }
-    catch { setMessage("Could not start sign-in."); }
+    try { setCode(""); setFlow((await request<{ id: string }>("/login", "POST", { provider, account })).id); setMessage(""); }
+    catch (err) { setMessage(err instanceof Error ? err.message : "Could not start sign-in."); }
   };
   const change = async (id: string, body?: unknown) => {
     try { await request(`/${encodeURIComponent(id)}`, body ? "PATCH" : "DELETE", body); await refresh(); setMessage("Account updated."); }
@@ -42,16 +42,20 @@ export function AccountsView() {
   return (
     <div className="space-y-5">
       <div><h2 className="text-lg font-semibold">Accounts</h2><p className="text-sm text-[var(--text-secondary)]">Manage the subscriptions Fleet can use. Preferences apply within a provider.</p></div>
-      {message && <p role="status">{message}</p>}
+      {message && <p role="status" className="break-words">{message}</p>}
       {flow && (
         <SettingSection title="Finish sign-in">
-          <div className="space-y-2 p-4">
-            {challenge?.url && <a className="underline" href={challenge.url} target="_blank" rel="noreferrer">Open provider sign-in ↗</a>}
+          <div ref={(el) => { if (el && !challenge) el.scrollIntoView({ block: "center" }); }} className="space-y-3 p-4 text-sm">
+            {!challenge?.url && <p>Waiting for provider…</p>}
+            {challenge?.url && <div><a className="inline-flex min-h-11 items-center underline" href={challenge.url} target="_blank" rel="noopener noreferrer">Open provider sign-in ↗</a>
+              <details><summary className="cursor-pointer text-[var(--text-secondary)]">Link not opening?</summary><label className="block pt-2">Copy this link into your browser<Input readOnly value={challenge.url} onFocus={(e) => e.target.select()} /></label></details></div>}
             {challenge?.userCode && <p>Enter this device code: <strong>{challenge.userCode}</strong></p>}
+            {challenge?.state === "verifying" && <p role="status">Verifying code…</p>}
             {challenge?.state === "code" && (
-              <form onSubmit={(e) => { e.preventDefault(); void request(`/login/${flow}`, "POST", { code }).then(() => { setCode(""); setMessage("Verifying code…"); }).catch(() => setMessage("Cannot submit code.")); }}>
-                <label>Paste provider code <input type="password" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} /></label>
-                <Button type="submit">Submit</Button>
+              <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void request(`/login/${flow}`, "POST", { code }).then(() => { setCode(""); setChallenge((c) => c?.id === flow ? { ...c, state: "verifying" } : c); }).catch(() => setMessage("Cannot submit code.")); }}>
+                <label className="block">After signing in, paste the full code Anthropic shows you.
+                  <Input className="mt-2" aria-label="Authorization code" placeholder="code#state" type="password" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} /></label>
+                <Button variant="primary" type="submit" disabled={!code.trim()}>Submit code</Button>
               </form>
             )}
             <Button onClick={() => { setFlow(""); setChallenge(null); setCode(""); setMessage("Sign-in canceled."); }}>Cancel</Button>
