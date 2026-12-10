@@ -193,6 +193,8 @@ try {
     mate: "firstmate", title: confirmTitle, body: "Confirm that resumed workers stay pinned to one machine.", state: "held", holder: "captain",
     cardUi: { actions: [{ id: "confirm", label: confirmLabel, effect: "approve", style: "primary", isDefault: true, declines: false }, { id: "cancel", label: "Cancel", effect: "decline", style: "secondary", isDefault: false, declines: true }], uiState: {} },
   });
+  const chatFile = join(home, "harness", "chats", "firstmate.json");
+  const chatTempPath = `${chatFile}.tmp`;
   const optchatBeforeConfirm = optchatVerbatimEntries(fixture.runtime, "firstmate");
   const optchatLog = join(home, "harness", "optchat", "firstmate", "log.jsonl");
   const sequentialLog = readFileSync(optchatLog, "utf8");
@@ -243,7 +245,34 @@ try {
   const readableLegacySuffix = `{"text":"malformed\nnull\n${legacyRecord(legacyId, legacyText)}\n{"text":"legacy malformed before torn write\n`;
   const tornTail = '{"text":"torn';
   appendFileSync(optchatLog, readableLegacySuffix + tornTail);
+  const savedBeforeRecovery = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  const exportBubble = savedBeforeRecovery.find((m) => m.cardReply?.id === exportCard.id)!;
+  assert(savedBeforeRecovery.some((m) => m.id === `${exportBubble.id}-a`), "The export already has a persisted acknowledgement");
+  const chatWithPendingCleanup = JSON.stringify(savedBeforeRecovery.map((m) => m.id === exportBubble.id ? { ...m, awaitingReply: m.id } : m));
+  writeFileSync(chatFile, chatWithPendingCleanup);
+  mkdirSync(chatTempPath);
+  try {
+    fixture = await start();
+    const history = fixture.runtime.getChatHistory("firstmate");
+    assert.equal(history.filter((m) => m.role === "assistant" && m.text === confirmAck).length, 1, "Fleet serves the existing acknowledgement during the chat write outage");
+    assert.equal(history.find((m) => m.id === confirmBubble?.id)?.archived, false, "Failed archive cleanup keeps the live marker pending");
+    assert.equal(history.find((m) => m.id === exportBubble.id)?.awaitingReply, exportBubble.id, "Failed acknowledgement cleanup keeps the live marker pending");
+    assert.equal(readFileSync(chatFile, "utf8"), chatWithPendingCleanup, "Failed cleanup leaves the persisted chat untouched");
+    assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.endsWith(confirmArchive)).length, 1, "OptChat recovers even while the chat file cannot be saved");
+    for (const id of [confirmCard.id, exportCard.id]) {
+      assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === id), "Failed startup cleanup reports the affected card");
+      assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === id), "Failed cleanup does not broadcast unsaved state");
+    }
+  } finally { rmdirSync(chatTempPath); }
+  await fixture.close();
+  fixture = undefined;
   fixture = await start();
+  const recoveredChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  const recoveredConfirm = recoveredChat.find((m) => m.id === confirmBubble?.id);
+  const recoveredExport = recoveredChat.find((m) => m.id === exportBubble.id);
+  assert(recoveredConfirm && recoveredConfirm.archived === undefined, "Restart retains the bubble and persists archive cleanup when chat writes recover");
+  assert(recoveredExport && recoveredExport.awaitingReply === undefined, "Restart retains the bubble and persists acknowledgement cleanup when chat writes recover");
+  assert.equal(recoveredChat.filter((m) => m.role === "assistant" && m.text === exportAck).length, 1, "Cleanup leaves one export acknowledgement");
   fixture.runtime.optchat.append("legacy-gap", "user", "New turn after recovery");
   assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "legacy-gap"), recoveredGapEntries, "Recovered legacy history accepts the next sequential entry");
   assert(readFileSync(legacyGapPath, "utf8").startsWith(`${legacyGapLog}\n`), "Appending preserves every legacy byte and supplies the missing separator");
@@ -385,7 +414,6 @@ try {
   const decisionId = `captain-${restartAckEntry.id}`, resumeId = `${decisionId}-resume`;
   const noticePrefix = `Fleet restarted before acknowledging card ${restartAckCard.id} (${restartAckTitle}).`;
   const savedNotice = `${noticePrefix} Continuing.`;
-  const chatFile = join(home, "harness", "chats", "firstmate.json");
   const savedChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
   const savedResume = savedChat.find((m) => m.id === resumeId);
   assert.equal(savedResume?.text, `${noticePrefix} Some tool work may be incomplete. Continuing.`, "Shutdown reports actual running tool work without exposing its command");
@@ -452,7 +480,6 @@ try {
   const blockedSource = fixture.runtime.cards.create({ mate: "firstmate", title: `${dependencyTitle} during a chat outage`, body: "Select a region without a writable chat transcript.", state: "held", holder: "captain" });
   const blockedDependent = fixture.runtime.cards.create({ mate: "ops", title: outageDependentTitle, body: "Deploy after approval.", needs: [blockedSource.id] });
   const chatBeforeOutage = readFileSync(chatFile, "utf8");
-  const chatTempPath = `${chatFile}.tmp`;
   mkdirSync(chatTempPath);
   try {
     assert.equal((await resolveCard(blockedOrdinary.id, { actionId: "midnight" })).status, 200);

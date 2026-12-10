@@ -315,7 +315,7 @@ export class FleetRuntime {
         }
         if (msg.cardReply?.kind && (!msg.awaitingReply || history.some((m) => m.id === `${msg.id}-a`))) {
           const archived = this.reconcileCardArchive(msg);
-          if (msg.awaitingReply || archived !== msg) this.appendChatMessage(msg.mateId, { ...archived, awaitingReply: undefined, delivery: undefined });
+          if (msg.awaitingReply || archived !== msg) this.trySaveCardReply({ ...archived, awaitingReply: undefined, delivery: undefined });
           continue;
         }
         if (msg !== saved) this.appendChatMessage(msg.mateId, msg);
@@ -659,6 +659,15 @@ export class FleetRuntime {
     return msg;
   }
 
+  private reportCardReplyError(row: ChatMessage, error: unknown) {
+    this.bus.publish("chat.card_reply_error", { mateId: row.mateId, cardId: row.cardReply?.id, reason: this.scrub(String(error)) });
+  }
+
+  private trySaveCardReply(row: ChatMessage): boolean {
+    try { this.appendChatMessage(row.mateId, row); return true; }
+    catch (error) { this.reportCardReplyError(row, error); return false; }
+  }
+
   private receiveCaptainCardReply(card: Card, entry: Entry, deliver = true) {
     const mateId = "firstmate", id = `captain-${entry.id}`;
     const kind = cardDecisionKind(entry);
@@ -667,12 +676,10 @@ export class FleetRuntime {
       id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: deliver ? id : undefined,
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
-    const reportError = (error: unknown) => this.bus.publish("chat.card_reply_error", { mateId, cardId: card.id, reason: this.scrub(String(error)) });
-    let msg: ChatMessage;
-    try { msg = this.appendChatMessage(mateId, deliver ? row : this.reconcileCardArchive(row)); }
-    catch (error) { reportError(error); return; }
+    const msg = deliver ? row : this.reconcileCardArchive(row);
+    if (!this.trySaveCardReply(msg)) return;
     if (!kind) this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, msg.text));
-    if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg)).catch(reportError);
+    if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg)).catch((error) => this.reportCardReplyError(msg, error));
   }
 
   private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake && !m.cardReply?.routed); }
@@ -689,7 +696,13 @@ export class FleetRuntime {
     const prompt = cardReply
       ? `Captain message from card ${cardReply.id} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}\n\n${text}`
       : resumeNote ?? text;
-    const ack = (id: string) => { const msg = this.getChatHistory(mateId).find((m) => m.id === id); if (msg?.awaitingReply) this.appendChatMessage(mateId, { ...msg, awaitingReply: undefined, delivery: undefined }); };
+    const ack = (id: string) => {
+      const msg = this.getChatHistory(mateId).find((m) => m.id === id);
+      if (!msg?.awaitingReply) return;
+      const cleared = { ...msg, awaitingReply: undefined, delivery: undefined };
+      if (msg.cardReply?.kind) this.trySaveCardReply(cleared);
+      else this.appendChatMessage(mateId, cleared);
+    };
     const { conv, selectionLabel, tier } = await this.ensureMateConversation(mateId), prevCtx = this.mateContext.get(mateId);
     if (prevCtx && prevCtx.tokens >= this.coldCompactMinTokens && Date.now() - prevCtx.lastTurnAt >= this.cacheColdMs) await this.performMateCompaction(mateId, "cache_cold", conv);
     const convKey = String(conv.id), liveTools = new Map<string, ChatToolTrace>();
@@ -846,7 +859,7 @@ export class FleetRuntime {
           const row = this.getChatHistory(mateId).find((m) => m.id === requestId);
           if (row) {
             const archived = this.reconcileCardArchive(row);
-            if (archived !== row) this.appendChatMessage(mateId, archived);
+            if (archived !== row) this.trySaveCardReply(archived);
           }
         }
         if (existing) { recordWake(); if (answerId !== undefined) seen.add(answerId); deliverDeferred(); return existing; }
