@@ -613,6 +613,8 @@ async function run() {
       assert(JSON.stringify(savedPiTiers["nm-default"]) === JSON.stringify(initialPiTiers.tiers["nm-default"]) && JSON.stringify(savedPiDoc["rules"]) === JSON.stringify(initialPiTiers.rules) && JSON.stringify(savedPiDoc["cooldowns"]) === JSON.stringify(initialPiTiers.cooldowns) && savedPiDoc["override"] === initialPiTiers.override, "Other keys, tiers, and cnp rule in pi tiers.json must remain untouched");
       assert(existsSync(`${piTiersPath}.bak`) && JSON.stringify(JSON.parse(readFileSync(`${piTiersPath}.bak`, "utf8"))) === JSON.stringify(initialPiTiers), "Backup of pi tiers.json must contain previous contents");
       assert(!runtime.configStore.get().tiers["reviewer"], "Reviewer edits must not write to fleet.yaml");
+      const collidingPin = await fetch(`${baseUrl}/api/models/reviewer`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chain: ["claude@claude/claude-opus-5-5:low"] }) });
+      assert(collidingPin.status === 422 && JSON.stringify((JSON.parse(readFileSync(piTiersPath, "utf8")) as { tiers: Record<string, { chain: string[] }> }).tiers["reviewer"]?.chain) === JSON.stringify(["claude/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:low"]), `Pin that collides with a Pi alias must be rejected without changing pi tiers.json: ${collidingPin.status}`);
 
       await page.reload();
       await page.waitForSelector('aside nav[aria-label="Main navigation"] button');

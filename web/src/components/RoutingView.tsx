@@ -276,7 +276,9 @@ function TierEditor({
 }) {
   const nextUid = useRef(1);
   const [draft, setDraft] = useState<DraftItem[]>(() =>
-    tier.entries.map((entry) => ({ uid: nextUid.current++, spec: buildSpec(entry.provider, entry.account ?? "", entry.model, entry.effort) })),
+    tier.storage === "pi"
+      ? tier.entries.map((entry) => ({ uid: nextUid.current++, spec: buildSpec(entry.provider, entry.account ?? "", entry.model, entry.effort) }))
+      : tier.chain.map((spec) => ({ uid: nextUid.current++, spec })),
   );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -374,7 +376,7 @@ function TierEditor({
           const { provider, pin, modelId, effort } = parseSpec(item.spec);
           const { name, matches, efforts, connected: itemConnected } = resolveModelInfo(provider, pin, modelId);
           const effortOptions = efforts.includes(effort as (typeof ALL_EFFORTS)[number]) ? efforts : [...efforts, effort];
-          const accountIds = [...new Set([...matches.map((m) => m.account), ...(pin ? [pin] : [])])];
+          const accountIds = [...new Set([...matches.map((m) => m.account).filter((id) => !piTier || !data.piAliases.includes(id)), ...(pin ? [pin] : [])])];
           const isDropTarget = dropIndex === i && dragIndex !== null && dragIndex !== i;
 
           return (

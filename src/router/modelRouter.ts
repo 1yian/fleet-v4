@@ -116,6 +116,7 @@ export class ModelRouter {
   private readonly lastUsed = new Map<string, number>();
   private readonly providerTemplates = new Map<string, Provider>();
   private readonly accountAliases = new Map<string, readonly string[]>();
+  private readonly piAccountAliases = new Map<string, readonly string[]>();
   private readonly tierChains = new Map<string, readonly string[]>();
   private readonly piTiers: Record<string, readonly string[]> = {};
   private overrides: FleetConfig["tiers"] = {};
@@ -137,7 +138,7 @@ export class ModelRouter {
     this.syncProviders();
     const loaded = readPiTiers(this.piTiersPath);
     this.piTiersSig = piTiersSignature(this.piTiersPath);
-    for (const [alias, ids] of Object.entries(loaded.accounts)) this.accountAliases.set(alias, ids);
+    for (const [alias, ids] of Object.entries(loaded.accounts)) { this.accountAliases.set(alias, ids); this.piAccountAliases.set(alias, ids); }
     Object.assign(this.piTiers, loaded.tiers);
     this.applyTiers(config.tiers);
   }
@@ -148,8 +149,8 @@ export class ModelRouter {
     const loaded = readPiTiers(this.piTiersPath);
     if (sig && !loaded.present) return;
     this.piTiersSig = sig;
-    this.accountAliases.clear();
-    for (const [alias, ids] of Object.entries(loaded.accounts)) this.accountAliases.set(alias, ids);
+    this.piAccountAliases.clear();
+    for (const [alias, ids] of Object.entries(loaded.accounts)) this.piAccountAliases.set(alias, ids);
     for (const [id, meta] of Object.entries(TIERS)) {
       if (meta.storage !== "pi" || !meta.pi) continue;
       const chain = loaded.tiers[meta.pi];
@@ -178,8 +179,8 @@ export class ModelRouter {
 
   getTierChain = (tier: string) => this.tierChains.get(tier) ?? [];
   private inheritedChain = (pi: string | null) => (pi ? this.piTiers[pi] : undefined);
-  private piAccountsRecord = (): Record<string, readonly string[]> => Object.fromEntries(this.accountAliases.entries());
-  private piProviderOf = (account: string) => [...this.accountAliases].find(([, members]) => members.includes(account))?.[0] ?? account;
+  private piAccountsRecord = (): Record<string, readonly string[]> => Object.fromEntries(this.piAccountAliases.entries());
+  private piProviderOf = (account: string) => [...this.piAccountAliases].find(([, members]) => members.includes(account))?.[0] ?? account;
 
   private subscriptions() {
     const entries = readJsonFile<{ subscriptions?: { provider: string; index: number; label?: string }[] }>(this.multiPassPath, {}).subscriptions;
@@ -244,13 +245,12 @@ export class ModelRouter {
     if (pin) return [{ provider: pin, modelId, thinking }];
     let providers: string[];
     if (piNative) {
-      const group = this.accountAliases.get(providerKey);
+      const group = this.piAccountAliases.get(providerKey);
       providers = [...(group ?? [providerKey === "claude" ? "anthropic" : providerKey])];
     } else {
-      const isBase = !accountBase(providerKey) || accountBase(providerKey) === providerKey;
-      const group = this.accountAliases.get(providerKey) ?? (isBase ? [...this.accountAliases.values()].find((m) => m.includes(providerKey)) : undefined);
+      const group = this.accountAliases.get(providerKey) ?? [...this.accountAliases.values()].find((m) => m.includes(providerKey));
       providers = [...(group ?? [providerKey === "claude" ? "anthropic" : providerKey])];
-      for (const id of this.accounts.ids()) if (isBase && (!group || providerKey === accountBase(providerKey)) && providers.includes(accountBase(id) ?? "") && !providers.includes(id)) providers.push(id);
+      for (const id of this.accounts.ids()) if ((!group || providerKey === accountBase(providerKey)) && providers.includes(accountBase(id) ?? "") && !providers.includes(id)) providers.push(id);
     }
     if (providers.length > 1) providers.push(...providers.splice(0, (preview ? this.roundRobinIndex : this.roundRobinIndex++) % providers.length));
     providers.sort((a, b) => Number(this.accounts.meta(b).preferred) - Number(this.accounts.meta(a).preferred));
@@ -319,10 +319,12 @@ export class ModelRouter {
       return { id, group, label, storage, description, chain, entries, overridden, source: !piNative && overridden ? "fleet.yaml" : inherited ? `Pi tiers.json${pi === id ? "" : ` · ${pi}`}` : "Built-in", live, failover: !!live && live.index !== 0, usage: this.recent.get(id) ?? null };
     });
     const keys = new Set(["claude", ...this.accountAliases.keys(), ...catalog.map((m) => m.provider), ...catalog.map((m) => accountBase(m.provider) ?? m.provider)]);
+    const piKeys = new Set(["claude", ...this.piAccountAliases.keys(), ...catalog.map((m) => m.provider)]);
     return {
       tiers, classifier: { enabled: this.useTypeSafe, active: activeClassifier }, accounts,
       groups: Object.fromEntries([...keys].map((k) => [k, this.expandEntry(`${k}/_`, true).map((c) => c.provider)])),
-      piGroups: Object.fromEntries([...keys].map((k) => [k, this.expandEntry(`${k}/_`, true, true).map((c) => c.provider)])),
+      piAliases: [...this.piAccountAliases.keys()],
+      piGroups: Object.fromEntries([...piKeys].map((k) => [k, this.expandEntry(`${k}/_`, true, true).map((c) => c.provider)])),
       models: catalog.map((m) => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, piProvider: this.piProviderOf(m.provider), id: m.id, name: named(m), efforts: getSupportedThinkingLevels(m) })),
     };
   }

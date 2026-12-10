@@ -74,9 +74,10 @@ export function readPiTiers(path: string): {
   }
 }
 
-export function toPiTierSpec(spec: string): string {
+export function toPiTierSpec(spec: string, accounts: Readonly<Record<string, readonly string[]>>): string {
   const { provider, pin, model, effort, hasEffort } = parseTierSpec(spec);
   if (!provider || !model) throw new PiTiersError(`Invalid model spec '${spec}'`);
+  if (pin && Object.hasOwn(accounts, pin)) throw new PiTiersError(`Account '${pin}' shares its name with a Pi account alias and cannot be pinned exactly`);
   const piProvider = pin || provider;
   if (piProvider.includes("@") || piProvider.includes("/")) throw new PiTiersError(`Invalid provider '${piProvider}'`);
   return hasEffort ? `${piProvider}/${model}:${effort}` : `${piProvider}/${model}`;
@@ -162,7 +163,8 @@ export function writePiTierChain(
     throw new PiTiersError(`Cannot update ${path}: 'tiers.${tierName}' must be a JSON object`);
   }
   const existingTier: Record<string, unknown> = isPlainObject(existingTierRaw) ? existingTierRaw : {};
-  const piChain = chain.map(toPiTierSpec);
+  const accounts = extractAccounts(root["accounts"]);
+  const piChain = chain.map((spec) => toPiTierSpec(spec, accounts));
 
   const nextTier: Record<string, unknown> = {
     ...existingTier,
