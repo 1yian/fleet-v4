@@ -727,7 +727,7 @@ async function run() {
         const migStatus = await migratedRt.routingStatus();
         assert(!migCfg["compact"] && !migCfg["dreaming"] && !migCfg["decisions"], `Legacy tier keys must be removed after migration: ${JSON.stringify(migCfg)}`);
         assert(JSON.stringify(migCfg["background"]?.chain) === JSON.stringify(["anthropic/claude-haiku-4-5:low", "openai-codex/gpt-6.2-sol:medium"]) && migCfg["background"]?.useTypeSafe === false, `Unexpected migrated background tier: ${JSON.stringify(migCfg["background"])}`);
-        assert(migratedRt.configStore.get().lanes.find((l) => l.id === "memory-lane")?.tier === "background" && migStatus.migration?.lanes.includes("memory-lane"), `Lane on a retired tier must move to background: ${JSON.stringify(migratedRt.configStore.get().lanes)}`);
+        assert(migratedRt.configStore.get().lanes.find((l) => l.id === "memory-lane")?.tier === "background" && migStatus.migration?.lanes === 1, `Lane on a retired tier must move to background: ${JSON.stringify(migratedRt.configStore.get().lanes)}`);
         assert(migStatus.migration?.from.includes("compact") && migStatus.migration.from.includes("dreaming") && migStatus.classifier.enabled === false, `Expected migration notice and disabled classifier: ${JSON.stringify(migStatus.migration)}`);
       } finally { await migratedRt.stop(); migratedRt.cards.close(); }
       const chatBeforeWakes = autoRt.getChatHistory("firstmate").length, autoMateToken = autoRt.mintAxiToken({ role: "mate", mateId: "firstmate" });

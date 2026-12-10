@@ -301,7 +301,7 @@ export class FleetRuntime {
   }
 
   getRegisteredTools = (role: "mate" | "worker" | "dreamer" = "mate"): readonly string[] => this.roleToolNames[role];
-  routingStatus = async () => { const c = await this.decisions.activeClassifier(), status = await this.router.routingStatus(c ? `${c.provider}/${c.id}` : null); return { ...status, classifier: { ...status.classifier, stats: (({ jevStatus, answered, abstained, failed, fallbackCalls }) => ({ jevStatus, answered, abstained, failed, fallbackCalls }))(this.decisions.getStats()) }, migration: this.configStore.migratedTiers }; };
+  routingStatus = async () => { const c = await this.decisions.activeClassifier(), status = await this.router.routingStatus(c ? `${c.provider}/${c.id}` : null); return { ...status, classifier: { ...status.classifier, stats: (({ jevStatus, answered, abstained, fallbackCalls }) => ({ jevStatus, answered, abstained, fallbackCalls }))(this.decisions.getStats()) }, migration: this.configStore.migratedTiers }; };
   getOperatorToken = () => this.operatorToken;
 
   mintAxiToken(principal: AxiPrincipal): string {
@@ -347,7 +347,7 @@ export class FleetRuntime {
         const init = card.initiativeId ? this.cards.getInitiative(card.initiativeId) : null;
         return { card, entries: this.cards.listEntries(cardId, false), initiative: init ? { id: init.id, title: init.title } : null, unblocks: this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state })) };
       },
-      getModels: async () => { const { tiers, classifier, accounts } = await this.routingStatus(); return { routing: tiers.map(({ id, group, label, chain, source, live }) => ({ tier: id, group, label, chain, source, live: live ? `${live.provider}/${live.model}:${live.effort}` : null })), classifier, accounts }; },
+      getModels: async () => { const { tiers, classifier, accounts } = await this.routingStatus(); return { routing: tiers.map(({ id, label, chain, source, live }) => ({ tier: id, label, chain, source, live: live ? `${live.provider}/${live.model}:${live.effort}` : null })), classifier: { enabled: classifier.enabled, active: classifier.active }, accounts }; },
       getAccounts: () => this.router.getAccountStatuses(),
       getStatus: async (probe) => {
         const r = await this.diagnostics.run({ probeRemoteHosts: probe });

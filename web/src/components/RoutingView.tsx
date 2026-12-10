@@ -653,23 +653,29 @@ export function RoutingView() {
   const [editingTier, setEditingTier] = useState("");
   const [savingTier, setSavingTier] = useState("");
   const [classifierBusy, setClassifierBusy] = useState(false);
+  const [stale, setStale] = useState(false);
   const loadSeq = useRef(0);
+  const writing = useRef(false);
+  writing.current = savingTier !== "" || classifierBusy;
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     try {
       const next = await api.routing();
-      if (seq !== loadSeq.current) return;
+      if (seq !== loadSeq.current) return false;
       setData(next);
+      setStale(false);
       setError("");
+      return true;
     } catch (e) {
       if (seq === loadSeq.current) setError(e instanceof Error ? e.message : String(e));
+      return false;
     }
   }, []);
 
   useEffect(() => {
     void load();
-    const id = setInterval(() => void load(), 15_000);
+    const id = setInterval(() => { if (!writing.current) void load(); }, 15_000);
     return () => clearInterval(id);
   }, [load]);
 
@@ -678,7 +684,7 @@ export function RoutingView() {
     setError("");
     try {
       await api.saveRoute("background", { useTypeSafe: next });
-      await load();
+      if (!(await load())) setStale(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -699,7 +705,7 @@ export function RoutingView() {
       {data?.migration && (
         <div role="status" className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-[13px] text-[var(--text-secondary)]">
           {data.migration.from.length > 0 && <>Migrated previous {data.migration.from.join(", ")} overrides from <code className="fleet-inline-code">fleet.yaml</code> into the Background tier. </>}
-          {data.migration.lanes.length > 0 && <>Moved {data.migration.lanes.length === 1 ? "lane" : "lanes"} {data.migration.lanes.join(", ")} onto the Background tier.</>}
+          {data.migration.lanes > 0 && <>Moved {data.migration.lanes} {data.migration.lanes === 1 ? "lane" : "lanes"} onto the Background tier.</>}
         </div>
       )}
 
@@ -729,7 +735,7 @@ export function RoutingView() {
             </div>
             <div className="space-y-3">
               {group.id === "background" && (
-                <ClassifierCard classifier={data.classifier} onToggle={(next) => void toggleClassifier(next)} busy={classifierBusy} />
+                <ClassifierCard classifier={data.classifier} onToggle={(next) => void toggleClassifier(next)} busy={classifierBusy || stale} />
               )}
               {groupTiers.map((tier) => (
                 <TierCard
@@ -739,9 +745,9 @@ export function RoutingView() {
                   editing={editingTier === tier.id}
                   onToggleEdit={() => setEditingTier(editingTier === tier.id ? "" : tier.id)}
                   saving={savingTier === tier.id}
-                  locked={savingTier !== ""}
+                  locked={savingTier !== "" || stale}
                   onSavingChange={(saving) => setSavingTier(saving ? tier.id : "")}
-                  onSaved={async () => { await load(); setEditingTier(""); }}
+                  onSaved={async () => { const fresh = await load(); setEditingTier(""); if (!fresh) setStale(true); }}
                 />
               ))}
             </div>
