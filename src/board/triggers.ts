@@ -99,10 +99,10 @@ export class TriggerStore {
     if (!row) throw Error("Trigger not found");
     return decode(row);
   }
-  log(id: string) {
+  log(id: string, limit = 100) {
     return this.db
-      .query("SELECT occurrence,time,result,tail FROM trigger_log WHERE id=? ORDER BY time DESC,rowid DESC LIMIT 100")
-      .all(id) as Array<{ occurrence: string; time: number; result: string; tail: string }>;
+      .query("SELECT occurrence,time,result,tail FROM trigger_log WHERE id=? ORDER BY time DESC,rowid DESC LIMIT ?")
+      .all(id, limit) as Array<{ occurrence: string; time: number; result: string; tail: string }>;
   }
   private prepare(owner: string, input: unknown, now: number) {
     const spec = specSchema.parse(input);

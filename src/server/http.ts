@@ -19,6 +19,20 @@ const notFound = (what = "Not found") => json({ error: what }, 404);
 const readJson = <T>(req: Request) => req.json() as Promise<T>;
 const dec = (m: RegExpExecArray, i = 1) => decodeURIComponent(m[i]!);
 
+function triggerSummaries(runtime: FleetRuntime) {
+  const { triggers } = runtime.cards;
+  const scrub = (text: string) => runtime.scrubber.scrubText(text);
+  return triggers.list().map(({ id, owner, state, fires, errors, last, next, spec }) => ({
+    id, owner, state, fires, errors, last,
+    when: scrub(spec.when), note: scrub(spec.note), every: spec.every, timezone: spec.timezone,
+    mode: spec.mode, action: spec.do, project: spec.project,
+    next: state !== "active" ? null : spec.when.startsWith("event:") ? { kind: "event" as const } : { kind: "scheduled" as const, time: next },
+    runs: triggers.log(id, 5).map(({ occurrence, time, result }) => ({ occurrence, time, result: scrub(result) })),
+  }));
+}
+
+export type TriggerSummary = ReturnType<typeof triggerSummaries>[number];
+
 function sseStream(runtime: FleetRuntime, cardId: string | null): Response {
   const enc = new TextEncoder();
   let cleanup: (() => void) | null = null;
@@ -90,7 +104,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
       const cards = runtime.cards.list(), history = runtime.getChatHistory("firstmate"), since = history[Math.max(0, history.length - CHAT_PAGE_SIZE)]?.ts ?? Number.MAX_SAFE_INTEGER;
-      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: runtime.cards.triggers.list().map(({ id, owner, state, fires, spec }) => ({ id, owner, state, fires, note: runtime.scrubber.scrubText(spec.note), when: runtime.scrubber.scrubText(spec.when) })), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), captainDecisions: runtime.cards.listCaptainDecisions({ since, includeOpen: true }), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40) });
+      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), captainDecisions: runtime.cards.listCaptainDecisions({ since, includeOpen: true }), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40) });
     }],
     ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
     ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
