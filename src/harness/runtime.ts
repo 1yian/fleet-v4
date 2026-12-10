@@ -233,7 +233,7 @@ export class FleetRuntime {
     this.firstMateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt];
     this.laneExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt];
     this.workerExtensions = [baseExt, codingExt, codemodeExt, webExt, captainZoomExt];
-    this.dreamerExtensions = [baseExt, codingExt, codemodeExt, webExt];
+    this.dreamerExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt];
     this.dreamerRemovedTools = (codingExt.tools ?? []).filter((t) => t.name === "write" || t.name === "edit");
     const toolNamesOf = (exts: readonly Extension[]) => exts.flatMap((e) => (e.tools ?? []).filter((t) => !t.name.startsWith("pi.codemode.")).map((t) => t.name));
     this.roleToolNames = { mate: toolNamesOf(this.firstMateExtensions), worker: toolNamesOf(this.workerExtensions), dreamer: toolNamesOf(this.dreamerExtensions).filter((n) => n !== "write" && n !== "edit") };
@@ -627,8 +627,8 @@ export class FleetRuntime {
   private scheduleMateDream(mateId: string) {
     if (this.stopped || this.mateDreamInFlight.has(mateId)) return;
     this.mateDreamInFlight.add(mateId); this.dreaming.resetMateCounters(mateId);
-    const scope = mateId === "firstmate" ? "global" : mateId, excerpt = this.dreaming.buildRolloutExcerpt(mateId, this.getChatHistory(mateId).slice(-24));
-    void Promise.all([excerpt.trim() ? this.dreaming.synthesizeRollout(scope, excerpt) : Promise.resolve(), this.dreaming.clusterInitiatives(mateId)])
+    const scope = mateId === "firstmate" ? "global" : mateId, excerpt = this.dreaming.buildRolloutExcerpt(mateId, this.getChatHistory(mateId).slice(-24)), dreamerCharter = this.configStore.getCharter("dreamer");
+    void Promise.all([excerpt.trim() ? this.dreaming.synthesizeRollout(scope, excerpt, dreamerCharter) : Promise.resolve(), this.dreaming.clusterInitiatives(mateId)])
       .then(() => { const id = this.mateConversations.get(mateId); if (id !== undefined) this.dreaming.refreshFrozenSummary(String(id), scope); })
       .catch((e) => this.reportDreamError(e)).finally(() => this.mateDreamInFlight.delete(mateId));
   }
@@ -654,39 +654,54 @@ export class FleetRuntime {
   });
 
   async dreamMate(mateId: string): Promise<ChatMessage> {
-    const scope = mateId === "firstmate" ? "global" : mateId;
+    const scope = mateId === "firstmate" ? "global" : mateId, dreamerCharter = this.configStore.getCharter("dreamer");
     this.dreaming.resetMateCounters(mateId);
-    const [res, clustered] = await Promise.all([this.dreaming.synthesizeRollout(scope, this.dreaming.buildRolloutExcerpt(mateId, this.getChatHistory(mateId).slice(-30))), this.dreaming.clusterInitiatives(mateId)]);
+    const [res, clustered] = await Promise.all([this.dreaming.synthesizeRollout(scope, this.dreaming.buildRolloutExcerpt(mateId, this.getChatHistory(mateId).slice(-30)), dreamerCharter), this.dreaming.clusterInitiatives(mateId)]);
     const convId = this.mateConversations.get(mateId); if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
     return this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-sys`, mateId, role: "system", text: `Memory updated (${scope}): ${res.changesSummary}${clustered.created || clustered.assigned ? ` Grouped ${clustered.assigned} card(s) across ${clustered.initiatives.length} initiative(s).` : ""}`, ts: Date.now() });
   }
 
+  private recordDreamerHistory(kind: "heartbeat" | "daily", saved: { readonly checkpoint: { readonly content: string }; readonly wakeFirstMate: boolean; readonly wakeSummary: string }, startedAt: Date) {
+    const iso = startedAt.toISOString();
+    if (saved.wakeFirstMate && saved.wakeSummary) this.optchat.append("dreamer", "notification", `Alert sent to First Mate (${kind} ${iso}):\n${saved.wakeSummary}`, iso);
+    this.optchat.append("dreamer", "talk", saved.checkpoint.content, iso);
+  }
+
   async runProactiveDreamer(kind: "heartbeat" | "daily" = "heartbeat") {
     if (kind === "heartbeat") await this.dreaming.clusterInitiatives();
-    const recentText = this.getChatHistory("firstmate").slice(-25).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n"), sel = await this.router.resolve("dreaming");
-    if (!sel) return this.dreaming.runProactiveDreamer(kind, recentText);
+    const dreamerCharter = this.configStore.getCharter("dreamer"), sel = await this.router.resolve("dreaming");
+    if (!sel) {
+      const startedAt = new Date(), recentText = this.getChatHistory("firstmate").slice(-25).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
+      const saved = await this.dreaming.runProactiveDreamer(kind, recentText, dreamerCharter);
+      this.recordDreamerHistory(kind, saved, startedAt);
+      return saved;
+    }
     const startedAt = new Date(), conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: homedir(), maxTurns: 15, extensions: this.dreamerExtensions, tools: { remove: this.dreamerRemovedTools } } }, BACKGROUND_CONTEXT);
     const convKey = String(conv.id), alerts: string[] = [];
     this.dreamerAlerts.set(convKey, alerts); this.mintAxiToken({ role: "dreamer", convId: convKey });
-    this.conversationMeta.set(convKey, { role: "dreamer", mateId: "firstmate", parentId: "firstmate", charter: "", memorySummary: "" });
+    this.conversationMeta.set(convKey, { role: "dreamer", mateId: "dreamer", parentId: "firstmate", charter: dreamerCharter, memorySummary: "" });
     try {
-      const settled = await (await conv.submit({ type: "input", content: this.dreaming.buildProactiveContext(kind, recentText) }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+      const prompt = this.dreaming.buildProactiveContext(kind, { hasDreamerHistory: this.optchat.latestId("dreamer") >= 0, hasCaptainZoom: true });
+      const settled = await (await conv.submit({ type: "input", content: prompt }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
       let checkpointMd = "";
       if (settled.status === "done" && settled.type === "input") {
         const firstMsg = (await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT))?.model?.[0];
         checkpointMd = extractBlocks(firstMsg?.content, "text");
         this.recordUsageFromMessage(sel.provider, sel.tier, firstMsg as never);
       }
-      return await this.dreaming.saveProactiveCheckpoint(kind, checkpointMd, Boolean(alerts[0]), alerts[0] ?? "", startedAt);
+      const saved = await this.dreaming.saveProactiveCheckpoint(kind, checkpointMd, Boolean(alerts[0]), alerts[0] ?? "", startedAt);
+      this.recordDreamerHistory(kind, saved, startedAt);
+      return saved;
     } finally { this.revokeConvAxiToken(convKey); this.dreamerAlerts.delete(convKey); this.conversationMeta.delete(convKey); }
   }
 
   async runNightlyDreaming(): Promise<void> {
     await this.dreaming.clusterInitiatives();
+    const dreamerCharter = this.configStore.getCharter("dreamer");
     for (const { mateId, scope } of [{ mateId: "firstmate", scope: "global" }, ...this.configStore.get().lanes.map((l) => ({ mateId: l.id, scope: l.id }))]) {
       const history = this.getChatHistory(mateId);
       if ((history.at(-1)?.ts ?? 0) > this.dreaming.readScope(scope).updatedAt) {
-        await this.dreaming.synthesizeRollout(scope, history.slice(-40).map((m) => `${m.role}: ${m.text}`).join("\n")).catch((e) => this.reportDreamError(e));
+        await this.dreaming.synthesizeRollout(scope, history.slice(-40).map((m) => `${m.role}: ${m.text}`).join("\n"), dreamerCharter).catch((e) => this.reportDreamError(e));
         const convId = this.mateConversations.get(mateId); if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
       }
     }

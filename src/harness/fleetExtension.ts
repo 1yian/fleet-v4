@@ -50,7 +50,7 @@ const READONLY_RULES = "This session is read-only. Never modify files or state d
 const ROLE_TOOLS: Record<"mate" | "worker" | "dreamer", string> = {
   mate: "bash, read, write, edit, codemode, web_fetch, zoom, date (and captain_zoom/captain_date for lane mates). Use `fleet` CLI via bash for cards, dispatches, setup, and UI.",
   worker: "bash, read, write, edit, codemode, web_fetch, captain_zoom, captain_date. Use `fleet-worker` CLI via bash for status reports, handoffs, and per-project merge locks.",
-  dreamer: "bash (read-only), read, codemode, web_fetch. Use `fleet-dreamer` CLI via bash to inspect state and emit alerts.",
+  dreamer: "bash (read-only), read, codemode, web_fetch, zoom, date, captain_zoom, captain_date. Use `fleet-dreamer` CLI via bash to inspect state and emit alerts.",
 };
 
 export interface ConversationMeta {
@@ -102,7 +102,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         return [g && `Global instructions (${globalPath}):\n${g}`, r && `Repository instructions (${repoPath}):\n${r}`].filter(Boolean).join("\n\n") || undefined;
       }),
       section("ecosystem", (i) => { if (metaOf(i)?.role !== "mate") return undefined; const snap = callbacks.getEcosystemSnapshot().trim(); return snap ? `Live Fleet Ecosystem:\n${snap}` : undefined; }),
-      section("charter", (i) => { const m = metaOf(i); return m?.role === "mate" ? m.charter.trim() || undefined : undefined; }),
+      section("charter", (i) => { const m = metaOf(i); return m?.role === "mate" || m?.role === "dreamer" ? m.charter.trim() || undefined : undefined; }),
       section("memory", (i) => { const m = metaOf(i); return m?.role === "mate" ? m.memorySummary.trim() || undefined : undefined; }),
     ],
     hooks: [
@@ -148,29 +148,37 @@ export const createWebFetchExtension = (scrubber: SecretScrubber): Extension => 
   })],
 });
 
-export const createHistoryExtension = (opts: { readonly optchat: OptChatManager; readonly scrubber: SecretScrubber; readonly getMeta: (id: string) => ConversationMeta | undefined }): Extension => defineExtension({
-  name: "history",
-  tools: [
-    defineTool({
-      name: "zoom", description: "Inspect your own OptChat history tree. Omit id for the full folded view, or pass id and n (power of 2; n=1 returns the full verbatim message).",
-      parameters: obj({ id: opt(num()), n: opt(num()), offset: opt(num()), limit: opt(num()) }), replay: "safe",
-      execute: async (a, api) => {
-        const k = String(api.conversationId), m = opts.getMeta(k), scope = m?.role === "mate" ? m.mateId : k;
-        if (a.id === undefined) return textOut(opts.scrubber.scrubText(opts.optchat.renderView(scope) || "(empty history)"));
-        return textOut(opts.scrubber.scrubText(opts.optchat.zoom(scope, Math.floor(a.id), Math.floor(a.n ?? 1), a.offset, a.limit)));
-      },
-    }),
-    defineTool({
-      name: "date", description: "Return the ISO timestamp of a message in your OptChat history.",
-      parameters: obj({ id: num() }), replay: "safe",
-      execute: async (a, api) => {
-        const k = String(api.conversationId), m = opts.getMeta(k), scope = m?.role === "mate" ? m.mateId : k;
-        return textOut(opts.optchat.date(scope, Math.floor(a.id)));
-      },
-    }),
-  ],
-  sections: [section("history", (i) => { const m = opts.getMeta(String(i.conversationId)); if (m?.role !== "mate") return undefined; const view = opts.optchat.renderView(m.mateId); return view ? `OptChat conversation history (use zoom(id, n) to inspect verbatim messages):\n${view}` : undefined; })],
-});
+export const createHistoryExtension = (opts: { readonly optchat: OptChatManager; readonly scrubber: SecretScrubber; readonly getMeta: (id: string) => ConversationMeta | undefined }): Extension => {
+  const scopeOf = (id: unknown) => {
+    const k = String(id), m = opts.getMeta(k);
+    return m?.role === "mate" ? m.mateId : m?.role === "dreamer" ? "dreamer" : k;
+  };
+  return defineExtension({
+    name: "history",
+    tools: [
+      defineTool({
+        name: "zoom", description: "Inspect your own OptChat history tree. Omit id for the full folded view, or pass id and n (power of 2; n=1 returns the full verbatim message).",
+        parameters: obj({ id: opt(num()), n: opt(num()), offset: opt(num()), limit: opt(num()) }), replay: "safe",
+        execute: async (a, api) => {
+          const scope = scopeOf(api.conversationId);
+          if (a.id === undefined) return textOut(opts.scrubber.scrubText(opts.optchat.renderView(scope) || "(empty history)"));
+          return textOut(opts.scrubber.scrubText(opts.optchat.zoom(scope, Math.floor(a.id), Math.floor(a.n ?? 1), a.offset, a.limit)));
+        },
+      }),
+      defineTool({
+        name: "date", description: "Return the ISO timestamp of a message in your OptChat history.",
+        parameters: obj({ id: num() }), replay: "safe",
+        execute: async (a, api) => textOut(opts.optchat.date(scopeOf(api.conversationId), Math.floor(a.id))),
+      }),
+    ],
+    sections: [section("history", (i) => {
+      const m = opts.getMeta(String(i.conversationId));
+      if (m?.role !== "mate" && m?.role !== "dreamer") return undefined;
+      const scope = m.role === "dreamer" ? "dreamer" : m.mateId, view = opts.optchat.renderView(scope);
+      return view ? `OptChat ${m.role === "dreamer" ? "dreamer run" : "conversation"} history (use zoom(id, n) to inspect verbatim entries):\n${view}` : undefined;
+    })],
+  });
+};
 
 export const createCaptainZoomExtension = (opts: { readonly optchat: OptChatManager; readonly scrubber: SecretScrubber; readonly getMeta: (id: string) => ConversationMeta | undefined }): Extension => defineExtension({
   name: "captain-zoom",

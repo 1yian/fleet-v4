@@ -53,16 +53,17 @@ export class DreamingService {
     return this.readScope(scope);
   }
 
-  async synthesizeRollout(scope: string, transcriptText: string) {
+  async synthesizeRollout(scope: string, transcriptText: string, dreamerCharter = "") {
     this.ensureScope(scope);
-    const extracted = await this.completeJson<{ rollout_summary?: string; items?: Array<{ category: string; fact: string; evidence: string }> }>("dream-extract.md", this.opts.scrubber.scrubText(transcriptText.slice(-12_000)));
+    const guidance = dreamerCharter.trim() ? `Dreamer custom instructions (respect all limits and priorities):\n${this.opts.scrubber.scrubText(dreamerCharter.trim())}\n\n` : "";
+    const extracted = await this.completeJson<{ rollout_summary?: string; items?: Array<{ category: string; fact: string; evidence: string }> }>("dream-extract.md", `${guidance}${this.opts.scrubber.scrubText(transcriptText.slice(-12_000))}`);
     if (!extracted) return { itemsAdded: 0, changesSummary: "No extractable lessons." };
     const dir = this.scopeDir(scope), stamp = new Date().toISOString().replaceAll(":", "-");
     if (extracted.rollout_summary) writeFileSync(join(dir, "rollout_summaries", `${stamp}.md`), `# Rollout ${stamp}\n\n${this.opts.scrubber.scrubText(extracted.rollout_summary)}\n`, "utf8");
     const items = extracted.items ?? [];
     if (!items.length) return { itemsAdded: 0, changesSummary: "No new durable lessons extracted." };
     const current = this.readScope(scope);
-    const consolidated = await this.completeJson<{ memory_summary?: string; memory_handbook?: string; changes_summary?: string }>("dream-consolidate.md", [`Scope: ${scope}`, `Current memory_summary.md:\n${current.summary}`, `Current MEMORY.md:\n${current.handbook}`, `New extracted items:\n${JSON.stringify(items, null, 2)}`].join("\n\n"));
+    const consolidated = await this.completeJson<{ memory_summary?: string; memory_handbook?: string; changes_summary?: string }>("dream-consolidate.md", [`Scope: ${scope}`, ...(guidance ? [guidance.trim()] : []), `Current memory_summary.md:\n${current.summary}`, `Current MEMORY.md:\n${current.handbook}`, `New extracted items:\n${JSON.stringify(items, null, 2)}`].join("\n\n"));
     if (!consolidated) return { itemsAdded: items.length, changesSummary: "Extraction saved; consolidation skipped." };
     if (consolidated.memory_summary) writeFileSync(join(dir, "memory_summary.md"), this.opts.scrubber.scrubText(consolidated.memory_summary), "utf8");
     if (consolidated.memory_handbook) writeFileSync(join(dir, "MEMORY.md"), this.opts.scrubber.scrubText(consolidated.memory_handbook), "utf8");
@@ -110,14 +111,18 @@ export class DreamingService {
     this.updateScheduleState({ lastWakeHash: hash }); return true;
   }
 
-  buildProactiveContext(kind: "heartbeat" | "daily", recentFirstMateText: string): string {
-    const now = new Date(), openCards = this.opts.cards.list().filter((c) => c.state !== "done" && c.state !== "canceled"), globalMem = this.readScope("global"), prev = this.listCheckpoints(1)[0];
+  buildProactiveContext(kind: "heartbeat" | "daily", opts: { readonly recentFirstMateText?: string; readonly hasDreamerHistory?: boolean; readonly hasCaptainZoom?: boolean } = {}): string {
+    const now = new Date(), openCards = this.opts.cards.list().filter((c) => c.state !== "done" && c.state !== "canceled"), globalMem = this.readScope("global"), prev = opts.hasDreamerHistory ? undefined : this.listCheckpoints(1)[0];
     return [
       `Run kind: ${kind}`, `UTC timestamp: ${now.toISOString()}`, `Local time: ${now.toLocaleString()} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`,
-      `Previous checkpoint (${prev ? `${prev.kind} at ${new Date(prev.createdAt).toISOString()}` : "none - first run"}):\n${prev?.content ?? "(none)"}`,
+      opts.hasDreamerHistory
+        ? "Previous runs: Your folded OptChat run history is in <history>; call zoom(id, n) and date(id) to inspect earlier checkpoints and alerts verbatim."
+        : `Previous checkpoint (${prev ? `${prev.kind} at ${new Date(prev.createdAt).toISOString()}` : "none - first run"}):\n${prev?.content ?? "(none)"}`,
       `Global memory_summary.md:\n${globalMem.summary}`, `Global MEMORY.md:\n${globalMem.handbook}`,
       `Open cards (${openCards.length}):\n${openCards.slice(0, 30).map((c) => `- [${c.id}] ${c.state} (holder=${c.holder}${c.project ? `, project=${c.project}` : ""}${c.snoozeUntil ? `, snoozed_until=${new Date(c.snoozeUntil).toISOString()}` : ""}): ${c.title}`).join("\n") || "(none)"}`,
-      `Recent captain-First Mate conversation:\n${this.opts.scrubber.scrubText(recentFirstMateText.slice(-8_000)) || "(none)"}`,
+      opts.hasCaptainZoom
+        ? "Captain-First Mate conversation: Call captain_zoom() to browse the folded First Mate OptChat tree, captain_zoom(id, 1) to read exact verbatim messages, and captain_date(id) for timestamps."
+        : `Recent captain-First Mate conversation:\n${this.opts.scrubber.scrubText((opts.recentFirstMateText ?? "").slice(-8_000)) || "(none)"}`,
     ].join("\n\n");
   }
 
@@ -135,8 +140,10 @@ export class DreamingService {
     return { checkpoint, wakeFirstMate, wakeSummary: cleanWake };
   }
 
-  async runProactiveDreamer(kind: "heartbeat" | "daily", recentFirstMateText: string) {
-    const startedAt = new Date(), res = await this.opts.router.completeText("dreaming", { systemPrompt: readFileSync(promptPath("dreamer-proactive.md"), "utf8"), prompt: this.buildProactiveContext(kind, recentFirstMateText), timeoutMs: 45_000 });
+  async runProactiveDreamer(kind: "heartbeat" | "daily", recentFirstMateText: string, dreamerCharter = "") {
+    const startedAt = new Date(), basePrompt = readFileSync(promptPath("dreamer-proactive.md"), "utf8");
+    const systemPrompt = dreamerCharter.trim() ? `${basePrompt}\n\n# Custom Instructions\n\n${this.opts.scrubber.scrubText(dreamerCharter.trim())}` : basePrompt;
+    const res = await this.opts.router.completeText("dreaming", { systemPrompt, prompt: this.buildProactiveContext(kind, { recentFirstMateText }), timeoutMs: 45_000 });
     return this.saveProactiveCheckpoint(kind, res?.text || `# Heartbeat | ${startedAt.toISOString()}\n\n## Summary\n- Stayed quiet (fallback run).\n`, false, "", startedAt);
   }
 

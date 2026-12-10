@@ -32,7 +32,7 @@ export function SettingsView({ data, initialTab = "general", projectId, theme, s
         {tab === "general" && <GeneralSection data={data} charterRevision={charterRevision} theme={theme} onToggleTheme={onToggleTheme} onRefresh={onRefresh} onAskFirstMate={onAskFirstMate} />}
         {tab === "projects" && <ProjectsSection key={projectId ?? "default"} data={data} projectId={projectId} onRefresh={onRefresh} />}
         {tab === "machines" && <MachinesSection data={data} onRefresh={onRefresh} />}
-        {tab === "lanes" && <LanesMemorySection data={data} onRefresh={onRefresh} onOpenLane={onOpenLane} />}
+        {tab === "lanes" && <LanesMemorySection data={data} charterRevision={charterRevision} onRefresh={onRefresh} onOpenLane={onOpenLane} />}
         {tab === "accounts" && <AccountsView />}
         {tab === "models" && <ModelsSafetySection data={data} />}
       </div>
@@ -163,7 +163,7 @@ function MachinesSection({ data, onRefresh }: { data: BootstrapPayload; onRefres
   </div>;
 }
 
-function LanesMemorySection({ data, onRefresh, onOpenLane }: Pick<Props, "data" | "onRefresh" | "onOpenLane">) {
+function LanesMemorySection({ data, charterRevision, onRefresh, onOpenLane }: Pick<Props, "data" | "charterRevision" | "onRefresh" | "onOpenLane">) {
   const [scopes, setScopes] = useState<MemoryScope[]>([]), [checkpoints, setCheckpoints] = useState<DreamerCheckpoint[]>([]), [selectedScope, setSelectedScope] = useState("global"), [noteText, setNoteText] = useState(""), [laneName, setLaneName] = useState(""), [dreaming, setDreaming] = useState(false);
   const load = useCallback(async () => { const res = await api.getMemory(); setScopes(res.scopes); setCheckpoints(res.checkpoints); }, []);
   useEffect(() => { void load(); }, [load]);
@@ -184,6 +184,7 @@ function LanesMemorySection({ data, onRefresh, onOpenLane }: Pick<Props, "data" 
       </div>
       {checkpoints.slice(0, 3).map((cp) => <SettingRow key={cp.id} label={`Dreamer (${cp.kind})`} description={new Date(cp.createdAt).toLocaleString()}><Badge tone="neutral">{cp.kind}</Badge></SettingRow>)}
     </SettingSection>
+    <InstructionsSection mateId="dreamer" mateName="Dreamer" title="Dreamer instructions" description="Custom guidance for background research and memory consolidation: sources to check, off-limits topics or contacts, and your alert bar." emptyText="No custom Dreamer instructions configured." charterRevision={charterRevision} />
   </div>;
 }
 
