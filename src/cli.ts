@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { FLEET_AXI_VERSION } from "./axi/shims.ts";
 import { CardStore } from "./board/store.ts";
@@ -15,11 +15,6 @@ import { SecretScrubber } from "./security/secretScrubber.ts";
 import { SecretStore } from "./security/secretStore.ts";
 import { startFleetHttpServer } from "./server/http.ts";
 
-function queueDeploy(home: string) {
-  if (!existsSync(join(home, "deploy-queue"))) throw new Error("Self-deploy is not installed. Run deploy/install.sh on maverick first.");
-  writeFileSync(join(home, "deploy-queue", "update"), "");
-}
-
 export async function createFleetInstance(opts?: {
   readonly fleetHome?: string; readonly peerDiscovery?: PeerDiscovery; readonly startScheduler?: boolean;
   readonly pollIntervalMs?: number; readonly wakeCoalesceMs?: number; readonly minWakeGapMs?: number;
@@ -33,11 +28,6 @@ export async function createFleetInstance(opts?: {
   const router = new ModelRouter(cfg), decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
   const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming, peerDiscovery: opts?.peerDiscovery, pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs, compactTokenThreshold: opts?.compactTokenThreshold, cacheColdMs: opts?.cacheColdMs, coldCompactMinTokens: opts?.coldCompactMinTokens, dreamEveryNTurns: opts?.dreamEveryNTurns, dreamEveryNCards: opts?.dreamEveryNCards, optchatBudget: opts?.optchatBudget, staleCardThresholdMs: opts?.staleCardThresholdMs });
-  if (existsSync(join(fleetHome, "deploy-queue"))) bus.subscribe(({ type, data }) => {
-    if (type === "card.done" && data.status === "merged" && (data.card as { project: string }).project === "fleet-v4") {
-      try { queueDeploy(fleetHome); } catch (err) { console.error("Unable to queue Fleet deploy:", err); }
-    }
-  });
   opts?.beforeStart?.(runtime);
   if (opts?.startScheduler !== false) await runtime.start();
   return runtime;
@@ -52,7 +42,7 @@ export async function serveFleet(fleetHome: string, host: string, port: number, 
     const shutdown = async (waitForMate: boolean) => {
       if (closing) return;
       closing = true;
-      if (waitForMate) await runtime?.stopAtQuietPoint(existsSync(join(fleetHome, "deploy-baseline")) ? Infinity : options.restartGraceMs); else await runtime?.stop();
+      if (waitForMate) await runtime?.stopAtQuietPoint(options.restartGraceMs); else await runtime?.stop();
       server?.stop(); runtime?.cards.close(); releaseLock(); process.exit(0);
     };
     process.on("SIGINT", () => void shutdown(false)); process.on("SIGTERM", () => void shutdown(true)); process.on("exit", () => releaseLock());
@@ -81,9 +71,8 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === "-v" || args[0] === "-V" || args[0] === "--version")) { console.log(FLEET_AXI_VERSION); return; }
   const cmd = args[0] ?? "up";
-  if (cmd === "deploy") { queueDeploy(resolveFleetHome()); console.log("Update queued. See logs/deploy.log in Fleet home."); return; }
   if (AXI_COMMANDS.has(cmd)) { process.exitCode = await forwardAxiToDaemon(args); return; }
-  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | deploy | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet models | cards | card <id> | dispatch | initiative | needs | escalate | return | emit | close | cancel | status | setup | ui"); return; }
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet models | cards | card <id> | dispatch | initiative | needs | escalate | return | emit | close | cancel | status | setup | ui"); return; }
   if (cmd === "daemon") {
     const sub = args[1] ?? "status", fleetHome = resolveFleetHome();
     if (sub === "logs") { const raw = flagVal(args, "--lines") ?? flagVal(args, "-n"); return showDaemonLogs(fleetHome, { lines: raw ? Number(raw) || 100 : 100, follow: args.includes("--follow") || args.includes("-f") }); }
