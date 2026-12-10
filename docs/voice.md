@@ -28,7 +28,7 @@ A separate CUDA phase measurement identified the RTX 3090, took 3.48 s to load a
 
 ## Run the browser check
 
-Install `uv`, `curl`, and `ffmpeg` on the local and SSH machines. Fleet creates a Python 3.12 environment under each machine's Fleet home (`voice/`) on the first download. Internet access to Hugging Face and the runtime distribution is needed for setup. Browser recordings are POSTed to Fleet; the local provider pipes them to the selected machine without creating an audio file there. The hosted provider sends the recording to Groq. The mic stops after two minutes.
+Install `uv`, `curl`, and `ffmpeg` on the local and SSH machines. Fleet creates a Python 3.12 environment under each machine's Fleet home (`voice/<host id>/`) on the first download. Internet access to Hugging Face and the runtime distribution is needed for setup. Browser recordings are POSTed to Fleet; the local provider pipes them to the selected machine without creating an audio file there. The hosted provider sends the recording to Groq. The mic stops after two minutes.
 
 Generate the fixture on macOS with the system Samantha voice, then place the WAV in `artifacts/voice/sample.wav` on the test runner, or point `FLEET_VOICE_WAV` to it:
 

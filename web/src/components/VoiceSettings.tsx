@@ -87,7 +87,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     </SettingSection>}
     {status && <SettingSection title="Try your microphone" description="Record a short clip to check the transcript and how long it takes.">
       <SettingRow label="Test dictation" description={!secure ? microphoneHelp : !canTest ? status.provider === "local" ? "Download and activate a model first." : "Save an API key first." : test ? `${(test.ms / 1000).toFixed(2)} s from stop to transcript` : "This test won’t send a chat message."} vertical>
-        {secure && canTest && <VoiceMic key={`${status.provider}:${status.host}:${status.active}`} label="Record test clip" onText={(text, ms) => setTest({ text, ms })} />}
+        {secure && canTest && <VoiceMic key={status.route} route={status.route} label="Record test clip" onText={(text, ms) => setTest({ text, ms })} />}
         {test && <p role="status" className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{test.text}</p>}
       </SettingRow>
     </SettingSection>}

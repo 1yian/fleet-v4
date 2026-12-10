@@ -3,7 +3,7 @@ import { Loader2, Mic, Square, X } from "lucide-react";
 
 export const microphoneHelp = "Microphone access requires HTTPS or localhost. Open Fleet using its Tailscale HTTPS address.";
 
-export function VoiceMic({ onText, label = "Dictate message" }: { onText: (text: string, latency: number) => void; label?: string }) {
+export function VoiceMic({ onText, label = "Dictate message", route: bound }: { onText: (text: string, latency: number) => void; label?: string; route?: string }) {
   const [state, setState] = useState<"idle" | "opening" | "recording" | "transcribing">("idle"), [error, setError] = useState(""), [level, setLevel] = useState(0);
   const session = useRef<AbortController | null>(null), recorder = useRef<MediaRecorder | null>(null);
   useEffect(() => () => session.current?.abort(), []);
@@ -18,9 +18,11 @@ export function VoiceMic({ onText, label = "Dictate message" }: { onText: (text:
     const fail = (e: unknown) => { if (!control.signal.aborted) { setError(e instanceof Error ? e.message : String(e)); cancel(); } };
     try {
       if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw Error("This browser does not support microphone recording.");
-      const routed = await fetch("/api/voice/route", { signal: control.signal });
-      if (!routed.ok) throw Error("Could not read voice settings.");
-      route = (await routed.json()).route;
+      if (bound === undefined) {
+        const routed = await fetch("/api/voice/route", { signal: control.signal });
+        if (!routed.ok) throw Error("Could not read voice settings.");
+        route = (await routed.json()).route;
+      } else route = bound;
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       release = () => stream.getTracks().forEach(t => t.stop());
       if (control.signal.aborted) { release(); return; }

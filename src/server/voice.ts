@@ -14,7 +14,7 @@ const changeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("key"), key: z.string().trim().max(512) }),
 ]);
 export type VoiceChange = z.infer<typeof changeSchema>;
-const scope = "fleet:voice", keyName = "GROQ_API_KEY";
+const keyName = "GROQ_API_KEY";
 const cudaWheel = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe_cpp_native_cu12-0.6.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl";
 const maxAudioBytes = 25_000_000;
 const audioExtensions = { "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/wav": "wav" };
@@ -40,17 +40,19 @@ export function voiceService(runtime: FleetRuntime) {
     return host;
   };
   const run = async (id: string, command: string, stdin?: Blob, timeoutMs = 12_000) => {
-    const host = machine(id), root = resolveRemotePathExpr(`${host.fleetHome || "~/.fleet-v4"}/voice`);
+    const host = machine(id), root = resolveRemotePathExpr(`${host.fleetHome || "~/.fleet-v4"}/voice/${host.id}`);
     const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; ${command}`, { timeoutMs, stdin });
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
     return result.stdout.trim();
   };
   const route = () => {
-    const settings = cfg(), host = settings.host || runtime.configStore.getLocalHost().id;
-    return settings.provider === "groq" ? "groq" : encodeURIComponent(`local:${host}:${settings.active[host] ?? ""}`);
+    const settings = cfg();
+    if (settings.provider === "groq") return "groq";
+    const host = settings.host ? runtime.configStore.get().hosts.find(v => v.id === settings.host) : runtime.configStore.getLocalHost();
+    return encodeURIComponent(JSON.stringify(["local", settings.host || host?.id, host?.enabled, host?.sshTarget, host?.fleetHome, host && settings.active[host.id]]));
   };
   async function status() {
-    const settings = cfg(), host = settings.host || runtime.configStore.getLocalHost().id;
+    const current = route(), settings = cfg(), host = settings.host || runtime.configStore.getLocalHost().id;
     const job = downloads.get(host);
     let error: string | undefined;
     const info = settings.provider === "local" ? await run(host, `uname -s; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif test -f "$root/$m.part"; then wc -c < "$root/$m.part"; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
@@ -58,8 +60,8 @@ export function voiceService(runtime: FleetRuntime) {
     const vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
     const recommended = !os ? undefined : vram >= 8192 ? "full" : "nano";
     return {
-      provider: settings.provider, host, active: settings.active[host],
-      keyConfigured: !!runtime.secretStore.getSecret(scope, keyName),
+      route: current, provider: settings.provider, host, active: settings.active[host],
+      keyConfigured: !!runtime.secretStore.getService(keyName),
       hardware: os ? `${os === "Darwin" ? "macOS" : os} · ${chip} · ${Math.round(Number(ram) / 2 ** 30)} GB RAM${gpuName ? ` · ${gpuName} · ${Math.round(vram / 1024)} GB VRAM` : ""}` : undefined,
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
       models: ids.map((id, index) => {
@@ -71,8 +73,7 @@ export function voiceService(runtime: FleetRuntime) {
   async function change(body: unknown) {
     const b = changeSchema.parse(body), settings = cfg();
     if (b.action === "key") {
-      if (b.key) runtime.secretStore.set(scope, keyName, b.key);
-      else runtime.secretStore.delete(scope, keyName);
+      runtime.secretStore.setService(keyName, b.key);
       return;
     }
     if (b.action === "configure") {
@@ -102,17 +103,17 @@ export function voiceService(runtime: FleetRuntime) {
     });
   }
   async function transcribe(req: Request) {
-    if (req.headers.get("x-voice-route") !== route()) throw Error("Voice settings changed. Record again.");
     const type = req.headers.get("content-type")?.split(";")[0] ?? "";
     const extension = audioExtensions[type as keyof typeof audioExtensions];
     if (!Object.hasOwn(audioExtensions, type)) throw Error("Unsupported recording format. Try a different browser.");
     if (Number(req.headers.get("content-length")) > maxAudioBytes) throw Error("Record a clip smaller than 25 MB.");
     const audio = await req.blob();
     if (!audio.size || audio.size > maxAudioBytes) throw Error("Record a non-empty clip smaller than 25 MB.");
+    if (req.headers.get("x-voice-route") !== route()) throw Error("Voice settings changed. Refresh and record again.");
     const settings = cfg();
     let text: string;
     if (settings.provider === "groq") {
-      const key = runtime.secretStore.getSecret(scope, keyName);
+      const key = runtime.secretStore.getService(keyName);
       if (!key) throw Error("Add a Groq API key in Settings > Voice.");
       const data = new FormData();
       data.set("model", "whisper-large-v3-turbo");
@@ -122,12 +123,9 @@ export function voiceService(runtime: FleetRuntime) {
       if (!response.ok) throw Error(response.status === 401 ? "Groq rejected the API key. Update it in Settings > Voice." : `Groq transcription failed (${response.status}). Try again.`);
       text = z.object({ text: z.string() }).parse(await response.json()).text;
     } else {
-      const host = machine(settings.host).id;
-      text = await exclusive(host, async () => {
-        const id = cfg().active[host];
-        if (!id) throw Error("Download and activate a local model in Settings > Voice.");
-        return run(host, `cd "$root"; backend=auto; if ${cudaAvailable}; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${id}.gguf "$backend"`, audio, 110_000);
-      });
+      const host = machine(settings.host).id, id = settings.active[host];
+      if (!id) throw Error("Download and activate a local model in Settings > Voice.");
+      text = await run(host, `cd "$root"; backend=auto; if ${cudaAvailable}; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${id}.gguf "$backend"`, audio, 110_000);
     }
     if (!text.trim()) throw Error("No speech detected. Try recording again.");
     return { text: text.trim() };

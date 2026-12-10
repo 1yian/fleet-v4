@@ -8,15 +8,21 @@ const maskSecret = (v: string) => (v.length <= 4 ? "••••" : `•••�
 export class SecretStore {
   readonly secretsDir: string;
   readonly vaultPath: string;
+  private readonly servicesPath: string;
   private vault: SecretVault = {};
+  private services: Record<string, string> = {};
 
   constructor(fleetHome: string) {
     this.secretsDir = join(fleetHome, "secrets");
     this.vaultPath = join(this.secretsDir, "vault.json");
+    this.servicesPath = join(this.secretsDir, "services.json");
     mkdirSync(this.secretsDir, { recursive: true, mode: 0o700 });
     try { chmodSync(this.secretsDir, 0o700); } catch {}
     if (existsSync(this.vaultPath)) {
       try { const parsed = JSON.parse(readFileSync(this.vaultPath, "utf8")) as SecretVault; if (parsed && typeof parsed === "object") this.vault = parsed; } catch {}
+    }
+    if (existsSync(this.servicesPath)) {
+      try { const parsed = JSON.parse(readFileSync(this.servicesPath, "utf8")) as Record<string, string>; if (parsed && typeof parsed === "object") this.services = parsed; } catch {}
     }
   }
 
@@ -24,6 +30,15 @@ export class SecretStore {
     writeFileSync(this.vaultPath, JSON.stringify(this.vault, null, 2), { mode: 0o600 });
     try { chmodSync(this.vaultPath, 0o600); } catch {}
   }
+
+  setService(name: string, value: string | undefined) {
+    if (value) this.services[name] = value;
+    else delete this.services[name];
+    writeFileSync(this.servicesPath, JSON.stringify(this.services, null, 2), { mode: 0o600 });
+    try { chmodSync(this.servicesPath, 0o600); } catch {}
+  }
+
+  getService = (name: string): string | undefined => this.services[name];
 
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
@@ -47,13 +62,13 @@ export class SecretStore {
 
   getEnvForRepo(repoId: string): Record<string, string> {
     const env: Record<string, string> = {};
-    for (const bucket of [this.vault["global"], repoId.startsWith("fleet:") ? undefined : this.vault[repoId]]) for (const [name, e] of Object.entries(bucket ?? {})) env[name] = e.value;
+    for (const bucket of [this.vault["global"], this.vault[repoId]]) for (const [name, e] of Object.entries(bucket ?? {})) env[name] = e.value;
     return env;
   }
 
-  getSecret = (scope: string, name: string): string | undefined => this.vault[scope]?.[name]?.value;
-
-  getAllRegisteredPairs = () => Object.values(this.vault)
-    .flatMap((b) => Object.entries(b).filter(([, e]) => e.value.length >= 4).map(([name, e]) => ({ name, value: e.value })))
+  getAllRegisteredPairs = () => [
+    ...Object.values(this.vault).flatMap((b) => Object.entries(b).filter(([, e]) => e.value.length >= 4).map(([name, e]) => ({ name, value: e.value }))),
+    ...Object.entries(this.services).filter(([, value]) => value.length >= 4).map(([name, value]) => ({ name, value })),
+  ]
     .sort((a, b) => b.value.length - a.value.length);
 }

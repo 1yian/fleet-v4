@@ -78,5 +78,5 @@ export function useComposerDraft(key: DraftKey) {
     } catch (err) { update(() => ({ error: String(err) })); }
     finally { update((d) => ({ uploading: (d.uploading ?? 1) - 1 })); }
   }
-  return { draft, setDraft, restoreCursor, upload, appendTranscript: (text: string) => update((d) => ({ text: [d.text.trimEnd(), text].filter(Boolean).join(" ") })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
+  return { draft, setDraft, restoreCursor, upload, appendTranscript: (text: string) => update((d) => ({ text: d.text && !/\s$/u.test(d.text) ? `${d.text} ${text}` : d.text + text })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
 }

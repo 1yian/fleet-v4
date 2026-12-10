@@ -24,14 +24,17 @@ export async function verifyVoice(home: string) {
   mkdirSync(dir, { recursive: true });
   const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
   const local = runtime.configStore.getLocalHost();
-  const remoteId = process.env.FLEET_VOICE_REMOTE || (hostname().startsWith("p620") ? "maverick" : "p620");
-  const remote = { ...local, id: remoteId, label: remoteId, sshTarget: remoteId };
+  const target = process.env.FLEET_VOICE_REMOTE || (hostname().startsWith("p620") ? "maverick" : "p620");
+  const remoteId = target.replace(/^.*@/u, "").replace(/[^a-z0-9_.-]/giu, "-");
+  const remote = { ...local, id: remoteId, label: remoteId, sshTarget: target };
   const temp = await runOnHost(remote, "mktemp -d /tmp/fleet-voice-e2e.XXXXXXXX");
-  if (!temp.ok || !/^\/tmp\/fleet-voice-e2e\.\w+$/u.test(temp.stdout.trim())) throw Error(`Cannot create remote test directory on ${remoteId}: ${temp.stderr}`);
+  if (!temp.ok || !/^\/tmp\/fleet-voice-e2e\.\w+$/u.test(temp.stdout.trim())) throw Error(`Cannot create remote test directory on ${target}: ${temp.stderr}`);
   remote.fleetHome = temp.stdout.trim();
-  runtime.configStore.upsertHost(remote);
-  const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 }), url = `http://127.0.0.1:${server.port}`;
+  let server: ReturnType<typeof startFleetHttpServer> | undefined;
   try {
+    runtime.configStore.upsertHost(remote);
+    server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+    const url = `http://127.0.0.1:${server.port}`, port = server.port;
     const browser = await chromium.launch({ executablePath: findChromeBinary(), args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${wav}`, "--host-resolver-rules=MAP fleet-insecure.test 127.0.0.1", "--no-proxy-server"] });
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 1000 }, permissions: ["microphone"] });
@@ -40,7 +43,7 @@ export async function verifyVoice(home: string) {
       page.on("pageerror", error => errors.push(error.message));
       const draft = page.getByRole("textbox", { name: "Message First Mate" });
       await screenshot(url, join(dir, "desktop-composer.png"), 'textarea[aria-label="Message First Mate"]');
-      await page.goto(`http://fleet-insecure.test:${server.port}`);
+      await page.goto(`http://fleet-insecure.test:${port}`);
       await page.getByRole("button", { name: "Dictate message" }).click();
       const help = page.getByRole("alert").filter({ hasText: "Microphone access requires HTTPS or localhost" });
       await help.waitFor();
@@ -123,7 +126,7 @@ export async function verifyVoice(home: string) {
       if (errors.length) throw Error(errors.join("\n"));
     } finally { await browser.close(); }
   } finally {
-    server.stop(true);
+    server?.stop(true);
     await runtime.stop();
     runtime.cards.close();
     await runOnHost(remote, `rm -rf ${shellQuote(remote.fleetHome)}`);
