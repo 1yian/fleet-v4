@@ -288,7 +288,7 @@ async function run() {
           if (c.workerStatus === "in-review") sawInReview = true;
           if (c.state === "done") { clearTimeout(timer); unsub(); resolveDone(); }
         };
-        const unsub = runtime.bus.subscribe(({ type, data }) => { if (type === "entry.posted" && data.cardId === workerCardId && readReport(data.entry as Entry)?.status === "in-review") sawInReview = true; check(); });
+        const unsub = runtime.bus.subscribe(({ type, data }) => { if (type === "card.entry" && data.cardId === workerCardId && readReport(data.entry as Entry)?.status === "in-review") sawInReview = true; check(); });
         check();
       });
       const [startupRes] = await Promise.all([startupPromise, workerDonePromise]);

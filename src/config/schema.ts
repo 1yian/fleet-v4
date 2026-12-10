@@ -10,13 +10,14 @@ export const RepoConfigSchema = z.object({
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
 
 export const LaneConfigSchema = z.object({
-  id: z.string().min(1), name: z.string().min(1), parentMateId: z.string().min(1).default("firstmate"),
+  id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/u).refine((id) => id !== "captain", "Captain is not a lane"),
+  name: z.string().min(1), parentMateId: z.string().min(1).default("firstmate"),
   description: z.string().default(""), allowedRepos: z.array(z.string()).default([]), tier: z.string().default("orchestrator"),
 });
 export type LaneConfig = z.infer<typeof LaneConfigSchema>;
 
 export const HostConfigSchema = z.object({
-  id: z.string().min(1), label: z.string().min(1), sshTarget: z.string().nullable().default(null),
+  id: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/iu), label: z.string().min(1), sshTarget: z.string().nullable().default(null),
   fleetHome: z.string().default("~/.fleet-v4"), enabled: z.boolean().default(true), tags: z.array(z.string()).default([]),
   maxConcurrentWorkers: z.number().int().positive().default(8), heavyCommandSlots: z.number().int().positive().default(2),
 });

@@ -1,12 +1,12 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import type { Card } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
-import { probeHost, runOnHost, shellQuote } from "./hosts.ts";
+import { probeHost, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
 
 export interface ProvisionResult { readonly worktreePath: string; readonly branchName: string; readonly cowCloned: readonly string[]; readonly startupOk: boolean; readonly startupLog: string; readonly startupDurationMs: number; }
 export type HostRepo = { readonly host: HostConfig; readonly path: string };
@@ -19,7 +19,7 @@ const gitHost = (host: HostConfig, cwd: string, args: readonly string[], timeout
   runOnHost(host, `GIT_TERMINAL_PROMPT=0 git ${args.map(shellQuote).join(" ")}`, { cwd, timeoutMs });
 const slug = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9._-]/gu, "-");
 const cloneSource = (source: string, host: HostConfig) => (!host.sshTarget && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(source) ? expandHome(source) : source);
-const hasOrigin = (host: HostConfig, path: string) => runOnHost(host, `git -C ${shellQuote(path)} remote get-url origin >/dev/null 2>&1`, { timeoutMs: 10_000 });
+const hasOrigin = (host: HostConfig, path: string) => runOnHost(host, `git -C ${resolveRemotePathExpr(path)} remote get-url origin >/dev/null 2>&1`, { timeoutMs: 10_000 });
 
 export async function fetchOriginBase(repo: RepoConfig, host: HostConfig): Promise<{ ok: boolean; reason?: string }> {
   const path = host.sshTarget ? repo.path : expandHome(repo.path);
@@ -39,7 +39,9 @@ export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: strin
   const dstPath = to.host.sshTarget ? to.path : expandHome(to.path), srcPath = from.host.sshTarget ? from.path : expandHome(from.path);
   if (from.host.id === to.host.id) {
     if (srcPath === dstPath && srcRef === dstRef) return;
-    const res = await gitHost(to.host, dstPath, ["fetch", srcPath, `+refs/heads/${srcRef}:refs/heads/${dstRef}`]);
+    const res = to.host.sshTarget
+      ? await runOnHost(to.host, `GIT_TERMINAL_PROMPT=0 git fetch ${resolveRemotePathExpr(srcPath)} ${shellQuote(`+refs/heads/${srcRef}:refs/heads/${dstRef}`)}`, { cwd: dstPath, timeoutMs: 120_000 })
+      : await gitHost(to.host, dstPath, ["fetch", srcPath, `+refs/heads/${srcRef}:refs/heads/${dstRef}`]);
     if (!res.ok) throw new Error(`Local branch transfer failed: ${res.stderr}`);
     return;
   }
@@ -71,10 +73,12 @@ export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: strin
 
 export async function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
   const dstPath = to.host.sshTarget ? to.path : expandHome(to.path);
-  if ((await runOnHost(to.host, `test -d ${shellQuote(dstPath)}/.git`, { timeoutMs: 10_000 })).ok) return;
-  const r = await runOnHost(to.host, `mkdir -p ${shellQuote(dirname(dstPath))} && git init ${shellQuote(dstPath)}`, { timeoutMs: 30_000 });
+  const dstExpr = resolveRemotePathExpr(dstPath);
+  if ((await runOnHost(to.host, `test -d ${dstExpr}/.git`, { timeoutMs: 10_000 })).ok) return;
+  const r = await runOnHost(to.host, `mkdir -p ${resolveRemotePathExpr(posix.dirname(dstPath))} && git init ${dstExpr}`, { timeoutMs: 30_000 });
   if (!r.ok) throw new Error(`Replica init failed on ${to.host.id}: ${r.stderr}`);
-  const origin = await runOnHost(from.host, `git -C ${shellQuote(from.host.sshTarget ? from.path : expandHome(from.path))} remote get-url origin 2>/dev/null || true`, { timeoutMs: 10_000 });
+  const fromPath = from.host.sshTarget ? from.path : expandHome(from.path);
+  const origin = await runOnHost(from.host, `git -C ${resolveRemotePathExpr(fromPath)} remote get-url origin 2>/dev/null || true`, { timeoutMs: 10_000 });
   const url = origin.stdout.trim();
   if (url) await gitHost(to.host, dstPath, ["remote", "add", "origin", url], 15_000).catch(() => {});
 }
@@ -107,9 +111,11 @@ export async function choosePlacement(card: Card, repo: RepoConfig, hosts: reado
 
 export async function ensureManagedClone(opts: { readonly repo: RepoConfig; readonly host: HostConfig; readonly managedPath: string }): Promise<{ readonly ok: boolean; readonly managedPath: string; readonly freshlyCloned: boolean; readonly cloneOrigin: string; readonly baseBranch: string; readonly error?: string }> {
   const { repo, host, managedPath } = opts, source = cloneSource(repo.source || repo.path, host);
-  const exists = host.sshTarget ? (await runOnHost(host, `test -d ${shellQuote(managedPath)}/.git`, { timeoutMs: 10_000 })).ok : existsSync(join(managedPath, ".git"));
+  const pathExpr = resolveRemotePathExpr(managedPath);
+  const sourceExpr = /^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(source) ? shellQuote(source) : resolveRemotePathExpr(source);
+  const exists = host.sshTarget ? (await runOnHost(host, `test -d ${pathExpr}/.git`, { timeoutMs: 10_000 })).ok : existsSync(join(managedPath, ".git"));
   if (!exists) {
-    const res = await runOnHost(host, `mkdir -p ${shellQuote(dirname(managedPath))} && GIT_TERMINAL_PROMPT=0 git clone ${shellQuote(source)} ${shellQuote(managedPath)}`, { timeoutMs: 180_000 });
+    const res = await runOnHost(host, `mkdir -p ${resolveRemotePathExpr(posix.dirname(managedPath))} && GIT_TERMINAL_PROMPT=0 git clone ${sourceExpr} ${pathExpr}`, { timeoutMs: 180_000 });
     if (!res.ok) return { ok: false, managedPath, freshlyCloned: false, cloneOrigin: source, baseBranch: repo.baseBranch, error: res.stderr.trim() || res.stdout.trim() };
   }
   const branchRes = await gitHost(host, managedPath, ["symbolic-ref", "--short", "HEAD"], 10_000);
@@ -145,17 +151,21 @@ export async function provisionWorktree(opts: {
   const { cardId, repo, host } = opts, branchName = `fleet/${slug(cardId)}`;
   const repoPath = host.sshTarget ? repo.path : expandHome(repo.path);
   const rootDir = host.sshTarget ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/workspaces/${slug(repo.id)}` : join(opts.workspacesDir, slug(repo.id));
-  const worktreePath = `${rootDir}/${slug(cardId)}`;
+  const rawWorktreePath = `${rootDir}/${slug(cardId)}`;
+  let worktreePath = rawWorktreePath;
   const startRef = opts.resumeRef || opts.branchFromRef || repo.baseBranch || "main";
   const cowCloned: string[] = [];
 
-  const localSource = repo.source && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(repo.source) ? expandHome(repo.source) : null;
+  const nonUrlSource = repo.source && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(repo.source) ? repo.source : null;
   if (host.sshTarget) {
-    const mk = await runOnHost(host, `set -e; mkdir -p ${shellQuote(rootDir)}; git -C ${shellQuote(repoPath)} worktree prune >/dev/null 2>&1 || true; if [ -d ${shellQuote(worktreePath)} ]; then git -C ${shellQuote(repoPath)} worktree remove --force ${shellQuote(worktreePath)} >/dev/null 2>&1 || rm -rf ${shellQuote(worktreePath)}; fi; if git -C ${shellQuote(repoPath)} show-ref --verify --quiet ${shellQuote(`refs/heads/${branchName}`)}; then git -C ${shellQuote(repoPath)} worktree add ${shellQuote(worktreePath)} ${shellQuote(branchName)}; else git -C ${shellQuote(repoPath)} worktree add -b ${shellQuote(branchName)} ${shellQuote(worktreePath)} ${shellQuote(startRef)}; fi`, { timeoutMs: 60_000 });
+    const ffCmd = opts.resumeRef ? `; git -C "$wt" merge --ff-only ${shellQuote(opts.resumeRef)}` : "";
+    const mk = await runOnHost(host, `set -e; root=${resolveRemotePathExpr(rootDir)}; repo=${resolveRemotePathExpr(repoPath)}; wt=${resolveRemotePathExpr(rawWorktreePath)}; mkdir -p "$root"; git -C "$repo" worktree prune >/dev/null 2>&1 || true; if [ -d "$wt" ]; then git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"; fi; if git -C "$repo" show-ref --verify --quiet ${shellQuote(`refs/heads/${branchName}`)}; then git -C "$repo" worktree add "$wt" ${shellQuote(branchName)}; else git -C "$repo" worktree add -b ${shellQuote(branchName)} "$wt" ${shellQuote(startRef)}; fi${ffCmd}; printf '__FLEET_WT__=%s\\n' "$(cd "$wt" && pwd)"`, { timeoutMs: 60_000 });
     if (!mk.ok) throw new Error(`Remote worktree creation failed on ${host.id}: ${mk.stderr}`);
-    const cowRoots = [opts.branchFromWorktree, repoPath, localSource].filter((p): p is string => Boolean(p));
+    const resolvedLine = mk.stdout.split("\n").find((l) => l.startsWith("__FLEET_WT__="));
+    if (resolvedLine) worktreePath = resolvedLine.slice("__FLEET_WT__=".length).trim() || worktreePath;
+    const cowRoots = [opts.branchFromWorktree, repoPath, nonUrlSource].filter((p): p is string => Boolean(p));
     for (const rel of repo.cowPaths) {
-      const copy = await runOnHost(host, `dst=${shellQuote(`${worktreePath}/${rel}`)}; if [ ! -e "$dst" ]; then for root in ${cowRoots.map(shellQuote).join(" ")}; do src="$root/${rel}"; if [ -e "$src" ]; then mkdir -p "$(dirname "$dst")"; (cp -cR "$src" "$dst" 2>/dev/null || cp -a --reflink=auto "$src" "$dst" 2>/dev/null || cp -a "$src" "$dst") && echo OK && break; fi; done; fi`, { timeoutMs: 60_000 });
+      const copy = await runOnHost(host, `rel=${shellQuote(rel)}; dst=${resolveRemotePathExpr(worktreePath)}/"$rel"; if [ ! -e "$dst" ]; then for root in ${cowRoots.map(resolveRemotePathExpr).join(" ")}; do src="$root/$rel"; if [ -e "$src" ]; then mkdir -p "$(dirname "$dst")"; (cp -cR "$src" "$dst" 2>/dev/null || cp -a --reflink=auto "$src" "$dst" 2>/dev/null || cp -a "$src" "$dst") && echo OK && break; fi; done; fi`, { timeoutMs: 60_000 });
       if (copy.ok && copy.stdout.includes("OK")) cowCloned.push(rel);
     }
   } else {
@@ -165,7 +175,11 @@ export async function provisionWorktree(opts: {
     const branchExists = gitLocal(repoPath, ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`]).ok;
     const add = branchExists ? gitLocal(repoPath, ["worktree", "add", worktreePath, branchName]) : gitLocal(repoPath, ["worktree", "add", "-b", branchName, worktreePath, startRef]);
     if (!add.ok) throw new Error(`Worktree creation failed: ${add.stderr}`);
-    if (opts.resumeRef) gitLocal(worktreePath, ["merge", "--ff-only", opts.resumeRef]);
+    if (opts.resumeRef) {
+      const ff = gitLocal(worktreePath, ["merge", "--ff-only", opts.resumeRef]);
+      if (!ff.ok) throw new Error(`Worktree fast-forward to ${opts.resumeRef} failed: ${ff.stderr}`);
+    }
+    const localSource = nonUrlSource ? expandHome(nonUrlSource) : null;
     const cowRoots = [opts.branchFromWorktree, repoPath, localSource].filter((p): p is string => Boolean(p));
     for (const rel of repo.cowPaths) {
       const dst = join(worktreePath, rel);
@@ -183,7 +197,8 @@ export async function provisionWorktree(opts: {
 
 export function cleanupWorktree(repoPath: string, worktreePath: string, host?: HostConfig): void {
   if (host?.sshTarget) {
-    void runOnHost(host, `git -C ${shellQuote(repoPath)} worktree remove --force ${shellQuote(worktreePath)} >/dev/null 2>&1 || rm -rf ${shellQuote(worktreePath)}; git -C ${shellQuote(repoPath)} worktree prune >/dev/null 2>&1 || true`, { timeoutMs: 20_000 }).catch(() => {});
+    const repoExpr = resolveRemotePathExpr(repoPath), wtExpr = resolveRemotePathExpr(worktreePath);
+    void runOnHost(host, `git -C ${repoExpr} worktree remove --force ${wtExpr} >/dev/null 2>&1 || rm -rf ${wtExpr}; git -C ${repoExpr} worktree prune >/dev/null 2>&1 || true`, { timeoutMs: 20_000 }).catch(() => {});
     return;
   }
   const expanded = expandHome(repoPath);
@@ -194,7 +209,7 @@ export function cleanupWorktree(repoPath: string, worktreePath: string, host?: H
 
 export async function getWorktreeDiff(worktreePath: string, baseBranch: string, host?: HostConfig): Promise<{ readonly stat: string; readonly diff: string; readonly files: readonly string[]; readonly dirty: boolean } | null> {
   if (host?.sshTarget) {
-    const res = await runOnHost(host, `test -d ${shellQuote(worktreePath)} || exit 1; stat=$(git diff --stat ${shellQuote(baseBranch)} 2>/dev/null || true); diff=$(git diff ${shellQuote(baseBranch)} 2>/dev/null | head -c 120000 || true); files=$(git diff --name-only ${shellQuote(baseBranch)} 2>/dev/null || true); dirty=$(git status --porcelain 2>/dev/null | head -n 1); printf "%s\\n---FLEET-FILES---\\n%s\\n---FLEET-DIRTY---\\n%s\\n---FLEET-DIFF---\\n%s" "$stat" "$files" "$([ -n "$dirty" ] && echo 1 || echo 0)" "$diff"`, { cwd: worktreePath, timeoutMs: 15_000 });
+    const res = await runOnHost(host, `test -d ${resolveRemotePathExpr(worktreePath)} || exit 1; stat=$(git diff --stat ${shellQuote(baseBranch)} 2>/dev/null || true); diff=$(git diff ${shellQuote(baseBranch)} 2>/dev/null | head -c 120000 || true); files=$(git diff --name-only ${shellQuote(baseBranch)} 2>/dev/null || true); dirty=$(git status --porcelain 2>/dev/null | head -n 1); printf "%s\\n---FLEET-FILES---\\n%s\\n---FLEET-DIRTY---\\n%s\\n---FLEET-DIFF---\\n%s" "$stat" "$files" "$([ -n "$dirty" ] && echo 1 || echo 0)" "$diff"`, { cwd: worktreePath, timeoutMs: 15_000 });
     if (!res.ok) return null;
     const [stat = "", rest1 = ""] = res.stdout.split("\n---FLEET-FILES---\n"), [filesRaw = "", rest2 = ""] = rest1.split("\n---FLEET-DIRTY---\n"), [dirtyRaw = "0", diff = ""] = rest2.split("\n---FLEET-DIFF---\n");
     return { stat: stat.trim(), diff, files: filesRaw.split("\n").map((s) => s.trim()).filter(Boolean), dirty: dirtyRaw.trim() === "1" };

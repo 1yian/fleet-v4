@@ -169,7 +169,7 @@ export const createHistoryExtension = (opts: { readonly optchat: OptChatManager;
       },
     }),
   ],
-  sections: [section("history", (i) => { const m = opts.getMeta(String(i.conversationId)); if (m?.role !== "mate") return undefined; const view = opts.optchat.renderView(m.mateId); return view ? `OptChat conversation history (use zoom(id, n) to inspect verbatim messages):\n<chat>\n${view}\n</chat>` : undefined; })],
+  sections: [section("history", (i) => { const m = opts.getMeta(String(i.conversationId)); if (m?.role !== "mate") return undefined; const view = opts.optchat.renderView(m.mateId); return view ? `OptChat conversation history (use zoom(id, n) to inspect verbatim messages):\n${view}` : undefined; })],
 });
 
 export const createCaptainZoomExtension = (opts: { readonly optchat: OptChatManager; readonly scrubber: SecretScrubber; readonly getMeta: (id: string) => ConversationMeta | undefined }): Extension => defineExtension({
@@ -182,7 +182,7 @@ export const createCaptainZoomExtension = (opts: { readonly optchat: OptChatMana
         const m = opts.getMeta(String(api.conversationId));
         if (a.id === undefined) {
           const anchor = m?.dispatchCaptainMsgId !== undefined && m.dispatchCaptainMsgId !== null ? `Dispatch anchor: #${m.dispatchCaptainMsgId}\n\n` : "";
-          return textOut(opts.scrubber.scrubText(`${anchor}<chat>\n${opts.optchat.renderView("firstmate") || "(empty)"}\n</chat>`));
+          return textOut(opts.scrubber.scrubText(`${anchor}${opts.optchat.renderView("firstmate")}`));
         }
         return textOut(opts.scrubber.scrubText(opts.optchat.zoom("firstmate", Math.floor(a.id), Math.floor(a.n ?? 1), a.offset, a.limit)));
       },
