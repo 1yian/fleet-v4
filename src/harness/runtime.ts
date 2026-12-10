@@ -187,9 +187,9 @@ export class FleetRuntime {
   private saveConvMap = () => writeFileSync(this.convMapPath, JSON.stringify(Object.fromEntries([...this.mateConversations].map(([k, v]) => [k, Number(v)])), null, 2), "utf8");
   private chatFilePath = (mateId: string) => join(this.chatLogDir, `${mateId.replaceAll(/[^A-Za-z0-9_-]/gu, "_")}.json`);
   getChatHistory(mateId: string): ChatMessage[] { let msgs = this.chatMessages.get(mateId); if (!msgs) { msgs = []; const p = this.chatFilePath(mateId); if (existsSync(p)) try { msgs = JSON.parse(readFileSync(p, "utf8")) as ChatMessage[]; } catch {} this.chatMessages.set(mateId, msgs); } return msgs; }
-  private saveChat(mateId: string, list: ChatMessage[]) { const path = this.chatFilePath(mateId); writeFileSync(`${path}.tmp`, JSON.stringify(list.filter((m, i) => m.awaitingReply || (m.cardReply?.kind && m.archived === false) || i >= list.length - 300)), "utf8"); renameSync(`${path}.tmp`, path); }
-  private appendChatMessage(mateId: string, msg: ChatMessage): ChatMessage { const list = this.getChatHistory(mateId), i = list.findIndex((m) => m.id === msg.id); if (i < 0) list.push(msg); else list[i] = msg; this.saveChat(mateId, list); this.bus.publish("chat.message", { mateId, message: msg }); return msg; }
-  updateChatMessageUiState(mateId: string, messageId: string, patch: Record<string, unknown>): ChatMessage | null { const list = this.getChatHistory(mateId), idx = list.findIndex((m) => m.id === messageId); if (idx < 0) return null; const cur = list[idx]!, updated: ChatMessage = { ...cur, ui: { ...cur.ui, uiState: { ...cur.ui?.uiState, ...patch } } }; list[idx] = updated; this.saveChat(mateId, list); this.bus.publish("chat.ui_state", { mateId, messageId, uiState: updated.ui?.uiState }); return updated; }
+  private saveChat(mateId: string, list: ChatMessage[]) { const path = this.chatFilePath(mateId); writeFileSync(`${path}.tmp`, JSON.stringify(list.filter((m, i) => m.awaitingReply || (m.cardReply?.kind && m.archived === false) || i >= list.length - 300)), "utf8"); renameSync(`${path}.tmp`, path); this.chatMessages.set(mateId, list); }
+  private appendChatMessage(mateId: string, msg: ChatMessage): ChatMessage { const list = [...this.getChatHistory(mateId)], i = list.findIndex((m) => m.id === msg.id); if (i < 0) list.push(msg); else list[i] = msg; this.saveChat(mateId, list); this.bus.publish("chat.message", { mateId, message: msg }); return msg; }
+  updateChatMessageUiState(mateId: string, messageId: string, patch: Record<string, unknown>): ChatMessage | null { const list = [...this.getChatHistory(mateId)], idx = list.findIndex((m) => m.id === messageId); if (idx < 0) return null; const cur = list[idx]!, updated: ChatMessage = { ...cur, ui: { ...cur.ui, uiState: { ...cur.ui?.uiState, ...patch } } }; list[idx] = updated; this.saveChat(mateId, list); this.bus.publish("chat.ui_state", { mateId, messageId, uiState: updated.ui?.uiState }); return updated; }
   private async workerConversation(cardId: string) { const card = this.cards.get(cardId); if (!card?.conversationId) throw new Error("No worker conversation for this card."); const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT); if (!conv) throw new Error("Worker transcript unavailable."); return { conv, owner: { cardId, conversationId: card.conversationId, mateId: card.mate } }; }
   watchWorkerTrace = async (cardId: string, publish: (event: unknown) => void) => { const { conv, owner } = await this.workerConversation(cardId); return watchWorkerTrace(conv, owner, this.scrubber, publish); };
   olderWorkerTrace = async (cardId: string, through: number) => { const { conv, owner } = await this.workerConversation(cardId); return olderWorkerTrace(conv, owner, through, this.scrubber); };
@@ -638,7 +638,7 @@ export class FleetRuntime {
     }
   }
   private deliverChatMessage(mateId: string, id: string) {
-    const list = this.getChatHistory(mateId), idx = list.findIndex((m) => m.id === id), msg = idx < 0 ? undefined : list[idx];
+    const list = [...this.getChatHistory(mateId)], idx = list.findIndex((m) => m.id === id), msg = idx < 0 ? undefined : list[idx];
     if (msg?.delivery !== "steer" && msg?.delivery !== "followUp") return;
     const updated: ChatMessage = { ...msg, delivery: undefined, ts: this.nextChatTs(mateId) };
     list.splice(idx, 1);
@@ -1098,7 +1098,10 @@ export class FleetRuntime {
     const routeToDependents = waitingDeps.length > 0 && !declining;
     const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision }, routeToDependents ? null : undefined);
-    if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
+    if (routeToDependents) {
+      try { this.receiveCaptainCardReply(card, entry, false); }
+      catch (error) { this.bus.publish("chat.card_reply_error", { mateId: "firstmate", cardId, reason: this.scrub(String(error)) }); }
+    }
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
     const resumeOrHold = (reason: string) => {
       const stamped = this.stampAnchor(reason);

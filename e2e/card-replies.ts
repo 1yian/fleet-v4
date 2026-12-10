@@ -33,6 +33,7 @@ const restartAckTitle = "Resolve incomplete records", restartAckReply = "Proceed
 const restartAckVisible = "Recovered after restart and confirmed next steps.";
 const dependencyTitle = "Choose a region for the dependent rollout", dependencyChoice = "Deploy in Dublin";
 const dependentTitle = "Rollout waiting for a region", dependentAck = "Ops can now start the dependent rollout.";
+const outageDependentTitle = `${dependentTitle} during a chat outage`, outageDependentAck = "Ops received the decision despite the chat outage.";
 const feedbackText = "Use a larger legend in the preview.", feedbackAck = "Ops received the visual feedback.";
 let routedDecisionPrompts = 0;
 
@@ -80,6 +81,7 @@ const start = async () => {
           routedDecisionPrompts++;
           return fauxAssistantMessage("Redundant First Mate acknowledgement.");
         }
+        if (text.startsWith("Fleet inbox for ops") && text.includes(outageDependentTitle)) return fauxAssistantMessage(outageDependentAck);
         if (text.startsWith("Fleet inbox for ops") && text.includes(dependentTitle)) return fauxAssistantMessage(dependentAck);
         if (text.startsWith("Fleet inbox for ops") && text.includes(feedbackText)) return fauxAssistantMessage(feedbackAck);
         if (text.startsWith("Captain message from card ") && text.includes(laneDecisionTitle)) return fauxAssistantMessage(laneDecisionAck);
@@ -223,6 +225,12 @@ try {
   const legacyGapLog = [legacyRecord(0, "Start"), legacyRecord(2, "Out of order"), legacyRecord(1, "Recovered missing turn"), legacyRecord(2, "Saved on the next turn")].join("\n");
   writeFileSync(legacyGapPath, legacyGapLog);
   const recoveredGapEntries = ["0+1|user: Start", "1+1|user: Recovered missing turn", "2+1|user: Saved on the next turn", "3+1|user: New turn after recovery"];
+  const sparseGapDir = join(home, "harness", "optchat", "sparse-gap");
+  mkdirSync(sparseGapDir);
+  const sparseGapPath = join(sparseGapDir, "log.jsonl");
+  const sparseGapLog = [legacyRecord(0, "First turn"), legacyRecord(3, "Saved ahead of the missing turns")].join("\n");
+  writeFileSync(sparseGapPath, sparseGapLog);
+  const sparseGapEntries = ["0+1|user: First turn", "1+1|user: Restore turn one", "2+1|user: Restore turn two"];
   renameSync(`${optchatLog}.bak`, optchatLog);
   const legacyText = "Saved after a malformed archive line";
   const legacyId = optchatBeforeConfirm.length;
@@ -234,6 +242,10 @@ try {
   fixture.runtime.optchat.append("legacy-gap", "user", "New turn after recovery");
   assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "legacy-gap"), recoveredGapEntries, "Recovered legacy history accepts the next sequential entry");
   assert(readFileSync(legacyGapPath, "utf8").startsWith(`${legacyGapLog}\n`), "Appending preserves every legacy byte and supplies the missing separator");
+  fixture.runtime.optchat.append("sparse-gap", "user", "Restore turn one");
+  fixture.runtime.optchat.append("sparse-gap", "user", "Restore turn two");
+  const filledGapLog = readFileSync(sparseGapPath, "utf8");
+  assert(filledGapLog.startsWith(`${sparseGapLog}\n`), "Filling unused IDs preserves the complete legacy record ahead of them");
   assert.equal(fixture.runtime.optchat.zoom("firstmate", legacyId, 1), legacyLine, "A sequential record after a malformed line remains readable at its saved ID");
   assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.endsWith(confirmArchive)).length, 1, "Restart recovers the unwritten decision after the readable suffix");
   const repairedLegacyLog = readFileSync(optchatLog, "utf8");
@@ -268,6 +280,9 @@ try {
   writeFileSync(optchatLog, logWithNewline.subarray(0, -1));
   fixture = await start();
   assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "legacy-gap"), recoveredGapEntries, "The next entry in recovered legacy history survives reopening");
+  assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "sparse-gap"), sparseGapEntries, "Filled IDs remain readable after reopening");
+  assert.throws(() => fixture!.runtime.optchat.append("sparse-gap", "user", "Would reuse saved ID"), /OptChat log/);
+  assert.equal(readFileSync(sparseGapPath, "utf8"), filledGapLog, "A conflicting append leaves every persisted byte alone");
   const recoveredEntries = optchatVerbatimEntries(fixture.runtime, "firstmate");
   assert.deepEqual(recoveredEntries, entriesBeforeMissingNewline, "A complete record without its final newline keeps its history ID");
   assert.deepEqual(recoveredEntries.slice(0, legacyId + 1), [...optchatBeforeConfirm, legacyLine], "The readable legacy suffix and earlier history survive later appends and reopening");
@@ -418,6 +433,27 @@ try {
   assert.deepEqual((await page.eval<string[]>(`Array.from(document.querySelectorAll('main .fleet-user-message')).map(el => el.innerText)`)).filter((text) => text.includes(dependencyTitle)), [
     `You picked: ${dependencyChoice}\n${source.id} · ${dependencyTitle}`,
   ], "A routed decision renders a single captioned source bubble");
+
+  const blockedSource = fixture.runtime.cards.create({ mate: "firstmate", title: `${dependencyTitle} during a chat outage`, body: "Select a region without a writable chat transcript.", state: "held", holder: "captain" });
+  const blockedDependent = fixture.runtime.cards.create({ mate: "ops", title: outageDependentTitle, body: "Deploy after approval.", needs: [blockedSource.id] });
+  const chatBeforeOutage = readFileSync(chatFile, "utf8");
+  const chatTempPath = `${chatFile}.tmp`;
+  mkdirSync(chatTempPath);
+  try {
+    assert.equal((await resolveCard(blockedSource.id, { actionId: "approve" })).status, 200);
+    assert.equal((await resolveCard(blockedSource.id, { actionId: "approve" })).status, 200);
+    assert.equal(fixture.runtime.cards.get(blockedSource.id)?.state, "done");
+    assert.equal(fixture.runtime.cards.get(blockedDependent.id)?.state, "held");
+    assert.deepEqual(fixture.runtime.cards.listEntries(blockedSource.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Approve"]);
+    assert.deepEqual(fixture.runtime.cards.listEntries(blockedDependent.id).filter((e) => e.kind === "decision").map((e) => e.text.split("\n").at(-1)), [
+      `Captain answered (${blockedSource.id} - ${blockedSource.title}): Approve`,
+    ]);
+    assert.equal(readFileSync(chatFile, "utf8"), chatBeforeOutage);
+    assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === blockedSource.id), "An unsaved bubble never enters live history");
+    assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === blockedSource.id), "An unsaved bubble is never broadcast");
+    assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === blockedSource.id));
+  } finally { rmdirSync(chatTempPath); }
+  await waitUntil(() => fixture!.runtime.getChatHistory("ops").some((m) => m.text === outageDependentAck), "dependent mate wake during chat outage");
 
   const visual = fixture.runtime.cards.create({ mate: "ops", title: "Preview rollout chart", body: "Revise the chart.", cardUi: { actions: [], uiState: {} } });
   renameSync(optchatLog, `${optchatLog}.bak`);
