@@ -41,9 +41,7 @@ export class ConfigStore {
 
   voiceHosts = (hosts = this.get().hosts): HostConfig[] => {
     if (hosts.some(host => !host.sshTarget)) return hosts;
-    const local = this.defaultLocalHost();
-    for (let i = 1; hosts.some(host => host.id === local.id); i++) local.id = `local-${i}`;
-    return [...hosts, local];
+    return [...hosts, { ...this.defaultLocalHost(), id: "@local" }];
   };
 
   private readonly schema = fleetConfigSchema(hosts => this.voiceHosts(hosts));

@@ -17,7 +17,6 @@ const changeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("key"), key: z.string() }),
 ]);
 export type VoiceChange = z.infer<typeof changeSchema>;
-const keyName = "GROQ_API_KEY";
 const cudaWheel = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe_cpp_native_cu12-0.6.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl";
 const maxAudioBytes = 25_000_000;
 const audioExtensions = { "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/wav": "wav" };
@@ -74,7 +73,7 @@ export function voiceService(runtime: FleetRuntime) {
     const host = found?.enabled ? found : undefined, id = found?.id ?? saved.host;
     const destination = host && dest(host), selection = saved.active[id];
     const model = selection && selection.destination === destination ? selection.model : undefined;
-    return { provider: saved.provider, id, host, hosts, model, route: saved.provider === "groq" ? `groq:${runtime.secretStore.getServiceRevision()}` : encodeURIComponent(JSON.stringify([id, destination, model])) };
+    return { provider: saved.provider, id, host, hosts, model, route: saved.provider === "groq" ? `groq:${runtime.secretStore.getGroqKeyRevision()}` : encodeURIComponent(JSON.stringify([id, destination, model])) };
   };
   async function status() {
     const snap = snapshot(), host = snap.host;
@@ -91,7 +90,7 @@ export function voiceService(runtime: FleetRuntime) {
     return {
       route: snap.route, provider: snap.provider, observed: !!os, setup, busy, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
       hosts: snap.hosts.filter(v => v.enabled).map(({ id, label }) => ({ id, label })),
-      keyConfigured: !!runtime.secretStore.getService(keyName),
+      keyConfigured: !!runtime.secretStore.getGroqKey(),
       hardware: os ? `${os === "Darwin" ? "macOS" : os} · ${chip} · ${Math.round(Number(ram) / 2 ** 30)} GB RAM${gpuName ? ` · ${gpuName} · ${Math.round(vram / 1024)} GB VRAM` : ""}` : undefined,
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
       models: ids.map((id, index) => {
@@ -102,7 +101,7 @@ export function voiceService(runtime: FleetRuntime) {
   }
   async function change(body: unknown) {
     const b = changeSchema.parse(body), saved = cfg();
-    if (b.action === "key") { runtime.secretStore.setService(keyName, b.key === "" ? undefined : b.key.trim()); bump(); }
+    if (b.action === "key") { runtime.secretStore.setGroqKey(b.key === "" ? undefined : b.key.trim()); bump(); }
     else if (b.action === "provider") { runtime.configStore.update({ voice: { ...saved, provider: b.provider } }); bump(); }
     else if (b.action === "machine") { runtime.configStore.update({ voice: { ...saved, host: machine(b.host).id } }); bump(); }
     else {
@@ -172,7 +171,7 @@ export function voiceService(runtime: FleetRuntime) {
     if (req.headers.get("x-voice-route") !== snap.route) throw Error("Voice settings changed. Refresh and record again.");
     let text: string;
     if (snap.provider === "groq") {
-      const key = runtime.secretStore.getService(keyName);
+      const key = runtime.secretStore.getGroqKey();
       if (!key) throw Error("Add a Groq API key in Settings > Voice.");
       const data = new FormData();
       data.set("model", "whisper-large-v3-turbo");

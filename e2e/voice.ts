@@ -1,4 +1,5 @@
 import { mkdirSync, rmdirSync } from "node:fs";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
@@ -31,10 +32,9 @@ export async function verifyVoice(home: string) {
   if (!await Bun.file(wav).exists()) throw Error("Supply the known speech fixture via FLEET_VOICE_WAV (see docs/voice.md).");
   mkdirSync(dir, { recursive: true });
   const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
-  const local = runtime.configStore.getLocalHost();
   const target = process.env.FLEET_VOICE_REMOTE || "maverick";
   const remoteId = target.replace(/^.*@/u, "").replace(/[^a-z0-9_.-]/giu, "-");
-  const remote = { ...local, id: remoteId, label: remoteId, sshTarget: target };
+  const remote = { ...runtime.configStore.getLocalHost(), id: remoteId, label: remoteId, sshTarget: target };
   const frame = "@@fleet-voice-e2e@@";
   const temp = await runOnHost(remote, `printf '%s\\n' ${frame}; mktemp -d /tmp/fleet-voice-e2e.XXXXXXXX`);
   const tempDir = temp.stdout.slice(temp.stdout.lastIndexOf(frame) + frame.length).trim();
@@ -49,6 +49,8 @@ export async function verifyVoice(home: string) {
   let server: ReturnType<typeof startFleetHttpServer> | undefined;
   try {
     runtime.configStore.update({ hosts: [remote] });
+    const local = runtime.configStore.voiceHosts().find(host => !host.sshTarget);
+    if (!local) throw Error("Voice did not offer a local machine.");
     server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
     const url = `http://127.0.0.1:${server.port}`, port = server.port;
     upstream = Number(port);
@@ -80,7 +82,7 @@ export async function verifyVoice(home: string) {
         await openVoice();
         const select = page.getByLabel("Voice machine");
         if (await select.inputValue() !== host.id) await select.selectOption(host.id);
-        const name = index ? expectedModel("FLEET_VOICE_REMOTE_MODEL", host.id) : expectedModel("FLEET_VOICE_LOCAL_MODEL", host.id);
+        const name = index ? expectedModel("FLEET_VOICE_REMOTE_MODEL", host.id) : expectedModel("FLEET_VOICE_LOCAL_MODEL", hostname());
         const row = page.getByText(name, { exact: true }).locator("../..");
         await row.getByText("Recommended", { exact: true }).waitFor();
         await row.getByRole("button", { name: `Download ${name}`, exact: true }).click();
