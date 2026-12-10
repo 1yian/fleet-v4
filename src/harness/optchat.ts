@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -125,12 +125,11 @@ export class OptChatMemory {
         const newline = log.indexOf(10, start), end = newline === -1 ? log.length : newline;
         try {
           const e = JSON.parse(log.toString("utf8", start, end)) as OptChatEntry;
-          if (Number.isSafeInteger(e.i) && e.i === this.entries.length && typeof e.text === "string") {
-            this.entries.push(e);
-            this.logNeedsNewline = newline === -1;
-            this.logEnd = this.logNeedsNewline ? end : end + 1;
-          }
-        } catch {}
+          if (!e || e.i !== this.entries.length || typeof e.text !== "string") break;
+          this.entries.push(e);
+          this.logNeedsNewline = newline === -1;
+          this.logEnd = this.logNeedsNewline ? end : end + 1;
+        } catch { break; }
         start = end + 1;
       }
     }
@@ -203,15 +202,32 @@ export class OptChatMemory {
     return merged || compacted;
   }
 
+  private repairLogTail(fd: number, size: number) {
+    const tail = Buffer.alloc(size - this.logEnd);
+    if (readSync(fd, tail, 0, tail.length, this.logEnd) !== tail.length) throw new Error("OptChat log changed while reading its tail");
+    const start = this.logNeedsNewline && tail[0] === 10 ? 1 : 0;
+    const newline = tail.indexOf(10, start);
+    const end = newline === -1 ? tail.length : newline;
+    if (newline === -1 || newline === tail.length - 1) {
+      try { JSON.parse(tail.toString("utf8", start, end)); }
+      catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        ftruncateSync(fd, this.logEnd);
+        return;
+      }
+    }
+    throw new Error("OptChat log has records beyond its loaded history");
+  }
+
   append(kind: OptChatKind, rawText: string, date = new Date().toISOString()): OptChatEntry {
     const text = this.scrub(rawText);
     const entry: OptChatEntry = { i: this.entries.length, kind, text, date };
     const line = `${this.logNeedsNewline ? "\n" : ""}${JSON.stringify(entry)}\n`;
-    const fd = openSync(this.logPath, "a");
+    const fd = openSync(this.logPath, "a+");
     try {
       const { size } = fstatSync(fd);
       if (size < this.logEnd) throw new Error("OptChat log is shorter than its loaded history");
-      if (size > this.logEnd) ftruncateSync(fd, this.logEnd);
+      if (size > this.logEnd) this.repairLogTail(fd, size);
       appendFileSync(fd, line, "utf8");
     } finally { closeSync(fd); }
     this.logEnd += byteLen(line);

@@ -751,21 +751,17 @@ export class FleetRuntime {
       const ackPrompt = "The captain's card reply needs a visible acknowledgement. Without repeating the work, tell the captain briefly what you did and what happens next. If you took no action, say so.";
       const acknowledge = async () => {
         const submit = (id: string) => conv.submit({ type: "input", content: ackPrompt, requestId: id }, BACKGROUND_CONTEXT).then(waitForMateInput);
-        const retry = (id: string) => {
-          const row = this.getChatHistory(mateId).find((m) => m.id === requestId);
-          if (row) this.appendChatMessage(mateId, { ...row, awaitingReply: id });
-          return submit(id);
-        };
         const retryPrefix = `${requestId}-ack-retry`;
         const saved = isDecision && resumeNote && input.awaitingReply?.startsWith(retryPrefix) ? input.awaitingReply : undefined;
-        let settled = await submit(saved ?? `${requestId}-ack`);
+        const settled = await submit(saved ?? `${requestId}-ack`);
         if (!resumeNote || settled.status !== "unanswered" || settled.reason === "aborted" || this.stopped) return settled;
         if (!isDecision) return submit(`${requestId}-ack-resume-${crypto.randomUUID()}`);
-        if (!saved) settled = await retry(retryPrefix);
-        if (settled.status !== "unanswered" || settled.reason === "aborted" || this.stopped) return settled;
-        settled = await retry(`${retryPrefix}-${crypto.randomUUID()}`);
-        if (settled.status === "unanswered" && settled.reason !== "aborted" && !this.stopped) throw new Error(`Card acknowledgement not delivered (${settled.reason})`);
-        return settled;
+        const id = `${retryPrefix}-${crypto.randomUUID()}`;
+        const row = this.getChatHistory(mateId).find((m) => m.id === requestId);
+        if (row) this.appendChatMessage(mateId, { ...row, awaitingReply: id });
+        const retried = await submit(id);
+        if (retried.status === "unanswered" && retried.reason !== "aborted" && !this.stopped) throw new Error(`Card acknowledgement not delivered (${retried.reason})`);
+        return retried;
       };
       const primary = await conv.submit({ type: "input", content: prompt, requestId: isDecision ? requestId : (input.awaitingReply ?? requestId), whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
       inbox.open(conv);

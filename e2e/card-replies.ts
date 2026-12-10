@@ -33,7 +33,7 @@ const restartAckVisible = "Recovered after restart and confirmed next steps.";
 
 let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { entered.resolve(); await release.promise; return new Response("ok"); } });
-let blockAckOnGate = false, expectRestartAck = false, failRestartAck = false, confirmDeliveries = 0, midTurnArchivedDuringOwnTurn = false, restartAckDecisionDeliveries = 0;
+let blockAckOnGate = false, expectRestartAck = false, failRestartAck = false, confirmDeliveries = 0, midTurnArchivedDuringOwnTurn = false, restartAckDecisionDeliveries = 0, failedAckCalls = 0;
 const midTurnContextCounts: number[] = [];
 
 const optchatVerbatimEntries = (runtime: Awaited<ReturnType<typeof createFleetInstance>>, mateId: string) => {
@@ -87,7 +87,10 @@ const start = async () => {
             blockAckOnGate = false;
             return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href} # ${restartAckReply}` })], { stopReason: "toolUse" });
           }
-          if (failRestartAck) return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Invalid model request" });
+          if (failRestartAck) {
+            if (round === 0) failedAckCalls++;
+            return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Invalid model request" });
+          }
           expectRestartAck = false;
           return fauxAssistantMessage(restartAckVisible);
         }
@@ -174,6 +177,14 @@ try {
   });
   const optchatBeforeConfirm = optchatVerbatimEntries(fixture.runtime, "firstmate");
   const optchatLog = join(home, "harness", "optchat", "firstmate", "log.jsonl");
+  const sequentialLog = readFileSync(optchatLog, "utf8");
+  const legacyRecord = (i: number, text: string) => JSON.stringify({ i, kind: "user", text, date: "2026-01-01T00:00:00.000Z" });
+  const gapRecord = legacyRecord(optchatBeforeConfirm.length + 1, "Saved after a missed archive write");
+  const openGapLog = sequentialLog + gapRecord;
+  writeFileSync(optchatLog, openGapLog);
+  assert.throws(() => fixture!.runtime.optchat.append("firstmate", "user", "New archive entry"), /OptChat log/);
+  assert.equal(readFileSync(optchatLog, "utf8"), openGapLog, "An open archive refuses to replace even one complete discontinuous record without a newline");
+  writeFileSync(optchatLog, sequentialLog);
   renameSync(optchatLog, `${optchatLog}.bak`);
   mkdirSync(optchatLog);
   const confirmRes = await fetch(`${fixture.url}/api/cards/${confirmCard.id}/resolve`, {
@@ -193,6 +204,13 @@ try {
   await fixture.close();
   fixture = undefined;
   rmdirSync(optchatLog);
+  const legacyGapLog = `${openGapLog}\n${legacyRecord(optchatBeforeConfirm.length + 2, "Saved on the next turn")}\n`;
+  writeFileSync(optchatLog, legacyGapLog);
+  fixture = await start();
+  assert.equal(readFileSync(optchatLog, "utf8"), legacyGapLog, "Startup reconciliation does not discard archived records after an index gap");
+  assert.equal(fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === confirmCard.id)?.archived, false, "An archive blocked by an index gap leaves the decision pending");
+  await fixture.close();
+  fixture = undefined;
   renameSync(`${optchatLog}.bak`, optchatLog);
   appendFileSync(optchatLog, '{"text":"torn\n');
   fixture = await start();
@@ -325,6 +343,7 @@ try {
   failRestartAck = true;
   fixture = await start();
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.text.includes("Card acknowledgement not delivered (model_error)")), "failed acknowledgement recovery");
+  assert.equal(failedAckCalls, 1, "One restart sends only one fresh acknowledgement request after the terminal acknowledgement");
   const resumeRow = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === resumeId);
   assert.equal(resumeRow?.text, savedNotice, "Startup keeps a saved no-tool notice even when the card title contains 'incomplete'");
   await fixture.close();
