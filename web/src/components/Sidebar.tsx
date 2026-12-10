@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties } from "react";
-import { Check, Ellipsis, House, Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun, X } from "lucide-react";
+import { Check, Ellipsis, House, Inbox, Moon, PanelLeftClose, Plus, Repeat, Search, Settings, Sun, X } from "lucide-react";
 import { BoardCardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig, TriggerSummary } from "../types.ts";
@@ -8,7 +8,7 @@ import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, StatusDot } from "./ui.tsx";
 
 export type NavView =
-  | { kind: "inbox" } | { kind: "lane"; laneId: string } | { kind: "project"; projectId: string; mateId: string }
+  | { kind: "inbox" } | { kind: "routines" } | { kind: "lane"; laneId: string } | { kind: "project"; projectId: string; mateId: string }
   | { kind: "chat"; mateId: string } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
 
 interface Props {
@@ -130,6 +130,9 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, triggers = [], re
               {pulse.needsYou > 0 && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">{pulse.needsYou}</span>}
               {pulse.snoozed > 0 && <span className="text-[11.5px] text-[var(--text-muted)]">{pulse.snoozed}z</span>}
             </span>
+          </button>
+          <button type="button" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn(view.kind === "routines")}>
+            <span className="flex items-center gap-2.5"><Repeat aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Routines</span>
           </button>
         </nav>
 
