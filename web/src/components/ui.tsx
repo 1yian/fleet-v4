@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode, type Ref, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 const MERIDIAN_PALETTE = {
   light: {
@@ -280,7 +280,8 @@ const BTN_V: Record<ButtonVariant, string> = {
 const BTN_S: Record<ButtonSize, string> = { xs: "h-8 px-3 text-[13px] rounded-lg gap-1.5", sm: "h-9 px-3.5 text-[13.5px] rounded-lg gap-2", md: "h-10 px-4 text-[14px] rounded-xl gap-2" };
 const BADGE_T: Record<Tone, string> = { neutral: "bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]", ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-transparent", warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-transparent", danger: "bg-[var(--danger-soft)] text-[var(--danger)] border-transparent", info: "bg-[var(--info-soft)] text-[var(--info)] border-transparent", brand: "bg-[var(--brand-soft)] text-[var(--brand)] border-[var(--brand-border)]" };
 const DOT_T: Record<Tone, string> = { neutral: "bg-[var(--text-muted)]", ok: "bg-[var(--ok)]", warn: "bg-[var(--warn)]", danger: "bg-[var(--danger)]", info: "bg-[var(--info)]", brand: "bg-[var(--brand)]" };
-const FIELD_CLS = "rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors";
+const FIELD_BASE = "rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors";
+const FIELD_CLS = `text-[14px] ${FIELD_BASE}`;
 
 export const Button = ({ variant = "secondary", size = "sm", className = "", type = "button", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; size?: ButtonSize }) => (
   <button type={type} className={`fleet-press inline-flex items-center justify-center font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] ${BTN_V[variant]} ${BTN_S[size]} ${className}`} {...props} />
@@ -292,7 +293,12 @@ export const StatusDot = ({ tone = "neutral", pulse = false }: { tone?: Tone; pu
   <span className={`inline-block h-2 w-2 rounded-full shrink-0 ${DOT_T[tone]} ${pulse ? "animate-pulse-soft" : ""}`} />
 );
 export const Input = ({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) => <input className={`h-9 w-full px-3 ${FIELD_CLS} ${className}`} {...props} />;
-export const Select = ({ className = "", ...props }: SelectHTMLAttributes<HTMLSelectElement>) => <select className={`h-9 px-3 ${FIELD_CLS} ${className}`} {...props} />;
+export const Select = ({ className = "", ...props }: SelectHTMLAttributes<HTMLSelectElement>) => (
+  <span className={`relative inline-flex items-center text-[14px] ${className}`}>
+    <select className={`h-9 w-full appearance-none pl-3 pr-8 text-[inherit] cursor-pointer ${FIELD_BASE}`} {...props} />
+    <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+  </span>
+);
 export const Textarea = ({ className = "", ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) => <textarea className={`w-full p-3 ${FIELD_CLS} ${className}`} {...props} />;
 
 export const SettingSection = ({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) => (

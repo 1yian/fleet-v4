@@ -122,8 +122,8 @@ function ModelPicker({
   const inChain = useMemo(() => new Set(existingSpecs.map((s) => { const p = parseSpec(s); return `${p.provider}/${p.modelId}`; })), [existingSpecs]);
 
   return (
-    <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden shadow-[var(--shadow-card)]">
-      <div className="fleet-field-shell flex items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2 focus-within:ring-2 focus-within:ring-inset focus-within:ring-[var(--brand)] !outline-none">
+    <div className="rounded-xl border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden shadow-[var(--shadow-card)] transition-colors">
+      <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
         <Search className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
         <input
           ref={searchRef}
@@ -133,7 +133,7 @@ function ModelPicker({
           onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } }}
           placeholder="Search models or providers..."
           aria-label="Search models"
-          className="h-7 flex-1 min-w-0 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+          className="h-7 flex-1 min-w-0 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:!outline-none"
         />
         {query && (
           <Button variant="ghost" size="xs" className="!h-7 !px-1.5" aria-label="Clear search" onClick={() => { setQuery(""); searchRef.current?.focus(); }}>
@@ -302,7 +302,7 @@ function TierEditor({
   }
 
   return (
-    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] px-5 py-4 space-y-4">
+    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] px-4 sm:px-5 py-4 space-y-4">
       <div role="status" aria-live="polite" className="sr-only">{announcement}</div>
       <div className="space-y-2.5">
         {draft.map((item, i) => {
@@ -338,7 +338,7 @@ function TierEditor({
               onDragEnd={() => { setDragIndex(null); setDropIndex(null); }}
               className={`rounded-xl border bg-[var(--bg-surface)] p-3 space-y-2.5 transition-colors ${isDropTarget ? "border-[var(--brand)] ring-2 ring-[var(--brand-soft)]" : "border-[var(--border-subtle)]"} ${dragIndex === i ? "opacity-55" : ""}`}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-start gap-2">
                 <button
                   ref={(el) => { handleRefs.current[item.uid] = el; }}
                   type="button"
@@ -348,28 +348,28 @@ function TierEditor({
                     if (e.key === "ArrowUp" && i > 0) { e.preventDefault(); move(i, i - 1, true); }
                     else if (e.key === "ArrowDown" && i < draft.length - 1) { e.preventDefault(); move(i, i + 1, true); }
                   }}
-                  className="inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-grab active:cursor-grabbing"
+                  className="inline-flex h-7 w-6 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-grab active:cursor-grabbing"
                 >
                   <GripVertical className="h-4 w-4" />
                 </button>
-                <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[11px] font-semibold tabular-nums text-[var(--text-secondary)]">
+                <span className="mt-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[11px] font-semibold tabular-nums text-[var(--text-secondary)]">
                   {i + 1}
                 </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">{name}</span>
+                <div className="min-w-0 flex-1 pt-0.5">
+                  <div className="text-[13.5px] font-medium text-[var(--text-primary)] leading-snug truncate">{name}</div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+                    <span className="truncate">{providerLabel(provider)}</span>
                     {!itemConnected && <Badge tone="warn">Not connected</Badge>}
                   </div>
-                  <div className="text-[12px] text-[var(--text-muted)] truncate">{providerLabel(provider)}</div>
                 </div>
                 <div className="flex items-center gap-0.5 shrink-0">
-                  <Button variant="ghost" size="xs" className="!px-2" aria-label={`Move step ${i + 1} earlier`} title="Move earlier" disabled={i === 0} onClick={() => move(i, i - 1)}>
+                  <Button variant="ghost" size="xs" className="!h-7 !w-7 !px-0" aria-label={`Move step ${i + 1} earlier`} title="Move earlier" disabled={i === 0} onClick={() => move(i, i - 1)}>
                     <ArrowUp className="h-3.5 w-3.5" />
                   </Button>
-                  <Button variant="ghost" size="xs" className="!px-2" aria-label={`Move step ${i + 1} later`} title="Move later" disabled={i === draft.length - 1} onClick={() => move(i, i + 1)}>
+                  <Button variant="ghost" size="xs" className="!h-7 !w-7 !px-0" aria-label={`Move step ${i + 1} later`} title="Move later" disabled={i === draft.length - 1} onClick={() => move(i, i + 1)}>
                     <ArrowDown className="h-3.5 w-3.5" />
                   </Button>
-                  <Button variant="ghost" size="xs" className="!px-2 hover:!text-[var(--danger)]" aria-label={`Remove step ${i + 1}`} title="Remove model" disabled={draft.length === 1} onClick={() => removeAt(i)}>
+                  <Button variant="ghost" size="xs" className="!h-7 !w-7 !px-0 hover:!text-[var(--danger)]" aria-label={`Remove step ${i + 1}`} title="Remove model" disabled={draft.length === 1} onClick={() => removeAt(i)}>
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </div>
@@ -424,16 +424,16 @@ function TierEditor({
       )}
       {error && <p role="alert" className="text-[13px] text-[var(--danger)]">{error}</p>}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="primary" disabled={busy} onClick={() => void save(false)}>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-t border-[var(--border-hairline)] pt-3">
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="primary" className="flex-1 sm:flex-initial" disabled={busy} onClick={() => void save(false)}>
             {busy ? "Saving..." : "Save chain"}
           </Button>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={onCancel}>
+          <Button size="sm" variant="secondary" className="flex-1 sm:flex-initial" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
         </div>
-        <Button size="sm" variant="ghost" disabled={!tier.overridden || busy} onClick={() => void save(true)}>
+        <Button size="sm" variant="ghost" className="self-start -ml-2 !px-2 sm:ml-0 sm:self-auto sm:!px-3.5" disabled={!tier.overridden || busy} onClick={() => void save(true)}>
           <RotateCcw className="h-3.5 w-3.5" /> Reset to default
         </Button>
       </div>
@@ -462,19 +462,26 @@ function TierCard({
       aria-label={tier.label}
       className={`rounded-xl border bg-[var(--bg-surface)] overflow-hidden transition-colors ${editing ? "border-[var(--border-strong)]" : "border-[var(--border-subtle)]"}`}
     >
-      <header className="px-5 pt-4 pb-3 space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">{tier.label}</h3>
-            {tier.id === "default" && <Badge tone="brand">Default</Badge>}
-            {!tier.live ? (
-              <Badge tone="danger"><StatusDot tone="danger" /> No healthy model</Badge>
-            ) : tier.failover ? (
-              <Badge tone="warn"><StatusDot tone="warn" /> Failing over</Badge>
-            ) : null}
+      <header className="px-4 sm:px-5 pt-4 pb-3 space-y-1.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">{tier.label}</h3>
+              {tier.id === "default" && <Badge tone="brand">Default</Badge>}
+              {!tier.live ? (
+                <Badge tone="danger"><StatusDot tone="danger" /> No healthy model</Badge>
+              ) : tier.failover ? (
+                <Badge tone="warn"><StatusDot tone="warn" /> Failing over</Badge>
+              ) : null}
+              <span className="sm:hidden">
+                <Badge tone={tier.overridden ? "info" : "neutral"}>{tier.source}</Badge>
+              </span>
+            </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <Badge tone={tier.overridden ? "info" : "neutral"}>{tier.source}</Badge>
+            <span className="hidden sm:inline-flex">
+              <Badge tone={tier.overridden ? "info" : "neutral"}>{tier.source}</Badge>
+            </span>
             <Button size="xs" variant="secondary" aria-expanded={editing} onClick={onToggleEdit}>
               {editing ? "Close" : <><Pencil className="h-3 w-3" /> Edit</>}
             </Button>
@@ -488,7 +495,7 @@ function TierCard({
       {editing ? (
         <TierEditor tier={tier} data={data} onDone={onSaved} onCancel={onToggleEdit} />
       ) : (
-        <div className="px-5 pb-4 space-y-2">
+        <div className="px-4 sm:px-5 pb-4 space-y-2">
           <ol className="space-y-1.5" aria-label={`${tier.label} model chain`}>
             {tier.entries.map((entry, i) => {
               const isLive = entry.state === "live";
@@ -501,38 +508,46 @@ function TierCard({
               return (
                 <li
                   key={`${entry.spec}-${i}`}
-                  className={`rounded-lg border px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${isLive ? "border-[var(--border-subtle)] bg-[var(--bg-inset)]" : "border-transparent bg-[var(--bg-inset)]/55"}`}
+                  className={`rounded-lg border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 ${
+                    isLive
+                      ? "border-[var(--border-subtle)] bg-[var(--bg-inset)]"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-inset)]/70"
+                  }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
-                        isLive
-                          ? isFailoverLive
-                            ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                            : "bg-[var(--ok-soft)] text-[var(--ok)]"
-                          : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
-                      }`}
-                    >
-                      {i + 1}
-                    </span>
-                    <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">{entry.name}</span>
+                  <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
+                          isLive
+                            ? isFailoverLive
+                              ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                              : "bg-[var(--ok-soft)] text-[var(--ok)]"
+                            : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {i + 1}
+                      </span>
+                      <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">{entry.name}</span>
+                    </div>
                     <span className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
                       {providerChip}
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 pl-7 sm:pl-0 shrink-0">
+                  <div className="flex items-center justify-between sm:justify-end gap-2 pl-7 sm:pl-0 shrink-0">
                     <span className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] whitespace-nowrap">
                       {EFFORT_CHIPS[entry.effort] ?? entry.effort}
                     </span>
-                    {isLive ? (
-                      <Badge tone={isFailoverLive ? "warn" : "ok"}>
-                        <StatusDot tone={isFailoverLive ? "warn" : "ok"} /> {isFailoverLive ? "Failover" : "Live"}
-                      </Badge>
-                    ) : entry.state === "ready" ? (
-                      <span className="px-1 text-[11.5px] text-[var(--text-muted)]">Standby</span>
-                    ) : (
-                      <Badge tone="warn">{entry.state}</Badge>
-                    )}
+                    <div className="flex items-center justify-end sm:w-[7.25rem] shrink-0">
+                      {isLive ? (
+                        <Badge tone={isFailoverLive ? "warn" : "ok"}>
+                          <StatusDot tone={isFailoverLive ? "warn" : "ok"} /> {isFailoverLive ? "Failover" : "Live"}
+                        </Badge>
+                      ) : entry.state === "ready" ? (
+                        <span className="px-2.5 text-[11.5px] font-medium text-[var(--text-muted)]">Standby</span>
+                      ) : (
+                        <Badge tone="warn">{entry.state}</Badge>
+                      )}
+                    </div>
                   </div>
                 </li>
               );
@@ -571,8 +586,8 @@ function ClassifierCard({
   const totalCalls = stats.answered + stats.abstained + stats.fallbackCalls;
 
   return (
-    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-      <div className="min-w-0 space-y-1">
+    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 sm:px-5 py-4 flex items-start sm:items-center justify-between gap-4">
+      <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">Fast classifier (Jev)</h3>
           <Badge tone={tone}>
@@ -589,7 +604,7 @@ function ClassifierCard({
           </p>
         )}
       </div>
-      <div className="shrink-0 flex items-center gap-2.5">
+      <div className="shrink-0 flex items-center pt-0.5 sm:pt-0">
         <button
           type="button"
           role="switch"
