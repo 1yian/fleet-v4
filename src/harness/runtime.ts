@@ -55,7 +55,7 @@ export interface ChatToolTrace {
 type FleetWake = { readonly status: "screening" | "pending" | "delivered" | "quiet" | "incomplete" }
   | { readonly status: "skipped"; readonly source: string; readonly reason: string };
 export interface CardReplyMeta {
-  readonly id: string; readonly title: string; readonly kind?: "picked" | "decided";
+  readonly id: string; readonly title: string; readonly kind?: "picked" | "decided"; readonly routed?: true;
 }
 const cardReplyArchiveText = (cardReply: CardReplyMeta, text: string) => `From card ${cardReply.id} · ${cardReply.title}\n${text}`;
 const cardDecisionKind = (entry: Entry | undefined): CardReplyMeta["kind"] => entry?.kind === "decision" ? (entry.meta?.decisionKind === "picked" ? "picked" : "decided") : undefined;
@@ -662,18 +662,20 @@ export class FleetRuntime {
   private receiveCaptainCardReply(card: Card, entry: Entry, deliver = true) {
     const mateId = "firstmate", id = `captain-${entry.id}`;
     const kind = cardDecisionKind(entry);
-    const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title), ...(kind ? { kind } : {}) };
+    const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title), kind, routed: deliver ? undefined : true };
     const row: ChatMessage = {
       id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: deliver ? id : undefined,
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
-    const msg = this.appendChatMessage(mateId, deliver ? row : this.reconcileCardArchive(row));
+    const reportError = (error: unknown) => this.bus.publish("chat.card_reply_error", { mateId, cardId: card.id, reason: this.scrub(String(error)) });
+    let msg: ChatMessage;
+    try { msg = this.appendChatMessage(mateId, deliver ? row : this.reconcileCardArchive(row)); }
+    catch (error) { reportError(error); return; }
     if (!kind) this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, msg.text));
-    if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg))
-      .catch((error) => this.bus.publish("chat.card_reply_error", { mateId, cardId: card.id, reason: this.scrub(String(error)) }));
+    if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg)).catch(reportError);
   }
 
-  private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake); }
+  private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake && !m.cardReply?.routed); }
 
   private async runMateTurn(mateId: string, msg: ChatMessage, resumeNote?: string): Promise<ChatMessage> {
     const inbox = new CaptainInbox(); this.captainInboxes.set(mateId, inbox);
@@ -1098,10 +1100,7 @@ export class FleetRuntime {
     const routeToDependents = waitingDeps.length > 0 && !declining;
     const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision }, routeToDependents ? null : undefined);
-    if (routeToDependents) {
-      try { this.receiveCaptainCardReply(card, entry, false); }
-      catch (error) { this.bus.publish("chat.card_reply_error", { mateId: "firstmate", cardId, reason: this.scrub(String(error)) }); }
-    }
+    if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
     const resumeOrHold = (reason: string) => {
       const stamped = this.stampAnchor(reason);

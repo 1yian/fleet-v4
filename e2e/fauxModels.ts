@@ -75,7 +75,7 @@ function streamInstant(model: Model<Api>, context: TranscriptContext, workerComm
   const stream = createAssistantMessageEventStream();
   queueMicrotask(() => {
     const message = decideAssistantMessage(context, model, workerCommit, scenario), partial: AssistantMessage = { ...message, content: [] };
-    if (message.stopReason === "error" || message.stopReason === "aborted") {
+    if (message.stopReason === "error") {
       stream.push({ type: "error", reason: message.stopReason, error: message });
       stream.end(message);
       return;

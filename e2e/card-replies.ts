@@ -36,6 +36,7 @@ const dependentTitle = "Rollout waiting for a region", dependentAck = "Ops can n
 const outageDependentTitle = `${dependentTitle} during a chat outage`, outageDependentAck = "Ops received the decision despite the chat outage.";
 const feedbackText = "Use a larger legend in the preview.", feedbackAck = "Ops received the visual feedback.";
 let routedDecisionPrompts = 0;
+const extractionPrompts: string[] = [];
 
 let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { entered.resolve(); await release.promise; return new Response("ok"); } });
@@ -53,7 +54,11 @@ const start = async () => {
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
-      scenario: (text, round, { messages }) => {
+      scenario: (text, round, { messages, systemText }) => {
+        if (systemText.includes("Memory Extraction (Phase 1)")) {
+          extractionPrompts.push(text);
+          return fauxAssistantMessage('{"items":[]}');
+        }
         if (text.startsWith("Captain message from card ") && text.includes(exportTitle) && text.endsWith(choice)) {
           owesExportAck = true;
           return fauxAssistantMessage("`FLEET_SILENT`");
@@ -433,13 +438,26 @@ try {
   assert.deepEqual((await page.eval<string[]>(`Array.from(document.querySelectorAll('main .fleet-user-message')).map(el => el.innerText)`)).filter((text) => text.includes(dependencyTitle)), [
     `You picked: ${dependencyChoice}\n${source.id} · ${dependencyTitle}`,
   ], "A routed decision renders a single captioned source bubble");
+  const extractionStart = extractionPrompts.length;
+  const dreamResponse = await fetch(`${fixture.url}/api/chats/firstmate/messages`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "/dream" }),
+  });
+  assert.equal(dreamResponse.status, 200, await dreamResponse.text());
+  const firstMateTranscripts = extractionPrompts.slice(extractionStart).map((prompt) => prompt.split("\n")).filter((lines) => lines.includes(`user: ${restartAckReply}`));
+  assert(firstMateTranscripts.length > 0, "Memory extraction received the direct decision transcript");
+  assert(firstMateTranscripts.every((lines) => !lines.includes(`user: ${dependencyChoice}`)), "The routed bubble stays out of the model-bound transcript");
 
+  const blockedOrdinary = fixture.runtime.cards.create({ mate: "firstmate", title: "Select a maintenance window", body: "Choose when to pause traffic.", state: "held", holder: "captain",
+    cardUi: { actions: [{ id: "midnight", label: "Pause at midnight", effect: "reply", style: "primary", isDefault: true, declines: false }], uiState: {} } });
   const blockedSource = fixture.runtime.cards.create({ mate: "firstmate", title: `${dependencyTitle} during a chat outage`, body: "Select a region without a writable chat transcript.", state: "held", holder: "captain" });
   const blockedDependent = fixture.runtime.cards.create({ mate: "ops", title: outageDependentTitle, body: "Deploy after approval.", needs: [blockedSource.id] });
   const chatBeforeOutage = readFileSync(chatFile, "utf8");
   const chatTempPath = `${chatFile}.tmp`;
   mkdirSync(chatTempPath);
   try {
+    assert.equal((await resolveCard(blockedOrdinary.id, { actionId: "midnight" })).status, 200);
+    assert.equal(fixture.runtime.cards.get(blockedOrdinary.id)?.holder, "firstmate");
+    assert.deepEqual(fixture.runtime.cards.get(blockedOrdinary.id)?.cardUi?.actions, []);
     assert.equal((await resolveCard(blockedSource.id, { actionId: "approve" })).status, 200);
     assert.equal((await resolveCard(blockedSource.id, { actionId: "approve" })).status, 200);
     assert.equal(fixture.runtime.cards.get(blockedSource.id)?.state, "done");
@@ -449,10 +467,14 @@ try {
       `Captain answered (${blockedSource.id} - ${blockedSource.title}): Approve`,
     ]);
     assert.equal(readFileSync(chatFile, "utf8"), chatBeforeOutage);
-    assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === blockedSource.id), "An unsaved bubble never enters live history");
-    assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === blockedSource.id), "An unsaved bubble is never broadcast");
-    assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === blockedSource.id));
+    for (const id of [blockedOrdinary.id, blockedSource.id]) {
+      assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === id), "An unsaved bubble never enters live history");
+      assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === id), "An unsaved bubble is never broadcast");
+      assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === id));
+    }
   } finally { rmdirSync(chatTempPath); }
+  assert.equal((await resolveCard(blockedOrdinary.id, { actionId: "midnight" })).status, 200);
+  assert.deepEqual(fixture.runtime.cards.listEntries(blockedOrdinary.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Pause at midnight"], "Retry after chat recovery does not accept the decision twice");
   await waitUntil(() => fixture!.runtime.getChatHistory("ops").some((m) => m.text === outageDependentAck), "dependent mate wake during chat outage");
 
   const visual = fixture.runtime.cards.create({ mate: "ops", title: "Preview rollout chart", body: "Revise the chart.", cardUi: { actions: [], uiState: {} } });
