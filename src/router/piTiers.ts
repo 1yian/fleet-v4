@@ -89,7 +89,7 @@ export function fromPiTierProvider(
   if (Object.hasOwn(accounts, provider)) return { provider, account: null };
   const aliasEntry = Object.entries(accounts).find(([, members]) => members.includes(provider));
   if (aliasEntry) return { provider: aliasEntry[0], account: provider };
-  return { provider, account: provider === "claude" ? null : provider };
+  return { provider, account: null };
 }
 
 function atomicWriteFile(targetPath: string, content: string, mode: number) {

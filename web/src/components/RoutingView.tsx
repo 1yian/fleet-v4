@@ -353,7 +353,7 @@ function TierEditor({
   const addModel = (provider: string, modelId: string, effort: string) => {
     if (atLimit) return;
     const uid = nextUid.current++;
-    setDraft((prev) => [...prev, { uid, spec: buildSpec(provider, piTier && !data.piAliases.includes(provider) ? provider : "", modelId, effort) }]);
+    setDraft((prev) => [...prev, { uid, spec: buildSpec(provider, "", modelId, effort) }]);
     closePicker(draft.length + 1 >= maxChain ? uid : undefined);
     setAnnouncement(`Added ${resolveModelInfo(provider, "", modelId).name}`);
   };
@@ -377,7 +377,7 @@ function TierEditor({
           const effort = specEffort || (piTier ? "medium" : "low");
           const { name, matches, efforts, connected: itemConnected } = resolveModelInfo(provider, pin, modelId);
           const effortOptions = efforts.includes(effort as (typeof ALL_EFFORTS)[number]) ? efforts : [...efforts, effort];
-          const accountIds = [...new Set([...matches.map((m) => m.account).filter((id) => !piTier || !data.piAliases.includes(id)), ...(pin ? [pin] : [])])];
+          const accountIds = [...new Set([...matches.map((m) => m.account).filter((id) => !piTier || (data.piAliases.includes(provider) && !data.piAliases.includes(id))), ...(pin ? [pin] : [])])];
           const isDropTarget = dropIndex === i && dragIndex !== null && dragIndex !== i;
 
           return (
@@ -468,7 +468,7 @@ function TierEditor({
                     }}
                     className="w-full min-w-0 text-[13px]"
                   >
-                    {(!piTier || pin === "" || data.piAliases.includes(provider)) && <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>}
+                    <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>
                     {accountIds.map((accId) => {
                       const label = accountNames.get(accId);
                       return <option key={accId} value={accId}>{label && label !== accId ? `${label} (${accId})` : accId}</option>;
