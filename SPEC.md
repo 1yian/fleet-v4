@@ -29,11 +29,11 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
   - `done` closes a watched card with evidence at window end, or holds a non-watched card for the owning mate alongside `blocked`, `needs-decision`, `failed`, and `stopped`.
 
 ### 3. Decision Cards, OpenUI & Interactive Canvas
-- Approvals, proposals, plans, and merge reviews are unified decision cards (`fleet emit` / `fleet escalate`) rendered inline in chat and in the Inbox, supporting two visual surfaces under one Lavish-style annotation loop:
+- Approvals, proposals, plans, and merge reviews are unified, primarily visual decision cards (`fleet emit` / `fleet escalate`) rendered inline in chat and in the Inbox. When a visual surface is attached, it renders directly as the card body rather than an embedded widget under prose walls:
   - **OpenUI (`--openui`)**: Declarative, reactive OpenUI Lang 1.0 components rendered natively in Fleet's React DOM with `$variables` and source provenance.
-  - **Interactive Canvas (`--tsx` / `--html` / `--file`)**: File-backed versioned (`v1`, `v2`, ...) sandboxed TSX/HTML artifacts transpiled by Bun with pre-bundled `react`, `lucide-react`, `@ui-sdk/core`, and `@ui-sdk/react`, synced Fleet light/dark CSS tokens, auto-height, and an injected click-element / text-highlight annotation bridge.
+  - **Interactive Canvas (`--tsx` / `--html` / `--file`)**: File-backed versioned (`v1`, `v2`, ...) sandboxed TSX/HTML artifacts transpiled by Bun with pre-bundled `react`, `lucide-react`, `@ui-sdk/core`, and `@ui-sdk/react`, synced Fleet light/dark CSS tokens, auto-height, and an always-on click-element / text-highlight annotation bridge.
 - All UI syntax, catalog, `@ui-sdk` behaviors, and visual playbooks live behind the AXI (`fleet ui guide [topic]` / `fleet-worker ui guide [topic]`) rather than bloating base system prompts.
-- Captain annotations can either **Send feedback (Iterate)** - waking the owning Mate to revise the canvas in place (`v2` live reload via SSE) - or **Approve/Resolve** with all pinned notes and interactive control state attached and stamped into First Mate's OptChat.
+- The entire card surface (OpenUI, Canvas, and fallback prose) is **annotatable by default** while interactive controls pass through natively (Alt+Click annotates controls). The captain can stack multiple numbered annotations and either **Send N annotations** directly as a decision itself, bundle them with an explicit action (e.g. Approve/Decline), or **Revise in place** to wake the owning Mate for a live `v2` update via SSE.
 - Repeat-decision screening via Jev prevents asking the captain the same question twice unless `--force-ask` is passed.
 
 ### 4. Initiatives & Lanes

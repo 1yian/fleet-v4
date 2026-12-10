@@ -171,9 +171,11 @@ export const FLEET_OPENUI_GROUPS = [
 ];
 
 export const FLEET_OPENUI_RULES = [
-  "Compose like a page, not a form letter: start with a Title and a one-line Text summary, then arrange visual blocks side by side with Row and Grid. Use Badges for quick facts and Card only to group distinct sections.",
-  "Pick the medium that shows the idea: Metrics for KPI counts, Table for multi-attribute comparisons, Chart for numbers/trends, Diff for patches, Timeline for rollout steps, Svg for architecture or state flows, OptionGroup for choosing between paths.",
-  "Keep interactive exploration local with $variables (OptionGroup, SegmentedControl, Checkbox, Slider, Select) so the captain can compare options or adjust scope before sending feedback.",
+  "Your OpenUI program IS the entire card body - make it primarily visual, not a wall of prose. Lead with screenshots (Image), diagrams (Svg), KPI strips (Metrics), comparison matrices (Table), Diff blocks, Timelines, and interactive pickers (OptionGroup, SegmentedControl, Checkbox, Slider, Select).",
+  "Never repeat the card title or duplicate a prose summary inside OpenUI, and do not pass redundant prose paragraphs in --summary/--recommendation/--consequences when your OpenUI already shows them via Callout, Badges, and visual blocks.",
+  "Compose like an editorial review page: arrange visual blocks side by side with Row and Grid, use Badges for quick facts, Callout for recommendations/risks, and short scannable captions instead of paragraphs.",
+  "Every block is annotatable by default - give distinct sections clear titles or structure so the captain can click screenshots, rows, callouts, or phrases to stack multiple annotations and send them all together as a decision.",
+  "Keep interactive exploration local with $variables (OptionGroup, SegmentedControl, Checkbox, Slider, Select) so the captain can compare options or toggle scope before deciding.",
   "Never invent external image URLs. Use Image only for real Fleet attachment URLs or screenshots captured in this session.",
   "Wrap every program in `root = Col([...])` (or Card/Grid). Every identifier must be defined on its own line.",
 ];
