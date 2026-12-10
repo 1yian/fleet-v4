@@ -26,6 +26,8 @@ pcm = subprocess.run(['ffmpeg','-v','error','-protocol_whitelist','pipe','-i','p
 with t.Model(sys.argv[1], backend=sys.argv[2]) as model, model.session() as session:
     print(session.run(array.array('f', pcm), language='en').text)`;
 
+const modelLock = `lock() { l="$root/$1.lock"; if ln -s "$$" "$l" 2>/dev/null; then return 0; fi; pids=$(readlink "$l" 2>/dev/null || true); for p in $pids; do if kill -0 "$p" 2>/dev/null; then echo 'This model is busy on the machine. Wait for the other transfer to finish.' >&2; return 1; fi; done; rm -f "$l"; ln -s "$$" "$l"; }; unlock() { rm -f "$root/$1.lock"; }`;
+
 type Download = { model: Model; dest: string; error?: string };
 
 export function voiceService(runtime: FleetRuntime) {
@@ -96,7 +98,7 @@ export function voiceService(runtime: FleetRuntime) {
           const job: Download = { model: id, dest: key };
           downloads.set(slot, job);
           bump();
-          void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
+          void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; ${modelLock}; lock ${id} || exit 1; trap 'unlock ${id}' EXIT; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)} & cpid=$!; trap 'kill $cpid 2>/dev/null; exit 1' HUP INT TERM; ln -sfn "$$ $cpid" "$root/${id}.lock.t"; mv -f "$root/${id}.lock.t" "$root/${id}.lock"; wait $cpid; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
         } else if (b.action === "activate") {
           await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
           current();
@@ -104,7 +106,7 @@ export function voiceService(runtime: FleetRuntime) {
           runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host.id]: id } } });
           bump();
         } else {
-          await run(host, `rm -f "$root/${id}.gguf" "$root/${id}.part"`);
+          await run(host, `mkdir -p "$root"; ${modelLock}; lock ${id} || exit 1; trap 'unlock ${id}' EXIT; rm -f "$root/${id}.gguf" "$root/${id}.part"`);
           downloads.delete(slot);
           bump();
           current();
