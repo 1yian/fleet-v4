@@ -41,6 +41,8 @@ export async function verifyVoice(home: string) {
       page.setDefaultTimeout(20_000);
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
+      const sent: string[] = [];
+      page.on("request", request => { if (request.method() === "POST" && /\/api\/chats\/[^/]+\/messages$/u.test(new URL(request.url()).pathname)) sent.push(request.url()); });
       const draft = page.getByRole("textbox", { name: "Message First Mate" });
       await screenshot(url, join(dir, "desktop-composer.png"), 'textarea[aria-label="Message First Mate"]');
       await page.goto(`http://fleet-insecure.test:${port}`);
@@ -86,6 +88,7 @@ export async function verifyVoice(home: string) {
         await page.getByRole("button", { name: "Dictate message" }).click();
         await page.getByRole("button", { name: "Cancel dictation" }).click();
         if (await draft.inputValue() !== "Draft:") throw Error("Cancel changed the draft.");
+        if (sent.length) throw Error(`Cancelling dictation sent a chat message: ${sent.join(" ")}`);
         await page.screenshot({ path: join(dir, `${width}-idle.png`) });
         for (let run = 0; run < 3; run++) {
           await draft.fill("Draft:");
@@ -105,7 +108,7 @@ export async function verifyVoice(home: string) {
           await page.waitForFunction(() => /quick brown fox/iu.test(document.querySelector("textarea")?.value ?? "") || document.querySelector('[role="alert"]'), undefined, { timeout: 115_000 });
           const ms = performance.now() - started, text = await draft.inputValue();
           if (!text.startsWith("Draft: ") || words(text) !== words(`Draft: ${phrase}`)) throw Error(`${host.id}: ${text} ${(await page.getByRole("alert").allTextContents()).join(" ")}`);
-          if (await page.getByText(phrase, { exact: true }).count()) throw Error("Dictation sent a chat message.");
+          if (sent.length) throw Error(`Dictation sent a chat message: ${sent.join(" ")}`);
           if (run === 0) await page.screenshot({ path: join(dir, `${width}-transcript.png`) });
           console.log(`${host.id} ${name} run ${run + 1}: ${ms.toFixed(0)} ms stop to draft. ${text}`);
         }
@@ -117,8 +120,9 @@ export async function verifyVoice(home: string) {
         await stop.waitFor();
         await Bun.sleep(10_000);
         await stop.click();
-        await page.getByRole("status").filter({ hasText: phrase }).waitFor({ timeout: 115_000 });
-        await page.getByText(/s from stop to transcript/u).waitFor();
+        await page.getByText(/s from stop to transcript/u).waitFor({ timeout: 115_000 });
+        const transcript = await page.locator('p[role="status"]').innerText();
+        if (words(transcript) !== words(phrase)) throw Error(`${host.id}: Settings test heard: ${transcript}`);
         await page.screenshot({ path: join(dir, `${width}-settings-test.png`) });
         await row.getByRole("button", { name: `Delete ${name}`, exact: true }).click();
         await row.getByText(/Not downloaded/u).waitFor();

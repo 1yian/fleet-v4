@@ -12,7 +12,7 @@ type Model = typeof ids[number];
 const changeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("provider"), provider: z.enum(["groq", "local"]) }),
   z.object({ action: z.literal("machine"), host: z.string().min(1) }),
-  z.object({ action: z.enum(["download", "delete", "activate"]), host: z.string(), model: z.enum(ids) }),
+  z.object({ action: z.enum(["download", "delete", "activate"]), host: z.string(), destination: z.string(), model: z.enum(ids) }),
   z.object({ action: z.literal("key"), key: z.string().trim().max(512) }),
 ]);
 export type VoiceChange = z.infer<typeof changeSchema>;
@@ -65,7 +65,7 @@ export function voiceService(runtime: FleetRuntime) {
     const vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
     const recommended = !os ? undefined : vram >= 8192 ? "full" : "nano";
     return {
-      route: snap.route, provider: snap.provider, host: snap.id, active: snap.model,
+      route: snap.route, provider: snap.provider, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
       keyConfigured: !!runtime.secretStore.getService(keyName),
       hardware: os ? `${os === "Darwin" ? "macOS" : os} · ${chip} · ${Math.round(Number(ram) / 2 ** 30)} GB RAM${gpuName ? ` · ${gpuName} · ${Math.round(vram / 1024)} GB VRAM` : ""}` : undefined,
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
@@ -81,9 +81,11 @@ export function voiceService(runtime: FleetRuntime) {
     else if (b.action === "provider") runtime.configStore.update({ voice: { ...saved, provider: b.provider } });
     else if (b.action === "machine") runtime.configStore.update({ voice: { ...saved, host: machine(b.host).id } });
     else {
-      const host = machine(b.host), key = dest(host), id = b.model;
-      const current = () => { const now = runtime.configStore.get().hosts.find(v => v.id === host.id && v.enabled); if (!now || dest(now) !== key) throw Error("This machine changed. Reopen Voice settings and try again."); };
+      const key = b.destination, id = b.model;
+      const current = () => { const now = machine(b.host); if (dest(now) !== key) throw Error("This machine changed. Reopen Voice settings and try again."); return now; };
+      current();
       await exclusive(key, async () => {
+        const host = current();
         if (downloads.has(key) && !downloads.get(key)?.error) throw Error("Wait for the model download to finish.");
         if (b.action === "download") {
           const m = models[id], url = `https://huggingface.co/handy-computer/${m.slug}-gguf/resolve/main/${m.slug}-Q8_0.gguf`;

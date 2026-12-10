@@ -13,10 +13,10 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [attempt, setAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [key, setKey] = useState("");
-  const [test, setTest] = useState<{ text: string; ms: number; route: string }>();
+  const [epoch, setEpoch] = useState(0);
+  const [test, setTest] = useState<{ text: string; ms: number }>();
   const downloading = status?.models.some(model => model.downloading);
   const probeFailed = status?.provider === "local" && !status.hardware;
-  const shown = status && test?.route === status.route ? test : undefined;
   const locked = busy || stale;
   const shownError = error || loadError;
 
@@ -35,7 +35,10 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [busy, stale, downloading, probeFailed, status, attempt]);
 
+  useEffect(() => setTest(undefined), [status?.route]);
+
   async function change(body: VoiceChange) {
+    setTest(undefined); setEpoch(n => n + 1);
     setBusy(true);
     setError("");
     try {
@@ -78,18 +81,18 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
           {status.recommended === model.id && <Badge tone="info">Recommended</Badge>}
           {model.downloaded && model.id === status.active && <Badge tone="ok">Active</Badge>}
           {model.downloading ? <progress className="h-2 w-full accent-[var(--brand)]" aria-label={`Download ${model.name}`} max={100} value={model.progress || undefined} /> : model.downloaded ? <>
-            {status.active !== model.id && <Button size="xs" disabled={locked || downloading} onClick={() => void change({ action: "activate", model: model.id, host: status.host })}>Make active</Button>}
-            <Button size="xs" variant="ghost" disabled={locked || downloading} aria-label={`Delete ${model.name}`} onClick={() => void change({ action: "delete", model: model.id, host: status.host })}>Delete</Button>
-          </> : <Button size="xs" disabled={locked || downloading || !selectedHost || !status.hardware} aria-label={`Download ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host })}>Download</Button>}
+            {status.active !== model.id && <Button size="xs" disabled={locked || downloading} onClick={() => void change({ action: "activate", model: model.id, host: status.host, destination: status.destination })}>Make active</Button>}
+            <Button size="xs" variant="ghost" disabled={locked || downloading} aria-label={`Delete ${model.name}`} onClick={() => void change({ action: "delete", model: model.id, host: status.host, destination: status.destination })}>Delete</Button>
+          </> : <Button size="xs" disabled={locked || downloading || !selectedHost || !status.hardware} aria-label={`Download ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host, destination: status.destination })}>Download</Button>}
         </div>
         {status.recommended === model.id && <p className="mt-2 text-[13px] text-[var(--text-muted)]">{status.reason}</p>}
       </SettingRow>)}
       {status.error && <p role="alert" className="px-5 py-3 text-[13px] text-[var(--danger)]">{status.error}</p>}
     </SettingSection>}
     {status && <SettingSection title="Try your microphone" description="Record a short clip to check the transcript and how long it takes.">
-      <SettingRow label="Test dictation" description={!secure ? microphoneHelp : !canTest ? status.provider === "local" ? "Download and activate a model first." : "Save an API key first." : shown ? `${(shown.ms / 1000).toFixed(2)} s from stop to transcript` : "This test won’t send a chat message."} vertical>
-        {secure && canTest && <VoiceMic key={status.route} route={status.route} label="Record test clip" onText={(text, ms) => setTest({ text, ms, route: status.route })} />}
-        {shown && <p role="status" className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{shown.text}</p>}
+      <SettingRow label="Test dictation" description={!secure ? microphoneHelp : !canTest ? status.provider === "local" ? "Download and activate a model first." : "Save an API key first." : test ? `${(test.ms / 1000).toFixed(2)} s from stop to transcript` : "This test won’t send a chat message."} vertical>
+        {secure && canTest && <VoiceMic key={`${status.route}:${epoch}`} route={status.route} label="Record test clip" onText={(text, ms) => setTest({ text, ms })} />}
+        {test && <p role="status" className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{test.text}</p>}
       </SettingRow>
     </SettingSection>}
   </div>;
