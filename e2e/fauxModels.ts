@@ -124,13 +124,18 @@ export function installFauxE2eProviders(models: MutableModels, { workerCommit = 
         classify: async (model, ctx) => {
           const q = ctx.questions["choice"], keys = q?.type === "choice" ? Object.keys(q.criteria) : [];
           const stateStr = JSON.stringify(ctx.state ?? "");
-          const choice = keys.includes("ignore") && keys.includes("wake")
-            ? (stateStr.includes("Routine noise") ? "ignore" : wakeChoice)
-            : keys.includes("dropped") && keys.includes("waiting")
-              ? staleChoice
-              : keys.includes("visual") && stateStr.includes("Restyle the landing page") ? "visual"
-                : keys.includes("standard") ? "standard" : keys.includes("new") ? "new" : (keys[0] ?? "standard");
-          return { api: model.api, provider: model.provider, model: model.id, answers: { choice: { type: "choice", choice, confidence: 0.99, probabilities: { [choice]: 0.99 } } }, stopReason: "stop", timestamp: Date.now() };
+          const task = ctx.state?.["task"];
+          let choice: string, confidence = 0.99;
+          if (typeof task === "string") {
+            if (keys.toSorted().join(",") !== "deep,default,quick,visual") throw new Error("Jev must choose from exactly the worker tiers");
+            if (task.startsWith("Restyle the landing page")) choice = "visual";
+            else if (task.startsWith("Trace intermittent deadlocks")) choice = "deep";
+            else if (task.startsWith("Fix a typo")) { choice = "quick"; if (task.includes("maybe")) confidence = 0.59; }
+            else choice = "default";
+          } else if (keys.includes("ignore") && keys.includes("wake")) choice = stateStr.includes("Routine noise") ? "ignore" : wakeChoice;
+          else if (keys.includes("dropped") && keys.includes("waiting")) choice = staleChoice;
+          else choice = keys.includes("new") ? "new" : (keys[0] ?? "");
+          return { api: model.api, provider: model.provider, model: model.id, answers: { choice: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } } }, stopReason: "stop", timestamp: Date.now() };
         },
       },
     },

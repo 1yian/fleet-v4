@@ -84,15 +84,21 @@ async function verifyFluidPlacement() {
       assert(claimed, `Expected a queued card for ${title}, got ${runtime.cards.get(card.id)?.state}`);
       await runtime.runWorkerCard(claimed); return runtime.cards.get(card.id)!;
     };
-    const parent = await runPlaced("Validate missing environment variables in the backup CLI");
-    const visual = await runPlaced("Restyle the landing page and verify the mobile layout with screenshots");
     const workerRoute = (id: string) => runtime.cards.listEntries(id).findLast((e) => e.by === "system:runner" && e.meta?.tier)?.meta;
-    assert(workerRoute(parent.id)?.tier === "default" && workerRoute(parent.id)?.model === "openai-codex/gpt-6.2-sol", "Non-visual card must use the standard worker route");
-    assert(workerRoute(visual.id)?.tier === "visual" && workerRoute(visual.id)?.model === "google-vertex/gemini-4-neon", "Visual card must use the Visual worker route and its first model");
+    const expectRoute = (card: Awaited<ReturnType<typeof runPlaced>>, tier: string, model: string) => {
+      const route = workerRoute(card.id);
+      assert(route?.tier === tier && route.model === model, `Expected "${card.title}" to run on ${tier} / ${model}, got ${route?.tier} / ${route?.model}`);
+    };
+    const parent = await runPlaced("Validate missing environment variables in the backup CLI");
+    expectRoute(parent, "default", "openai-codex/gpt-6.2-sol");
+    expectRoute(await runPlaced("Restyle the landing page and verify the mobile layout with screenshots"), "visual", "google-vertex/gemini-4-neon");
+    expectRoute(await runPlaced("Fix a typo in README.md"), "quick", "openai-codex/gpt-6.1-terra");
+    expectRoute(await runPlaced("Trace intermittent deadlocks across the job queue and database"), "deep", "openai-codex/gpt-6.2-astra");
+    expectRoute(await runPlaced("Fix a typo, or maybe rewrite the docs"), "default", "openai-codex/gpt-6.2-sol");
     const token = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
     const models = await runtime.executeAxi(token, ["models"]);
     assert(models.exitCode === 0 && models.stdout.includes("Workers - visual") && models.stdout.includes("claude/claude-opus-5-5:xhigh"), "fleet models must expose the Visual chain");
-    console.log("PASS: Visual landing page card routed to visual/Neon; backup CLI card routed to default/Sol; fleet models lists Visual.");
+    console.log("PASS: Jev routes ordinary, visual, trivial and hard cards to default, visual, quick and deep; low confidence uses default.");
     assert(parent.host === local.id && parent.state === "held", `Offline peer received work or report failed: host=${parent.host} state=${parent.state}`);
     const parentHead = fixture.git(parent.worktreePath!, "rev-parse", "HEAD");
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remote, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
@@ -498,6 +504,10 @@ async function run() {
     if (!LIVE) {
       const visualRow = 'article[aria-label="Workers - visual"]';
       await page.waitForText("3. openai-codex/gpt-6.2-astra:high");
+      const descriptions = [["standard", "Typical feature"], ["deep", "Complex architecture"], ["quick", "Small, bounded chore"], ["visual", "Work whose acceptance depends on visual quality"]];
+      for (const [label, description] of descriptions) {
+        assert(await page.eval(`document.querySelector('article[aria-label="Workers - ${label}"]')?.textContent.includes(${JSON.stringify(description)})`), `Settings must show Jev's description for ${label}`);
+      }
       if (SHOTS) {
         await page.eval(`document.querySelector('${visualRow}').scrollIntoView({ block: 'center' })`);
         await page.screenshot(join(REPO_ROOT, "artifacts", "visual-routing-desktop.png"));

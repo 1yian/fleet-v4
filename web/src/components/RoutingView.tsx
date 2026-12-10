@@ -73,6 +73,7 @@ export function RoutingView() {
                 <span className="ml-auto"><Badge tone="neutral">{row.source}</Badge></span>
                 <Button size="sm" onClick={() => editing(edit === row.tier ? "" : row.tier)}>Edit</Button>
               </header>
+              {row.description && <p className="max-w-prose text-xs text-[var(--text-muted)]">{row.description}</p>}
               {edit === row.tier ? <Editor row={row} data={data} done={() => { editing(""); void load(); }} /> : <div className="flex flex-wrap gap-x-2 text-xs font-mono">{row.chain.map((s, i) => <span key={i}>{i + 1}. {s}</span>)}</div>}
               {row.tier === "decisions" && <p className="text-xs text-[var(--text-muted)]">TypeSafe {row.useTypeSafe ? (row.classifier ? "enabled" : "unavailable · using fallback") : "disabled"}</p>}
               <p className="text-xs text-[var(--text-muted)]">
