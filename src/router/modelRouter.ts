@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { parseEnv } from "node:util";
 import type { Api, Credential, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -44,6 +45,29 @@ const piClaudeTransport = (base: Provider, agentDir: string): Provider => {
   if (!existsSync(factory)) return base;
   const { createAnthropicOAuthStreamSimple } = createRequire(import.meta.url)(factory) as { createAnthropicOAuthStreamSimple(s: Provider["streamSimple"]): Provider["streamSimple"] };
   return { ...base, streamSimple: createAnthropicOAuthStreamSimple(base.streamSimple) };
+};
+
+const vertexProjectKeys = ["GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT"] as const;
+const vertexAdcAliases = new Map<string, readonly string[]>([
+  ["GOOGLE_APPLICATION_CREDENTIALS", ["GOOGLE_APPLICATION_CREDENTIALS"]],
+  ["GOOGLE_CLOUD_PROJECT", vertexProjectKeys],
+  ["GCLOUD_PROJECT", vertexProjectKeys],
+  ["GOOGLE_CLOUD_LOCATION", ["GOOGLE_CLOUD_LOCATION"]],
+]);
+const piVertexProvider = (agentDir: string): Provider => {
+  const provider = googleVertexProvider(), apiKey = provider.auth.apiKey!;
+  let piEnv: ReturnType<typeof parseEnv>;
+  try { piEnv = parseEnv(readFileSync(join(agentDir, ".env"), "utf8")); } catch { return provider; }
+  return { ...provider, auth: { ...provider.auth, apiKey: { ...apiKey, resolve: async ({ ctx, ...opts }) => {
+    const fallback: Record<string, string> = {};
+    const resolved = await apiKey.resolve({ ...opts, ctx: { ...ctx, env: async (name) => {
+      const value = await ctx.env(name), aliases = vertexAdcAliases.get(name), fromPi = aliases && piEnv[name]?.trim() ? piEnv[name] : undefined;
+      if (value !== undefined || !aliases || !fromPi) return value;
+      for (const alias of aliases) if (process.env[alias] !== undefined || (alias !== name && (await ctx.env(alias)) !== undefined)) return value;
+      return fallback[name] = fromPi;
+    } } });
+    return resolved && Object.keys(fallback).length ? { ...resolved, env: { ...fallback, ...resolved.env } } : resolved;
+  } } } };
 };
 
 const pct = z.number().min(0).max(100), codexWin = z.object({ used_percent: pct, reset_at: z.number().optional() }).nullish(), claudeWin = z.object({ utilization: pct, resets_at: z.string().nullable().optional() }).nullish(), codexPlans = z.enum(["free", "plus", "pro", "team", "business", "enterprise", "edu"]);
@@ -96,7 +120,7 @@ export class ModelRouter {
     this.accounts = new AccountStore(authPath, expandHome(config.dataDir));
     this.models = createModels({ credentials: this.accounts });
     this.multiPassPath = join(dirname(authPath), "multi-pass.json");
-    for (const p of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), googleVertexProvider()]) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
+    for (const p of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), piVertexProvider(dirname(authPath))]) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
     this.syncProviders();
     const tiersFile = readJsonFile<{ accounts?: Record<string, readonly string[]>; tiers?: Record<string, { chain?: readonly string[] }> }>(expandHome(config.piTiersPath), {});
     for (const [alias, ids] of Object.entries(tiersFile.accounts ?? {})) this.accountAliases.set(alias, ids);

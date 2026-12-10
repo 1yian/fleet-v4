@@ -12,6 +12,11 @@ const home = mkdtempSync(join(tmpdir(), "fleet-account-login-")), shots = proces
 try {
   new ConfigStore(home).update({ piAuthPath: join(home, "auth.json"), piTiersPath: join(home, "tiers.json") });
   writeFileSync(join(home, "multi-pass.json"), JSON.stringify({ subscriptions: [{ provider: "anthropic", index: 2, label: "Design team" }] }));
+  const adc = join(home, "adc.json");
+  writeFileSync(adc, "{}");
+  writeFileSync(join(home, ".env"), `GOOGLE_APPLICATION_CREDENTIALS='${adc}'\nGOOGLE_CLOUD_PROJECT=fixture-project\nGOOGLE_CLOUD_LOCATION=global\n`);
+  for (const key of ["GOOGLE_CLOUD_API_KEY", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GCLOUD_PROJECT"]) delete process.env[key];
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = join(home, "missing-adc.json");
   const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
   const provider = runtime.router.models.getProvider("anthropic")!, oauth = provider.auth.oauth!;
   let promptFirst = true, releasePrompt!: () => void;
@@ -37,6 +42,28 @@ try {
       return page;
     };
     const page = await open(), other = await open();
+    const vertex = page.locator("section").filter({ has: page.getByText("Google Vertex AI", { exact: true }) });
+    await vertex.getByText("Not connected", { exact: true }).waitFor();
+    delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    await page.getByRole("button", { name: "Models", exact: true }).click();
+    await page.getByRole("button", { name: "Accounts", exact: true }).click();
+    await vertex.getByText("Connected", { exact: true }).waitFor();
+    process.env.GCLOUD_PROJECT = "env-gcloud-project";
+    const envProjectAuth = await runtime.router.models.getAuth("google-vertex");
+    assert.ok(envProjectAuth);
+    assert.equal(envProjectAuth.env?.GOOGLE_CLOUD_PROJECT, undefined);
+    assert.equal(envProjectAuth.env?.GCLOUD_PROJECT, undefined);
+    assert.equal(envProjectAuth.env?.GOOGLE_APPLICATION_CREDENTIALS, adc);
+    assert.equal(envProjectAuth.env?.GOOGLE_CLOUD_LOCATION, "global");
+    process.env.GCLOUD_PROJECT = "";
+    assert.equal(await runtime.router.models.getAuth("google-vertex"), undefined);
+    delete process.env.GCLOUD_PROJECT;
+    const overrideProjectAuth = await runtime.router.models.getAuth("google-vertex", { env: { GCLOUD_PROJECT: "override-project" } });
+    assert.ok(overrideProjectAuth);
+    assert.equal(overrideProjectAuth.env?.GOOGLE_CLOUD_PROJECT, undefined);
+    assert.equal(overrideProjectAuth.env?.GCLOUD_PROJECT, undefined);
+    const fallbackAuth = await runtime.router.models.getAuth("google-vertex");
+    assert.equal(fallbackAuth?.env?.GOOGLE_CLOUD_PROJECT, "fixture-project");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.getByLabel("Authorization code").waitFor();
@@ -49,7 +76,7 @@ try {
     if (shots) { mkdirSync(shots, { recursive: true }); await page.screenshot({ path: join(shots, "paste-mobile.png") }); }
     await page.getByRole("button", { name: "Submit code" }).click();
     await page.getByText("Account connected.", { exact: true }).waitFor();
-    await page.getByText("Connected", { exact: true }).waitFor();
+    await page.locator("section").filter({ has: page.getByRole("heading", { name: "Claude", exact: true }) }).getByText("Connected", { exact: true }).waitFor();
     if (shots) await page.screenshot({ path: join(shots, "connected-mobile.png") });
     promptFirst = false;
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -58,6 +85,6 @@ try {
     await page.getByText("Verifying code…").waitFor(); releasePrompt();
     await page.getByText("Sign-in failed: OAuth state mismatch", { exact: true }).waitFor();
     if (shots) await page.screenshot({ path: join(shots, "provider-error.png") });
-    console.log("PASS: mobile provider link, both callback orders, competing login, pasted code, connected account and scrubbed failure.");
+    console.log("PASS: mobile provider link, both callback orders, competing login, pasted code, connected account, scrubbed failure, and Vertex ADC environment precedence.");
   } finally { await browser.close(); server.stop(true); await runtime.stop(); runtime.cards.close(); }
 } finally { rmSync(home, { recursive: true, force: true }); }
