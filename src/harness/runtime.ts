@@ -20,7 +20,7 @@ import {
   latestWorkerReport, referencedCards, REPORT_EFFECTS, reportAdvice, visualError,
   type Card, type CardAction, type CardUiPayload, type EventBus, type GenerativeUiSpec, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
-import { inspectDeploy } from "../runner/deploy.ts";
+import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -355,17 +355,24 @@ export class FleetRuntime {
       dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }, p.mateId),
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
       addNeeds: (cardId, needs) => { try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; } catch (err) { return fail(`Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}`); } },
-      routeHold: (id, mate, command, summary, approve = false) => {
+      routeHold: (id, mate, command, summary, opts) => {
+        const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
+        if (command !== "return" && (approve || resumeWatch)) throw new Error("Only return accepts --approve or --resume-watch.");
+        if (approve && resumeWatch) throw new Error("Cannot combine --approve and --resume-watch.");
         const card = this.cards.get(id);
         if (card?.state !== "held" || card.holder !== mate) throw new Error("Only the current holder may route this hold.");
         if (command === "return") {
           const clean = summary?.trim();
           if (!clean) throw new Error("Return a held card with a guidance summary.");
           const stamped = this.stampAnchor(this.scrub(clean));
-          if (mate !== card.mate) return this.cards.hold(id, card.mate, { by: mate, reason: stamped })!;
+          if (mate !== card.mate) {
+            if (approve) throw new Error("Only the owning mate may approve a merge.");
+            if (resumeWatch) throw new Error("Only the owning mate may resume a deployment watch.");
+            return this.cards.hold(id, card.mate, { by: mate, reason: stamped })!;
+          }
           if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
           if (this.cards.unmetNeeds(card.needs).length) throw new Error("Card still has unmet dependencies.");
-          return this.cards.returnWorker(id, mate, stamped, approve);
+          return this.cards.returnWorker(id, mate, stamped, { approve, resumeWatch });
         }
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment.")) })!;
@@ -399,12 +406,29 @@ export class FleetRuntime {
         sink(cleanSpec);
         return "Generative UI attached to this turn.";
       },
-      workerReport: (p, report, ui) => {
+      workerReport: async (p, report, ui) => {
         const opt = (text?: string) => (text === undefined ? undefined : this.scrub(text));
         const clean: WorkerReport = { ...report, summary: opt(report.summary)!, evidence: opt(report.evidence), needs: opt(report.needs), pr: opt(report.pr) === report.pr ? report.pr : undefined, replyTo: opt(report.replyTo) };
         const cardUi = ui && (ui.actions?.length || ui.spec || ui.html) ? { summary: clean.summary, recommendation: clean.needs, actions: ui.actions?.map((a) => ({ ...a, id: opt(a.id)!, label: opt(a.label)! })) ?? [], spec: ui.spec && (JSON.parse(this.scrub(JSON.stringify(ui.spec))) as GenerativeUiSpec), html: opt(ui.html), uiState: {} } : undefined;
-        const project = this.cards.get(p.cardId)?.project;
-        const result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { cardUi, deploy: project ? this.configStore.getRepo(project)?.deploy : undefined });
+        const current = this.cards.get(p.cardId);
+        if (!current || current.state !== "running" || current.epoch !== p.epoch) return fail(`Card ${p.cardId} is no longer running for this worker.`);
+        const repo = current.project ? this.configStore.getRepo(current.project) : undefined;
+        let verifiedWatch: { readonly live: string | null; readonly evidence: string } | undefined;
+        if ((report.status === "watching" || report.status === "done") && current.watch?.reason === "unhealthy" && current.watch.endsAt !== null) {
+          if (!clean.evidence) return fail(report.status === "done" ? "The live version and health must be confirmed at window end; include smoke evidence" : "Include verification evidence before re-parking into watching");
+          if (report.status === "done" && Date.now() < current.watch.endsAt) return fail("Watch window has not ended yet. Report watching with evidence if healthy, or open a revert PR and report regressed if checks still fail.");
+          const host = repo && this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
+          if (!repo || !host || !host.enabled) return fail("Deployment machine unavailable for fresh verification. Open a revert PR and report regressed with --pr and --evidence, or wait for host recovery.");
+          const check = await verifyDeploy(current.watch, host, repo.path, this.scrub);
+          if (!check.ok) return fail(`Fresh deployment check failed (${check.evidence}). Open a revert PR and report regressed with --pr and --evidence instead of ${report.status === "done" ? "closing" : "re-parking"}.`);
+          verifiedWatch = { live: check.live, evidence: check.evidence };
+        }
+        let result: ReturnType<CardStore["recordWorkerReport"]>;
+        try {
+          result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { cardUi, deploy: repo?.deploy, verifiedWatch });
+        } catch (err) {
+          return fail(err instanceof Error ? err.message : String(err));
+        }
         if (!result) return fail(`Card ${p.cardId} is no longer running for this worker.`);
         const { card, unlocked } = result;
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
@@ -477,7 +501,14 @@ export class FleetRuntime {
     if (action === "update_repo") {
       const existing = args.id ? this.configStore.getRepo(args.id) : undefined;
       if (!existing) return fail(args.id ? `Project '${args.id}' not found.` : "Provide id of the project to update.");
-      const deploy = args.deploy === undefined ? existing.deploy : DeploySchema.nullable().parse(JSON.parse(args.deploy)) ?? undefined;
+      let deploy = existing.deploy;
+      if (args.deploy !== undefined) {
+        let raw: unknown;
+        try { raw = JSON.parse(args.deploy); } catch (err) { return fail(`Invalid --deploy JSON: ${err instanceof Error ? err.message : String(err)}`); }
+        const parsed = DeploySchema.nullable().safeParse(raw);
+        if (!parsed.success) return fail(`Invalid --deploy config: ${parsed.error.issues.map((i) => `${i.path.join(".") || "deploy"}: ${i.message}`).join("; ")}`);
+        deploy = parsed.data ?? undefined;
+      }
       const updated = this.configStore.upsertRepo({ ...existing, deploy, ...(args.name ? { name: args.name } : {}), ...(args.hostId !== undefined ? { hostId: args.hostId } : {}), ...(args.baseBranch ? { baseBranch: args.baseBranch } : {}), ...(args.cowPaths ? { cowPaths: [...args.cowPaths] } : {}), ...(args.startupScript !== undefined ? { startupScript: args.startupScript } : {}) });
       await this.notifyConfig("repo", updated.id);
       return { status: "ok", id: updated.id, message: `Updated project '${updated.id}'.` };
@@ -885,8 +916,18 @@ export class FleetRuntime {
         if (!card.watch) continue;
         const repo = card.project && this.configStore.getRepo(card.project);
         const host = repo && this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
-        const watch = repo && host && host.enabled ? await inspectDeploy(card.watch, host, repo.path, this.scrub) : { ...card.watch, reason: "unhealthy" as const, evidence: "Deployment machine unavailable" };
-        if (watch) this.cards.wakeWatch(card, watch);
+        if (repo && host && host.enabled) {
+          const res = await inspectDeploy(card.watch, host, repo.path, this.scrub);
+          if (res.wake) this.cards.wakeWatch(card, res.watch);
+          else this.cards.updateWatch(card, res.watch);
+          continue;
+        }
+        if (!card.watch.endsAt) {
+          if (Date.now() < card.watch.timeoutAt) this.cards.updateWatch(card, { ...card.watch, reason: "pending", evidence: "Deployment machine unavailable" });
+          else this.cards.wakeWatch(card, { ...card.watch, reason: "timeout", evidence: `Expected ${card.watch.commit} or descendant. Deployment machine unavailable.` });
+        } else {
+          this.cards.wakeWatch(card, { ...card.watch, reason: "unhealthy", evidence: "Deployment machine unavailable" });
+        }
       }
     } finally { this.inspectingDeploy = false; }
   }
@@ -1096,7 +1137,12 @@ export class FleetRuntime {
       this.activeTurnTools.set(convKey, workerTools);
       const latestNote = !resumeMessage ? history.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:"))) : undefined;
       const anchorLine = card.captainMsgId !== null && card.captainMsgId >= 0 ? `Captain chat anchor: #${card.captainMsgId} (call captain_zoom(${card.captainMsgId}, 1) for exact captain words, or captain_zoom() to browse)` : "";
-      const localPrompt = card.watch && !resumeMessage && latestNote?.by !== card.mate && latestNote?.by !== "captain" ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance. Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}` : resumeMessage ? this.stampAnchor(resumeMessage) : (latestNote
+      const watchHint = card.watch?.reason === "unhealthy"
+        ? " If checks still fail after landing, open a revert PR and report regressed with --pr and --evidence instead of closing or re-parking. Only report watching (or done if the window already ended) once live version, health, and smoke pass again."
+        : card.watch?.reason === "timeout"
+          ? " Report blocked with evidence so your mate can investigate or resume the watch."
+          : "";
+      const localPrompt = card.watch && !resumeMessage && latestNote?.by !== card.mate && latestNote?.by !== "captain" ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}` : resumeMessage ? this.stampAnchor(resumeMessage) : (latestNote
         ? this.stampAnchor(`Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}Latest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`)
         : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n"));
       const baseId = `worker-${card.id}-${card.epoch}`, checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:runner" && e.meta?.workerRun === baseId);

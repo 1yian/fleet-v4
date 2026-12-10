@@ -33,7 +33,7 @@ export function WatchLabel({ card }: { card: Pick<Card, "watch"> }) {
   const w = card.watch;
   if (!w) return <>Watching</>;
   const minutes = Math.max(0, Math.ceil(((w.endsAt ?? w.timeoutAt) - now) / 60_000));
-  return <>Watching · {w.live ? w.live.slice(0, 7) : "Awaiting deploy"} · {minutes}m left</>;
+  return <>Watching · {w.endsAt && w.live ? w.live.slice(0, 7) : "Awaiting deploy"} · {minutes}m left</>;
 }
 
 export function CardStatusLabel({ card, pill }: { card: Card; pill?: boolean }) {

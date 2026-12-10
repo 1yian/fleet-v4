@@ -448,6 +448,10 @@ export class CardStore {
     throw new Error("A hold climbs one level, never down; escalate it one level at a time.");
   }
 
+  private mergeApproval(id: string): number | null {
+    return (this.db.query("SELECT merge_approval FROM cards WHERE id = ?").get(id) as { merge_approval: number | null } | null)?.merge_approval ?? null;
+  }
+
   hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly title?: string; readonly searchDescription?: string; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string; readonly failed?: boolean; readonly wakeNote?: string }): Card | null {
     return this.db.transaction(() => {
       const existing = this.get(id);
@@ -457,7 +461,8 @@ export class CardStore {
       if (holder === "captain" || !ownerReturn) this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
       if (existing.state !== "held" && holder !== existing.mate) throw new Error("Hold with the card's mate first.");
       if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") this.addEntry(id, { by, kind: "status", text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}` });
-      this.patchCard(id, { state: "held", holder, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, card_ui_json: opts?.cardUi ? uiJson(opts.cardUi) : existing.cardUi ? JSON.stringify(existing.cardUi) : null, ...(opts?.title !== undefined ? { title: opts.title } : {}), ...(opts?.searchDescription !== undefined ? { search_description: opts.searchDescription.slice(0, 140) } : {}) });
+      const clearApproval = this.mergeApproval(id) === 1;
+      this.patchCard(id, { state: "held", holder, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, ...(clearApproval ? { merge_approval: -1 } : {}), card_ui_json: opts?.cardUi ? uiJson(opts.cardUi) : existing.cardUi ? JSON.stringify(existing.cardUi) : null, ...(opts?.title !== undefined ? { title: opts.title } : {}), ...(opts?.searchDescription !== undefined ? { search_description: opts.searchDescription.slice(0, 140) } : {}) });
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;
       if (opts?.failed) this.emit("card.failed", id, { card });
@@ -467,15 +472,43 @@ export class CardStore {
     })();
   }
 
-  returnWorker(id: string, by: string, summary: string, approve: boolean) {
+  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean }) {
     return this.db.transaction(() => {
+      const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
+      if (approve && resumeWatch) throw Error("Cannot combine --approve and --resume-watch");
       const card = this.get(id);
       if (!card || card.state !== "held" || card.holder !== by || card.mate !== by) throw Error("Not the owning mate's hold");
-      if (approve && card.workerStatus !== "ready-to-merge" && latestWorkerReport(this.listEntries(id), card.epoch)?.report.status !== "regressed") throw Error("Only a reviewed merge or revert may be approved");
-      if (approve) this.patchCard(id, { merge_approval: card.epoch + 1 });
+      const latest = latestWorkerReport(this.listEntries(id), card.epoch)?.report.status;
+      if (approve) {
+        if (latest !== "ready-to-merge" && latest !== "regressed") throw Error("Only a reviewed merge or revert may be approved");
+        this.patchCard(id, { merge_approval: 1 });
+      } else if (this.mergeApproval(id) === 1) {
+        this.patchCard(id, { merge_approval: -1 });
+      }
+      if (resumeWatch) {
+        if (!card.watch || card.watch.reason !== "timeout" || card.watch.endsAt !== null || latest !== "blocked") {
+          throw Error("Only a timeout-blocked deployment watch may use --resume-watch");
+        }
+        const watch: DeployWatch = { ...card.watch, live: null, endsAt: null, reason: "pending", timeoutAt: Date.now() + card.watch.config.timeoutMinutes * 60_000, evidence: "" };
+        this.addEntry(id, { by, kind: "reply", text: summary }, null);
+        if (card.cardUi?.actions.length) this.updateCardUi(id, { actions: [] });
+        const updated = this.patchCard(id, { state: "watching", holder: "worker", worker_status: null, claim_by: null, lease_until: null, snooze_until: null, attempts: 0, watch_json: JSON.stringify(watch) })!;
+        this.emit("card.watching", id, { card: updated, result: summary });
+        return updated;
+      }
       this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary }, null);
       if (card.cardUi?.actions.length) this.updateCardUi(id, { actions: [] });
       return this.queue(id, { resetAttempts: true, holder: "worker" })!;
+    })();
+  }
+
+  updateWatch(card: Card, watch: DeployWatch) {
+    return this.db.transaction(() => {
+      const current = this.get(card.id);
+      if (current?.state !== "watching" || current.epoch !== card.epoch) return;
+      const next = JSON.stringify(watch);
+      if (JSON.stringify(current.watch ?? null) === next) return;
+      this.patchCard(card.id, { watch_json: next });
     })();
   }
 
@@ -489,26 +522,41 @@ export class CardStore {
     })();
   }
 
-  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { cardUi?: CardUiPayload; synthetic?: boolean; deploy?: DeployWatch["config"] }): { readonly card: Card; readonly unlocked: readonly Card[] } | null {
+  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { cardUi?: CardUiPayload; synthetic?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string } }): { readonly card: Card; readonly unlocked: readonly Card[] } | null {
     return this.db.transaction(() => {
       const live = this.get(id);
       if (!live || live.state !== "running" || live.epoch !== epoch) return null;
       const { summary, ...fields } = input, patch: Record<string, string | number | null> = {};
       let effect: typeof REPORT_EFFECTS[keyof typeof REPORT_EFFECTS] = REPORT_EFFECTS[input.status];
-      const approval = (this.db.query("SELECT merge_approval FROM cards WHERE id=?").get(id) as {merge_approval: number | null}).merge_approval;
+      const approval = this.mergeApproval(id);
       if (input.status === "ready-to-merge" && approval !== null) patch.merge_approval = -1;
       if (input.status === "merged" && approval !== null && (opts?.deploy || approval !== 0 || live.watch)) {
-        if (approval !== epoch || !input.commit) throw Error("Report the full merge commit after an explicit mate approval");
+        if (approval !== 1 || !input.commit) throw Error("Report the full merge commit after an explicit mate approval");
+        patch.merge_approval = -1;
         const config = opts?.deploy ?? live.watch?.config;
         if (config) {
           const watch: DeployWatch = { config, commit: input.commit, live: null, reason: "pending", endsAt: null, timeoutAt: Date.now() + config.timeoutMinutes * 60_000, evidence: "" };
           patch.watch_json = JSON.stringify(watch); effect = "park";
         }
       }
-      if (input.status === "watching" && (!live.watch || live.watch.reason !== "landed" || !input.evidence)) throw Error("Park only after a confirmed deployment and smoke evidence");
+      if (input.status === "watching") {
+        const recovered = Boolean(live.watch && live.watch.reason === "unhealthy" && live.watch.endsAt !== null && opts?.verifiedWatch);
+        if (!live.watch || !input.evidence || (live.watch.reason !== "landed" && !recovered)) {
+          throw Error(live.watch?.reason === "unhealthy" && live.watch.endsAt !== null
+            ? "Fresh live-version, health, and smoke verification is required before re-parking; otherwise open a revert PR and report regressed"
+            : "Park only after a confirmed deployment and smoke evidence");
+        }
+        if (recovered) patch.watch_json = JSON.stringify({ ...live.watch, live: opts!.verifiedWatch!.live, endsAt: live.watch.endsAt, reason: "landed", evidence: opts!.verifiedWatch!.evidence });
+      }
       if (input.status === "regressed" && (!live.watch || !input.evidence || !input.pr || input.pr === live.prUrl)) throw Error("Report regression evidence and a new revert PR");
       if (live.watch && input.status === "done") {
-        if (live.watch.reason !== "ended" || !input.evidence) throw Error("The live version and health must be confirmed at window end; include smoke evidence");
+        const recoveredAtEnd = Boolean(live.watch.reason === "unhealthy" && live.watch.endsAt !== null && Date.now() >= live.watch.endsAt && opts?.verifiedWatch);
+        if (!input.evidence || (live.watch.reason !== "ended" && !recoveredAtEnd)) {
+          throw Error(live.watch.reason === "unhealthy" && live.watch.endsAt !== null
+            ? "Close only after the watch window ends with fresh matching live-version, health, and smoke checks; otherwise report watching once healthy or regressed with a revert PR"
+            : "The live version and health must be confirmed at window end; include smoke evidence");
+        }
+        if (recoveredAtEnd) patch.watch_json = JSON.stringify({ ...live.watch, live: opts!.verifiedWatch!.live, endsAt: live.watch.endsAt, reason: "ended", evidence: opts!.verifiedWatch!.evidence });
         effect = "done";
       }
       if (input.pr) patch.pr_url = input.pr;
@@ -522,6 +570,7 @@ export class CardStore {
         Object.assign(patch, { state: "done", result: summary, worker_status: null, lease_until: null, claim_by: null, snooze_until: null });
       } else {
         Object.assign(patch, { state: "held", holder: live.mate, worker_status: input.status === "ready-to-merge" ? "ready-to-merge" : null, lease_until: null, claim_by: null, snooze_until: null });
+        if (approval === 1) patch.merge_approval = -1;
         if (opts?.cardUi) patch.card_ui_json = uiJson(opts.cardUi);
       }
       const card = Object.keys(patch).length ? this.patchCard(id, patch)! : live;
