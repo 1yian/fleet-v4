@@ -9,9 +9,10 @@ interface RoutingSnapshot {
   readonly data: RoutingStatus | null;
   readonly writing: string;
   readonly stale: boolean;
+  readonly commits: number;
 }
 
-let snapshot: RoutingSnapshot = { data: null, writing: "", stale: false };
+let snapshot: RoutingSnapshot = { data: null, writing: "", stale: false, commits: 0 };
 let epoch = 0;
 const listeners = new Set<() => void>();
 const publish = (patch: Partial<RoutingSnapshot>) => {
@@ -26,14 +27,20 @@ const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e)
 
 async function refreshRouting() {
   const mine = ++epoch;
-  const next = await api.routing();
+  let next: RoutingStatus;
+  try {
+    next = await api.routing();
+  } catch (e) {
+    if (mine !== epoch) return false;
+    throw e;
+  }
   if (mine !== epoch) return false;
-  publish({ data: next, stale: false });
+  publish({ data: next, stale: false, commits: snapshot.stale ? snapshot.commits + 1 : snapshot.commits });
   return true;
 }
 
 async function pollRouting() {
-  if (!snapshot.writing) await refreshRouting();
+  return snapshot.writing ? false : refreshRouting();
 }
 
 async function writeRoute(owner: string, tier: string, route: Parameters<typeof api.saveRoute>[1]) {
@@ -499,6 +506,7 @@ function TierCard({
   tier,
   data,
   editing,
+  commits,
   saving,
   locked,
   onToggleEdit,
@@ -507,6 +515,7 @@ function TierCard({
   tier: Tier;
   data: RoutingStatus;
   editing: boolean;
+  commits: number;
   saving: boolean;
   locked: boolean;
   onToggleEdit: () => void;
@@ -551,7 +560,7 @@ function TierCard({
       </header>
 
       {editing ? (
-        <TierEditor tier={tier} data={data} busy={locked} saving={saving} onDone={onSaved} onCancel={onToggleEdit} />
+        <TierEditor key={commits} tier={tier} data={data} busy={locked} saving={saving} onDone={onSaved} onCancel={onToggleEdit} />
       ) : (
         <div className="px-4 sm:px-5 pb-4 space-y-2">
           <ol className="space-y-1.5" aria-label={`${tier.label} model chain`}>
@@ -693,12 +702,12 @@ function ClassifierCard({
 }
 
 export function RoutingView() {
-  const { data, writing, stale } = useSyncExternalStore(subscribe, () => snapshot);
+  const { data, writing, stale, commits } = useSyncExternalStore(subscribe, () => snapshot);
   const [error, setError] = useState("");
   const [editingTier, setEditingTier] = useState("");
 
   const poll = useCallback(() => {
-    pollRouting().then(() => setError(""), (e: unknown) => setError(errorMessage(e)));
+    pollRouting().then((applied) => { if (applied) setError(""); }, (e: unknown) => setError(errorMessage(e)));
   }, []);
 
   useEffect(() => {
@@ -775,6 +784,7 @@ export function RoutingView() {
                   data={data}
                   editing={editingTier === tier.id}
                   onToggleEdit={() => setEditingTier(editingTier === tier.id ? "" : tier.id)}
+                  commits={commits}
                   saving={writing === tier.id}
                   locked={writing !== "" || stale}
                   onSaved={() => setEditingTier("")}

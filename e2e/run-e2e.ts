@@ -588,7 +588,7 @@ async function run() {
       await page.clickText(`${quickCard} button`, "Edit");
       await page.selectOption(`${quickCard} select[aria-label="Reasoning effort 1"]`, "high");
       await page.clickText(`${quickCard} button`, "Save chain");
-      await page.waitFor(`document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick override saved");
+      await page.waitFor(`document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml') && document.querySelector('${quickCard} ol li')?.textContent?.includes('High effort')`, "Quick override saved with High effort on step 1");
       await page.clickText(`${quickCard} button`, "Edit");
       await page.clickText(`${quickCard} button`, "Reset to default");
       await page.waitFor(`!document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick reset to default");

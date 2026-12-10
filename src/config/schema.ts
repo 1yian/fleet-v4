@@ -38,7 +38,7 @@ export const FleetConfigSchema = z.object({
   jevModel: z.string().default("jev-latest"), jevThreshold: z.number().min(0).max(1).default(0.6),
   hosts: z.array(HostConfigSchema).default([]), lanes: z.array(LaneConfigSchema).default([]),
   repos: z.array(RepoConfigSchema).default([]), tiers: z.record(z.string(), RoutingTierSchema).superRefine((tiers, ctx) => {
-    for (const [key, tier] of Object.entries(tiers)) if (!tier.chain && key !== "background" && key !== "decisions") ctx.addIssue({ code: "custom", path: [key, "chain"], message: "chain is required" });
+    for (const [key, tier] of Object.entries(tiers)) if (!tier.chain && !((key === "background" || key === "decisions") && tier.useTypeSafe !== undefined)) ctx.addIssue({ code: "custom", path: [key, "chain"], message: "chain is required" });
   }).default({}),
 });
 export type FleetConfig = z.infer<typeof FleetConfigSchema>;

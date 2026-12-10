@@ -82,7 +82,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       if (!parsed.success || (parsed.data.chain === undefined && parsed.data.useTypeSafe === undefined) || (parsed.data.useTypeSafe !== undefined && tier !== "background")) return json({ error: "Invalid routing chain" }, 400);
       const tiers = { ...runtime.configStore.get().tiers }, { chain, useTypeSafe } = parsed.data, next = { ...tiers[tier] };
       if (chain && chain.length > Math.max(64, next.chain?.length ?? 0)) return json({ error: "Invalid routing chain" }, 400);
-      if (chain === null) delete next.chain; else if (chain) next.chain = chain;
+      if (chain === null) { delete next.chain; if (tier !== "background") delete next.useTypeSafe; } else if (chain) next.chain = chain;
       if (useTypeSafe !== undefined) next.useTypeSafe = useTypeSafe;
       if (next.chain || next.useTypeSafe !== undefined) tiers[tier] = next; else delete tiers[tier];
       runtime.configStore.update({ tiers }); runtime.router.applyTiers(tiers); return json({ ok: true });
