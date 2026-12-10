@@ -97,6 +97,7 @@ const PROVIDER_LABELS: Record<string, string> = {
 const GROUPS: ReadonlyArray<{ readonly id: Tier["group"]; readonly title: string; readonly description: string }> = [
   { id: "firstmate", title: "First Mate", description: "Talks with you, plans work, and dispatches crew. Lanes use this tier unless they set their own." },
   { id: "crew", title: "Crew", description: "Jev picks a crew tier for each dispatched task using these descriptions. Unclear tasks fall back to Standard." },
+  { id: "review", title: "Code review", description: "Used by no-mistakes through Pi tiers. Changes save directly to Pi tiers.json." },
   { id: "background", title: "Background", description: "Compaction, dreaming and memory, initiative grouping, thread titles, and fallback decisions." },
 ];
 
@@ -104,7 +105,7 @@ const providerLabel = (id: string) =>
   PROVIDER_LABELS[id] ?? id.split(/[-_]/u).filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(" ");
 
 function parseSpec(spec: string) {
-  const [left = "", effort = "low"] = spec.split(":");
+  const [left = "", effort = ""] = spec.split(":");
   const slash = left.indexOf("/");
   const [provider = "", pin = ""] = (slash >= 0 ? left.slice(0, slash) : left).split("@");
   const modelId = slash >= 0 ? left.slice(slash + 1) : "";
@@ -112,7 +113,7 @@ function parseSpec(spec: string) {
 }
 
 function buildSpec(provider: string, pin: string, modelId: string, effort: string) {
-  return `${provider}${pin ? `@${pin}` : ""}/${modelId}:${effort}`;
+  return `${provider}${pin ? `@${pin}` : ""}/${modelId}${effort ? `:${effort}` : ""}`;
 }
 
 function defaultEffortFor(efforts: readonly string[]) {
@@ -274,7 +275,11 @@ function TierEditor({
   onCancel: () => void;
 }) {
   const nextUid = useRef(1);
-  const [draft, setDraft] = useState<DraftItem[]>(() => tier.chain.map((spec) => ({ uid: nextUid.current++, spec })));
+  const [draft, setDraft] = useState<DraftItem[]>(() =>
+    tier.storage === "pi"
+      ? tier.entries.map((entry) => ({ uid: nextUid.current++, spec: buildSpec(entry.provider, entry.account ?? "", entry.model, entry.hasEffort ? entry.effort : "") }))
+      : tier.chain.map((spec) => ({ uid: nextUid.current++, spec })),
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
@@ -283,16 +288,19 @@ function TierEditor({
   const handleRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const addRef = useRef<HTMLButtonElement>(null);
 
+  const piTier = tier.storage === "pi";
   const accountNames = useMemo(() => new Map(data.accounts.map((a) => [a.id, a.name])), [data.accounts]);
   const initialNames = useMemo(() => new Map(tier.entries.map((e) => [`${e.provider}/${e.model}`, e.name])), [tier.entries]);
 
   const candidatesFor = useCallback(
     (provider: string, modelId: string) => {
-      const members = data.groups[provider] ?? [provider];
+      const members = (piTier ? data.piGroups : data.groups)[provider] ?? [provider];
       return data.models.filter((m) => m.id === modelId && members.includes(m.account));
     },
-    [data.groups, data.models],
+    [piTier, data.groups, data.piGroups, data.models],
   );
+
+  const pickerModels = useMemo(() => (piTier ? data.models.flatMap((m) => m.piProviders.map((provider) => ({ ...m, provider }))) : data.models), [piTier, data.models]);
 
   const resolveModelInfo = useCallback(
     (provider: string, pin: string, modelId: string) => {
@@ -345,7 +353,7 @@ function TierEditor({
   const addModel = (provider: string, modelId: string, effort: string) => {
     if (atLimit) return;
     const uid = nextUid.current++;
-    setDraft((prev) => [...prev, { uid, spec: buildSpec(provider, "", modelId, effort) }]);
+    setDraft((prev) => [...prev, { uid, spec: buildSpec(provider, piTier && !data.piAliases.includes(provider) ? provider : "", modelId, effort) }]);
     closePicker(draft.length + 1 >= maxChain ? uid : undefined);
     setAnnouncement(`Added ${resolveModelInfo(provider, "", modelId).name}`);
   };
@@ -365,10 +373,11 @@ function TierEditor({
       <fieldset disabled={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
       <div className="space-y-2.5">
         {draft.map((item, i) => {
-          const { provider, pin, modelId, effort } = parseSpec(item.spec);
+          const { provider, pin, modelId, effort: specEffort } = parseSpec(item.spec);
+          const effort = specEffort || (piTier ? "medium" : "low");
           const { name, matches, efforts, connected: itemConnected } = resolveModelInfo(provider, pin, modelId);
           const effortOptions = efforts.includes(effort as (typeof ALL_EFFORTS)[number]) ? efforts : [...efforts, effort];
-          const accountIds = [...new Set([...matches.map((m) => m.account), ...(pin ? [pin] : [])])];
+          const accountIds = [...new Set([...matches.map((m) => m.account).filter((id) => !piTier || !data.piAliases.includes(id)), ...(pin ? [pin] : [])])];
           const isDropTarget = dropIndex === i && dragIndex !== null && dragIndex !== i;
 
           return (
@@ -455,11 +464,11 @@ function TierEditor({
                     onChange={(e) => {
                       const nextPin = e.target.value;
                       const next = resolveModelInfo(provider, nextPin, modelId);
-                      updateAt(i, buildSpec(provider, nextPin, modelId, next.connected && !next.efforts.includes(effort) ? defaultEffortFor(next.efforts) : effort));
+                      updateAt(i, buildSpec(provider, nextPin, modelId, next.connected && !next.efforts.includes(effort) ? defaultEffortFor(next.efforts) : specEffort));
                     }}
                     className="w-full min-w-0 text-[13px]"
                   >
-                    <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>
+                    {(!piTier || pin === "" || data.piAliases.includes(provider)) && <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>}
                     {accountIds.map((accId) => {
                       const label = accountNames.get(accId);
                       return <option key={accId} value={accId}>{label && label !== accId ? `${label} (${accId})` : accId}</option>;
@@ -473,7 +482,7 @@ function TierEditor({
       </div>
 
       {pickerOpen && !atLimit ? (
-        <ModelPicker models={data.models} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={() => closePicker()} />
+        <ModelPicker models={pickerModels} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={() => closePicker()} />
       ) : (
         <Button ref={addRef} variant="secondary" size="sm" disabled={atLimit} title={atLimit ? `Chains are limited to ${maxChain} models` : undefined} onClick={() => setPickerOpen(true)}>
           <Plus className="h-3.5 w-3.5" /> Add model
@@ -553,7 +562,7 @@ function TierCard({
             </Button>
           </div>
         </div>
-        {tier.group === "crew" && (
+        {tier.description && (
           <p className="text-[13px] leading-relaxed text-[var(--text-muted)]">{tier.description}</p>
         )}
       </header>
@@ -569,7 +578,7 @@ function TierCard({
               const pinnedLabel = entry.account ? accountNames.get(entry.account) ?? entry.account : null;
               const liveMatchesBase = tier.live && (tier.live.provider === entry.provider || (entry.provider === "claude" && tier.live.provider === "anthropic"));
               const liveAcc = isLive && tier.live && (!liveMatchesBase || tier.live.accountName !== tier.live.provider) ? tier.live.accountName : null;
-              const providerChip = pinnedLabel ? `${providerLabel(entry.provider)} · ${pinnedLabel}` : liveAcc ? `${providerLabel(entry.provider)} · ${liveAcc}` : providerLabel(entry.provider);
+              const providerChip = pinnedLabel && pinnedLabel !== entry.provider ? `${providerLabel(entry.provider)} · ${pinnedLabel}` : liveAcc ? `${providerLabel(entry.provider)} · ${liveAcc}` : providerLabel(entry.provider);
 
               return (
                 <li

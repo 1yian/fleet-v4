@@ -372,9 +372,27 @@ async function run() {
   const [build] = await Promise.all([runCmd(["bun", "run", "build:web"], REPO_ROOT), setupDemoRepo()]);
   assert(build.exitCode === 0, `Web build failed (${build.exitCode}):\n${build.stdout}${build.stderr}`);
 
+  const piTiersPath = join(E2E_ROOT, "pi-tiers.json");
+  const initialPiTiers = {
+    cooldowns: { rateLimitSeconds: 120, serverErrorSeconds: 15, usageLimitSeconds: 3600, authSeconds: 3600 },
+    accounts: { claude: ["anthropic"] },
+    tiers: {
+      compact: { description: "OptChat compactor.", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
+      "nm-default": { description: "no-mistakes pipeline duties.", chain: ["claude/claude-sonnet-5-5:medium"] },
+      reviewer: { description: "no-mistakes reviewer: a different lab than the Claude-heavy implementers.", chain: ["openai-codex/gpt-6.2-sol:low", "claude/claude-opus-5-5:low"] },
+    },
+    rules: [
+      {
+        name: "cnp",
+        allowProviders: ["vertex-claude", "google-vertex"],
+        match: { cwdPrefix: ["~/cnp"], gitRemote: "github\\.com[:/]centerpoint-energy/" },
+        tiers: { reviewer: ["google-vertex/gemini-4-argon:high", "vertex-claude/claude-opus-5-5:medium"] },
+      },
+    ],
+    override: "^Model override:\\s*(\\S+)(?:\\s+(\\S+))?",
+  };
   if (!LIVE) {
-    const piTiersPath = join(E2E_ROOT, "pi-tiers.json");
-    writeFileSync(piTiersPath, JSON.stringify({ tiers: { compact: { chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] } } }));
+    writeFileSync(piTiersPath, `${JSON.stringify(initialPiTiers, null, 2)}\n`);
     new ConfigStore(E2E_HOME).update({ piTiersPath });
   }
   let multiplyWorkerPrompt = "";
@@ -570,11 +588,57 @@ async function run() {
       const firstMateCard = 'article[data-tier="orchestrator"]';
       const quickCard = 'article[data-tier="quick"]';
       const visualCard = 'article[data-tier="visual"]';
+      const reviewerCard = 'article[data-tier="reviewer"]';
       const backgroundCard = 'article[data-tier="background"]';
-      const descriptions = [["quick", "Small, bounded chore"], ["default", "Typical feature"], ["deep", "Complex architecture"], ["visual", "Work whose acceptance depends on visual quality"]];
+      const descriptions = [
+        ["quick", "Small, bounded chore"],
+        ["default", "Typical feature"],
+        ["deep", "Complex architecture"],
+        ["visual", "Work whose acceptance depends on visual quality"],
+        ["reviewer", "Code review by no-mistakes before a PR opens."],
+      ];
       for (const [tier, description] of descriptions) {
-        assert(await page.eval(`document.querySelector('article[data-tier="${tier}"]')?.textContent?.includes(${JSON.stringify(description)})`), `Settings must show Jev's description for ${tier}`);
+        assert(await page.eval(`document.querySelector('article[data-tier="${tier}"]')?.textContent?.includes(${JSON.stringify(description)})`), `Settings must show description for ${tier}`);
       }
+
+      await page.clickText(`${reviewerCard} button`, "Edit");
+      await page.clickSelector(`${reviewerCard} button[aria-label="Move step 2 earlier"]`);
+      await page.selectOption(`${reviewerCard} select[aria-label="Reasoning effort 1"]`, "medium");
+      await page.clickText(`${reviewerCard} button`, "Save chain");
+      await page.waitFor(`document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Claude Opus 5.5') && document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Medium effort')`, "Reviewer edit saved");
+      const savedPiDoc = JSON.parse(readFileSync(piTiersPath, "utf8")) as Record<string, unknown>;
+      const savedPiTiers = savedPiDoc["tiers"] as Record<string, { description?: string; chain?: string[] }>;
+      assert(JSON.stringify(savedPiTiers["reviewer"]?.chain) === JSON.stringify(["claude/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:low"]), `Reviewer chain must save to pi tiers.json: ${JSON.stringify(savedPiTiers["reviewer"])}`);
+      assert(savedPiTiers["reviewer"]?.description === initialPiTiers.tiers.reviewer.description, "Reviewer description in pi tiers.json must be preserved");
+      assert(JSON.stringify(savedPiTiers["nm-default"]) === JSON.stringify(initialPiTiers.tiers["nm-default"]) && JSON.stringify(savedPiDoc["rules"]) === JSON.stringify(initialPiTiers.rules) && JSON.stringify(savedPiDoc["cooldowns"]) === JSON.stringify(initialPiTiers.cooldowns) && savedPiDoc["override"] === initialPiTiers.override, "Other keys, tiers, and cnp rule in pi tiers.json must remain untouched");
+      assert(existsSync(`${piTiersPath}.bak`) && JSON.stringify(JSON.parse(readFileSync(`${piTiersPath}.bak`, "utf8"))) === JSON.stringify(initialPiTiers), "Backup of pi tiers.json must contain previous contents");
+      assert(!runtime.configStore.get().tiers["reviewer"], "Reviewer edits must not write to fleet.yaml");
+      const collidingPin = await fetch(`${baseUrl}/api/models/reviewer`, { method: "PUT", headers: { "Content-Type": "application/json", Origin: baseUrl }, body: JSON.stringify({ chain: ["claude@claude/claude-opus-5-5:low"] }) });
+      assert(collidingPin.status === 422 && JSON.stringify((JSON.parse(readFileSync(piTiersPath, "utf8")) as { tiers: Record<string, { chain: string[] }> }).tiers["reviewer"]?.chain) === JSON.stringify(["claude/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:low"]), `Pin that collides with a Pi alias must be rejected without changing pi tiers.json: ${collidingPin.status}`);
+
+      await page.reload();
+      await page.waitForSelector('aside nav[aria-label="Main navigation"] button');
+      await page.clickText("aside button", "Settings");
+      await page.clickText("nav button", "Models");
+      await page.waitForText("Connected model accounts");
+      await page.waitFor(`document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Claude Opus 5.5') && document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Medium effort')`, "Reviewer edit persists after reload");
+
+      await page.clickText(`${reviewerCard} button`, "Edit");
+      await page.clickText(`${reviewerCard} button`, "Reset to default");
+      await page.waitFor(`document.querySelector('${reviewerCard} ol li')?.textContent?.includes('GPT 6.2 Sol') && document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Low effort')`, "Reviewer reset to default");
+      const resetPiDoc = JSON.parse(readFileSync(piTiersPath, "utf8")) as { tiers: Record<string, { chain: string[] }>; rules: unknown };
+      assert(JSON.stringify(resetPiDoc.tiers["reviewer"]?.chain) === JSON.stringify(["openai-codex/gpt-6.2-sol:low", "claude/claude-opus-5-5:low"]) && JSON.stringify(resetPiDoc.rules) === JSON.stringify(initialPiTiers.rules), "Reviewer reset must restore default chain in pi tiers.json while preserving cnp rule");
+
+      await page.clickText(`${reviewerCard} button`, "Edit");
+      await page.clickText(`${reviewerCard} button`, "Add model");
+      await page.fill(`${reviewerCard} input[aria-label="Search models"]`, "Sonnet");
+      await page.clickText(`${reviewerCard} [aria-label="Available models"] button`, "Claude Sonnet 5.5");
+      await page.clickSelector(`${reviewerCard} button[aria-label="Move step 3 earlier"]`);
+      await page.clickSelector(`${reviewerCard} button[aria-label="Move step 2 earlier"]`);
+      await page.clickText(`${reviewerCard} button`, "Save chain");
+      await page.waitFor(`document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Claude Sonnet 5.5')`, "Reviewer add+reorder saved");
+      const addedPiDoc = JSON.parse(readFileSync(piTiersPath, "utf8")) as { tiers: Record<string, { chain: string[] }> };
+      assert(addedPiDoc.tiers["reviewer"]?.chain[0] === "claude/claude-sonnet-5-5:low", `Unpinned Anthropic model must save using the claude alias in pi tiers.json: ${JSON.stringify(addedPiDoc.tiers["reviewer"]?.chain)}`);
 
       await page.clickText(`${firstMateCard} button`, "Edit");
       await page.clickText(`${firstMateCard} button`, "Add model");
@@ -781,12 +845,14 @@ async function run() {
         const orch = afterRestart.tiers.find((t) => t.id === "orchestrator");
         const quick = afterRestart.tiers.find((t) => t.id === "quick");
         const visual = afterRestart.tiers.find((t) => t.id === "visual");
+        const reviewer = afterRestart.tiers.find((t) => t.id === "reviewer");
         const bg = afterRestart.tiers.find((t) => t.id === "background");
         assert(orch?.overridden && orch.chain.includes("openai-codex/gpt-6.2-astra:low") && orch.chain.indexOf("openai-codex/gpt-6.2-astra:low") === orch.chain.length - 2, `First Mate add+keyboard reorder must persist across restart: ${JSON.stringify(orch?.chain)}`);
         assert(visual?.overridden && visual.chain[0] === "google-vertex/gemini-4-neon:medium", "Visual edit must persist across Fleet restart");
         assert(quick && !quick.overridden, "Quick reset must persist across Fleet restart");
+        assert(reviewer?.overridden && reviewer.source === "Pi tiers.json" && reviewer.chain[0] === "claude/claude-sonnet-5-5:low", `Reviewer edit in pi tiers.json must persist across Fleet restart: ${JSON.stringify(reviewer)}`);
         assert(bg?.overridden && bg.chain[0] === "openai-codex/gpt-5.6-terra:low", `Background reorder must persist across restart: ${JSON.stringify(bg?.chain)}`);
-        console.log("PASS: First Mate, Crew (edit + reset), and Background (reorder) persisted across Fleet restart.");
+        console.log("PASS: First Mate, Crew (edit + reset), Reviewer (pi tiers.json), and Background (reorder) persisted across Fleet restart.");
       }
       const parked = restarted.cards.get(parkCard.id)!;
       assert(parked.state === "running" && parked.attempts === 1 && parked.leaseUntil === null && !restarted.cards.listEntries(parkCard.id).some((e) => e.text.includes("Harness is closed")), "Restart recovery check failed");
