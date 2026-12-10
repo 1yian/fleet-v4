@@ -11,13 +11,13 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const enc = encodeURIComponent;
-const send = <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>) =>
-  req<T>(path, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+const send = <T>(method: string, path: string, body?: unknown) =>
+  req<T>(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 
 export type RoutingStatus = Awaited<ReturnType<import("../../src/router/modelRouter.ts").ModelRouter["routingStatus"]>>;
 export const api = {
   routing: () => req<RoutingStatus>("/api/models"),
-  saveRoute: (tier: string, route: unknown, token: string) => send("PUT", `/api/models/${enc(tier)}`, route, { Authorization: `Bearer ${token}` }),
+  saveRoute: (tier: string, route: unknown) => send("PUT", `/api/models/${enc(tier)}`, route),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
   getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; captainDecisions: CaptainDecision[]; hasEarlier: boolean; reset?: boolean; serverTime: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),

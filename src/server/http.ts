@@ -48,7 +48,6 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   const webDistDir = opts?.webDistDir ?? resolve(import.meta.dirname, "../../web/dist"), cfg = runtime.configStore.get();
   const hostname = opts?.host ?? cfg.host ?? "127.0.0.1", port = opts?.port ?? cfg.port ?? 4100;
   const notifyCfg = async (kind: string, id?: string) => { await runtime.runDiagnostics(); runtime.bus.publish("config.updated", id ? { kind, id } : { kind }); };
-  const requireOperator = (req: Request) => { const op = runtime.getOperatorToken(); return !op || req.headers.get("authorization") !== `Bearer ${op}` ? json({ error: "Captain operator token required" }, 403) : null; };
   const signIn = new AccountSignIn(runtime.router, runtime.scrubber.scrubText);
 
   type Ctx = { req: Request; url: URL; m: RegExpExecArray };
@@ -63,7 +62,6 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["GET", /^\/api\/models$/u, async () => json(await runtime.routingStatus())],
     ["PUT", /^\/api\/models\/(\w+)$/u, async ({ req, m }) => {
-      const deny = requireOperator(req); if (deny) return deny;
       const tier = dec(m); if (!Object.hasOwn(situations, tier)) return notFound();
       const parsed = RoutingTierSchema.extend({ chain: z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).max(64) }).strict().nullable().safeParse(await req.json());
       if (!parsed.success) return json({ error: "Invalid routing chain" }, 400);
