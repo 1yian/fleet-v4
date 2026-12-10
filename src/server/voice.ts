@@ -20,7 +20,7 @@ const keyName = "GROQ_API_KEY";
 const cudaWheel = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe_cpp_native_cu12-0.6.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl";
 const maxAudioBytes = 25_000_000;
 const audioExtensions = { "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/wav": "wav" };
-const cudaAvailable = 'test "$(uname -s):$(uname -m)" = Linux:x86_64 && nvidia-smi -L >/dev/null 2>&1';
+const cudaAvailable = 'test "$(uname -s):$(uname -m)" = Linux:x86_64 && test "$(nvidia-smi 2>/dev/null | sed -n "s/.*CUDA Version: *\\([0-9]*\\).*/\\1/p" | head -1)" -ge 12 2>/dev/null';
 const decode = `import array, subprocess, sys, transcribe_cpp as t
 pcm = subprocess.run(['ffmpeg','-v','error','-protocol_whitelist','pipe','-i','pipe:0','-t','120','-ar','16000','-ac','1','-f','f32le','pipe:1'], stdout=subprocess.PIPE, check=True).stdout
 with t.Model(sys.argv[1], backend=sys.argv[2]) as model, model.session() as session:
@@ -55,16 +55,16 @@ export function voiceService(runtime: FleetRuntime) {
     const config = runtime.configStore.get(), saved = config.voice;
     const found = saved.host ? config.hosts.find(v => v.id === saved.host) : runtime.configStore.getLocalHost();
     const host = found?.enabled ? found : undefined, id = found?.id ?? saved.host, model = saved.active[id];
-    return { provider: saved.provider, id, host, model, route: saved.provider === "groq" ? "groq" : encodeURIComponent(JSON.stringify([id, host && dest(host), model])) };
+    return { provider: saved.provider, id, host, model, route: saved.provider === "groq" ? `groq:${runtime.secretStore.getServiceRevision()}` : encodeURIComponent(JSON.stringify([id, host && dest(host), model])) };
   };
   async function status() {
     const snap = snapshot(), host = snap.host;
-    const job = host && downloads.get(dest(host));
+    const job = host && downloads.get(host.id);
     let error: string | undefined;
-    const info = snap.provider === "local" ? await run(host, `uname -s; uname -m; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif test -f "$root/$m.part"; then wc -c < "$root/$m.part"; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
-    const [hardware, files] = info.split("MARK\n"), [os, arch, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
+    const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif test -f "$root/$m.part"; then wc -c < "$root/$m.part"; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
+    const [hardware, files] = info.split("MARK\n"), [os, backend, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
-    const recommended = !os ? undefined : os === "Linux" && arch === "x86_64" && vram >= 8192 ? "full" : "nano";
+    const recommended = !os ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
     return {
       route: snap.route, provider: snap.provider, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
       keyConfigured: !!runtime.secretStore.getService(keyName),
@@ -82,17 +82,17 @@ export function voiceService(runtime: FleetRuntime) {
     else if (b.action === "provider") runtime.configStore.update({ voice: { ...saved, provider: b.provider } });
     else if (b.action === "machine") runtime.configStore.update({ voice: { ...saved, host: machine(b.host).id } });
     else {
-      const key = b.destination, id = b.model;
+      const key = b.destination, id = b.model, slot = b.host;
       const current = () => { const now = machine(b.host); if (dest(now) !== key) throw Error("This machine changed. Reopen Voice settings and try again."); return now; };
       current();
-      await exclusive(key, async () => {
+      await exclusive(slot, async () => {
         const host = current();
-        if (downloads.has(key) && !downloads.get(key)?.error) throw Error("Wait for the model download to finish.");
+        if (downloads.has(slot) && !downloads.get(slot)?.error) throw Error("Wait for the model download to finish.");
         if (b.action === "download") {
           const m = models[id], url = `https://huggingface.co/handy-computer/${m.slug}-gguf/resolve/main/${m.slug}-Q8_0.gguf`;
           const job: Download = { model: id };
-          downloads.set(key, job);
-          void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => downloads.delete(key), e => { job.error = String(e.message ?? e); });
+          downloads.set(slot, job);
+          void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => downloads.delete(slot), e => { job.error = String(e.message ?? e); });
         } else if (b.action === "activate") {
           await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
           current();
@@ -100,7 +100,7 @@ export function voiceService(runtime: FleetRuntime) {
           runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host.id]: id } } });
         } else {
           await run(host, `rm -f "$root/${id}.gguf" "$root/${id}.part"`);
-          downloads.delete(key);
+          downloads.delete(slot);
           current();
           const latest = cfg(), active = { ...latest.active };
           if (active[host.id] === id) delete active[host.id];

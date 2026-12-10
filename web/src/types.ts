@@ -25,7 +25,7 @@ export interface BootstrapPayload {
   config: FleetConfig; pulse: FleetPulse; cards: Card[]; initiatives: Initiative[]; inbox: Card[]; snoozed: Card[];
   captainDecisions: CaptainDecision[];
   accounts: AccountStatus[]; jev: DecisionStats;
-  scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; diagnostics: DiagnosticsReport; recentEvents: LiveBusEvent[];
+  scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; voiceRoute: string; diagnostics: DiagnosticsReport; recentEvents: LiveBusEvent[];
 }
 
 export interface CaptainAnswer { promptId?: string; actionId?: string; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; annotations?: CanvasAnnotation[]; mode?: "iterate" | "resolve"; }

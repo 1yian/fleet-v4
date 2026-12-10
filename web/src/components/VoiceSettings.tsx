@@ -35,6 +35,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   }, [busy, stale, downloading, probeFailed, status, attempt]);
 
   useEffect(() => setTest(undefined), [status?.route]);
+  useEffect(() => setStale(true), [data.voiceRoute]);
 
   async function change(body: VoiceChange) {
     setTest(undefined);

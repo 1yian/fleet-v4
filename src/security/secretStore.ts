@@ -11,6 +11,7 @@ export class SecretStore {
   private readonly servicesPath: string;
   private vault: SecretVault = {};
   private services: Record<string, string> = {};
+  private revision = 0;
 
   constructor(fleetHome: string) {
     this.secretsDir = join(fleetHome, "secrets");
@@ -37,10 +38,13 @@ export class SecretStore {
     else delete next[name];
     writeFileSync(this.servicesPath, JSON.stringify(next, null, 2), { mode: 0o600 });
     this.services = next;
+    this.revision++;
     try { chmodSync(this.servicesPath, 0o600); } catch {}
   }
 
   getService = (name: string): string | undefined => this.services[name];
+
+  getServiceRevision = () => this.revision;
 
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();

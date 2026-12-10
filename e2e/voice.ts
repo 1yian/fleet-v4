@@ -12,7 +12,7 @@ const phrase = "Fleet is ready. Please review the settings and record a short me
 const names = { full: "Transcribe 2", nano: "Transcribe 2 Nano" };
 const fixtures: Record<string, keyof typeof names> = { p620: "full", maverick: "nano" };
 const expectedModel = (envName: string, alias: string) => {
-  const id = process.env[envName] ?? Object.entries(fixtures).find(([key]) => alias.toLowerCase().startsWith(key))?.[1];
+  const id = process.env[envName] ?? Object.entries(fixtures).find(([key]) => alias.toLowerCase().split(".")[0] === key)?.[1];
   if (id !== "full" && id !== "nano") throw Error(`Set ${envName} to full or nano for the known hardware of ${alias}.`);
   return names[id];
 };
@@ -24,7 +24,7 @@ export async function verifyVoice(home: string) {
   mkdirSync(dir, { recursive: true });
   const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
   const local = runtime.configStore.getLocalHost();
-  const target = process.env.FLEET_VOICE_REMOTE || (hostname().startsWith("p620") ? "maverick" : "p620");
+  const target = process.env.FLEET_VOICE_REMOTE || ((hostname().split(".")[0] ?? "").toLowerCase() === "p620" ? "maverick" : "p620");
   const remoteId = target.replace(/^.*@/u, "").replace(/[^a-z0-9_.-]/giu, "-");
   const remote = { ...local, id: remoteId, label: remoteId, sshTarget: target };
   const temp = await runOnHost(remote, "mktemp -d /tmp/fleet-voice-e2e.XXXXXXXX");
