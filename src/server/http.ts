@@ -80,13 +80,11 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["PUT", /^\/api\/models\/(\w+)$/u, async ({ req, m }) => {
       const tier = dec(m); if (!Object.hasOwn(TIERS, tier)) return notFound();
       const tierId = tier as TierId;
-      let body: unknown;
-      try { body = await req.json(); } catch { return json({ error: "Invalid routing chain" }, 400); }
-      const parsed = z.object({ chain: z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).nullable().optional(), useTypeSafe: z.boolean().optional() }).strict().safeParse(body);
+      const parsed = z.object({ chain: z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).nullable().optional(), useTypeSafe: z.boolean().optional() }).strict().safeParse(await req.json());
       if (!parsed.success || (parsed.data.chain === undefined && parsed.data.useTypeSafe === undefined) || (parsed.data.useTypeSafe !== undefined && tierId !== "background")) return json({ error: "Invalid routing chain" }, 400);
       const { chain, useTypeSafe } = parsed.data;
       if (TIERS[tierId].storage === "pi") runtime.router.reloadPiTiers();
-      if (chain && chain.length > Math.max(64, runtime.router.getTierChain(tierId).length)) return json({ error: "Invalid routing chain" }, 400);
+      if (chain && chain.length > Math.max(64, runtime.router.getEditableTierChain(tierId).length)) return json({ error: "Invalid routing chain" }, 400);
       if (TIERS[tierId].storage === "pi") {
         try {
           runtime.router.savePiTier(tierId, chain!);

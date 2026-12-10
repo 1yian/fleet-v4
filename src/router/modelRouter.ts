@@ -119,6 +119,7 @@ export class ModelRouter {
   private readonly piAccountAliases = new Map<string, readonly string[]>();
   private readonly tierChains = new Map<string, readonly string[]>();
   private readonly piTiers: Record<string, readonly string[]> = {};
+  private readonly piTierChains = new Map<string, readonly string[]>();
   private overrides: FleetConfig["tiers"] = {};
   private readonly recent = new Map<string, { requests: number; lastAt: number }>();
   private readonly cooldowns = new Map<string, number>();
@@ -136,10 +137,11 @@ export class ModelRouter {
     this.piTiersPath = expandHome(config.piTiersPath);
     for (const p of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), piVertexProvider(dirname(authPath))]) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
     this.syncProviders();
-    const loaded = readPiTiers(this.piTiersPath);
     this.piTiersSig = piTiersSignature(this.piTiersPath);
+    const loaded = readPiTiers(this.piTiersPath);
     for (const [alias, ids] of Object.entries(loaded.accounts)) { this.accountAliases.set(alias, ids); this.piAccountAliases.set(alias, ids); }
     Object.assign(this.piTiers, loaded.tiers);
+    this.loadPiTierChains(loaded.tiers);
     this.applyTiers(config.tiers);
   }
 
@@ -151,20 +153,22 @@ export class ModelRouter {
     this.piTiersSig = sig;
     this.piAccountAliases.clear();
     for (const [alias, ids] of Object.entries(loaded.accounts)) this.piAccountAliases.set(alias, ids);
+    this.loadPiTierChains(loaded.tiers);
+  }
+
+  private loadPiTierChains(fileTiers: Readonly<Record<string, readonly string[]>>) {
     for (const [id, meta] of Object.entries(TIERS)) {
       if (meta.storage !== "pi" || !meta.pi) continue;
-      const chain = loaded.tiers[meta.pi];
-      if (chain) this.piTiers[meta.pi] = chain; else delete this.piTiers[meta.pi];
-      this.tierChains.set(id, chain ?? meta.chain);
-      for (const [key, selection] of this.stickyByKey) if (selection.tier === id) this.stickyByKey.delete(key);
+      const chain = fileTiers[meta.pi];
+      if (chain) this.piTierChains.set(id, chain); else this.piTierChains.delete(id);
     }
   }
 
   applyTiers(tiers: FleetConfig["tiers"]) {
     this.overrides = tiers; this.stickyByKey.clear(); this.tierChains.clear();
     for (const [name, chain] of Object.entries(this.piTiers)) this.tierChains.set(name, chain);
-    for (const [id, tier] of Object.entries(TIERS)) this.tierChains.set(id, this.inheritedChain(tier.pi) ?? tier.chain);
-    for (const [name, entry] of Object.entries(tiers)) if (entry.chain && (!Object.hasOwn(TIERS, name) || TIERS[name as TierId].storage !== "pi")) this.tierChains.set(name, entry.chain);
+    for (const [id, tier] of Object.entries(TIERS)) if (tier.storage !== "pi") this.tierChains.set(id, this.inheritedChain(tier.pi) ?? tier.chain);
+    for (const [name, entry] of Object.entries(tiers)) if (entry.chain) this.tierChains.set(name, entry.chain);
   }
 
   savePiTier(tier: TierId, chain: readonly string[] | null) {
@@ -178,6 +182,7 @@ export class ModelRouter {
   }
 
   getTierChain = (tier: string) => this.tierChains.get(tier) ?? [];
+  getEditableTierChain = (tier: TierId) => TIERS[tier].storage === "pi" ? this.piTierChains.get(tier) ?? TIERS[tier].chain : this.getTierChain(tier);
   private inheritedChain = (pi: string | null) => (pi ? this.piTiers[pi] : undefined);
   private piAccountsRecord = (): Record<string, readonly string[]> => Object.fromEntries(this.piAccountAliases.entries());
   private piProvidersOf = (account: string): string[] => {
@@ -273,8 +278,8 @@ export class ModelRouter {
     return chosen;
   }
 
-  private choose(tier: string, available: readonly Model<Api>[], preferred: Set<string>, excludeFamily?: ModelFamily, preview = false): ModelSelection | null {
-    const now = Date.now(), piNative = Object.hasOwn(TIERS, tier) && TIERS[tier as TierId].storage === "pi", chain = this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [], byKey = new Map(available.map((m) => [`${m.provider}/${m.id}`, m]));
+  private choose(tier: string, available: readonly Model<Api>[], preferred: Set<string>, excludeFamily?: ModelFamily, preview = false, piNative = false): ModelSelection | null {
+    const now = Date.now(), chain = piNative ? this.getEditableTierChain(tier as TierId) : this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [], byKey = new Map(available.map((m) => [`${m.provider}/${m.id}`, m]));
     for (const spec of chain) for (const c of this.expandEntry(spec, preview, piNative)) {
       const fam = modelFamily(c.provider);
       if ((this.cooldowns.get(c.provider) ?? 0) > now || (excludeFamily && fam === excludeFamily)) continue;
@@ -307,9 +312,9 @@ export class ModelRouter {
       return usable.length ? "Cooling down" : accountById.get(listed[0]!.provider)?.status ?? "Unavailable";
     };
     const tiers = (Object.keys(TIERS) as TierId[]).map((id) => {
-      const meta = TIERS[id], { group, label, pi, storage } = meta, piNative = storage === "pi", description = "description" in meta ? meta.description : undefined, chain = this.tierChains.get(id)!, inherited = this.inheritedChain(pi);
+      const meta = TIERS[id], { group, label, pi, storage } = meta, piNative = storage === "pi", description = "description" in meta ? meta.description : undefined, chain = this.getEditableTierChain(id), inherited = piNative ? this.piTierChains.get(id) : this.inheritedChain(pi);
       const overridden = piNative ? (!!inherited && !chainsEqual(inherited, meta.chain)) : !!this.overrides[id]?.chain;
-      const resolved = this.choose(id, active, preferred, undefined, true);
+      const resolved = this.choose(id, active, preferred, undefined, true, piNative);
       const liveIndex = resolved ? chain.findIndex((spec) => this.expandEntry(spec, true, piNative).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId)) : -1;
       const entries = chain.map((spec, i) => {
         const parsed = parseTierSpec(spec, piNative ? "medium" : "low");
