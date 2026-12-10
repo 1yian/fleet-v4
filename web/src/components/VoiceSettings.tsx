@@ -18,8 +18,9 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [key, setKey] = useState("");
   const [test, setTest] = useState<{ text: string; ms: number }>();
   const downloading = status?.provider === "local" && status.models.some(model => model.downloading);
-  const probeFailed = status?.provider === "local" && !status.hardware;
   const dirty = loaded !== wanted;
+  const selectedHost = data.config.hosts.find(host => host.enabled && host.id === status?.host);
+  const probeFailed = status?.provider === "local" && !status.observed && !!selectedHost;
   const hostsKey = JSON.stringify(data.config.hosts.map(host => [host.id, host.enabled, host.sshTarget, host.fleetHome]));
   const locked = busy || stale;
   const shownError = error || loadError;
@@ -30,7 +31,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     const timer = window.setTimeout(() => {
       void api.voice().then(next => {
         if (cancelled) return;
-        setStatus(next); setStale(false); setHoldMic(false); setLoaded(wanted); setAttempt(0); setLoadError("");
+        setStatus(prev => prev && next.provider === "local" && !next.observed && prev.route === next.route ? { ...prev, observed: false, error: next.error } : next); setStale(false); setHoldMic(false); setLoaded(wanted); setAttempt(0); setLoadError("");
       }, err => {
         if (cancelled) return;
         setLoadError(err instanceof Error ? err.message : String(err)); setAttempt(n => n + 1);
@@ -56,7 +57,6 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   }
 
   const hosts = data.config.hosts.filter(host => host.enabled);
-  const selectedHost = hosts.find(host => host.id === status?.host);
   const active = status?.models.find(model => model.id === status.active && model.downloaded);
   const canTest = status?.provider === "groq" ? status.keyConfigured : !!active;
   const secure = window.isSecureContext;
@@ -89,7 +89,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
           {model.downloading ? <progress className="h-2 w-full accent-[var(--brand)]" aria-label={`Download ${model.name}`} max={100} value={model.progress || undefined} /> : model.downloaded ? <>
             {status.active !== model.id && <Button size="xs" disabled={locked || downloading} onClick={() => void change({ action: "activate", model: model.id, host: status.host, destination: status.destination })}>Make active</Button>}
             <Button size="xs" variant="ghost" disabled={locked || downloading} aria-label={`Delete ${model.name}`} onClick={() => void change({ action: "delete", model: model.id, host: status.host, destination: status.destination })}>Delete</Button>
-          </> : <Button size="xs" disabled={locked || downloading || !selectedHost || !status.hardware} aria-label={`Download ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host, destination: status.destination })}>Download</Button>}
+          </> : <Button size="xs" disabled={locked || downloading || !selectedHost || !status.observed} aria-label={`Download ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host, destination: status.destination })}>Download</Button>}
         </div>
         {status.recommended === model.id && <p className="mt-2 text-[13px] text-[var(--text-muted)]">{status.reason}</p>}
       </SettingRow>)}

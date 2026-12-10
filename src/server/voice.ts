@@ -63,12 +63,12 @@ export function voiceService(runtime: FleetRuntime) {
     const snap = snapshot(), host = snap.host;
     const running = host && downloads.get(host.id), job = running && running.dest === dest(host) ? running : undefined;
     let error: string | undefined;
-    const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif test -f "$root/$m.part"; then wc -c < "$root/$m.part"; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
+    const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif n=$(wc -c < "$root/$m.part" 2>/dev/null); then echo $n; elif test -f "$root/$m.gguf"; then echo ready; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
     const [hardware, files] = info.split("MARK\n"), [os, backend, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
     const recommended = !os ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
     return {
-      route: snap.route, provider: snap.provider, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
+      route: snap.route, provider: snap.provider, observed: !!os, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
       keyConfigured: !!runtime.secretStore.getService(keyName),
       hardware: os ? `${os === "Darwin" ? "macOS" : os} · ${chip} · ${Math.round(Number(ram) / 2 ** 30)} GB RAM${gpuName ? ` · ${gpuName} · ${Math.round(vram / 1024)} GB VRAM` : ""}` : undefined,
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",

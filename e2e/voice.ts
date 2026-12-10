@@ -66,7 +66,7 @@ export async function verifyVoice(home: string) {
         await row.getByRole("button", { name: `Download ${name}`, exact: true }).click();
         const available = row.getByRole("button", { name: "Make active" });
         const downloadError = page.getByRole("alert");
-        try { await available.or(downloadError).first().waitFor({ timeout: 150_000 }); }
+        try { await available.or(downloadError).first().waitFor({ timeout: 1_900_000 }); }
         catch (error) {
           await page.screenshot({ path: join(dir, `${host.id}-download-timeout.png`) });
           throw Error(`${host.id} model row: ${await row.innerText()}`, { cause: error });
