@@ -109,9 +109,11 @@ try {
     const exportSource = `From card ${exportCard.id} · ${exportTitle}`, rolloutSource = `From card ${rolloutCard.id} · ${rolloutTitle}`;
     await page!.waitForText(exportAck);
     await page!.waitForText(rolloutAck);
-    assert.deepEqual(await page!.eval(`Array.from(document.querySelectorAll('main .fleet-user-message')).map(el => el.innerText)`), [
+    const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();
+    const replies = await page!.eval<string[]>(`Array.from(document.querySelectorAll('main .fleet-user-message')).map(el => el.innerText)`);
+    assert.deepEqual(replies.map(normalize), [
       `${exportSource}\n${choice}`, `${rolloutSource}\nReply: ${direction}`,
-    ], "Captain's card replies appear in arrival order");
+    ].map(normalize), "Captain's card replies appear in arrival order");
     const timeline = await page!.eval<string>("document.querySelector('main').innerText");
     assert(timeline.indexOf(exportSource) < timeline.indexOf(exportAck) && timeline.indexOf(rolloutSource) < timeline.indexOf(rolloutAck));
     for (const ack of [exportAck, rolloutAck]) assert.equal(timeline.split(ack).length, 2, "Exactly one visible acknowledgement per reply");

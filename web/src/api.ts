@@ -16,6 +16,8 @@ const send = <T>(method: string, path: string, body?: unknown) =>
 
 export type RoutingStatus = Awaited<ReturnType<import("../../src/harness/runtime.ts").FleetRuntime["routingStatus"]>>;
 export const api = {
+  voice: () => req<import("../../src/server/voice.ts").VoiceStatus>("/api/voice"),
+  setVoice: (body: import("../../src/server/voice.ts").VoiceChange) => send<{ ok: boolean }>("POST", "/api/voice", body),
   routing: () => req<RoutingStatus>("/api/models"),
   saveRoute: (tier: string, route: { chain?: string[] | null; useTypeSafe?: boolean }) => send("PUT", `/api/models/${enc(tier)}`, route),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),

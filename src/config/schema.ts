@@ -30,9 +30,16 @@ export const HostConfigSchema = z.object({
 });
 export type HostConfig = z.infer<typeof HostConfigSchema>;
 
+export const voiceHome = (host: HostConfig) => (host.fleetHome.trim() || "~/.fleet-v4").replace(/\/+$/u, "") || "/";
+export const voiceDestination = (host: HostConfig) => JSON.stringify([host.id, host.sshTarget || null, voiceHome(host)]);
+
 export const RoutingTierSchema = z.object({ chain: z.array(z.string()).min(1).optional(), useTypeSafe: z.boolean().optional() });
 
-export const FleetConfigSchema = z.object({
+const VoiceModelSchema = z.enum(["nano", "full"]);
+const VoiceSelectionSchema = z.object({ model: VoiceModelSchema, destination: z.string() });
+const VoiceSchema = z.object({ provider: z.enum(["local", "groq"]).default("local"), host: z.string().default(""), active: z.record(z.string(), VoiceSelectionSchema).default({}) });
+const FleetConfigInputSchema = z.object({
+  voice: VoiceSchema.prefault({}),
   dataDir: z.string().default(""), host: z.string().default("127.0.0.1"), port: z.number().int().positive().default(4100),
   piAuthPath: z.string().default("~/.pi/agent/auth.json"), piTiersPath: z.string().default("~/.pi/agent/tiers.json"),
   jevModel: z.string().default("jev-latest"), jevThreshold: z.number().min(0).max(1).default(0.6),
@@ -41,4 +48,10 @@ export const FleetConfigSchema = z.object({
     for (const [key, tier] of Object.entries(tiers)) if (!tier.chain && !((key === "background" || key === "decisions") && tier.useTypeSafe !== undefined)) ctx.addIssue({ code: "custom", path: [key, "chain"], message: "chain is required" });
   }).default({}),
 });
-export type FleetConfig = z.infer<typeof FleetConfigSchema>;
+export const fleetConfigSchema = (voiceHosts: (hosts: HostConfig[]) => HostConfig[]) => FleetConfigInputSchema.transform(config => {
+  const hosts = voiceHosts(config.hosts);
+  const active = Object.fromEntries(Object.entries(config.voice.active).flatMap(([id, selection]) =>
+    hosts.some(host => host.id === id && voiceDestination(host) === selection.destination) ? [[id, selection] as const] : []));
+  return { ...config, voice: { ...config.voice, active } };
+});
+export type FleetConfig = z.infer<ReturnType<typeof fleetConfigSchema>>;

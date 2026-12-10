@@ -1,22 +1,34 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface SecretMeta { readonly scope: string; readonly name: string; readonly masked: string; readonly updatedAt: number; }
 type SecretVault = Record<string, Record<string, { readonly value: string; readonly updatedAt: number }>>;
 const maskSecret = (v: string) => (v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
+const isGroqKey = (value: unknown): value is string => typeof value === "string" && value.length <= 512 && /^gsk_[A-Za-z0-9._~+/-]+=*$/u.test(value);
 
 export class SecretStore {
   readonly secretsDir: string;
   readonly vaultPath: string;
+  private readonly groqKeyPath: string;
   private vault: SecretVault = {};
+  private groqKey: string | undefined;
+  private revision = 0;
+  private readonly epoch = crypto.randomUUID();
 
   constructor(fleetHome: string) {
     this.secretsDir = join(fleetHome, "secrets");
     this.vaultPath = join(this.secretsDir, "vault.json");
+    this.groqKeyPath = join(this.secretsDir, "services.json");
     mkdirSync(this.secretsDir, { recursive: true, mode: 0o700 });
     try { chmodSync(this.secretsDir, 0o700); } catch {}
     if (existsSync(this.vaultPath)) {
       try { const parsed = JSON.parse(readFileSync(this.vaultPath, "utf8")) as SecretVault; if (parsed && typeof parsed === "object") this.vault = parsed; } catch {}
+    }
+    if (existsSync(this.groqKeyPath)) {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(this.groqKeyPath, "utf8"));
+        if (parsed && typeof parsed === "object" && "GROQ_API_KEY" in parsed && isGroqKey(parsed.GROQ_API_KEY)) this.groqKey = parsed.GROQ_API_KEY;
+      } catch {}
     }
   }
 
@@ -24,6 +36,25 @@ export class SecretStore {
     writeFileSync(this.vaultPath, JSON.stringify(this.vault, null, 2), { mode: 0o600 });
     try { chmodSync(this.vaultPath, 0o600); } catch {}
   }
+
+  setGroqKey(value: string | undefined) {
+    if (value !== undefined && !isGroqKey(value)) throw Error("Enter a valid Groq API key beginning with gsk_.");
+    const staged = `${this.groqKeyPath}.${process.pid}.tmp`;
+    try {
+      writeFileSync(staged, JSON.stringify({ GROQ_API_KEY: value }, null, 2), { mode: 0o600 });
+      chmodSync(staged, 0o600);
+      renameSync(staged, this.groqKeyPath);
+    } catch (error) {
+      rmSync(staged, { force: true });
+      throw error;
+    }
+    this.groqKey = value;
+    this.revision++;
+  }
+
+  getGroqKey = () => this.groqKey;
+
+  getGroqKeyRevision = () => `${this.epoch}:${this.revision}`;
 
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
@@ -51,7 +82,9 @@ export class SecretStore {
     return env;
   }
 
-  getAllRegisteredPairs = () => Object.values(this.vault)
-    .flatMap((b) => Object.entries(b).filter(([, e]) => e.value.length >= 4).map(([name, e]) => ({ name, value: e.value })))
+  getAllRegisteredPairs = () => [
+    ...Object.values(this.vault).flatMap((b) => Object.entries(b).filter(([, e]) => e.value.length >= 4).map(([name, e]) => ({ name, value: e.value }))),
+    ...(this.groqKey ? [{ name: "GROQ_API_KEY", value: this.groqKey }] : []),
+  ]
     .sort((a, b) => b.value.length - a.value.length);
 }

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { Brain, Cpu, FolderGit2, KeyRound, Layers, Loader2, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
+import { Brain, Cpu, FolderGit2, KeyRound, Layers, Loader2, Mic, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
 import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, RepoConfig, SecretMeta } from "../types.ts";
 import { AccountsView } from "./AccountsView.tsx";
+import { VoiceSettings } from "./VoiceSettings.tsx";
 import { RoutingView } from "./RoutingView.tsx";
 import { InstructionsSection } from "./WorkspaceViews.tsx";
 import { Badge, Button, Input, SegmentedControl, Select, SettingRow, SettingSection, SidebarOpenButton, StatusDot, Textarea } from "./ui.tsx";
 
-export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models" | "accounts";
+export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models" | "accounts" | "voice";
 interface Props {
   data: BootstrapPayload; initialTab?: SettingsTab; projectId?: string; theme: "dark" | "light";
   onToggleTheme: (next: "dark" | "light") => void;
@@ -15,7 +16,7 @@ interface Props {
 }
 const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }> = [
   { id: "general", label: "General", icon: Sliders }, { id: "projects", label: "Projects", icon: FolderGit2 }, { id: "machines", label: "Machines", icon: Server },
-  { id: "lanes", label: "Lanes & Memory", icon: Layers }, { id: "accounts", label: "Accounts", icon: KeyRound }, { id: "models", label: "Models", icon: Cpu },
+  { id: "lanes", label: "Lanes & Memory", icon: Layers }, { id: "accounts", label: "Accounts", icon: KeyRound }, { id: "models", label: "Models", icon: Cpu }, { id: "voice", label: "Voice", icon: Mic },
 ];
 const Notice = ({ text }: { text: string | null }) => text ? <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] text-[var(--text-secondary)]">{text}</div> : null;
 
@@ -33,6 +34,7 @@ export function SettingsView({ data, initialTab = "general", projectId, theme, o
         {tab === "projects" && <ProjectsSection key={projectId ?? "default"} data={data} projectId={projectId} onRefresh={onRefresh} />}
         {tab === "machines" && <MachinesSection data={data} onRefresh={onRefresh} />}
         {tab === "lanes" && <LanesMemorySection data={data} charterRevision={charterRevision} onRefresh={onRefresh} onOpenLane={onOpenLane} />}
+        {tab === "voice" && <VoiceSettings data={data} />}
         {tab === "accounts" && <AccountsView />}
         {tab === "models" && <ModelsSafetySection data={data} />}
       </div>
