@@ -97,6 +97,7 @@ export class OptChatMemory {
   private readonly chat: SawtoothView;
   private readonly compaction: SawtoothView;
   private logEnd = 0;
+  private logNeedsNewline = false;
   private scheduled = false;
   private stopped = false;
 
@@ -120,14 +121,17 @@ export class OptChatMemory {
   private loadDisk() {
     if (existsSync(this.logPath)) {
       const log = readFileSync(this.logPath);
-      for (let start = 0, end: number; (end = log.indexOf(10, start)) !== -1; start = end + 1) {
+      for (let start = 0; start < log.length;) {
+        const newline = log.indexOf(10, start), end = newline === -1 ? log.length : newline;
         try {
           const e = JSON.parse(log.toString("utf8", start, end)) as OptChatEntry;
           if (Number.isSafeInteger(e.i) && e.i === this.entries.length && typeof e.text === "string") {
             this.entries.push(e);
-            this.logEnd = end + 1;
+            this.logNeedsNewline = newline === -1;
+            this.logEnd = this.logNeedsNewline ? end : end + 1;
           }
         } catch {}
+        start = end + 1;
       }
     }
     if (existsSync(this.treePath)) {
@@ -202,7 +206,7 @@ export class OptChatMemory {
   append(kind: OptChatKind, rawText: string, date = new Date().toISOString()): OptChatEntry {
     const text = this.scrub(rawText);
     const entry: OptChatEntry = { i: this.entries.length, kind, text, date };
-    const line = `${JSON.stringify(entry)}\n`;
+    const line = `${this.logNeedsNewline ? "\n" : ""}${JSON.stringify(entry)}\n`;
     const fd = openSync(this.logPath, "a");
     try {
       const { size } = fstatSync(fd);
@@ -211,6 +215,7 @@ export class OptChatMemory {
       appendFileSync(fd, line, "utf8");
     } finally { closeSync(fd); }
     this.logEnd += byteLen(line);
+    this.logNeedsNewline = false;
     this.entries.push(entry);
     this.pushPart(entry.i);
     if (this.fit()) this.saveView();

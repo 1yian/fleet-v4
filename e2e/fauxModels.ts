@@ -5,7 +5,7 @@ import {
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const extractUserText = (msg?: Message) => !msg || msg.role !== "user" ? "" : typeof msg.content === "string" ? msg.content : msg.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n");
-type Scenario = (userText: string, toolResults: number, context: { systemText: string; lastToolResult: string; provider: string }) => AssistantMessage | undefined;
+type Scenario = (userText: string, toolResults: number, context: { systemText: string; lastToolResult: string; provider: string; messages: readonly Message[] }) => AssistantMessage | undefined;
 export const isMultiplyTask = (userText: string) => /^Card #c-\d+: Add multiply helper with test\n/u.test(userText);
 
 function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, workerCommit: string, scenario?: Scenario): AssistantMessage {
@@ -14,7 +14,7 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
   const userText = extractUserText(lastUserIdx >= 0 ? context.messages[lastUserIdx] : undefined);
   const toolResults = lastUserIdx >= 0 ? context.messages.slice(lastUserIdx + 1).filter((m) => m.role === "toolResult").length : 0;
   const lastToolResult = context.messages.findLast((m) => m.role === "toolResult")?.content.map((b) => (b.type === "text" ? b.text : "")).join("\n") ?? "";
-  let msg = scenario?.(userText, toolResults, { systemText: sysText, lastToolResult, provider: model.provider });
+  let msg = scenario?.(userText, toolResults, { systemText: sysText, lastToolResult, provider: model.provider, messages: context.messages });
   if (!msg) {
     if (sysText.includes("Proactive Dreamer") || userText.includes("Proactive Dreamer")) {
       msg = toolResults === 0
@@ -75,6 +75,11 @@ function streamInstant(model: Model<Api>, context: TranscriptContext, workerComm
   const stream = createAssistantMessageEventStream();
   queueMicrotask(() => {
     const message = decideAssistantMessage(context, model, workerCommit, scenario), partial: AssistantMessage = { ...message, content: [] };
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
+      stream.push({ type: "error", reason: message.stopReason, error: message });
+      stream.end(message);
+      return;
+    }
     stream.push({ type: "start", partial: { ...partial } });
     for (let i = 0; i < message.content.length; i++) {
       const block = message.content[i]!;

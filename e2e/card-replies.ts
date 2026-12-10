@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, getSystemMessageText } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +33,8 @@ const restartAckVisible = "Recovered after restart and confirmed next steps.";
 
 let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { entered.resolve(); await release.promise; return new Response("ok"); } });
-let blockAckOnGate = false, expectRestartAck = false, confirmDeliveries = 0, midTurnDeliveries = 0, midTurnArchivedDuringOwnTurn = false, restartAckDecisionDeliveries = 0;
+let blockAckOnGate = false, expectRestartAck = false, failRestartAck = false, confirmDeliveries = 0, midTurnArchivedDuringOwnTurn = false, restartAckDecisionDeliveries = 0;
+const midTurnContextCounts: number[] = [];
 
 const optchatVerbatimEntries = (runtime: Awaited<ReturnType<typeof createFleetInstance>>, mateId: string) => {
   const latest = runtime.optchat.latestId(mateId), entries: string[] = [];
@@ -46,7 +47,7 @@ const start = async () => {
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
-      scenario: (text, round) => {
+      scenario: (text, round, { messages }) => {
         if (text.startsWith("Captain message from card ") && text.includes(exportTitle) && text.endsWith(choice)) {
           owesExportAck = true;
           return fauxAssistantMessage("`FLEET_SILENT`");
@@ -65,7 +66,8 @@ const start = async () => {
           return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
         }
         if (text.startsWith("Captain message from card ") && text.includes(midTurnTitle) && text.endsWith(midTurnChoice)) {
-          midTurnDeliveries += 1;
+          const contextText = messages.map((m) => m.role === "system" ? getSystemMessageText(m) : typeof m.content === "string" ? m.content : m.content.map((b) => b.type === "text" ? b.text : "").join("\n")).join("\n");
+          midTurnContextCounts.push(contextText.split(midTurnChoice).length - 1);
           midTurnArchivedDuringOwnTurn = optchatVerbatimEntries(inst, "firstmate").some((e) => e.includes(midTurnChoice));
           return fauxAssistantMessage(midTurnAck);
         }
@@ -85,6 +87,7 @@ const start = async () => {
             blockAckOnGate = false;
             return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href} # ${restartAckReply}` })], { stopReason: "toolUse" });
           }
+          if (failRestartAck) return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Invalid model request" });
           expectRestartAck = false;
           return fauxAssistantMessage(restartAckVisible);
         }
@@ -216,9 +219,14 @@ try {
   assert.equal(approveTimeline.split(defaultApproveAck).length, 2, "Default Approve produces one visible First Mate acknowledgement");
   assert(approveTimeline.includes(`You decided: Approve\n${defaultApproveCard.id} · ${defaultApproveTitle}`), "Default Approve renders as You decided: Approve");
   await fixture.close();
+  const entriesBeforeMissingNewline = optchatVerbatimEntries(fixture.runtime, "firstmate");
   fixture = undefined;
+  const logWithNewline = readFileSync(optchatLog);
+  assert.equal(logWithNewline.at(-1), 10);
+  writeFileSync(optchatLog, logWithNewline.subarray(0, -1));
   fixture = await start();
   const recoveredEntries = optchatVerbatimEntries(fixture.runtime, "firstmate");
+  assert.deepEqual(recoveredEntries, entriesBeforeMissingNewline, "A complete record without its final newline keeps its history ID");
   assert.deepEqual(recoveredEntries.slice(0, optchatBeforeConfirm.length), optchatBeforeConfirm, "Tail repair preserves every prior OptChat entry");
   assert.equal(recoveredEntries.filter((e) => e.endsWith(confirmArchive)).length, 1, "The recovered decision survives reopening OptChat");
   assert.equal(recoveredEntries.filter((e) => e.endsWith(`user: From card ${defaultApproveCard.id} · ${defaultApproveTitle}\nApprove`)).length, 1, "An append after a torn write in the running process survives reopening OptChat");
@@ -258,7 +266,7 @@ try {
   assert.equal(midTurnBubbles[0]?.archived, undefined);
   assert.equal(midTurnArchivedDuringOwnTurn, false, "Card decision is not duplicated in OptChat history during its own model call");
   assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.includes(`user: From card ${midTurnCard.id} · ${midTurnTitle}\n${midTurnChoice}`)).length, 1, "Mid-turn card decision is archived in OptChat verbatim exactly once");
-  assert.equal(midTurnDeliveries, 1, "Mid-turn card decision reaches First Mate exactly once");
+  assert.deepEqual(midTurnContextCounts, [1], "First Mate receives one decision request with one copy of the choice across system, history, and user text");
   assert.equal(historyAfterMidTurn.filter((m) => m.role === "assistant" && m.text.includes(midTurnAck)).length, 1, "Mid-turn card decision produces one acknowledgement");
 
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(laneReplyAck)), "firstmate ack for open lane card reply");
@@ -314,14 +322,22 @@ try {
   const savedResume = savedChat.find((m) => m.id === resumeId);
   assert.equal(savedResume?.text, `${noticePrefix} Some tool work may be incomplete. Continuing.`, "Shutdown reports actual running tool work without exposing its command");
   writeFileSync(chatFile, JSON.stringify(savedChat.map((m) => m.id === resumeId ? { ...m, text: savedNotice } : m)));
+  failRestartAck = true;
+  fixture = await start();
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.text.includes("Card acknowledgement not delivered (model_error)")), "failed acknowledgement recovery");
+  const resumeRow = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === resumeId);
+  assert.equal(resumeRow?.text, savedNotice, "Startup keeps a saved no-tool notice even when the card title contains 'incomplete'");
+  await fixture.close();
+  fixture = undefined;
+  failRestartAck = false;
   fixture = await start();
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `captain-${restartAckEntry.id}-a`), "recovered card reply ack after restart");
   const recoveredMsg = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === `captain-${restartAckEntry.id}-a`);
   assert.equal(recoveredMsg?.role, "assistant");
   assert.equal(recoveredMsg?.text, restartAckVisible);
   assert.equal(restartAckDecisionDeliveries, 1, "Restart during ack recovery never replays the original card decision");
-  const resumeRow = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === resumeId);
-  assert.equal(resumeRow?.text, savedNotice, "Startup keeps a saved no-tool notice even when the card title contains 'incomplete'");
+  assert.equal(fixture.runtime.getChatHistory("firstmate").filter((m) => m.role === "assistant" && m.text === restartAckVisible).length, 1);
+  assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "firstmate").slice(0, entriesBeforeMissingNewline.length), entriesBeforeMissingNewline, "Subsequent appends keep the recovered record readable after reopening");
 
   console.log("PASS: Inbox decisions and typed replies appear in First Mate chat in order, wake lane mates, preserve aborted diagnostics, and recover ack after restart.");
 } finally {

@@ -749,19 +749,30 @@ export class FleetRuntime {
       detachActivity = obs.detach;
       activeRunFirst = (obs.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
       const ackPrompt = "The captain's card reply needs a visible acknowledgement. Without repeating the work, tell the captain briefly what you did and what happens next. If you took no action, say so.";
+      const acknowledge = async () => {
+        const submit = (id: string) => conv.submit({ type: "input", content: ackPrompt, requestId: id }, BACKGROUND_CONTEXT).then(waitForMateInput);
+        const retry = (id: string) => {
+          const row = this.getChatHistory(mateId).find((m) => m.id === requestId);
+          if (row) this.appendChatMessage(mateId, { ...row, awaitingReply: id });
+          return submit(id);
+        };
+        const retryPrefix = `${requestId}-ack-retry`;
+        const saved = isDecision && resumeNote && input.awaitingReply?.startsWith(retryPrefix) ? input.awaitingReply : undefined;
+        let settled = await submit(saved ?? `${requestId}-ack`);
+        if (!resumeNote || settled.status !== "unanswered" || settled.reason === "aborted" || this.stopped) return settled;
+        if (!isDecision) return submit(`${requestId}-ack-resume-${crypto.randomUUID()}`);
+        if (!saved) settled = await retry(retryPrefix);
+        if (settled.status !== "unanswered" || settled.reason === "aborted" || this.stopped) return settled;
+        settled = await retry(`${retryPrefix}-${crypto.randomUUID()}`);
+        if (settled.status === "unanswered" && settled.reason !== "aborted" && !this.stopped) throw new Error(`Card acknowledgement not delivered (${settled.reason})`);
+        return settled;
+      };
       const primary = await conv.submit({ type: "input", content: prompt, requestId: isDecision ? requestId : (input.awaitingReply ?? requestId), whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
       inbox.open(conv);
       let first = await waitForMateInput(primary);
       if (resumeNote && first.status === "unanswered" && first.reason !== "aborted" && !this.stopped) {
         if (isDecision) {
-          if (first.entry !== undefined) {
-            first = await waitForMateInput(await conv.submit({ type: "input", content: ackPrompt, requestId: `${requestId}-ack` }, BACKGROUND_CONTEXT));
-            if (first.status === "unanswered" && first.reason !== "aborted" && !this.stopped) {
-              first = await waitForMateInput(await conv.submit({ type: "input", content: ackPrompt, requestId: `${requestId}-ack-retry` }, BACKGROUND_CONTEXT));
-            }
-          } else {
-            first = await waitForMateInput(await conv.submit({ type: "input", content: prompt, requestId: `${requestId}-retry` }, BACKGROUND_CONTEXT));
-          }
+          if (first.entry === undefined) first = await waitForMateInput(await conv.submit({ type: "input", content: prompt, requestId: `${requestId}-retry` }, BACKGROUND_CONTEXT));
         } else {
           const retryId = `${requestId}-resume-${crypto.randomUUID()}`;
           this.appendChatMessage(mateId, { ...input, awaitingReply: retryId });
@@ -792,13 +803,11 @@ export class FleetRuntime {
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
         const fixedId = wakeRequest || acknowledgeCard ? `${wakeRequest ?? requestId}-a` : undefined;
         let reply = await readAnswer(settled);
-        if (acknowledgeCard && !this.getChatHistory(mateId).some((m) => m.id === fixedId) && !this.stopped && settled.status === "done" && isSilentWakeReply(reply.text)) {
+        const needsAck = settled.status === "done" ? isSilentWakeReply(reply.text)
+          : Boolean(resumeNote && isDecision && settled.entry !== undefined && settled.reason !== "aborted");
+        if (acknowledgeCard && needsAck && !this.stopped && !this.getChatHistory(mateId).some((m) => m.id === fixedId)) {
           if (reply.answerId !== undefined) seen.add(reply.answerId);
-          settled = await waitForMateInput(await conv.submit({ type: "input", content: ackPrompt, requestId: `${requestId}-ack` }, BACKGROUND_CONTEXT));
-          if (resumeNote && settled.status === "unanswered" && settled.reason !== "aborted" && !this.stopped) {
-            const retryId = isDecision ? `${requestId}-ack-retry` : `${requestId}-ack-resume-${crypto.randomUUID()}`;
-            settled = await waitForMateInput(await conv.submit({ type: "input", content: ackPrompt, requestId: retryId }, BACKGROUND_CONTEXT));
-          }
+          settled = await acknowledge();
           reply = await readAnswer(settled);
         }
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
