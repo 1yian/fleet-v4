@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import type { Api, Credential, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
+import { createModels, getSupportedThinkingLevels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { googleVertexProvider } from "@earendil-works/pi-ai/providers/google-vertex";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
@@ -26,45 +26,22 @@ export interface AccountStatus {
   readonly requests: number; readonly inputTokens: number; readonly outputTokens: number; readonly cacheReadTokens: number; readonly costUsd: number;
 }
 
-const workerTiers = {
-  default: {
-    label: "Workers - standard",
-    description: "Typical feature, bug fix, or scoped code change with clear requirements. Use this tier when the task is underspecified or between tiers.",
-    chain: ["openai-codex/gpt-6.2-sol:medium", "anthropic/claude-sonnet-5-5:medium"],
-  },
-  deep: {
-    label: "Workers - deep",
-    description: "Complex architecture, subtle root-cause debugging, security, or multi-system design.",
-    chain: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"],
-  },
-  quick: {
-    label: "Workers - quick",
-    description: "Small, bounded chore with an obvious solution, such as a typo, rename, or simple documentation or config tweak.",
-    chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
-  },
-  visual: {
-    label: "Workers - visual",
-    description: "Work whose acceptance depends on visual quality or visual judgment: UI and UX, layout, styling, copy and design passes, landing pages and websites (including building the real site or app screens from approved designs, checked by screenshots), design systems, motion graphics, ads, video, or other creative media.",
-    chain: ["google-vertex/gemini-4-neon:high", "claude/claude-opus-5-5:xhigh", "openai-codex/gpt-6.2-astra:high"],
-  },
-};
-export const workerTierCriteria = Object.fromEntries(Object.entries(workerTiers).map(([tier, { description }]) => [tier, description])) as Readonly<Record<keyof typeof workerTiers, string>>;
-
-const DEFAULT_TIERS: Record<string, readonly string[]> = {
-  orchestrator: ["anthropic/claude-sonnet-5-5:low", "openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"],
-  ...Object.fromEntries(Object.entries(workerTiers).map(([tier, { chain }]) => [tier, chain])),
-  compact: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
-};
-export const situations: Readonly<Record<string, { readonly label: string; readonly description?: string }>> = {
-  orchestrator: { label: "First Mate & lanes" },
-  ...workerTiers,
-  compact: { label: "Compaction" },
-  dreaming: { label: "Dreaming & memory" },
-  initiatives: { label: "Initiative grouping" },
-  decisions: { label: "Decisions / classifier" },
-  titles: { label: "Thread titles" },
-};
-const baseTier: Record<string, string> = { dreaming: "compact", initiatives: "quick", decisions: "quick", titles: "quick" };
+export type TierGroup = "firstmate" | "crew" | "background";
+export const TIERS = {
+  orchestrator: { group: "firstmate", label: "First Mate & lanes", pi: "orchestrator", chain: ["anthropic/claude-sonnet-5-5:low", "openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"] },
+  quick: { group: "crew", label: "Quick", description: "Small, bounded chore with an obvious solution, such as a typo, rename, or simple documentation or config tweak.", pi: "quick", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
+  default: { group: "crew", label: "Standard", description: "Typical feature, bug fix, or scoped code change with clear requirements. Use this tier when the task is underspecified or between tiers.", pi: "default", chain: ["openai-codex/gpt-6.2-sol:medium", "anthropic/claude-sonnet-5-5:medium"] },
+  deep: { group: "crew", label: "Deep", description: "Complex architecture, subtle root-cause debugging, security, or multi-system design.", pi: "deep", chain: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"] },
+  visual: { group: "crew", label: "Visual", description: "Work whose acceptance depends on visual quality or visual judgment: UI and UX, layout, styling, copy and design passes, landing pages and websites (including building the real site or app screens from approved designs, checked by screenshots), design systems, motion graphics, ads, video, or other creative media.", pi: null, chain: ["google-vertex/gemini-4-neon:high", "claude/claude-opus-5-5:xhigh", "openai-codex/gpt-6.2-astra:high"] },
+  background: { group: "background", label: "Background", pi: "compact", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
+} as const satisfies Record<string, { readonly group: TierGroup; readonly label: string; readonly description?: string; readonly pi: string | null; readonly chain: readonly string[] }>;
+export type TierId = keyof typeof TIERS;
+export type WorkerTierId = { [K in TierId]: (typeof TIERS)[K]["group"] extends "crew" ? K : never }[TierId];
+export const workerTierCriteria = Object.fromEntries(
+  (Object.entries(TIERS) as Array<[TierId, (typeof TIERS)[TierId]]>)
+    .flatMap(([id, meta]) => (meta.group === "crew" && "description" in meta ? [[id, meta.description]] : [])),
+) as Readonly<Record<WorkerTierId, string>>;
+const modelName = (id: string) => id.split(/[-_]/u).reduce<string[]>((words, part) => (/^\d+$/u.test(part) && /\d$/u.test(words.at(-1) ?? "") ? [...words.slice(0, -1), `${words.at(-1)}.${part}`] : [...words, /^gpt$/iu.test(part) ? "GPT" : part.charAt(0).toUpperCase() + part.slice(1)]), []).join(" ");
 const modelFamily = (p: string): ModelFamily => p.startsWith("anthropic") || p.includes("claude") ? "anthropic" : p.startsWith("openai") ? "openai" : p.startsWith("xai") ? "xai" : "other";
 const tokenDigest = (t: string) => createHash("sha256").update(t).digest("hex");
 const readJsonFile = <T>(path: string, fallback: T): T => { if (!existsSync(path)) return fallback; try { const raw = JSON.parse(readFileSync(path, "utf8")) as T; return raw && typeof raw === "object" ? raw : fallback; } catch { return fallback; } };
@@ -133,8 +110,8 @@ export class ModelRouter {
   private readonly lastUsed = new Map<string, number>();
   private readonly providerTemplates = new Map<string, Provider>();
   private readonly accountAliases = new Map<string, readonly string[]>();
-  private readonly tierChains = new Map<string, readonly string[]>(Object.entries(DEFAULT_TIERS));
-  private readonly inherited: Record<string, readonly string[]> = {};
+  private readonly tierChains = new Map<string, readonly string[]>();
+  private readonly piTiers: Record<string, readonly string[]> = {};
   private overrides: FleetConfig["tiers"] = {};
   private readonly recent = new Map<string, { requests: number; lastAt: number }>();
   private readonly cooldowns = new Map<string, number>();
@@ -142,7 +119,7 @@ export class ModelRouter {
   private readonly stickyByKey = new Map<string, ModelSelection>();
   private roundRobinIndex = 0;
 
-  get useTypeSafe() { return this.overrides.decisions?.useTypeSafe !== false; }
+  get useTypeSafe() { return this.overrides["background"]?.useTypeSafe !== false; }
 
   constructor(config: FleetConfig) {
     const authPath = expandHome(config.piAuthPath);
@@ -153,16 +130,19 @@ export class ModelRouter {
     this.syncProviders();
     const tiersFile = readJsonFile<{ accounts?: Record<string, readonly string[]>; tiers?: Record<string, { chain?: readonly string[] }> }>(expandHome(config.piTiersPath), {});
     for (const [alias, ids] of Object.entries(tiersFile.accounts ?? {})) this.accountAliases.set(alias, ids);
-    for (const [name, entry] of Object.entries(tiersFile.tiers ?? {})) if (name !== "visual" && entry.chain?.length) this.inherited[name] = entry.chain;
+    for (const [name, entry] of Object.entries(tiersFile.tiers ?? {})) if (entry.chain?.length) this.piTiers[name] = entry.chain;
     this.applyTiers(config.tiers);
   }
 
   applyTiers(tiers: FleetConfig["tiers"]) {
     this.overrides = tiers; this.stickyByKey.clear(); this.tierChains.clear();
-    for (const [name, chain] of Object.entries({ ...DEFAULT_TIERS, ...this.inherited })) this.tierChains.set(name, chain);
-    for (const [name, entry] of Object.entries(tiers)) this.tierChains.set(name, entry.chain);
-    for (const [name, base] of Object.entries(baseTier)) if (!this.tierChains.has(name)) this.tierChains.set(name, this.tierChains.get(base)!);
+    for (const [name, chain] of Object.entries(this.piTiers)) this.tierChains.set(name, chain);
+    for (const [id, tier] of Object.entries(TIERS)) this.tierChains.set(id, this.inheritedChain(tier.pi) ?? tier.chain);
+    for (const [name, entry] of Object.entries(tiers)) if (entry.chain) this.tierChains.set(name, entry.chain);
   }
+
+  getTierChain = (tier: string) => this.tierChains.get(tier) ?? [];
+  private inheritedChain = (pi: string | null) => (pi ? this.piTiers[pi] : undefined);
 
   private subscriptions() {
     const entries = readJsonFile<{ subscriptions?: { provider: string; index: number; label?: string }[] }>(this.multiPassPath, {}).subscriptions;
@@ -211,7 +191,7 @@ export class ModelRouter {
     this.usage.set(providerId, cur);
   }
 
-  async completeText(tier: string, opts: { readonly systemPrompt?: string; readonly prompt: string; readonly timeoutMs?: number; readonly excludeFamily?: ModelFamily }) {
+  async completeText(tier: TierId, opts: { readonly systemPrompt?: string; readonly prompt: string; readonly timeoutMs?: number; readonly excludeFamily?: ModelFamily }) {
     const selection = await this.resolve(tier, { excludeFamily: opts.excludeFamily }), model = selection && this.models.getModel(selection.provider, selection.modelId);
     if (!selection || !model) return null;
     const res = await this.models.completeSimple(model, { systemPrompt: opts.systemPrompt, messages: [{ role: "user", content: opts.prompt, timestamp: Date.now() }] }, { signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000), reasoning: selection.thinkingLevel === "off" ? undefined : selection.thinkingLevel });
@@ -259,16 +239,41 @@ export class ModelRouter {
   }
 
   async routingStatus(activeClassifier: string | null = null) {
-    const accounts = await this.getAccountStatuses(), catalog = (await this.models.getAvailable()).filter((m) => accounts.some((a) => a.id === m.provider)), active = catalog.filter((m) => accounts.some((a) => a.id === m.provider && a.healthy)), preferred = new Set(accounts.filter((a) => a.preferred).map((a) => a.id));
-    const rows = Object.entries(situations).map(([tier, { label, description }]) => {
-      const chain = this.tierChains.get(tier)!, origin = this.overrides[tier] || this.inherited[tier] ? tier : baseTier[tier] ?? tier;
-      const source = (this.overrides[origin] ? "fleet.yaml" : this.inherited[origin] ? "Pi tiers.json" : "Built-in") + (origin === tier ? "" : ` · ${origin}`);
-      const resolved = this.choose(tier, active, preferred, undefined, true);
-      const matches = (spec: string, pool: readonly Model<Api>[]) => this.expandEntry(spec, true).some((c) => pool.some((m) => m.provider === c.provider && m.id === c.modelId));
-      return { tier, label, description, chain, classifier: tier === "decisions" ? activeClassifier : null, source, overridden: !!this.overrides[tier], connected: chain.some((s) => matches(s, catalog)), resolved, failover: !!resolved && !this.expandEntry(chain[0]!, true).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId), usage: this.recent.get(tier) ?? null, useTypeSafe: this.useTypeSafe };
+    const now = Date.now(), accounts = await this.getAccountStatuses(), accountById = new Map(accounts.map((a) => [a.id, a]));
+    const catalog = (await this.models.getAvailable()).filter((m) => accountById.has(m.provider));
+    const healthy = new Set(accounts.filter((a) => a.healthy).map((a) => a.id)), preferred = new Set(accounts.filter((a) => a.preferred).map((a) => a.id));
+    const active = catalog.filter((m) => healthy.has(m.provider)), named = (m: Pick<Model<Api>, "id" | "name">) => (m.name && m.name !== m.id ? m.name : modelName(m.id));
+    const allKnown = this.models.getProviders().flatMap((p) => p.getAllModels?.() ?? p.getModels());
+    const findKnown = (expanded: ReadonlyArray<{ provider: string; modelId: string }>) =>
+      catalog.find((m) => expanded.some((c) => c.provider === m.provider && c.modelId === m.id))
+      ?? allKnown.find((m) => expanded.some((c) => c.provider === m.provider && c.modelId === m.id));
+    const entryState = (expanded: ReadonlyArray<{ provider: string; modelId: string }>) => {
+      const listed = expanded.filter((c) => catalog.some((m) => m.provider === c.provider && m.id === c.modelId)), usable = listed.filter((c) => healthy.has(c.provider));
+      if (!listed.length) {
+        const knownAcc = expanded.map((c) => accountById.get(c.provider)).find(Boolean);
+        return knownAcc && !knownAcc.healthy ? knownAcc.status : "Not connected";
+      }
+      if (usable.some((c) => (this.cooldowns.get(c.provider) ?? 0) <= now)) return "ready";
+      return usable.length ? "Cooling down" : accountById.get(listed[0]!.provider)?.status ?? "Unavailable";
+    };
+    const tiers = (Object.keys(TIERS) as TierId[]).map((id) => {
+      const meta = TIERS[id], { group, label, pi } = meta, description = "description" in meta ? meta.description : undefined, chain = this.tierChains.get(id)!, overridden = !!this.overrides[id]?.chain, resolved = this.choose(id, active, preferred, undefined, true);
+      const liveIndex = resolved ? chain.findIndex((spec) => this.expandEntry(spec, true).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId)) : -1;
+      const entries = chain.map((spec, i) => {
+        const [left = "", effort = "low"] = spec.split(":"), slash = left.indexOf("/"), [provider = "", account = null] = left.slice(0, slash).split("@"), model = left.slice(slash + 1);
+        const expanded = this.expandEntry(spec, true), known = findKnown(expanded);
+        return { spec, provider, account, model, effort, name: known ? named(known) : modelName(model), state: i === liveIndex ? "live" : entryState(expanded) };
+      });
+      const resolvedModel = resolved ? this.models.getModel(resolved.provider, resolved.modelId) : undefined;
+      const live = resolved ? { index: liveIndex, provider: resolved.provider, accountName: accountById.get(resolved.provider)?.name ?? resolved.provider, model: resolved.modelId, name: resolvedModel ? named(resolvedModel) : modelName(resolved.modelId), effort: resolved.thinkingLevel } : null;
+      return { id, group, label, description, chain, entries, overridden, source: overridden ? "fleet.yaml" : this.inheritedChain(pi) ? `Pi tiers.json${pi === id ? "" : ` · ${pi}`}` : "Built-in", live, failover: !!live && live.index !== 0, usage: this.recent.get(id) ?? null };
     });
     const keys = new Set(["claude", ...this.accountAliases.keys(), ...catalog.map((m) => m.provider), ...catalog.map((m) => accountBase(m.provider) ?? m.provider)]);
-    return { rows, groups: Object.fromEntries([...keys].map((k) => [k, this.expandEntry(`${k}/_`, true).map((c) => c.provider)])), accounts, models: catalog.map((m) => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, id: m.id })) };
+    return {
+      tiers, classifier: { enabled: this.useTypeSafe, active: activeClassifier }, accounts,
+      groups: Object.fromEntries([...keys].map((k) => [k, this.expandEntry(`${k}/_`, true).map((c) => c.provider)])),
+      models: catalog.map((m) => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, id: m.id, name: named(m), efforts: getSupportedThinkingLevels(m) })),
+    };
   }
 
   async getAccountStatuses(): Promise<AccountStatus[]> {

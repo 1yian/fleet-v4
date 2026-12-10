@@ -14,10 +14,10 @@ const enc = encodeURIComponent;
 const send = <T>(method: string, path: string, body?: unknown) =>
   req<T>(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 
-export type RoutingStatus = Awaited<ReturnType<import("../../src/router/modelRouter.ts").ModelRouter["routingStatus"]>>;
+export type RoutingStatus = Awaited<ReturnType<import("../../src/harness/runtime.ts").FleetRuntime["routingStatus"]>>;
 export const api = {
   routing: () => req<RoutingStatus>("/api/models"),
-  saveRoute: (tier: string, route: unknown) => send("PUT", `/api/models/${enc(tier)}`, route),
+  saveRoute: (tier: string, route: { chain?: string[] | null; useTypeSafe?: boolean }) => send("PUT", `/api/models/${enc(tier)}`, route),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
   getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; captainDecisions: CaptainDecision[]; hasEarlier: boolean; reset?: boolean; serverTime: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),

@@ -53,7 +53,7 @@ export class DecisionLayer {
 
   private async tryClassify<T extends string>(model: ClassifierModel<ClassifierApi>, question: DecisionQuestion<T>, timeoutMs: number, started: number): Promise<DecisionAnswer<T> | "retry_fallback" | null> {
     const res = await this.router.models.classify(model, { state: question.state, questions: { choice: { type: "choice", instructions: question.instructions, criteria: question.criteria } } }, { signal: AbortSignal.timeout(timeoutMs) });
-    this.router.recordUsage(model.provider, { inputTokens: res.usage?.input, outputTokens: res.usage?.output, costUsd: res.usage?.cost?.total }, "decisions");
+    this.router.recordUsage(model.provider, { inputTokens: res.usage?.input, outputTokens: res.usage?.output, costUsd: res.usage?.cost?.total });
     const ans = res.answers?.["choice"];
     if (res.stopReason === "stop" && ans?.type === "choice" && Object.hasOwn(question.criteria, ans.choice)) {
       const src = model.provider === "typesafe" ? `jev/${model.id}` : `${model.provider}/${model.id}`;
@@ -96,7 +96,7 @@ export class DecisionLayer {
     const prompt = ["You are a strict closed-set classifier. Return ONLY one exact option key from the list below with no punctuation or explanation.", `Question: ${question.instructions}`, `Options:\n${Object.entries(question.criteria).map(([k, d]) => `- ${k}: ${d}`).join("\n")}`, `Input JSON:\n${JSON.stringify(question.state).slice(0, limit)}`].join("\n\n");
     try {
       this.fallbackCalls++;
-      const res = await this.router.completeText("decisions", { prompt, timeoutMs });
+      const res = await this.router.completeText("background", { prompt, timeoutMs });
       if (!res) return this.finish("failed", defaultValue, "none", started, "no-model");
       const source = `adapted:${res.selection.provider}/${res.selection.modelId}`, token = res.text.replaceAll(/[`"'.,]/gu, "").split(/\s+/u)[0];
       return !token || !Object.hasOwn(question.criteria, token) ? this.finish("failed", defaultValue, source, started, "unparsed") : this.finish(!question.defaultIsAnswer && token === defaultValue ? "abstained" : "answered", token as T, source, started);

@@ -23,10 +23,10 @@ export function SettingsView({ data, initialTab = "general", projectId, theme, o
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   useEffect(() => setTab(initialTab), [initialTab]);
   return <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-    <header className="h-14 shrink-0 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex items-center gap-2"><SidebarOpenButton /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1></header>
-    <div className="flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-5 sm:px-7 py-7 flex flex-col md:flex-row gap-7 md:gap-10">
-      <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className="h-4.5 w-4.5 text-[var(--text-muted)] shrink-0" /><span>{label}</span></button>)}
+    <header className="h-14 shrink-0 px-4 sm:px-7 border-b border-[var(--border-hairline)] flex items-center gap-2"><SidebarOpenButton /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1></header>
+    <div className="flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-4 sm:px-7 py-5 sm:py-7 flex flex-col md:flex-row gap-5 md:gap-10">
+      <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 flex flex-wrap md:flex-col md:flex-nowrap gap-1.5 md:gap-1">
+        {NAV_ITEMS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-2 md:gap-3 rounded-xl px-3 py-2 md:px-3.5 md:py-2.5 text-[13px] md:text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium ring-1 ring-inset ring-[var(--border-subtle)] md:ring-0" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className={`h-4 w-4 md:h-4.5 md:w-4.5 shrink-0 ${tab === id ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} /><span>{label}</span></button>)}
       </nav>
       <div key={tab} className="fleet-view-enter flex-1 min-w-0 space-y-6 pb-10">
         {tab === "general" && <GeneralSection data={data} charterRevision={charterRevision} theme={theme} onToggleTheme={onToggleTheme} onRefresh={onRefresh} onAskFirstMate={onAskFirstMate} />}
@@ -191,12 +191,11 @@ function LanesMemorySection({ data, charterRevision, onRefresh, onOpenLane }: Pi
 function ModelsSafetySection({ data }: { data: BootstrapPayload }) {
   return <div className="space-y-6">
     <RoutingView />
-    <SettingSection title="Safety & Classification">
-      <SettingRow label="Fast classifier (Jev)" description={`${data.jev.answered} answered · ${data.jev.abstained} abstained · ${data.jev.fallbackCalls} fallback`}><Badge tone={data.jev.jevStatus === "ready" ? "ok" : "warn"}>{data.jev.jevStatus}</Badge></SettingRow>
+    <SettingSection title="Safety">
       <SettingRow label="Secret scrubber" description={`${data.scrubber.registeredSecrets} secret(s) tracked · ${data.scrubber.totalRedactions} redaction(s)`}><Badge tone="ok">Active</Badge></SettingRow>
     </SettingSection>
     <SettingSection title="Connected model accounts" description="Automatic failover pool shared across Mates and Workers.">
-      {data.accounts.map((acc) => <SettingRow key={acc.id} label={acc.id} description={`${acc.family} · ${acc.authType} · ${acc.requests} req · ${(acc.inputTokens + acc.outputTokens).toLocaleString()} tokens`}><Badge tone={acc.healthy ? "ok" : "warn"}>{acc.status}</Badge></SettingRow>)}
+      {data.accounts.map((acc) => <SettingRow key={acc.id} truncateLabel label={acc.name !== acc.id ? `${acc.name} (${acc.id})` : acc.id} description={`${acc.family} · ${acc.authType} · ${acc.requests} req · ${(acc.inputTokens + acc.outputTokens).toLocaleString()} tokens`}><Badge tone={acc.healthy ? "ok" : "warn"}>{acc.status}</Badge></SettingRow>)}
     </SettingSection>
   </div>;
 }

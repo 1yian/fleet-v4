@@ -366,7 +366,7 @@ export class OptChatManager {
             ? `Compaction: summarize message ${part.i} into one line under ${OPTCHAT_NODE_BYTES} bytes.`
             : `Compaction: merge these two adjacent summaries (${start(part)}+${2 ** part.l}) into one line under ${OPTCHAT_NODE_BYTES} bytes.`;
           try {
-            const out = await this.router.completeText("compact", {
+            const out = await this.router.completeText("background", {
               systemPrompt: COMPACT_SYSTEM_PROMPT,
               prompt: `${context}\n\n${step}\n<input>\n${source}\n</input>`,
               timeoutMs: 25_000,
