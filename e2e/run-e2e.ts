@@ -71,8 +71,13 @@ async function verifyFluidPlacement() {
         : undefined,
     });
     const prevDecide = runtime.decisions.decide.bind(runtime.decisions);
-    runtime.decisions.decide = (async (req: Parameters<typeof prevDecide>[0]) => req.id === "worker-placement" && nextPlacement
-      ? { value: nextPlacement, confidence: 0.99, outcome: "answered", source: "jev/jev-latest", abstained: false, latencyMs: 1 } as never : prevDecide(req)) as typeof prevDecide;
+    const tierDecisions: Array<{ value: string; outcome: string; fallbackCalls: number }> = [];
+    runtime.decisions.decide = (async (req: Parameters<typeof prevDecide>[0]) => {
+      if (req.id === "worker-placement" && nextPlacement) return { value: nextPlacement, confidence: 0.99, outcome: "answered", source: "jev/jev-latest", abstained: false, latencyMs: 1 } as never;
+      const calls = runtime.decisions.getStats().fallbackCalls, answer = await prevDecide(req);
+      if (req.id === "task-tier") tierDecisions.push({ value: answer.value, outcome: answer.outcome, fallbackCalls: runtime.decisions.getStats().fallbackCalls - calls });
+      return answer;
+    }) as typeof prevDecide;
     await runtime.start();
     const local = runtime.configStore.getLocalHost();
     const { repo } = await runtime.addOrCloneRepo({ id: "app", name: "App", source: src, cowPaths: ["node_modules"], startupScript: "true\nprintf '%s' \"$REMOTE_TEST_SECRET\" > .startup" });
@@ -85,16 +90,17 @@ async function verifyFluidPlacement() {
       await runtime.runWorkerCard(claimed); return runtime.cards.get(card.id)!;
     };
     const workerRoute = (id: string) => runtime.cards.listEntries(id).findLast((e) => e.by === "system:runner" && e.meta?.tier)?.meta;
-    const expectRoute = (card: Awaited<ReturnType<typeof runPlaced>>, tier: string, model: string) => {
-      const route = workerRoute(card.id);
+    const expectRoute = (card: Awaited<ReturnType<typeof runPlaced>>, tier: string, model: string, outcome: "answered" | "abstained" = "answered") => {
+      const route = workerRoute(card.id), decision = tierDecisions.at(-1);
       assert(route?.tier === tier && route.model === model, `Expected "${card.title}" to run on ${tier} / ${model}, got ${route?.tier} / ${route?.model}`);
+      assert(decision?.value === (outcome === "answered" ? tier : "default") && decision.outcome === outcome && decision.fallbackCalls === 0, `Expected "${card.title}" tier decision ${outcome} without fallback, got ${JSON.stringify(decision)}`);
     };
     const parent = await runPlaced("Validate missing environment variables in the backup CLI");
     expectRoute(parent, "default", "openai-codex/gpt-6.2-sol");
     expectRoute(await runPlaced("Restyle the landing page and verify the mobile layout with screenshots"), "visual", "google-vertex/gemini-4-neon");
     expectRoute(await runPlaced("Fix a typo in README.md"), "quick", "openai-codex/gpt-6.1-terra");
     expectRoute(await runPlaced("Trace intermittent deadlocks across the job queue and database"), "deep", "openai-codex/gpt-6.2-astra");
-    expectRoute(await runPlaced("Fix a typo, or maybe rewrite the docs"), "default", "openai-codex/gpt-6.2-sol");
+    expectRoute(await runPlaced("Fix a typo, or maybe rewrite the docs"), "default", "openai-codex/gpt-6.2-sol", "abstained");
     const token = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
     const models = await runtime.executeAxi(token, ["models"]);
     assert(models.exitCode === 0 && models.stdout.includes("Workers - visual") && models.stdout.includes("claude/claude-opus-5-5:xhigh"), "fleet models must expose the Visual chain");
