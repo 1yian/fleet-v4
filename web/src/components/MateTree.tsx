@@ -49,17 +49,22 @@ function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequ
   );
 }
 
-const railX = (lane: number) => 4 + lane * 8;
-const railInset = ({ through, incoming }: NonNullable<NavNode["rail"]>) => railX(through + Number(!!incoming)) + 8;
+const DEPENDENCY_STEP = 16, DOT_RADIUS = 7, ROW_PADDING_TOP = 6, DOT_MARGIN_TOP = 2;
+const dotInset = (depth: number) => 4 + depth * DEPENDENCY_STEP;
+const dotX = (depth: number) => dotInset(depth) + DOT_RADIUS;
+const dotY = ROW_PADDING_TOP + DOT_MARGIN_TOP + DOT_RADIUS;
 
 function DependencyRail({ rail }: { rail: NonNullable<NavNode["rail"]> }) {
-  const { through, incoming, outgoing } = rail;
+  const { depth, through, incoming, outgoing } = rail;
   const line = "absolute bg-[var(--border-strong)]";
-  return <span aria-hidden data-dependency-rail className="pointer-events-none absolute inset-0">
-    {Array.from({ length: through }, (_, lane) => <span key={lane} className={`${line} top-0 -bottom-0.5 w-px`} style={{ left: railX(lane) }} />)}
-    {incoming && <span className={`${line} top-0 w-px ${incoming === "branch" ? "-bottom-0.5" : "h-[15px]"}`} style={{ left: railX(through) }} />}
-    {outgoing && <span className={`${line} top-[14px] -bottom-0.5 w-px`} style={{ left: railX(through + Number(incoming === "branch")) }} />}
-    <span className={`${line} top-[14px] h-px`} style={{ left: railX(through), width: railInset(rail) + 2 - railX(through) }} />
+  const vertical = `${line} w-px`;
+  return <span aria-hidden data-dependency-rail className="pointer-events-none absolute inset-x-0 top-0 -bottom-0.5" style={{ maskImage: `radial-gradient(circle at ${dotX(depth)}px ${dotY}px, transparent 4.5px, black 5.5px)` }}>
+    {through.map((axis) => <span key={axis} className={`${vertical} inset-y-0`} style={{ left: dotX(axis) - 0.5 }} />)}
+    {incoming && <>
+      <span className={`${vertical} top-0 ${incoming === "branch" ? "bottom-0" : ""}`} style={{ left: dotX(depth - 1) - 0.5, height: incoming === "end" ? dotY : undefined }} />
+      <span className={`${line} h-px`} style={{ left: dotX(depth - 1), top: dotY - 0.5, width: DEPENDENCY_STEP }} />
+    </>}
+    {outgoing && <span className={`${vertical} bottom-0`} style={{ left: dotX(depth) - 0.5, top: dotY }} />}
   </span>;
 }
 
@@ -83,10 +88,9 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
   const renderChildren = (n: NavNode, expanded: boolean) => {
     const children = shownChildren(n);
     if (!children.length) return null;
-    const marginLeft = n.rail ? railInset(n.rail) - 4 : undefined;
     return (
       <Collapsible open={expanded}>
-        <ul inert={!expanded} style={{ marginLeft }} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
+        <ul inert={!expanded} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
           {children.map(row)}
           {children.length < n.children.length && <li><button type="button" onClick={() => setClosedLimits((p) => ({ ...p, [n.key]: (p[n.key] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))} className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">Show older…</button></li>}
         </ul>
@@ -109,8 +113,8 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
       return (
         <li key={n.key} data-card-id={card.id} className={`relative flex flex-col ${isClosed(card) ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]"}`}>
           <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : ""}`}>
-            <button type="button" aria-current={active ? "page" : undefined} onClick={() => onSelect({ kind: "card", cardId: card.id })} title={tooltip} style={rail ? { paddingLeft: railInset(rail) } : undefined} className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg">
-              <CardStatusGlyph status={status} className="mt-0.5" />
+            <button type="button" aria-current={active ? "page" : undefined} onClick={() => onSelect({ kind: "card", cardId: card.id })} title={tooltip} style={{ paddingLeft: dotInset(rail?.depth ?? 0), paddingTop: ROW_PADDING_TOP }} className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 pb-1.5 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg">
+              <span style={{ marginTop: DOT_MARGIN_TOP }} className="flex shrink-0"><CardStatusGlyph status={status} /></span>
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>{runningSince !== null && <CardTime since={runningSince} tooltip={tooltip} />}</span>
                 {status === "in-review" && <span className="block text-[11px] text-[var(--brand)]">In review</span>}

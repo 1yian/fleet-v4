@@ -6,7 +6,7 @@ export interface Prerequisite { id: string; title: string; exists: boolean; prob
 export interface NavNode {
   key: string; title: string; card?: TreeCard; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
   initiative?: Initiative; children: NavNode[]; cardCount: number; closedCount: number; status?: CardStatus;
-  prerequisites?: Prerequisite[]; rail?: { through: number; incoming?: "branch" | "end"; outgoing: boolean };
+  prerequisites?: Prerequisite[]; rail?: { depth: number; through: readonly number[]; incoming?: "branch" | "end"; outgoing: boolean };
 }
 
 export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
@@ -37,7 +37,7 @@ function orderRows(rows: NavNode[]): NavNode[] {
     }
   }
   const ordered: NavNode[] = [], remaining = new Set(sorted);
-  const branches: { row: NavNode; through: number; incoming: "branch" | "end" }[] = [];
+  const branches: { row: NavNode; depth: number; through: readonly number[]; incoming: "branch" | "end" }[] = [];
   while (remaining.size) {
     const branch = branches.pop();
     let next = branch?.row;
@@ -45,10 +45,13 @@ function orderRows(rows: NavNode[]): NavNode[] {
     if (!next) return ordered.concat([...remaining]);
     remaining.delete(next); ordered.push(next);
     for (const child of outgoing.get(next)!) incoming.set(child, incoming.get(child)! - 1);
-    const children = railChildren.get(next) ?? [], through = branch?.through ?? 0;
-    if (branch || children.length) next.rail = { through, incoming: branch?.incoming, outgoing: children.length > 0 };
-    for (let i = children.length - 1; i >= 0; i--) {
-      branches.push({ row: children[i]!, through: through + Number(branch?.incoming === "branch"), incoming: i === children.length - 1 ? "end" : "branch" });
+    const children = railChildren.get(next) ?? [], depth = branch?.depth ?? 0, through = branch?.through ?? [];
+    if (branch || children.length) next.rail = { depth, through, incoming: branch?.incoming, outgoing: children.length > 0 };
+    if (children.length) {
+      const childThrough = branch?.incoming === "branch" ? [...through, depth - 1] : through;
+      for (let i = children.length - 1; i >= 0; i--) {
+        branches.push({ row: children[i]!, depth: depth + 1, through: childThrough, incoming: i === children.length - 1 ? "end" : "branch" });
+      }
     }
   }
   return ordered;
