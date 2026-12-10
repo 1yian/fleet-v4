@@ -909,7 +909,8 @@ async function run() {
 }
 
 try {
-  if (!LIVE && !fixtureChild) await launchFastFixture();
+  if (process.argv.includes("--voice-only")) await (await import("./voice.ts")).verifyVoice(E2E_HOME);
+  else if (!LIVE && !fixtureChild) await launchFastFixture();
   else if (process.argv.includes("--deploy-only")) await verifyDeployWatch(E2E_ROOT, SHOTS);
   else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT);
   else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);

@@ -1,0 +1,119 @@
+import { mkdirSync } from "node:fs";
+import { hostname } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright";
+import { createFleetInstance } from "../src/cli.ts";
+import { runOnHost, shellQuote } from "../src/runner/hosts.ts";
+import { startFleetHttpServer } from "../src/server/http.ts";
+import { findChromeBinary } from "./cdp.ts";
+import { screenshot } from "./screenshot.ts";
+
+const phrase = "Fleet is ready. Please review the settings and record a short message. The quick brown fox jumps over the lazy dog.";
+const words = (text: string) => text.toLowerCase().match(/[a-z]+/gu)?.join(" ");
+
+export async function verifyVoice(home: string) {
+  const dir = resolve("artifacts/voice"), wav = resolve(process.env.FLEET_VOICE_WAV || join(dir, "sample.wav"));
+  if (!await Bun.file(wav).exists()) throw Error("Supply the known speech fixture via FLEET_VOICE_WAV (see docs/voice.md).");
+  mkdirSync(dir, { recursive: true });
+  const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
+  const local = runtime.configStore.getLocalHost();
+  const remoteId = process.env.FLEET_VOICE_REMOTE || (hostname().startsWith("p620") ? "maverick" : "p620");
+  const remote = { ...local, id: remoteId, label: remoteId, sshTarget: remoteId };
+  const temp = await runOnHost(remote, "mktemp -d /tmp/fleet-voice-e2e.XXXXXXXX");
+  if (!temp.ok || !/^\/tmp\/fleet-voice-e2e\.\w+$/u.test(temp.stdout.trim())) throw Error(`Cannot create remote test directory on ${remoteId}: ${temp.stderr}`);
+  remote.fleetHome = temp.stdout.trim();
+  runtime.configStore.upsertHost(remote);
+  const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 }), url = `http://127.0.0.1:${server.port}`;
+  try {
+    const browser = await chromium.launch({ executablePath: findChromeBinary(), args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${wav}`, "--host-resolver-rules=MAP fleet-insecure.test 127.0.0.1", "--no-proxy-server"] });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 1000 }, permissions: ["microphone"] });
+      page.setDefaultTimeout(20_000);
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      const draft = page.getByRole("textbox", { name: "Message First Mate" });
+      await screenshot(url, join(dir, "desktop-composer.png"), 'textarea[aria-label="Message First Mate"]');
+      await page.goto(`http://fleet-insecure.test:${server.port}`);
+      await page.getByRole("button", { name: "Dictate message" }).click();
+      const help = page.getByRole("alert").filter({ hasText: "Microphone access requires HTTPS or localhost" });
+      await help.waitFor();
+      await page.screenshot({ path: join(dir, "desktop-insecure.png") });
+      const openVoice = async () => {
+        await page.setViewportSize({ width: 1280, height: 1000 });
+        await page.goto(url);
+        await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+        await page.getByRole("button", { name: "Voice", exact: true }).click();
+      };
+      for (const [index, host] of [local, remote].entries()) {
+        await openVoice();
+        const select = page.getByLabel("Voice machine");
+        if (await select.inputValue() !== host.id) await select.selectOption(host.id);
+        const name = host.id.toLowerCase().startsWith("p620") ? "Transcribe 2" : "Transcribe 2 Nano";
+        const row = page.getByText(name, { exact: true }).locator("../..");
+        await row.getByText("Recommended", { exact: true }).waitFor();
+        await row.getByRole("button", { name: `Download ${name}`, exact: true }).click();
+        const available = row.getByRole("button", { name: "Make active" });
+        const downloadError = page.getByRole("alert");
+        try { await available.or(downloadError).first().waitFor({ timeout: 150_000 }); }
+        catch (error) {
+          await page.screenshot({ path: join(dir, `${host.id}-download-timeout.png`) });
+          throw Error(`${host.id} model row: ${await row.innerText()}`, { cause: error });
+        }
+        if (await downloadError.count()) throw Error(`${host.id}: ${(await downloadError.allTextContents()).join(" ")}`);
+        await row.getByRole("button", { name: "Make active" }).click();
+        await row.getByText("Active", { exact: true }).waitFor();
+        const width = index ? "phone" : "desktop";
+        if (index) await page.setViewportSize({ width: 390, height: 844 });
+        await page.screenshot({ path: join(dir, `${width}-settings.png`) });
+        await page.goto(url);
+        await draft.fill("Draft:");
+        await page.getByRole("button", { name: "Dictate message" }).click();
+        await page.getByRole("button", { name: "Cancel dictation" }).click();
+        if (await draft.inputValue() !== "Draft:") throw Error("Cancel changed the draft.");
+        await page.screenshot({ path: join(dir, `${width}-idle.png`) });
+        for (let run = 0; run < 3; run++) {
+          await draft.fill("Draft:");
+          await page.getByRole("button", { name: "Dictate message" }).click();
+          const stop = page.getByRole("button", { name: "Stop recording" });
+          await stop.waitFor();
+          const since = performance.now();
+          if (run === 0) {
+            await page.waitForFunction(() => Number(document.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")) > 0);
+            await page.screenshot({ path: join(dir, `${width}-recording.png`) });
+          }
+          await Bun.sleep(Math.max(0, 10_000 - (performance.now() - since)));
+          const started = performance.now();
+          await stop.click();
+          await page.getByRole("status").filter({ hasText: "Transcribing" }).waitFor();
+          if (run === 0) await page.screenshot({ path: join(dir, `${width}-transcribing.png`) });
+          await page.waitForFunction(() => /quick brown fox/iu.test(document.querySelector("textarea")?.value ?? "") || document.querySelector('[role="alert"]'), undefined, { timeout: 115_000 });
+          const ms = performance.now() - started, text = await draft.inputValue();
+          if (!text.startsWith("Draft: ") || words(text) !== words(`Draft: ${phrase}`)) throw Error(`${host.id}: ${text} ${(await page.getByRole("alert").allTextContents()).join(" ")}`);
+          if (await page.getByText(phrase, { exact: true }).count()) throw Error("Dictation sent a chat message.");
+          if (run === 0) await page.screenshot({ path: join(dir, `${width}-transcript.png`) });
+          console.log(`${host.id} ${name} run ${run + 1}: ${ms.toFixed(0)} ms stop to draft. ${text}`);
+        }
+        await openVoice();
+        if (index) await page.setViewportSize({ width: 390, height: 844 });
+        const test = page.getByRole("button", { name: "Record test clip" });
+        await test.click();
+        const stop = page.getByRole("button", { name: "Stop recording" });
+        await stop.waitFor();
+        await Bun.sleep(10_000);
+        await stop.click();
+        await page.getByRole("status").filter({ hasText: phrase }).waitFor({ timeout: 115_000 });
+        await page.getByText(/s from stop to transcript/u).waitFor();
+        await page.screenshot({ path: join(dir, `${width}-settings-test.png`) });
+        await row.getByRole("button", { name: `Delete ${name}`, exact: true }).click();
+        await row.getByText(/Not downloaded/u).waitFor();
+        await page.getByText("Download and activate a model first.", { exact: true }).waitFor();
+      }
+      if (errors.length) throw Error(errors.join("\n"));
+    } finally { await browser.close(); }
+  } finally {
+    server.stop(true);
+    await runtime.stop();
+    runtime.cards.close();
+    await runOnHost(remote, `rm -rf ${shellQuote(remote.fleetHome)}`);
+  }
+}

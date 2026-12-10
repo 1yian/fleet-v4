@@ -32,7 +32,9 @@ export type HostConfig = z.infer<typeof HostConfigSchema>;
 
 export const RoutingTierSchema = z.object({ chain: z.array(z.string()).min(1).optional(), useTypeSafe: z.boolean().optional() });
 
+export const VoiceSchema = z.object({ provider: z.enum(["local", "groq"]).default("local"), host: z.string().default(""), active: z.record(z.string(), z.enum(["nano", "full"])).default({}) });
 export const FleetConfigSchema = z.object({
+  voice: VoiceSchema.prefault({}),
   dataDir: z.string().default(""), host: z.string().default("127.0.0.1"), port: z.number().int().positive().default(4100),
   piAuthPath: z.string().default("~/.pi/agent/auth.json"), piTiersPath: z.string().default("~/.pi/agent/tiers.json"),
   jevModel: z.string().default("jev-latest"), jevThreshold: z.number().min(0).max(1).default(0.6),

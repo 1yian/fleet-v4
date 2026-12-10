@@ -6,6 +6,7 @@ import { serverNow, useMateStream } from "../liveStream.ts";
 import { api } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
 import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
+import { VoiceMic } from "./VoiceMic.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
 import type { CanvasAnnotation, CaptainAnswer, CaptainDecision, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, StructuredAction, VisualPayload } from "../types.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
@@ -275,6 +276,7 @@ function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: Return
     <textarea ref={attachTextarea} value={input} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (composerAction(chat.busy, content, "enter") === "send") e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={`Message ${chat.mateName}`} placeholder={`Message ${chat.mateName}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
+      <div className="ml-auto"><VoiceMic key={chat.mateName} onText={composer.appendTranscript} /></div>
       <button type={stopping ? "button" : "submit"} onClick={stopping ? stopChat : undefined} disabled={action === "none" || (!stopping && !!draft.uploading)} aria-label={stopping ? "Stop" : "Send message"} aria-keyshortcuts={stopping ? "Escape" : "Enter"} title={stopping ? "Stop (Esc)" : chat.busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"} className="fleet-press grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer">
         <ArrowUp aria-hidden="true" className={`col-start-1 row-start-1 h-4.5 w-4.5 transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-0" : "opacity-100"}`} />
         <span aria-hidden="true" className={`col-start-1 row-start-1 h-3 w-3 rounded-[2px] bg-current transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-100" : "opacity-0"}`} />

@@ -60,7 +60,7 @@ export async function runHostCheck(host: HostConfig, command: string, timeout: n
   } finally {clearTimeout(timer);}
 }
 
-export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number }): Promise<HostCommandResult> {
+export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob }): Promise<HostCommandResult> {
   const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
   let fullCmd = command;
   if (host.sshTarget) {
@@ -74,7 +74,7 @@ export async function runOnHost(host: HostConfig, command: string, opts?: { read
     const proc = Bun.spawn(argv, {
       cwd: host.sshTarget ? undefined : (opts?.cwd ? expandHome(opts.cwd) : undefined),
       env: host.sshTarget ? process.env : { ...process.env, ...opts?.env },
-      stdout: "pipe", stderr: "pipe", timeout: timeoutMs,
+      stdin: opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs,
     });
     const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     return { ok: exitCode === 0, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - startedAt };

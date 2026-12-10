@@ -12,6 +12,7 @@ import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 import { ensureCanvasSdk } from "../ui/canvas.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
+import { voiceService } from "./voice.ts";
 
 const CHAT_PAGE_SIZE = 16;
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
@@ -66,6 +67,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   const notifyCfg = async (kind: string, id?: string) => { await runtime.runDiagnostics(); runtime.bus.publish("config.updated", id ? { kind, id } : { kind }); };
   const signIn = new AccountSignIn(runtime.router, runtime.scrubber.scrubText);
 
+  const voice = voiceService(runtime);
   type Ctx = { req: Request; url: URL; m: RegExpExecArray };
   const routes: Array<[string, RegExp, (ctx: Ctx) => Response | Promise<Response>]> = [
     ["POST", /^\/api\/axi$/u, async ({ req }) => {
@@ -76,6 +78,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const res = await runtime.executeAxi(token, args);
       return new Response(res.stdout, { status: res.exitCode === 0 ? 200 : res.exitCode === 2 ? 400 : 422, headers: { "Content-Type": "text/plain; charset=utf-8", ...CORS } });
     }],
+    ["GET", /^\/api\/voice$/u, async () => json(await voice.status())],
+    ["POST", /^\/api\/voice$/u, async ({ req }) => { await voice.change(await req.json()); return json({ ok: true }); }],
+    ["POST", /^\/api\/voice\/transcribe$/u, async ({ req }) => json(await voice.transcribe(req))],
     ["GET", /^\/api\/models$/u, async () => json(await runtime.routingStatus())],
     ["PUT", /^\/api\/models\/(\w+)$/u, async ({ req, m }) => {
       const tier = dec(m); if (!Object.hasOwn(TIERS, tier)) return notFound();
@@ -264,6 +269,16 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     hostname, port, idleTimeout: 120, maxRequestBodySize: maxFileBytes + 65536,
     async fetch(req, listener) {
       const url = new URL(req.url), attachments = /^\/api\/attachments(?:\/([^/]+))?$/u.exec(url.pathname);
+      const voiceRoute = /^\/api\/voice(?:\/|$)/u.test(url.pathname);
+      if (voiceRoute && req.method !== "GET") {
+        const origin = req.headers.get("origin");
+        const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+        const self = local && !origin?.startsWith("https:") ? null : (await refreshTailscaleStatus())?.Self;
+        const dns = self?.DNSName?.toLowerCase().replace(/\.$/u, "");
+        const direct = origin === url.origin && url.protocol === "http:" && Number(url.port || 80) === listener.port && (local || url.hostname === dns || url.hostname === self?.HostName?.toLowerCase());
+        if (!direct && !(dns && origin === `https://${dns}`)) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
+        if (url.pathname === "/api/voice" && req.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
+      }
       const privateRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
       if (privateRoute || attachments) {
         let origin = req.headers.get("origin");
@@ -285,7 +300,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           const m = re.exec(url.pathname);
           if (m) {
             const response = await handler({ req, url, m });
-            if (privateRoute) for (const k of Object.keys(CORS)) response.headers.delete(k);
+            if (privateRoute || voiceRoute) for (const k of Object.keys(CORS)) response.headers.delete(k);
             return response;
           }
         }
@@ -298,6 +313,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         }
         return notFound();
       } catch (err) {
+        if (voiceRoute) return Response.json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, { status: 422 });
         if (privateRoute) return Response.json({ error: "Account request failed" }, { status: 500 });
         if (err instanceof InvalidAttachment) return json({ error: err.message }, 400);
         return json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, 500);

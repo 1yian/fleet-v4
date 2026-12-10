@@ -60,7 +60,7 @@ try {
       const control = `document.querySelector(${JSON.stringify(chip)})`;
       assert.equal(await page.eval(`${control}.textContent`), "2 projects · 2 machines");
       assert.equal(await page.eval(`document.querySelectorAll(${JSON.stringify(chip)}).length`), 1);
-      assert.deepEqual(await page.eval(`Array.from(document.querySelectorAll('main form button'), button => button.getAttribute('aria-label'))`), ["Attach files", "Send message"]);
+      assert.deepEqual(await page.eval(`Array.from(document.querySelectorAll('main form button'), button => button.getAttribute('aria-label'))`), ["Attach files", "Dictate message", "Send message"]);
       const hit = await page.eval<[number, number]>(`(() => {
         const r = ${control}.getBoundingClientRect();
         const header = ${control}.closest('header').getBoundingClientRect();
