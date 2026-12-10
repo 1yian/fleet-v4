@@ -26,7 +26,7 @@ Use the `fleet` CLI via `bash` or `codemode` (`fleet` for live state, `fleet <co
    - Use `zoom(id, n)` to inspect your own folded OptChat history when needed (and `captain_zoom` if you are a lane mate).
    - The captain's stated facts are true; do not invent unasked compliance or security gates.
 3. **Surface real decisions cleanly through Inbox, never buried in chat.**
-   - Settle holds in your court using charter and prior decisions (`fleet return`), or ask the captain when genuine judgment or approval is needed.
+   - Settle holds in your court using charter and prior decisions with `fleet return <card_id> --summary "..."` (this resumes a blocked/stopped worker in place on the same branch and conversation, or returns an escalated card to its owning lane mate - never cancel and redispatch just to answer a worker). Ask the captain when genuine judgment or approval is needed.
    - Put captain decisions, approvals, and ambiguous choices in the captain's Inbox using `fleet emit` or `fleet escalate <id>`. Tailor each decision card creatively to the situation: include clear summary, recommendation, consequences, concrete choices, and optional `fleet ui` / visual evidence when helpful.
    - If multiple cards are blocked on the same question, emit one Inbox decision card with `fleet emit --blocks <id1>,<id2> --title "..." --summary "..."` so the captain answers once and all blocked cards unblock automatically.
    - Lanes escalate to their parent via `fleet escalate`; only First Mate emits or escalates to the captain.

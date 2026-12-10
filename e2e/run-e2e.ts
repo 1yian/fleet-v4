@@ -108,7 +108,7 @@ async function verifyJarvisCore() {
   fixture.init(repoSrc); commit(repoSrc, "app.txt", "init");
 
   const events: Array<{ type: string; data: Record<string, unknown> }> = [];
-  let capturedCaptainZoomText = "", dreamerRun = 0, dreamerSawCharter = false, dreamerCaptainZoom = "", dreamerSelfZoom = "", dreamerHistoryInSys = false, synthesisSawCharter = false;
+  let capturedCaptainZoomText = "", dreamerRun = 0, dreamerSawCharter = false, dreamerCaptainZoom = "", dreamerSelfZoom = "", dreamerHistoryInSys = false, synthesisSawCharter = false, resumedPrompt = "";
   let captainIdForDreamer = 0;
   const dreamerCharterText = "Monitor Core Repo nightly; never track personal medical notes.";
   const runtime = await createFleetInstance({
@@ -134,6 +134,13 @@ async function verifyJarvisCore() {
               dreamerSelfZoom = ctx.lastToolResult;
               return fauxAssistantMessage("# Heartbeat | Run 2\n\n## Summary\n- Confirmed prior run trail via zoom.");
             }
+          }
+          if (user.includes("Verify return resumes worker")) {
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status blocked --summary "Need deploy helper files"' })], { stopReason: "toolUse" });
+          }
+          if (user.includes("Copied deploy files to /tmp/deploy-helper")) {
+            resumedPrompt = user;
+            return fauxAssistantMessage([fauxToolCall("bash", { command: `echo v3 > app.txt && ${workerCommit} && fleet-worker report --status merged --summary "Finished after First Mate reply" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
           }
           if (user.includes("Verify captain_zoom and merge lock")) {
             if (tools === 0) {
@@ -209,6 +216,17 @@ async function verifyJarvisCore() {
     const opTok = runtime.getOperatorToken();
     const chipRes = await runtime.executeAxi(opTok, ["dispatch", "--title", "Chip proof", "--body", "Verify structured action"]);
     assert(chipRes.exitCode === 0 && chipRes.action?.kind === "dispatch" && Boolean(chipRes.action.cardId), `Expected structured action chip: ${JSON.stringify(chipRes.action)}`);
+
+    const blockCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Blocked worker resume test", body: "Verify return resumes worker" });
+    await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
+    const heldBlock = runtime.cards.get(blockCard.id)!;
+    assert(heldBlock.state === "held" && heldBlock.holder === "firstmate" && Boolean(heldBlock.conversationId), `Expected blocked card held by firstmate: ${JSON.stringify(heldBlock)}`);
+    const origConvId = heldBlock.conversationId, origWorktree = heldBlock.worktreePath;
+    const retRes = await runtime.executeAxi(opTok, ["return", blockCard.id, "--summary", "Copied deploy files to /tmp/deploy-helper; continue."]);
+    assert(retRes.exitCode === 0 && runtime.cards.get(blockCard.id)?.state === "queued" && runtime.cards.get(blockCard.id)?.holder === "worker", `Expected fleet return to re-queue worker card: ${retRes.stdout}`);
+    await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
+    const doneBlock = runtime.cards.get(blockCard.id)!;
+    assert(doneBlock.state === "done" && doneBlock.conversationId === origConvId && doneBlock.worktreePath === origWorktree && resumedPrompt.includes("Copied deploy files to /tmp/deploy-helper"), `Worker did not resume in place: state=${doneBlock.state} conv=${doneBlock.conversationId}/${origConvId}`);
 
     const badCharter = await fetch(`${jarvisUrl}/api/charters/nonexistent`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: "nope" }) });
     assert(badCharter.status === 404, `Expected 404 for unknown charter PUT, got ${badCharter.status}`);

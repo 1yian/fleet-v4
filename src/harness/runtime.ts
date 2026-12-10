@@ -342,8 +342,15 @@ export class FleetRuntime {
         const card = this.cards.get(id);
         if (card?.state !== "held" || card.holder !== mate) throw new Error("Only the current holder may route this hold.");
         if (command === "return") {
-          if (mate === card.mate || !summary?.trim()) throw new Error("Return an escalated card with a guidance summary.");
-          return this.cards.hold(id, card.mate, { by: mate, reason: this.stampAnchor(this.scrub(summary)) })!;
+          const clean = summary?.trim();
+          if (!clean) throw new Error("Return a held card with a guidance summary.");
+          const stamped = this.stampAnchor(this.scrub(clean));
+          if (mate !== card.mate) return this.cards.hold(id, card.mate, { by: mate, reason: stamped })!;
+          if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
+          if (card.needs.some((n) => this.cards.get(n)?.state !== "done")) throw new Error("Card still has unmet dependencies.");
+          this.cards.addEntry(id, { by: mate, kind: "reply", text: stamped }, null);
+          if (card.cardUi?.actions.length) this.cards.updateCardUi(id, { actions: [] });
+          return this.cards.queue(id, { resetAttempts: true, holder: "worker" })!;
         }
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment.")) })!;
@@ -1028,7 +1035,7 @@ export class FleetRuntime {
       let prevSig = `${watch.value.entries.length}:0:0`;
       watch.start(async (call) => { if (call.kind !== "value") return; const snap = generationSnapshot(call.value), sig = `${call.value.entries.length}:${snap.partialText.length}:${snap.partialThinking.length}`; if (sig !== prevSig) { prevSig = sig; renew(WORKER_ACTIVE_LEASE_MS); } });
       this.activeTurnTools.set(convKey, workerTools);
-      const latestNote = !resumeMessage ? history.findLast((e) => hadConversation && (e.by === "captain" || e.by === card.mate || e.by.startsWith("system:"))) : undefined;
+      const latestNote = !resumeMessage ? history.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:"))) : undefined;
       const anchorLine = card.captainMsgId !== null && card.captainMsgId >= 0 ? `Captain chat anchor: #${card.captainMsgId} (call captain_zoom(${card.captainMsgId}, 1) for exact captain words, or captain_zoom() to browse)` : "";
       const localPrompt = resumeMessage ? this.stampAnchor(resumeMessage) : (latestNote
         ? this.stampAnchor(`Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}Latest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`)

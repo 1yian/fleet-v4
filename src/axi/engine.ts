@@ -261,11 +261,11 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const reply = backend.addNeeds(p.pos[0], p.f.add as string[]);
     return reply.status === "failed" ? cmdErr(reply.message) : ok(reply, { kind: "needs", text: `Updated dependencies on ${p.pos[0]}`, cardId: p.pos[0], tone: "quiet" });
   }
-  if (cmd === "escalate" || cmd === "return") {
-    const returning = cmd === "return", p = parseCmd(rest, `${bin} ${cmd} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return your resolution to the owning mate" : "Pass your hold one level up", { summary: [returning ? "string!" : "string", "Decision and context"] });
+  if (cmd === "escalate" || cmd === "return" || cmd === "reply") {
+    const returning = cmd !== "escalate", p = parseCmd(rest, `${bin} ${cmd} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return a held card to its worker or owning mate with guidance" : "Pass your hold one level up", { summary: [returning ? "string!" : "string", "Decision, answer, or guidance"] });
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
-    try { const card = backend.routeHold(p.pos[0], principal.mateId, cmd, p.f.summary as string | undefined); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], holder: card.holder }, { kind: cmd, text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(String(e)); }
+    try { const card = backend.routeHold(p.pos[0], principal.mateId, returning ? "return" : "escalate", p.f.summary as string | undefined); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: returning ? "return" : "escalate", text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(String(e)); }
   }
   if (cmd === "emit" || cmd === "decide") {
     const p = parseCmd(rest, `${bin} emit --title "..." --summary "..." [flags]`, "Surface a decision or proof card to captain's Inbox", { title: ["string!", "Short title"], summary: ["string!", "Summary"], card: ["string", "Existing card id"], blocks: ["list", "Open card IDs blocked on this decision"], project: ["string", "Project id"], initiative: ["string", "Initiative id"], recommendation: ["string", "Recommended option"], consequences: ["string", "Impact or risk"], actions: ["string", "JSON array of choices"], spec: ["string", "JSON Generative UI spec"], html: ["string", "Sandboxed HTML/SVG"], "force-ask": ["boolean", "Bypass repeat-decision gate"] }, { "card-id": "card" });
