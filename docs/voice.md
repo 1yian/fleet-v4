@@ -13,7 +13,7 @@ Research checked 2026-12-10. For an editable composer, the useful metric is how 
 
 **Runtime smoke tests:** A ten-second synthetic English WAV ("Fleet is ready. Please review the settings and record a short message. The quick brown fox jumps over the lazy dog.") transcribed verbatim on both Groq Large V3 Turbo and maverick's M1 Pro. One direct Groq HTTPS request took 0.785 s. A fresh local transcribe.cpp v0.6.0 Python process with Nano Q8_0, Metal and `language="en"` took 7.244 s including ffmpeg conversion, model loading and Metal pipeline compilation. Neither is a browser latency measurement.
 
-**Microphone access:** Browsers treat plain `http://<machine>:4200` as an insecure context, so the microphone is blocked. Open Fleet on localhost or through an HTTPS address. Fleet accepts voice setting writes and recordings only from its own page origin. For another HTTPS reverse proxy, set the exact page origin when starting Fleet, for example `FLEET_VOICE_ORIGIN=https://fleet.example.com`.
+**Microphone access:** Browsers treat plain `http://<machine>:4200` as an insecure context, so the microphone is blocked. Open Fleet on localhost or through an HTTPS address. Fleet accepts voice setting writes and recordings only from its own page origin. For another HTTPS reverse proxy, set the exact page origin when starting Fleet, for example `FLEET_VOICE_ORIGIN=https://fleet.example.com`. For `bun run dev:web`, set the exact Vite page origin, for example `FLEET_VOICE_ORIGIN=http://localhost:5173` (use the port Vite printed if it fell back to another one); a loopback HTTP origin is accepted only for loopback requests whose page origin matches.
 
 ## Browser results
 

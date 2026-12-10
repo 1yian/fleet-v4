@@ -134,6 +134,39 @@ export async function verifyVoice(home: string) {
         await row.getByText(/Not downloaded/u).waitFor();
         await page.getByText("Download and activate a model first.", { exact: true }).waitFor();
       }
+      const syntheticKey = "gsk_synthetic_e2e_key_0000";
+      const groqCalls: { authorization: string | null; model: unknown; language: unknown; file: unknown }[] = [];
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (target !== "https://api.groq.com/openai/v1/audio/transcriptions") return realFetch(input, init);
+        const form = init?.body as FormData;
+        groqCalls.push({ authorization: new Headers(init?.headers).get("authorization"), model: form.get("model"), language: form.get("language"), file: form.get("file") });
+        return Response.json({ text: phrase });
+      }) as typeof fetch;
+      try {
+        await openVoice();
+        await page.getByLabel("Transcription provider").selectOption("groq");
+        await page.getByLabel("Groq API key").fill(syntheticKey);
+        await page.getByRole("button", { name: "Save key", exact: true }).click();
+        await page.getByText("A key is saved in Fleet’s secret store.").waitFor();
+        await page.goto(url);
+        await draft.fill("Draft:");
+        await page.getByRole("button", { name: "Dictate message" }).click();
+        const hostedStop = page.getByRole("button", { name: "Stop recording" });
+        await hostedStop.waitFor();
+        await Bun.sleep(1_500);
+        await hostedStop.click();
+        await page.waitForFunction(() => /quick brown fox/iu.test(document.querySelector("textarea")?.value ?? "") || document.querySelector('[role="alert"]'), undefined, { timeout: 30_000 });
+        const hostedText = await draft.inputValue();
+        if (!hostedText.startsWith("Draft: ") || words(hostedText) !== words(`Draft: ${phrase}`)) throw Error(`hosted: ${hostedText} ${(await page.getByRole("alert").allTextContents()).join(" ")}`);
+        if (sent.length) throw Error(`Hosted dictation sent a chat message: ${sent.join(" ")}`);
+        const call = groqCalls[0], file = call?.file;
+        if (groqCalls.length !== 1 || call?.authorization !== `Bearer ${syntheticKey}` || call.model !== "whisper-large-v3-turbo" || call.language !== "en" || !(file instanceof File) || !file.name.startsWith("clip.") || !file.size) throw Error(`hosted request contract: ${JSON.stringify(groqCalls.map(c => ({ ...c, file: c.file instanceof File ? { name: c.file.name, size: c.file.size } : c.file })))}`);
+        await openVoice();
+        await page.getByRole("button", { name: "Remove key", exact: true }).click();
+        await page.getByText("Add a key to use Whisper Large V3 Turbo.").waitFor();
+      } finally { globalThis.fetch = realFetch; }
       if (errors.length) throw Error(errors.join("\n"));
     } finally { await browser.close(); }
   } finally {
