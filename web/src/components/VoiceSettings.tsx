@@ -57,6 +57,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   }
 
   const hosts = data.config.hosts.filter(host => host.enabled);
+  const installed = status?.models.find(model => model.known && model.downloaded);
   const active = status?.models.find(model => model.id === status.active && model.downloaded);
   const canTest = status?.provider === "groq" ? status.keyConfigured : !!active;
   const secure = window.isSecureContext;
@@ -88,12 +89,17 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
           {model.downloaded && model.id === status.active && <Badge tone="ok">Active</Badge>}
           {model.downloading ? <progress className="h-2 w-full accent-[var(--brand)]" aria-label={`Download ${model.name}`} max={100} value={model.progress || undefined} /> : !model.known ? null : model.downloaded ? <>
             {status.active !== model.id && <Button size="xs" disabled={locked || downloading} onClick={() => void change({ action: "activate", model: model.id, host: status.host, destination: status.destination })}>Make active</Button>}
-            {status.setup === "stale" && <Button size="xs" disabled={locked || downloading || !selectedHost || !status.observed} aria-label={`Update runtime for ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host, destination: status.destination })}>Update runtime</Button>}
             <Button size="xs" variant="ghost" disabled={locked || downloading} aria-label={`Delete ${model.name}`} onClick={() => void change({ action: "delete", model: model.id, host: status.host, destination: status.destination })}>Delete</Button>
-          </> : <Button size="xs" disabled={locked || downloading || !selectedHost || !status.observed} aria-label={`Download ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host, destination: status.destination })}>Download</Button>}
+          </> : <>
+            <Button size="xs" disabled={locked || downloading || !selectedHost || !status.observed} aria-label={`Download ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host, destination: status.destination })}>Download</Button>
+            {model.partial && <Button size="xs" variant="ghost" disabled={locked || downloading} aria-label={`Delete partial ${model.name}`} onClick={() => void change({ action: "delete", model: model.id, host: status.host, destination: status.destination })}>Delete partial</Button>}
+          </>}
         </div>
         {status.recommended === model.id && <p className="mt-2 text-[13px] text-[var(--text-muted)]">{status.reason}</p>}
       </SettingRow>)}
+      {installed && status.setup !== "current" && <SettingRow label="Voice runtime" description="The runtime on this machine needs an update. Installed models are kept.">
+        <Button size="xs" disabled={locked || downloading || !selectedHost || !status.observed} onClick={() => void change({ action: "download", model: installed.id, host: status.host, destination: status.destination })}>Update runtime</Button>
+      </SettingRow>}
       {status.error && <p role="alert" className="px-5 py-3 text-[13px] text-[var(--danger)]">{status.error}</p>}
     </SettingSection>}
     {status && <SettingSection title="Try your microphone" description="Record a short clip to check the transcript and how long it takes.">

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -61,7 +61,11 @@ export class ConfigStore {
     return initial;
   }
 
-  private writeConfig(cfg: FleetConfig) { writeFileSync(this.configPath, stringifyYaml(cfg), { mode: 0o600 }); try { this.lastMtimeMs = statSync(this.configPath).mtimeMs; } catch {} }
+  private writeConfig(cfg: FleetConfig) {
+    const staged = `${this.configPath}.${process.pid}.tmp`;
+    try { writeFileSync(staged, stringifyYaml(cfg), { mode: 0o600 }); renameSync(staged, this.configPath); } catch (error) { rmSync(staged, { force: true }); throw error; }
+    try { this.lastMtimeMs = statSync(this.configPath).mtimeMs; } catch {}
+  }
 
   reloadIfChanged(): boolean {
     if (!existsSync(this.configPath)) return false;
@@ -69,7 +73,7 @@ export class ConfigStore {
   }
 
   get = (): FleetConfig => { this.reloadIfChanged(); return this.current; };
-  update(patch: Partial<FleetConfig>): FleetConfig { this.current = FleetConfigSchema.parse({ ...this.current, ...patch }); this.writeConfig(this.current); return this.current; }
+  update(patch: Partial<FleetConfig>): FleetConfig { const next = FleetConfigSchema.parse({ ...this.current, ...patch }); this.writeConfig(next); this.current = next; return next; }
   getLocalHost = (): HostConfig => this.current.hosts.find((h) => !h.sshTarget) ?? this.defaultLocalHost();
   getHost = (hostId?: string | null): HostConfig => (hostId && this.current.hosts.find((h) => h.id === hostId)) || this.getLocalHost();
   upsertHost(host: HostConfig): HostConfig { this.update({ hosts: upsertById(this.current.hosts, host) }); return host; }

@@ -28,6 +28,8 @@ with t.Model(sys.argv[1], backend=sys.argv[2]) as model, model.session() as sess
 
 const runtimeWant = `want="transcribe-cpp==0.6.0 $(if ${cudaAvailable}; then echo cuda; else echo cpu; fi)"`;
 
+const runtimeReady = `test -x "$root/env/bin/python" && test "$(cat "$root/env/.voice-setup" 2>/dev/null)" = "$want"`;
+
 const inventory = `for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif n=$(wc -c < "$root/$m.part" 2>/dev/null); then echo $n; else echo -; fi; done`;
 
 const lockCmd = (mode: "EX" | "SH", seconds: number, busy: string) => `command -v perl >/dev/null || { echo 'Install perl on this machine first.' >&2; exit 1; }; perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my $ok = 0; for (1 .. ${seconds * 10}) { if (flock(F, LOCK_${mode} | LOCK_NB)) { $ok = 1; last } select(undef, undef, undef, 0.1) } $ok or do { print STDERR "${busy}\\n"; exit 75 }; exec @ARGV or die "exec: $!"'`;
@@ -75,7 +77,7 @@ export function voiceService(runtime: FleetRuntime) {
     const running = host && downloads.get(host.id), job = running && running.dest === dest(host) ? running : undefined;
     let error: string | undefined;
     const busyScript = job && !job.error ? `echo BUSY; wc -c < "$root/${job.model}.part" 2>/dev/null || echo -` : "echo BUSY";
-    const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; ${runtimeWant}; if ! test -f "$root/env/.voice-setup"; then echo none; elif test "$(cat "$root/env/.voice-setup" 2>/dev/null)" = "$want"; then echo current; else echo stale; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; if ! test -d "$root"; then echo -; echo -; elif command -v perl >/dev/null; then perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my ($b, $n) = @ARGV; exec "/bin/sh", "-c", (flock(F, LOCK_SH | LOCK_NB) ? $n : $b) or die "exec: $!"' "$root/lock" ${shellQuote(busyScript)} ${shellQuote(inventory)}; else echo 'Install perl on this machine first.' >&2; exit 1; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
+    const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; ${runtimeWant}; if ${runtimeReady}; then echo current; elif test -e "$root/env/bin/python" || test -f "$root/env/.voice-setup"; then echo stale; else echo none; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; if ! test -d "$root"; then echo -; echo -; elif command -v perl >/dev/null; then perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my ($b, $n) = @ARGV; exec "/bin/sh", "-c", (flock(F, LOCK_SH | LOCK_NB) ? $n : $b) or die "exec: $!"' "$root/lock" ${shellQuote(busyScript)} ${shellQuote(inventory)}; else echo 'Install perl on this machine first.' >&2; exit 1; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
     const [hardware, rest = ""] = info.split("MARK\n"), restLines = rest.split("\n"), busy = restLines[0]?.trim() === "BUSY", files = busy ? "" : rest, tracked = busy ? (restLines[1] ?? "").trim() : "", [os, backend, runtimeState, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const setup = runtimeState === "stale" ? "stale" : runtimeState === "current" ? "current" : "none", vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
     const recommended = !os ? undefined : backend === "cuda" && setup !== "stale" && vram >= 8192 ? "full" : "nano";
@@ -86,7 +88,7 @@ export function voiceService(runtime: FleetRuntime) {
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
       models: ids.map((id, index) => {
         const file = busy ? (job?.model === id ? tracked : undefined) : files.split("\n")[index]?.trim();
-        return { id, name: models[id].name, bytes: models[id].bytes, known: !!os && !busy, downloaded: file === "ready", progress: Math.min(99, Math.floor(Number(file) / models[id].bytes * 100)) || 0, downloading: job?.model === id && !job.error };
+        return { id, name: models[id].name, bytes: models[id].bytes, known: !!os && !busy, downloaded: file === "ready", partial: /^\d+$/u.test(file ?? ""), progress: Math.min(99, Math.floor(Number(file) / models[id].bytes * 100)) || 0, downloading: job?.model === id && !job.error };
       }), error: error ?? job?.error,
     };
   }
@@ -108,7 +110,7 @@ export function voiceService(runtime: FleetRuntime) {
           const job: Download = { model: id, dest: key };
           downloads.set(slot, job);
           bump();
-          const install = `${runtimeWant}; test -x env/bin/python && test "$(cat env/.voice-setup 2>/dev/null)" = "$want" || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; rm -f env/.voice-setup; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; echo "$want" > env/.voice-setup; }`;
+          const install = `${runtimeWant}; ${runtimeReady} || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; rm -f env/.voice-setup; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; echo "$want" > env/.voice-setup; }`;
           const body = `set -eu; cd "$root"; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${install}`)}; test ! -f ${id}.gguf || exit 0; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
           void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
         } else if (b.action === "activate") {
@@ -124,7 +126,7 @@ export function voiceService(runtime: FleetRuntime) {
           current();
           const latest = cfg(), active = { ...latest.active };
           if (active[host.id] === id) delete active[host.id];
-          runtime.configStore.update({ voice: { ...latest, active } });
+          try { runtime.configStore.update({ voice: { ...latest, active } }); } catch (e) { throw Error(`The model was deleted, but Fleet could not save the active model selection: ${(e as Error).message}`); }
         }
       });
     }
@@ -151,7 +153,7 @@ export function voiceService(runtime: FleetRuntime) {
       text = z.object({ text: z.string() }).parse(await response.json()).text;
     } else {
       if (!snap.model) throw Error("Download and activate a local model in Settings > Voice.");
-      text = await run(snap.host, under('"$root/use.lock"', "SH", 30, "The voice runtime is being updated. Try recording again.", `cd "$root"; backend=auto; if ${cudaAvailable} && grep -q " cuda$" env/.voice-setup 2>/dev/null; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${snap.model}.gguf "$backend"`), audio, 110_000);
+      text = await run(snap.host, under('"$root/use.lock"', "SH", 30, "The voice runtime is being updated. Try recording again.", `cd "$root"; test -x env/bin/python && test -s env/.voice-setup || { echo 'The voice runtime is not ready. Use Update runtime in Settings > Voice.' >&2; exit 1; }; backend=auto; if ${cudaAvailable} && grep -q " cuda$" env/.voice-setup 2>/dev/null; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${snap.model}.gguf "$backend"`), audio, 110_000);
     }
     if (!text.trim()) throw Error("No speech detected. Try recording again.");
     return { text: text.trim() };
