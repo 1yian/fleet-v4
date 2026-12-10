@@ -58,13 +58,14 @@ function DependencyRail({ rail }: { rail: NonNullable<NavNode["rail"]> }) {
   const { depth, through, incoming, outgoing } = rail;
   const line = "absolute bg-[var(--border-strong)]";
   const vertical = `${line} w-px`;
+  const straight = incoming === "straight";
   return <span aria-hidden data-dependency-rail className="pointer-events-none absolute inset-x-0 top-0 -bottom-0.5" style={{ maskImage: `radial-gradient(circle at ${dotX(depth)}px ${dotY}px, transparent 4.5px, black 5.5px)` }}>
     {through.map((axis) => <span key={axis} className={`${vertical} inset-y-0`} style={{ left: dotX(axis) - 0.5 }} />)}
-    {incoming && <>
+    {incoming && !straight && <>
       <span className={`${vertical} top-0 ${incoming === "branch" ? "bottom-0" : ""}`} style={{ left: dotX(depth - 1) - 0.5, height: incoming === "end" ? dotY : undefined }} />
       <span className={`${line} h-px`} style={{ left: dotX(depth - 1), top: dotY - 0.5, width: DEPENDENCY_STEP }} />
     </>}
-    {outgoing && <span className={`${vertical} bottom-0`} style={{ left: dotX(depth) - 0.5, top: dotY }} />}
+    {(straight || outgoing) && <span className={`${vertical} ${straight ? "top-0" : ""} ${outgoing ? "bottom-0" : ""}`} style={{ left: dotX(depth) - 0.5, top: straight ? undefined : dotY, height: outgoing ? undefined : dotY }} />}
   </span>;
 }
 
@@ -90,7 +91,7 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
     if (!children.length) return null;
     return (
       <Collapsible open={expanded}>
-        <ul inert={!expanded} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
+        <ul inert={!expanded} style={n.initiative ? { marginLeft: dotX(0) - 0.5 } : undefined} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
           {children.map(row)}
           {children.length < n.children.length && <li><button type="button" onClick={() => setClosedLimits((p) => ({ ...p, [n.key]: (p[n.key] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))} className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">Show older…</button></li>}
         </ul>
@@ -133,8 +134,11 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
       );
     }
     if (initiative) {
+      const status = n.status;
+      const allClosed = n.cardCount > 0 && n.closedCount === n.cardCount;
+      const tooltip = [initiative.title, status ? CARD_STATUS_LABELS[status] : null, initiative.summary || null].filter(Boolean).join(" · ");
       return (
-        <li key={n.key}>
+        <li key={n.key} data-initiative-id={initiative.id} data-initiative-status={status}>
           <div className="group flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 text-[var(--text-secondary)]">
             {editingInitKey === n.key ? (
               <form onSubmit={(e) => { e.preventDefault(); const t = editTitle.trim(); setEditingInitKey(null); if (t && onRenameInitiative) void onRenameInitiative(initiative.id, t); }} className="flex flex-1 min-w-0 items-center gap-1 py-1 pl-2 pr-1.5">
@@ -143,7 +147,10 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
               </form>
             ) : (
               <>
-                <button type="button" onClick={() => save(n.key, !expanded)} aria-expanded={expanded} title={initiative.summary ? `${initiative.title} - ${initiative.summary}` : initiative.title} className="fleet-press flex flex-1 min-w-0 items-center gap-2 py-1.5 pl-2 pr-1.5 text-left text-[13px] cursor-pointer"><span className="truncate font-medium text-[var(--text-primary)]/90">{n.title}</span></button>
+                <button type="button" onClick={() => save(n.key, !expanded)} aria-expanded={expanded} title={tooltip} style={{ paddingLeft: dotInset(0) }} className="fleet-press flex flex-1 min-w-0 items-center gap-1.5 py-1.5 pr-1.5 text-left text-[13px] cursor-pointer">
+                  {status && <span className="flex shrink-0"><CardStatusGlyph status={status} rollup /></span>}
+                  <span className={`truncate font-medium ${allClosed ? "text-[var(--text-muted)]" : "text-[var(--text-primary)]/90"}`}>{n.title}</span>
+                </button>
                 <div className="hidden group-hover:flex group-focus-within:flex items-center pr-1.5 gap-0.5">
                   {onRenameInitiative && <button type="button" title="Rename initiative" aria-label={`Rename ${n.title}`} onClick={() => { setEditTitle(initiative.title); setEditingInitKey(n.key); }} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] cursor-pointer"><Pencil size={12} /></button>}
                   {onDeleteInitiative && <button type="button" title="Ungroup cards (keeps all cards)" aria-label={`Ungroup ${n.title}`} onClick={() => void onDeleteInitiative(initiative.id)} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-active)] cursor-pointer"><X size={12} /></button>}
