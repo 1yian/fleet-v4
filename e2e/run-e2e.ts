@@ -143,7 +143,7 @@ async function verifyJarvisCore() {
             resumedPrompt = user;
             return fauxAssistantMessage([fauxToolCall("bash", { command: `echo v3 > app.txt && ${workerCommit} && fleet-worker report --status merged --summary "Finished after First Mate reply" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
           }
-          if (user.includes("Verify captain_zoom and merge lock")) {
+          if (user.includes("Verify captain_zoom and ready-to-merge")) {
             if (tools === 0) {
               const anchorMatch = /Captain chat anchor:\s*#(\d+)/u.exec(user);
               const anchorId = anchorMatch ? Number(anchorMatch[1]) : 0;
@@ -153,7 +153,10 @@ async function verifyJarvisCore() {
               capturedCaptainZoomText = ctx.lastToolResult;
               return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status in-review --summary "Running no-mistakes validation"' })], { stopReason: "toolUse" });
             }
-            return fauxAssistantMessage([fauxToolCall("bash", { command: `fleet-worker lock acquire && echo v2 > app.txt && ${workerCommit} && fleet-worker lock release && fleet-worker report --status merged --summary "Merged cleanly via worker lock" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
+            return fauxAssistantMessage([fauxToolCall("bash", { command: `echo v2 > app.txt && ${workerCommit} && fleet-worker report --status ready-to-merge --summary "Verified and ready for mate merge" --commit "$(git rev-parse HEAD)" --pr "https://github.com/1yian/fleet-v4/pull/999" --evidence "tests clean"` })], { stopReason: "toolUse" });
+          }
+          if (user.includes("Approved - rebase and merge")) {
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status merged --summary "Merged cleanly after mate approval" --commit "$(git rev-parse HEAD)" --pr "https://github.com/1yian/fleet-v4/pull/999"' })], { stopReason: "toolUse" });
           }
           return undefined;
         },
@@ -180,25 +183,30 @@ async function verifyJarvisCore() {
     const dated = runtime.optchat.date("firstmate", captainId);
     assert(dated.includes("T") && dated.endsWith("Z"), `Expected ISO date for message ${captainId}: ${dated}`);
 
-    const cardA = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Jarvis worker task", body: "Verify captain_zoom and merge lock" });
+    const cardA = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Jarvis worker task", body: "Verify captain_zoom and ready-to-merge" });
     assert(cardA.captainMsgId === captainId, `Expected auto-stamped captainMsgId=${captainId}, got ${cardA.captainMsgId}`);
     const depCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Dependent task", body: "Runs after cardA merges", needs: [cardA.id] });
     assert(depCard.state === "waiting", "Dependent card must wait until cardA merges");
 
     const tok1 = runtime.mintAxiToken({ role: "worker", cardId: cardA.id, mateId: "firstmate", convId: "conv-a", epoch: cardA.epoch });
-    const tok2 = runtime.mintAxiToken({ role: "worker", cardId: depCard.id, mateId: "firstmate", convId: "conv-b", epoch: depCard.epoch });
-    const lock1 = await runtime.executeAxi(tok1, ["lock", "acquire"]);
-    const lock2 = await runtime.executeAxi(tok2, ["lock", "acquire"]);
-    assert(lock1.exitCode === 0 && lock2.exitCode === 1 && lock2.stdout.includes("currently held"), `Expected lock contention: ${lock1.stdout} / ${lock2.stdout}`);
-    const lockRel = await runtime.executeAxi(tok1, ["lock", "release"]);
-    assert(lockRel.exitCode === 0, `Lock release failed: ${lockRel.stdout}`);
+    const removedLock = await runtime.executeAxi(tok1, ["lock", "acquire"]);
+    assert(removedLock.exitCode === 2 && removedLock.stdout.includes("unknown command 'lock'"), `Expected removed merge lock CLI to be rejected: ${removedLock.stdout}`);
 
     const claimedA = runtime.cards.claimCard(cardA.id)!;
     await runtime.runWorkerCard(claimedA);
     assert(capturedCaptainZoomText.includes(exactCaptainPhrase), `Worker captain_zoom did not receive verbatim captain text: ${capturedCaptainZoomText}`);
-    assert(runtime.cards.get(cardA.id)?.state === "done", `Expected worker merged report to close cardA, got ${runtime.cards.get(cardA.id)?.state}`);
+    const readyA = runtime.cards.get(cardA.id)!;
+    assert(readyA.state === "held" && readyA.holder === "firstmate" && readyA.workerStatus === "ready-to-merge" && readyA.prUrl === "https://github.com/1yian/fleet-v4/pull/999", `Expected ready-to-merge hold for firstmate: ${JSON.stringify(readyA)}`);
+    assert(runtime.cards.get(depCard.id)?.state === "waiting", "Dependent card must remain waiting until mate approves merge");
+    const readyWake = runtime.cards.dequeueWakes("firstmate");
+    assert(Boolean(readyWake?.terminal && readyWake.notes.some((n) => n.includes(cardA.id) && n.includes("ready-to-merge"))), `Expected terminal ready-to-merge wake for firstmate: ${JSON.stringify(readyWake)}`);
+    if (readyWake) runtime.cards.ackWakes("firstmate", readyWake.batchId, readyWake.notes);
+    const opTok = runtime.getOperatorToken();
+    const approveRes = await runtime.executeAxi(opTok, ["return", cardA.id, "--summary", "Approved - rebase and merge"]);
+    assert(approveRes.exitCode === 0 && runtime.cards.get(cardA.id)?.state === "queued" && runtime.cards.get(cardA.id)?.workerStatus === null, `Expected mate approval to re-queue ready-to-merge card: ${approveRes.stdout}`);
+    await runtime.runWorkerCard(runtime.cards.claimCard(cardA.id)!);
+    assert(runtime.cards.get(cardA.id)?.state === "done" && runtime.cards.get(cardA.id)?.workerStatus === null, `Expected worker merged report to close cardA, got ${runtime.cards.get(cardA.id)?.state}`);
     assert(runtime.cards.get(depCard.id)?.state === "queued", `Expected dependent card to unlock on merged report, got ${runtime.cards.get(depCard.id)?.state}`);
-    assert(runtime.cards.getRepoLock(repo.id) === null, "Repo merge lock must be free after worker finishes");
     runtime.cards.cancelCard(depCard.id, "Cleanup", "captain");
 
     runtime.cards.enqueueSystemWake("firstmate", "routine.noise", "Routine noise ping that can be ignored", {}, { terminal: false });
@@ -214,7 +222,6 @@ async function verifyJarvisCore() {
     if (resurfacedBatch) runtime.cards.ackWakes("firstmate", resurfacedBatch.batchId, resurfacedBatch.notes);
     runtime.cards.cancelCard(staleCard.id, "Cleanup", "captain");
 
-    const opTok = runtime.getOperatorToken();
     const chipRes = await runtime.executeAxi(opTok, ["dispatch", "--title", "Chip proof", "--body", "Verify structured action"]);
     assert(chipRes.exitCode === 0 && chipRes.action?.kind === "dispatch" && Boolean(chipRes.action.cardId), `Expected structured action chip: ${JSON.stringify(chipRes.action)}`);
 
@@ -247,7 +254,7 @@ async function verifyJarvisCore() {
     await runtime.dreamMate("firstmate");
     assert(synthesisSawCharter, "Memory synthesis must receive Dreamer custom instructions");
 
-    console.log("PASS: Real OptChat folding/zoom, captain_zoom + auto-stamped anchors, Dreamer zoom/captain_zoom/charter, worker merge lock + in-review/merged, Jev wake/stale screening & structured action chips.");
+    console.log("PASS: Real OptChat folding/zoom, captain_zoom + auto-stamped anchors, Dreamer zoom/captain_zoom/charter, ready-to-merge mate approval + in-review/merged, Jev wake/stale screening & structured action chips.");
   } finally { server.stop(true); await runtime.stop(); runtime.cards.close(); }
 }
 
@@ -311,7 +318,7 @@ async function run() {
   try {
     await runtime.start();
     const secretPlain = "sk-fleet-e2e-SUPERSECRET-99887766", secretB64 = Buffer.from(secretPlain).toString("base64");
-    const multiplyTask = { title: "Add multiply helper with test", body: "In src/math.ts, add `export function multiply(a: number, b: number): number { return a * b; }`, add a bun test in src/math.test.ts, run `bun test`, commit, acquire merge lock, merge to main, release lock, and report merged." };
+    const multiplyTask = { title: "Add multiply helper with test", body: "In src/math.ts, add `export function multiply(a: number, b: number): number { return a * b; }`, add a bun test in src/math.test.ts, run `bun test`, commit, merge to main, and report merged." };
     const decisionCard = runtime.cards.create({
       mate: "firstmate", title: "Connect remote build machine?", body: "Detected build-box on Tailscale with 16 cores. Connect it as an SSH worker host?", state: "held", holder: "captain",
       cardUi: { summary: "build-box is online on Tailscale and has spare cores for heavy builds.", recommendation: "Connect build-box and keep the laptop for iOS / macOS work.", consequences: "Web app and Linux tasks run remotely over SSH without heating your laptop.", actions: [{ id: "approve", label: "Connect build-box", style: "primary", isDefault: true, declines: false, effect: "approve" }, { id: "decline", label: "Stay local only", style: "danger", isDefault: false, declines: true, effect: "decline" }], uiState: {} },
@@ -485,6 +492,15 @@ async function run() {
     const showOlder = (p: CdpPage, id: string) => p.clickText(`${projectGroup(id)} li > button:not([inert] *)`, /^\s*Show older…\s*$/);
     const satisfied = primaryHistory[0]!, blockedBy = primaryHistory[1]!;
     const open = runtime.cards.create({ mate: "firstmate", project: blockedBy.project, title: "Sidebar open task", body: "Sidebar dependency fixture", state: "held", needs: [satisfied.id, blockedBy.id] });
+    const readyCard = runtime.cards.create({ mate: "firstmate", project: "demo-app", title: "Billing webhook PR", body: "Ready to merge UI proof", state: "queued" });
+    const readyClaimed = runtime.cards.claimCard(readyCard.id)!;
+    runtime.cards.recordWorkerReport(readyCard.id, readyClaimed.epoch, { status: "ready-to-merge", summary: "Webhook verified and ready to merge", pr: "https://github.com/1yian/fleet-v4/pull/777" });
+    await page.waitForSelector(`aside [data-card-id="${readyCard.id}"]`);
+    assert(await page.eval(`document.querySelector('aside [data-card-id="${readyCard.id}"]')?.textContent?.includes('Ready to merge')`), "Sidebar must label ready-to-merge card distinctly");
+    await page.clickSelector(`aside [data-card-id="${readyCard.id}"] button`);
+    await page.waitForSelector('main header [title="Ready to merge"]');
+    await page.waitForSelector('main a[href="https://github.com/1yian/fleet-v4/pull/777"]');
+    runtime.cards.cancelCard(readyCard.id, "Cleanup", "captain");
     const rows = (ids: string[]) => `document.querySelectorAll(${JSON.stringify(ids.map((id) => `aside [data-card-id="${id}"]`).join(","))})`;
     const primary = rows(primaryHistory.map((c) => c.id)), secondary = rows(secondaryHistory.map((c) => c.id)), options = 'aside button[aria-label="Workspace options"]', toggle = 'aside [role="menuitemcheckbox"]';
     await page.waitForSelector(`aside [data-card-id="${open.id}"]`);

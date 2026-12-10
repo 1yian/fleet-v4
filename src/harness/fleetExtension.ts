@@ -49,7 +49,7 @@ const FULL_RULES = "Use bash for git, tests, and Fleet CLI commands. Use read/ed
 const READONLY_RULES = "This session is read-only. Never modify files or state directly.";
 const ROLE_TOOLS: Record<"mate" | "worker" | "dreamer", string> = {
   mate: "bash, read, write, edit, codemode, web_fetch, zoom, date (and captain_zoom/captain_date for lane mates). Use `fleet` CLI via bash for cards, dispatches, setup, and UI.",
-  worker: "bash, read, write, edit, codemode, web_fetch, captain_zoom, captain_date. Use `fleet-worker` CLI via bash for status reports, handoffs, and per-project merge locks.",
+  worker: "bash, read, write, edit, codemode, web_fetch, captain_zoom, captain_date. Use `fleet-worker` CLI via bash for status reports and handoffs.",
   dreamer: "bash (read-only), read, codemode, web_fetch, zoom, date, captain_zoom, captain_date. Use `fleet-dreamer` CLI via bash to inspect state and emit alerts.",
 };
 
