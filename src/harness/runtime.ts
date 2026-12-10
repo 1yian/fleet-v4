@@ -306,22 +306,16 @@ export class FleetRuntime {
     for (const file of readdirSync(this.chatLogDir).filter((f) => f.endsWith(".json"))) {
       const history = this.getChatHistory(file.slice(0, -5));
       for (const saved of history.filter((m) => m.awaitingReply || (m.cardReply?.kind && m.archived === false))) {
-        let msg = saved;
-        const cardReply = msg.cardReply;
-        if (msg.awaitingReply && cardReply && !cardReply.kind && msg.id.startsWith("captain-")) {
-          const entryId = msg.id.slice("captain-".length);
-          const kind = cardDecisionKind(this.cards.listEntries(cardReply.id).find((entry) => entry.id === entryId));
-          if (kind) msg = { ...msg, cardReply: { ...cardReply, kind } };
-        }
-        if (msg.cardReply?.kind && (!msg.awaitingReply || history.some((m) => m.id === `${msg.id}-a`))) {
+        const msg = this.classifyPendingCardReply(saved);
+        if (msg.cardReply?.kind && (!msg.awaitingReply || this.hasCardAcknowledgement(msg, history))) {
           const archived = this.reconcileCardArchive(msg);
           if (msg.awaitingReply || archived !== msg) this.trySaveCardReply({ ...archived, awaitingReply: undefined, delivery: undefined });
           continue;
         }
-        if (msg !== saved) this.appendChatMessage(msg.mateId, msg);
+        if (msg !== saved) this.trySaveCardReply(msg);
         const savedResume = history.find((m) => m.id === `${msg.id}-resume`);
         const note = savedResume?.text ?? this.restartNotice(msg);
-        this.appendChatMessage(msg.mateId, { id: `${msg.id}-resume`, mateId: msg.mateId, role: "system", text: note, ts: Date.now() });
+        this.saveRestartNotice(msg, note);
         void this.mateTurns.run(msg.mateId, () => this.runMateTurn(msg.mateId, msg, note)).catch((e) => this.bus.publish("chat.resume_error", { mateId: msg.mateId, reason: this.scrub(String(e)) }));
       }
     }
@@ -519,7 +513,14 @@ export class FleetRuntime {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
-    for (const [mateId, history] of this.chatMessages) { const tools = this.getLiveStream(mateId).activeTools.filter((t) => t.status === "running").map((t) => t.summary); for (const input of history.filter((m) => m.awaitingReply)) this.appendChatMessage(mateId, { id: `${input.id}-resume`, mateId, role: "system", ts: Date.now(), text: this.restartNotice(input, tools) }); }
+    for (const [mateId, history] of this.chatMessages) {
+      const tools = this.getLiveStream(mateId).activeTools.filter((t) => t.status === "running").map((t) => t.summary);
+      for (const saved of history.filter((m) => m.awaitingReply)) {
+        const input = this.classifyPendingCardReply(saved);
+        if (input.cardReply?.kind && this.hasCardAcknowledgement(input, history)) continue;
+        this.saveRestartNotice(input, this.restartNotice(input, tools));
+      }
+    }
     this.stopGrouping?.(); this.stopDreamCardWatch?.(); await Promise.allSettled(this.backgroundTicks);
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
@@ -604,6 +605,21 @@ export class FleetRuntime {
 
   async stopChat(mateId: string) { await this.captainInboxes.get(mateId)?.stop(); }
   async withdrawChat(mateId: string, id: string) { const ok = (await this.captainInboxes.get(mateId)?.withdraw(id)) === "aborted"; if (ok) this.updateDelivery(mateId, id, "withdrawn"); return ok; }
+  private classifyPendingCardReply(row: ChatMessage): ChatMessage {
+    const reply = row.cardReply;
+    if (!row.awaitingReply || !reply || reply.kind || !row.id.startsWith("captain-")) return row;
+    const entryId = row.id.slice("captain-".length);
+    const kind = cardDecisionKind(this.cards.listEntries(reply.id).find((entry) => entry.id === entryId));
+    return kind ? { ...row, cardReply: { ...reply, kind } } : row;
+  }
+  private hasCardAcknowledgement(row: ChatMessage, history: readonly ChatMessage[]) {
+    return history.some((message) => message.id === `${row.id}-a`);
+  }
+  private saveRestartNotice(input: ChatMessage, text: string) {
+    const notice: ChatMessage = { id: `${input.id}-resume`, mateId: input.mateId, role: "system", text, ts: Date.now() };
+    if (input.cardReply?.kind) this.trySaveCardReply(notice, input);
+    else this.appendChatMessage(input.mateId, notice);
+  }
   private restartNotice(msg: ChatMessage, incompleteTools: readonly string[] = []) {
     if (msg.cardReply?.kind) {
       return `Fleet restarted before acknowledging card ${msg.cardReply.id} (${msg.cardReply.title}).${incompleteTools.length ? " Some tool work may be incomplete." : ""} Continuing.`;
@@ -663,9 +679,9 @@ export class FleetRuntime {
     this.bus.publish("chat.card_reply_error", { mateId: row.mateId, cardId: row.cardReply?.id, reason: this.scrub(String(error)) });
   }
 
-  private trySaveCardReply(row: ChatMessage): boolean {
+  private trySaveCardReply(row: ChatMessage, source = row): boolean {
     try { this.appendChatMessage(row.mateId, row); return true; }
-    catch (error) { this.reportCardReplyError(row, error); return false; }
+    catch (error) { this.reportCardReplyError(source, error); return false; }
   }
 
   private receiveCaptainCardReply(card: Card, entry: Entry, deliver = true) {

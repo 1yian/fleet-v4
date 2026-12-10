@@ -273,6 +273,7 @@ try {
   assert(recoveredConfirm && recoveredConfirm.archived === undefined, "Restart retains the bubble and persists archive cleanup when chat writes recover");
   assert(recoveredExport && recoveredExport.awaitingReply === undefined, "Restart retains the bubble and persists acknowledgement cleanup when chat writes recover");
   assert.equal(recoveredChat.filter((m) => m.role === "assistant" && m.text === exportAck).length, 1, "Cleanup leaves one export acknowledgement");
+  assert(!recoveredChat.some((m) => m.id === `${exportBubble.id}-resume`), "Shutdown does not add a restart notice for an already acknowledged decision");
   fixture.runtime.optchat.append("legacy-gap", "user", "New turn after recovery");
   assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "legacy-gap"), recoveredGapEntries, "Recovered legacy history accepts the next sequential entry");
   assert(readFileSync(legacyGapPath, "utf8").startsWith(`${legacyGapLog}\n`), "Appending preserves every legacy byte and supplies the missing separator");
@@ -419,10 +420,31 @@ try {
   assert.equal(savedResume?.text, `${noticePrefix} Some tool work may be incomplete. Continuing.`, "Shutdown reports actual running tool work without exposing its command");
   const oldDecision = savedChat.find((m) => m.id === decisionId);
   assert(oldDecision?.awaitingReply && oldDecision.cardReply, "Upgrade starts with a pending card reply");
-  writeFileSync(chatFile, JSON.stringify(savedChat.map((m) => m.id === decisionId
+  const legacyPendingChat = savedChat.map((m) => m.id === decisionId
     ? { ...oldDecision, archived: undefined, cardReply: { ...oldDecision.cardReply, kind: undefined } }
-    : m.id === resumeId ? { ...m, text: savedNotice } : m)));
+    : m);
+  const pendingWithoutNotice = JSON.stringify(legacyPendingChat.filter((m) => m.id !== resumeId));
+  writeFileSync(chatFile, pendingWithoutNotice);
   failRestartAck = true;
+  mkdirSync(chatTempPath);
+  try {
+    fixture = await start();
+    const { runtime } = fixture;
+    const decisionSaveErrors = () => runtime.bus.recent().filter((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === restartAckCard.id).length;
+    assert.equal(decisionSaveErrors(), 2, "Startup reports both the failed legacy backfill and the failed resume notice");
+    const history = runtime.getChatHistory("firstmate");
+    const pending = history.find((m) => m.id === decisionId);
+    assert.equal(pending?.awaitingReply, oldDecision.awaitingReply, "The unfinished decision remains pending during the outage");
+    assert.equal(pending?.cardReply?.kind, undefined, "A failed backfill does not appear in live history");
+    assert(!history.some((m) => m.id === resumeId), "A failed notice save does not appear in live history");
+    await fixture.close(true);
+    fixture = undefined;
+    assert.equal(decisionSaveErrors(), 3, "Shutdown reports the failed notice and still completes");
+    assert.equal(readFileSync(chatFile, "utf8"), pendingWithoutNotice, "Neither lifecycle operation changes the saved chat during the outage");
+    assert(!runtime.bus.recent().some((e) => e.type === "chat.message" && [decisionId, resumeId].includes((e.data["message"] as ChatMessage).id)), "Failed lifecycle writes are not broadcast");
+  } finally { rmdirSync(chatTempPath); }
+  writeFileSync(chatFile, JSON.stringify(legacyPendingChat.map((m) => m.id === resumeId ? { ...m, text: savedNotice } : m)));
+  failedAckCalls = 0;
   fixture = await start();
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.text.includes("Card acknowledgement not delivered (model_error)")), "failed acknowledgement recovery");
   assert.equal(failedAckCalls, 1, "One restart sends only one fresh acknowledgement request after the terminal acknowledgement");
