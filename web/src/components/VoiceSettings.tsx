@@ -31,7 +31,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     const timer = window.setTimeout(() => {
       void api.voice().then(next => {
         if (cancelled) return;
-        setStatus(prev => prev && next.provider === "local" && (!next.observed || next.busy) && prev.route === next.route ? { ...prev, observed: next.observed, busy: next.busy, error: next.error, models: next.busy ? prev.models.map(model => { const live = next.models.find(item => item.id === model.id); return { ...model, known: false, downloading: !!live?.downloading, progress: live?.downloading ? live.progress : model.progress }; }) : prev.models } : next); setStale(false); setHoldMic(false); setLoaded(wanted); setAttempt(0); setLoadError("");
+        setStatus(prev => prev && next.provider === "local" && (!next.observed || next.busy) && prev.route === next.route ? { ...prev, observed: next.observed, busy: next.busy, error: next.error, models: prev.models.map(model => { const live = next.models.find(item => item.id === model.id); return { ...model, known: false, downloading: !!live?.downloading, progress: live?.downloading ? live.progress : model.progress }; }) } : next); setStale(false); setHoldMic(false); setLoaded(wanted); setAttempt(0); setLoadError("");
       }, err => {
         if (cancelled) return;
         setLoadError(err instanceof Error ? err.message : String(err)); setAttempt(n => n + 1);
@@ -82,7 +82,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
       {status && shownError && <p role="alert" className="px-5 py-3 text-[13px] text-[var(--danger)]">{shownError}</p>}
     </SettingSection>
     {status?.provider === "local" && <SettingSection title="Local models" description="Download a model to this machine, then make it active for dictation.">
-      {status.models.map(model => <SettingRow key={model.id} label={model.name} description={`${model.bytes < 1e9 ? `${Math.round(model.bytes / 1e6)} MB` : `${(model.bytes / 1e9).toFixed(2)} GB`} · Q8_0 · ${model.downloading ? model.progress ? `Downloading ${model.progress}%` : "Preparing download…" : !model.known ? "Machine busy" : model.downloaded ? "Downloaded" : "Not downloaded"}`} vertical>
+      {status.models.map(model => <SettingRow key={model.id} label={model.name} description={`${model.bytes < 1e9 ? `${Math.round(model.bytes / 1e6)} MB` : `${(model.bytes / 1e9).toFixed(2)} GB`} · Q8_0 · ${model.downloading ? model.progress ? `Downloading ${model.progress}%` : "Preparing download…" : !model.known ? status.busy ? "Machine busy" : "Status unknown" : model.downloaded ? "Downloaded" : "Not downloaded"}`} vertical>
         <div className="flex flex-wrap items-center gap-2">
           {status.recommended === model.id && <Badge tone="info">Recommended</Badge>}
           {model.downloaded && model.id === status.active && <Badge tone="ok">Active</Badge>}

@@ -26,9 +26,11 @@ pcm = subprocess.run(['ffmpeg','-v','error','-protocol_whitelist','pipe','-i','p
 with t.Model(sys.argv[1], backend=sys.argv[2]) as model, model.session() as session:
     print(session.run(array.array('f', pcm), language='en').text)`;
 
-const inventory = `for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif n=$(wc -c < "$root/$m.part" 2>/dev/null); then echo $n; elif test -f "$root/$m.gguf"; then echo ready; else echo -; fi; done`;
+const inventory = `for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif n=$(wc -c < "$root/$m.part" 2>/dev/null); then echo $n; else echo -; fi; done`;
 
-const lockRun = `command -v perl >/dev/null || { echo 'Install perl on this machine first.' >&2; exit 1; }; perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my $ok = 0; for (1 .. 50) { if (flock(F, LOCK_EX | LOCK_NB)) { $ok = 1; last } select(undef, undef, undef, 0.1) } $ok or do { print STDERR "This model is busy on the machine. Wait for the other transfer to finish.\\n"; exit 75 }; exec @ARGV or die "exec: $!"'`;
+const lockCmd = (mode: "EX" | "SH", seconds: number, busy: string) => `command -v perl >/dev/null || { echo 'Install perl on this machine first.' >&2; exit 1; }; perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my $ok = 0; for (1 .. ${seconds * 10}) { if (flock(F, LOCK_${mode} | LOCK_NB)) { $ok = 1; last } select(undef, undef, undef, 0.1) } $ok or do { print STDERR "${busy}\\n"; exit 75 }; exec @ARGV or die "exec: $!"'`;
+const under = (lock: string, mode: "EX" | "SH", seconds: number, busy: string, command: string) => `${lockCmd(mode, seconds, busy)} ${lock} /bin/sh -c ${shellQuote(command)}`;
+const transferBusy = "This model is busy on the machine. Wait for the other transfer to finish.";
 
 type Download = { model: Model; dest: string; error?: string };
 
@@ -53,7 +55,7 @@ export function voiceService(runtime: FleetRuntime) {
   const run = async (host: HostConfig | undefined, command: string, stdin?: Blob, timeoutMs = 12_000) => {
     if (!host) throw Error(unavailable);
     const root = resolveRemotePathExpr(`${home(host)}/voice/${Buffer.from(host.id).toString("hex")}`);
-    const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; ${command}`, { timeoutMs, stdin });
+    const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; export root; ${command}`, { timeoutMs, stdin });
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
     return result.stdout.trim();
   };
@@ -68,7 +70,7 @@ export function voiceService(runtime: FleetRuntime) {
     const running = host && downloads.get(host.id), job = running && running.dest === dest(host) ? running : undefined;
     let error: string | undefined;
     const busyScript = job && !job.error ? `echo BUSY; wc -c < "$root/${job.model}.part" 2>/dev/null || echo -` : "echo BUSY";
-    const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; export root; if ! test -d "$root"; then echo -; echo -; elif command -v perl >/dev/null; then perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my ($b, $n) = @ARGV; exec "/bin/sh", "-c", (flock(F, LOCK_SH | LOCK_NB) ? $n : $b) or die "exec: $!"' "$root/lock" ${shellQuote(busyScript)} ${shellQuote(inventory)}; else echo 'Install perl on this machine first.' >&2; exit 1; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
+    const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; if ! test -d "$root"; then echo -; echo -; elif command -v perl >/dev/null; then perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my ($b, $n) = @ARGV; exec "/bin/sh", "-c", (flock(F, LOCK_SH | LOCK_NB) ? $n : $b) or die "exec: $!"' "$root/lock" ${shellQuote(busyScript)} ${shellQuote(inventory)}; else echo 'Install perl on this machine first.' >&2; exit 1; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
     const [hardware, rest = ""] = info.split("MARK\n"), restLines = rest.split("\n"), busy = restLines[0]?.trim() === "BUSY", files = busy ? "" : rest, tracked = busy ? (restLines[1] ?? "").trim() : "", [os, backend, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
     const recommended = !os ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
@@ -79,7 +81,7 @@ export function voiceService(runtime: FleetRuntime) {
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
       models: ids.map((id, index) => {
         const file = busy ? (job?.model === id ? tracked : undefined) : files.split("\n")[index]?.trim();
-        return { id, name: models[id].name, bytes: models[id].bytes, known: !busy, downloaded: file === "ready", progress: Math.min(99, Math.floor(Number(file) / models[id].bytes * 100)) || 0, downloading: job?.model === id && !job.error };
+        return { id, name: models[id].name, bytes: models[id].bytes, known: !!os && !busy, downloaded: file === "ready", progress: Math.min(99, Math.floor(Number(file) / models[id].bytes * 100)) || 0, downloading: job?.model === id && !job.error };
       }), error: error ?? job?.error,
     };
   }
@@ -101,8 +103,9 @@ export function voiceService(runtime: FleetRuntime) {
           const job: Download = { model: id, dest: key };
           downloads.set(slot, job);
           bump();
-          const body = `set -eu; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
-          void run(host, `mkdir -p "$root"; export root; ${lockRun} "$root/lock" /bin/sh -c ${shellQuote(body)}`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
+          const install = `test -x env/bin/python && env/bin/python -c 'import transcribe_cpp' >/dev/null 2>&1 || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; }`;
+          const body = `set -eu; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${install}`)}; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
+          void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
         } else if (b.action === "activate") {
           await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
           current();
@@ -110,7 +113,7 @@ export function voiceService(runtime: FleetRuntime) {
           runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host.id]: id } } });
           bump();
         } else {
-          await run(host, `mkdir -p "$root"; export root; ${lockRun} "$root/lock" /bin/sh -c ${shellQuote(`rm -f "$root/${id}.gguf" "$root/${id}.part"`)}`);
+          await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, under('"$root/use.lock"', "EX", 30, "A recording is using this model. Try deleting again.", `rm -f "$root/${id}.gguf" "$root/${id}.part"`))}`);
           downloads.delete(slot);
           bump();
           current();
@@ -143,7 +146,7 @@ export function voiceService(runtime: FleetRuntime) {
       text = z.object({ text: z.string() }).parse(await response.json()).text;
     } else {
       if (!snap.model) throw Error("Download and activate a local model in Settings > Voice.");
-      text = await run(snap.host, `cd "$root"; backend=auto; if ${cudaAvailable}; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${snap.model}.gguf "$backend"`, audio, 110_000);
+      text = await run(snap.host, under('"$root/use.lock"', "SH", 30, "The voice runtime is being updated. Try recording again.", `cd "$root"; backend=auto; if ${cudaAvailable}; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${snap.model}.gguf "$backend"`), audio, 110_000);
     }
     if (!text.trim()) throw Error("No speech detected. Try recording again.");
     return { text: text.trim() };

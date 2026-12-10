@@ -13,7 +13,7 @@ Research checked 2026-12-10. For an editable composer, the useful metric is how 
 
 **Runtime smoke tests:** A ten-second synthetic English WAV ("Fleet is ready. Please review the settings and record a short message. The quick brown fox jumps over the lazy dog.") transcribed verbatim on both Groq Large V3 Turbo and maverick's M1 Pro. One direct Groq HTTPS request took 0.785 s. A fresh local transcribe.cpp v0.6.0 Python process with Nano Q8_0, Metal and `language="en"` took 7.244 s including ffmpeg conversion, model loading and Metal pipeline compilation. Neither is a browser latency measurement.
 
-**Microphone access:** Browsers treat plain `http://<machine>:4200` as an insecure context, so the microphone is blocked. Keep the HTTP address for localhost and expose Fleet to other devices over HTTPS, for example with Tailscale Serve: enable Serve for the machine in the Tailscale admin console, then run `tailscale serve --bg --https=443 http://127.0.0.1:4200` on it and open `https://<machine>.<tailnet>.ts.net`.
+**Microphone access:** Browsers treat plain `http://<machine>:4200` as an insecure context, so the microphone is blocked. Keep the HTTP address for localhost and expose Fleet to other devices over HTTPS, for example with Tailscale Serve: enable Serve for the machine in the Tailscale admin console, then run `tailscale serve --bg --https=443 http://127.0.0.1:4200` on it and open `https://<machine>.<tailnet>.ts.net`. Fleet accepts voice setting writes and recordings only from its own page origin. For another HTTPS reverse proxy, set the exact page origin when starting Fleet, for example `FLEET_VOICE_ORIGIN=https://fleet.example.com`.
 
 ## Browser results
 
