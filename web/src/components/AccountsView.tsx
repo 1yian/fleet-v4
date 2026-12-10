@@ -39,9 +39,10 @@ export function AccountsView() {
     catch { setMessage("Could not update account."); }
   };
 
+  const vertex = rows.find((a) => a.id === "google-vertex");
   return (
     <div className="space-y-5">
-      <div><h2 className="text-lg font-semibold">Accounts</h2><p className="text-sm text-[var(--text-secondary)]">Manage the subscriptions Fleet can use. Preferences apply within a provider.</p></div>
+      <div><h2 className="text-lg font-semibold">Accounts</h2><p className="text-sm text-[var(--text-secondary)]">Manage the accounts Fleet can use. Preferences apply within a provider.</p></div>
       {message && <p role="status" className="break-words">{message}</p>}
       {flow && (
         <SettingSection title="Finish sign-in">
@@ -89,6 +90,9 @@ export function AccountsView() {
           </SettingSection>
         );
       })}
+      <SettingSection title="Google Vertex AI" description="Uses Google Cloud credentials configured on this host">
+        <div className="p-4 text-sm"><Badge tone={vertex?.healthy ? "ok" : "warn"}>{vertex?.status ?? "Not connected"}</Badge></div>
+      </SettingSection>
       <SettingSection title="Antigravity" description="One active account per computer">
         <p className="p-4 text-sm">{agy === null ? "Client detection disabled. Set FLEET_ANTIGRAVITY=1 to check this host." : agy ? "agy detected. Sign in or switch accounts in the installed client." : "Install the agy client on this host and sign in there."} Fleet does not route Antigravity requests yet.</p>
       </SettingSection>
