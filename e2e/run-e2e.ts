@@ -620,6 +620,7 @@ async function run() {
       })()`);
       assert(accountFit.labelTruncated && accountFit.labelInside, `Connected account label must truncate inside its section on a 390px phone: ${JSON.stringify(accountFit)}`);
       await page.clickText(`${quickCard} button`, "Edit");
+      await page.waitFor(`document.querySelector('${quickCard} select[aria-label="Account 1"]')?.value === 'openai-codex'`, "Pinned account retained after reopening the editor");
       await page.clickText(`${quickCard} button`, "Reset to default");
       await page.waitFor(`!document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick pin reset to default");
       runtime.router.accounts.patch("openai-codex", { name: codexName });

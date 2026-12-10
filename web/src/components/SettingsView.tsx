@@ -195,7 +195,7 @@ function ModelsSafetySection({ data }: { data: BootstrapPayload }) {
       <SettingRow label="Secret scrubber" description={`${data.scrubber.registeredSecrets} secret(s) tracked · ${data.scrubber.totalRedactions} redaction(s)`}><Badge tone="ok">Active</Badge></SettingRow>
     </SettingSection>
     <SettingSection title="Connected model accounts" description="Automatic failover pool shared across Mates and Workers.">
-      {data.accounts.map((acc) => <SettingRow key={acc.id} label={acc.name !== acc.id ? `${acc.name} (${acc.id})` : acc.id} description={`${acc.family} · ${acc.authType} · ${acc.requests} req · ${(acc.inputTokens + acc.outputTokens).toLocaleString()} tokens`}><Badge tone={acc.healthy ? "ok" : "warn"}>{acc.status}</Badge></SettingRow>)}
+      {data.accounts.map((acc) => <SettingRow key={acc.id} truncateLabel label={acc.name !== acc.id ? `${acc.name} (${acc.id})` : acc.id} description={`${acc.family} · ${acc.authType} · ${acc.requests} req · ${(acc.inputTokens + acc.outputTokens).toLocaleString()} tokens`}><Badge tone={acc.healthy ? "ok" : "warn"}>{acc.status}</Badge></SettingRow>)}
     </SettingSection>
   </div>;
 }

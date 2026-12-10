@@ -314,10 +314,10 @@ export const SettingSection = ({ title, description, action, children }: { title
   </section>
 );
 
-export const SettingRow = ({ label, description, children, vertical = false }: { label: string; description?: string; children: ReactNode; vertical?: boolean }) => (
+export const SettingRow = ({ label, description, children, vertical = false, truncateLabel = false }: { label: string; description?: string; children: ReactNode; vertical?: boolean; truncateLabel?: boolean }) => (
   <div className={vertical ? "px-5 py-4 space-y-2.5" : "px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"}>
     <div className="min-w-0">
-      <div title={label} className="truncate text-[14.5px] font-medium text-[var(--text-primary)]">{label}</div>
+      <div {...(truncateLabel ? { title: label } : {})} className={`text-[14.5px] font-medium text-[var(--text-primary)] ${truncateLabel ? "truncate" : ""}`}>{label}</div>
       {description && <div className="mt-0.5 text-[13px] text-[var(--text-muted)]">{description}</div>}
     </div>
     <div className={vertical ? "" : "shrink-0 flex items-center gap-2.5"}>{children}</div>

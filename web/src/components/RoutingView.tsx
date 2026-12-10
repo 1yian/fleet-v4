@@ -214,7 +214,7 @@ function TierEditor({
   data: RoutingStatus;
   busy: boolean;
   onBusy: (busy: boolean) => void;
-  onDone: () => void;
+  onDone: () => Promise<void>;
   onCancel: () => void;
 }) {
   const nextUid = useRef(1);
@@ -294,7 +294,7 @@ function TierEditor({
     setError("");
     try {
       await api.saveRoute(tier.id, reset ? { chain: null } : { chain: draft.map((d) => d.spec) });
-      onDone();
+      await onDone();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -452,17 +452,22 @@ function TierCard({
   tier,
   data,
   editing,
+  saving,
+  locked,
+  onSavingChange,
   onToggleEdit,
   onSaved,
 }: {
   tier: Tier;
   data: RoutingStatus;
   editing: boolean;
+  saving: boolean;
+  locked: boolean;
+  onSavingChange: (saving: boolean) => void;
   onToggleEdit: () => void;
-  onSaved: () => void;
+  onSaved: () => Promise<void>;
 }) {
   const accountNames = useMemo(() => new Map(data.accounts.map((a) => [a.id, a.name])), [data.accounts]);
-  const [saving, setSaving] = useState(false);
 
   return (
     <article
@@ -490,7 +495,7 @@ function TierCard({
             <span className="hidden sm:inline-flex">
               <Badge tone={tier.overridden ? "info" : "neutral"}>{tier.source}</Badge>
             </span>
-            <Button size="xs" variant="secondary" aria-expanded={editing} disabled={saving} onClick={onToggleEdit}>
+            <Button size="xs" variant="secondary" aria-expanded={editing} disabled={locked} onClick={onToggleEdit}>
               {editing ? "Close" : <><Pencil className="h-3 w-3" /> Edit</>}
             </Button>
           </div>
@@ -501,7 +506,7 @@ function TierCard({
       </header>
 
       {editing ? (
-        <TierEditor tier={tier} data={data} busy={saving} onBusy={setSaving} onDone={onSaved} onCancel={onToggleEdit} />
+        <TierEditor tier={tier} data={data} busy={saving} onBusy={onSavingChange} onDone={onSaved} onCancel={onToggleEdit} />
       ) : (
         <div className="px-4 sm:px-5 pb-4 space-y-2">
           <ol className="space-y-1.5" aria-label={`${tier.label} model chain`}>
@@ -646,14 +651,19 @@ export function RoutingView() {
   const [data, setData] = useState<RoutingStatus | null>(null);
   const [error, setError] = useState("");
   const [editingTier, setEditingTier] = useState("");
+  const [savingTier, setSavingTier] = useState("");
   const [classifierBusy, setClassifierBusy] = useState(false);
+  const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
-      setData(await api.routing());
+      const next = await api.routing();
+      if (seq !== loadSeq.current) return;
+      setData(next);
       setError("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (seq === loadSeq.current) setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
@@ -728,7 +738,10 @@ export function RoutingView() {
                   data={data}
                   editing={editingTier === tier.id}
                   onToggleEdit={() => setEditingTier(editingTier === tier.id ? "" : tier.id)}
-                  onSaved={() => { setEditingTier((current) => (current === tier.id ? "" : current)); void load(); }}
+                  saving={savingTier === tier.id}
+                  locked={savingTier !== ""}
+                  onSavingChange={(saving) => setSavingTier(saving ? tier.id : "")}
+                  onSaved={async () => { await load(); setEditingTier(""); }}
                 />
               ))}
             </div>
