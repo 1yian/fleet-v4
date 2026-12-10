@@ -86,13 +86,10 @@ export function toPiTierSpec(spec: string, accounts: Readonly<Record<string, rea
 export function fromPiTierProvider(
   provider: string,
   accounts: Readonly<Record<string, readonly string[]>>,
-  accountBase: (id: string) => string | undefined,
 ): { readonly provider: string; readonly account: string | null } {
   if (Object.hasOwn(accounts, provider)) return { provider, account: null };
   const aliasEntry = Object.entries(accounts).find(([, members]) => members.includes(provider));
   if (aliasEntry) return { provider: aliasEntry[0], account: provider };
-  const base = accountBase(provider);
-  if (base && base !== provider) return { provider: base, account: provider };
   return { provider, account: null };
 }
 

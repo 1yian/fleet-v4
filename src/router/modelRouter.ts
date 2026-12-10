@@ -180,7 +180,7 @@ export class ModelRouter {
   getTierChain = (tier: string) => this.tierChains.get(tier) ?? [];
   private inheritedChain = (pi: string | null) => (pi ? this.piTiers[pi] : undefined);
   private piAccountsRecord = (): Record<string, readonly string[]> => Object.fromEntries(this.piAccountAliases.entries());
-  private piProviderOf = (account: string) => [...this.piAccountAliases].find(([, members]) => members.includes(account))?.[0] ?? account;
+  private piProviderOf = (account: string) => [...this.piAccountAliases].find(([, members]) => members.includes(account))?.[0] ?? (this.piAccountAliases.has(account) ? null : account);
 
   private subscriptions() {
     const entries = readJsonFile<{ subscriptions?: { provider: string; index: number; label?: string }[] }>(this.multiPassPath, {}).subscriptions;
@@ -310,7 +310,7 @@ export class ModelRouter {
       const liveIndex = resolved ? chain.findIndex((spec) => this.expandEntry(spec, true, piNative).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId)) : -1;
       const entries = chain.map((spec, i) => {
         const parsed = parseTierSpec(spec, piNative ? "medium" : "low");
-        const resolvedProvider = piNative && !parsed.pin ? fromPiTierProvider(parsed.provider, piAccounts, accountBase) : { provider: parsed.provider, account: parsed.pin || null };
+        const resolvedProvider = piNative && !parsed.pin ? fromPiTierProvider(parsed.provider, piAccounts) : { provider: parsed.provider, account: parsed.pin || null };
         const expanded = this.expandEntry(spec, true, piNative), known = findKnown(expanded);
         return { spec, provider: resolvedProvider.provider, account: resolvedProvider.account, model: parsed.model, effort: parsed.effort, name: known ? named(known) : modelName(parsed.model), state: i === liveIndex ? "live" : entryState(expanded) };
       });
