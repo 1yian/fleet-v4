@@ -13,7 +13,7 @@ const home = mkdtempSync(join(tmpdir(), "fleet-chat-timer-")), shots = process.a
 let startedAt = 0;
 try {
   new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
-  const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: false, beforeStart: rt => installFauxE2eProviders(rt.router.models, { scenario: (text, round) => {
+  const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], beforeStart: rt => installFauxE2eProviders(rt.router.models, { scenario: (text, round) => {
     if (!text.includes("Check the turn timer")) return;
     if (!round) startedAt = Date.now();
     return round < 2 ? fauxAssistantMessage([fauxToolCall("bash", { command: `sleep ${round ? 6 : 2}` })], { stopReason: "toolUse" }) : fauxAssistantMessage("Timer check complete.");

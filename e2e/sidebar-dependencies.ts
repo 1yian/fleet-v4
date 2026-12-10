@@ -9,7 +9,7 @@ import { CdpPage } from "./cdp.ts";
 const shots = process.env.FLEET_SHOTS_DIR, baselineDist = process.env.FLEET_BASELINE_WEB_DIST;
 const home = mkdtempSync(join(tmpdir(), "fleet-sidebar-dependencies-"));
 try {
-  const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: false });
+  const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: baselineDist });
   let page: CdpPage | undefined;
   try {

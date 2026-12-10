@@ -3,13 +3,12 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../api.ts";
 import { isClosed } from "../navigationTree.ts";
-import type { Card, FleetConfig, MergeItem, SecretMeta } from "../types.ts";
+import type { Card, FleetConfig, SecretMeta } from "../types.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { Button, SettingSection, SidebarOpenButton, Textarea } from "./ui.tsx";
 
 interface NavProps { sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onSelect: (view: NavView) => void; }
-const mergePolicyLabels = { auto: "Automatic", ask_on_breaking: "Ask on breaking changes", ask_always: "Always ask" };
 
 function WorkspaceDetail({ title, action, sidebarCollapsed, onToggleSidebar, children }: { title: string; action?: ReactNode; children: ReactNode } & Pick<NavProps, "sidebarCollapsed" | "onToggleSidebar">) {
   return (
@@ -65,32 +64,6 @@ export function InstructionsSection({ mateId, mateName, charterRevision }: { mat
   );
 }
 
-function MergeQueueView({ project, rows }: { project: string; rows: MergeItem[] }) {
-  const [token, setToken] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false);
-  const change = async (id: string, action: string) => { setBusy(true); setError(""); try { await api.manageQueue(project, id, action, token.trim()); } catch (e) { setError(String(e)); } finally { setBusy(false); } };
-  const active = rows.filter((r) => r.phase !== "pending"), disabled = busy || !token.trim();
-  return (
-    <section>
-      <h2>Merge queue: {rows.length} · next: {active[0]?.id ?? "—"}</h2>
-      {rows.length > 0 && <>
-        <input type="password" aria-label="Captain operator token" placeholder="Operator token to manage queue" value={token} onChange={(e) => setToken(e.target.value)} />
-        <ul>{rows.map((row, index) => {
-          const reorderable = row.phase !== "pending" && row.phase !== "builder";
-          return <li key={row.id} className="flex flex-wrap gap-3 items-center break-all">
-            <span>{row.phase !== "pending" && `#${index + 1} · `}{row.id} · {row.phase}</span>
-            {reorderable && index > 0 && !(index === 1 && active[0]?.phase === "builder") && <button disabled={disabled} onClick={() => void change(row.id, "up")}>Move up</button>}
-            {reorderable && index < active.length - 1 && <button disabled={disabled} onClick={() => void change(row.id, "down")}>Move down</button>}
-            {(row.phase === "builder" || (row.phase === "ready" && index < active.length - 1)) && <button disabled={disabled} onClick={() => void change(row.id, "yield")}>Yield</button>}
-            {row.phase === "blocked" && <button disabled={disabled} onClick={() => void change(row.id, "retry")}>Retry upstream</button>}
-            <button disabled={disabled} onClick={() => void change(row.id, "remove")}>Remove</button>
-          </li>;
-        })}</ul>
-      </>}
-      {error && <p role="alert">{error}</p>}
-    </section>
-  );
-}
-
 export function LaneView({ id, config, cards, charterRevision, sidebarCollapsed, onToggleSidebar, onSelect }: { id: string; config: FleetConfig; cards: Card[]; charterRevision: number } & NavProps) {
   const lane = config.lanes.find((l) => l.id === id);
   if (!lane) return <p className="p-6 text-[var(--text-muted)]">This lane no longer exists.</p>;
@@ -110,7 +83,7 @@ export function LaneView({ id, config, cards, charterRevision, sidebarCollapsed,
         {repos.map((repoId) => {
           const repo = config.repos.find((r) => r.id === repoId);
           if (!repo) return <p key={repoId} className="p-4 text-[var(--text-muted)]">{repoId} · Not configured</p>;
-          return <div className="p-4 space-y-1" key={repoId}><button type="button" className={link} onClick={() => onSelect({ kind: "project", projectId: repo.id, mateId: id })}>{repo.name}</button><p className="text-[13px] text-[var(--text-secondary)]">Preferred machine: {config.hosts.find((h) => h.id === repo.hostId)?.label ?? (repo.hostId || "Automatic")} · Base: {repo.baseBranch} · Merge: {repo.mergePolicy} · Rigor: {repo.rigor}</p></div>;
+          return <div className="p-4 space-y-1" key={repoId}><button type="button" className={link} onClick={() => onSelect({ kind: "project", projectId: repo.id, mateId: id })}>{repo.name}</button><p className="text-[13px] text-[var(--text-secondary)]">Preferred machine: {config.hosts.find((h) => h.id === repo.hostId)?.label ?? (repo.hostId || "Automatic")} · Base: {repo.baseBranch}</p></div>;
         })}
       </SettingSection>
       <SettingSection title={`Child lanes · ${children.length}`}><div className="p-4 flex flex-wrap gap-3">{children.length ? children.map((l) => <button key={l.id} type="button" className={link} onClick={() => onSelect({ kind: "lane", laneId: l.id })}>{l.name}</button>) : <span className="text-[var(--text-muted)]">No child lanes.</span>}</div></SettingSection>
@@ -120,22 +93,19 @@ export function LaneView({ id, config, cards, charterRevision, sidebarCollapsed,
   );
 }
 
-export const ProjectView = memo(function ProjectView({ id, config, cards, queue = [], secrets, sidebarCollapsed, onToggleSidebar, onSelect }: { queue?: MergeItem[]; id: string; config: Pick<FleetConfig, "repos" | "hosts">; cards: Card[]; secrets: Pick<SecretMeta, "scope" | "name">[] } & NavProps) {
+export const ProjectView = memo(function ProjectView({ id, config, cards, secrets, sidebarCollapsed, onToggleSidebar, onSelect }: { id: string; config: Pick<FleetConfig, "repos" | "hosts">; cards: Card[]; secrets: Pick<SecretMeta, "scope" | "name">[] } & NavProps) {
   const repo = config.repos.find((r) => r.id === id), hostId = repo?.hostId, machine = config.hosts.find((h) => h.id === hostId)?.label ?? (hostId || "Automatic");
   const { active, recent } = useMemo(() => { const pc = cards.filter((c) => c.project === id).sort((a, b) => b.updatedAt - a.updatedAt); return { active: pc.filter((c) => !isClosed(c)), recent: pc.filter(isClosed).slice(0, 10) }; }, [id, cards]);
   const secretNames = [...new Set(secrets.filter((s) => s.scope === "global" || s.scope === id).map((s) => s.name))].sort();
   const fields = repo ? [
     ["Preferred machine", machine], ["Base branch", repo.baseBranch],
     ["Last origin sync", repo.lastSync ? `${new Date(repo.lastSync.at).toLocaleString()} · ${repo.lastSync.state}` : "Not synced yet"],
-    ["Merge policy", mergePolicyLabels[repo.mergePolicy]], ["Rigor", repo.rigor],
-    ["Reviewer cadence", `${repo.review_reviewer_per_round === "fresh" ? "Fresh reviewer each round" : "Same reviewer across rounds"} · max ${repo.maxReviewRounds} rounds`],
-    ["Sandbox", repo.sandbox ? "Enabled" : "Disabled"], ["Copy-on-write paths", repo.cowPaths.join(", ") || "None"],
+    ["Copy-on-write paths", repo.cowPaths.join(", ") || "None"],
   ] : [];
   return (
     <WorkspaceDetail title="Project configuration" sidebarCollapsed={sidebarCollapsed} onToggleSidebar={onToggleSidebar}>
       <div className="flex items-baseline gap-2.5 flex-wrap"><h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">{repo?.name ?? id}</h1>{repo && repo.name !== id && <code className="font-mono text-[12.5px] text-[var(--text-muted)]">{id}</code>}</div>
       {repo ? <>
-        <MergeQueueView project={id} rows={queue} />
         <SettingSection title="Configuration" description="Read-only project settings.">
           <dl className="divide-y divide-[var(--border-hairline)]">{fields.map(([label, value]) => <div key={label} className="px-4 py-2.5 grid gap-1 sm:grid-cols-[11rem_minmax(0,1fr)]"><dt className="font-medium">{label}</dt><dd className="text-[var(--text-secondary)] break-words">{value}</dd></div>)}</dl>
           <details className="px-4 py-2.5"><summary className="cursor-pointer font-medium">Startup script (read-only)</summary><pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-elevated)] p-3 text-[12px] text-[var(--text-secondary)]">{repo.startupScript || "No startup script configured."}</pre></details>

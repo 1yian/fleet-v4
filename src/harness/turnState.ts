@@ -1,7 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, type Conversation, type ConversationView, type EntryId, type EntryRecord, type LiveState } from "@earendil-works/pi-durable";
-import { hasFleetInvocation } from "../axi/chatActions.ts";
 import type { CardStore } from "../board/store.ts";
 import type { GenerativeUiSpec } from "../board/types.ts";
 import type { HostConfig } from "../config/schema.ts";
@@ -78,7 +77,7 @@ export class ChatTurnActivity {
     }
   }
   blocks(tools: ChatToolTrace[], answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
-    const active = new Set(tools.filter((t) => t.name === "bash" && hasFleetInvocation(t.input)).map((t) => t.parentCallId ?? t.id));
+    const active = new Set(tools.filter((t) => Boolean(t.actions?.length)).map((t) => t.parentCallId ?? t.id));
     if (!active.size && !this.visualCount) return undefined;
     const out = this.ordered.filter((b) => b.type !== "tools" || active.has(b.callId));
     if (answer?.text && (answer.id === undefined || !this.rounds.has(answer.id))) out.push(this.textPart(answer.text, this.ordered.length));
@@ -99,19 +98,26 @@ export class MateTurns {
     const result = (this.tails.get(mate) ?? Promise.resolve()).then(turn), tail = result.then(() => {}, () => {}).finally(() => { if (this.tails.get(mate) === tail) this.tails.delete(mate); });
     this.tails.set(mate, tail); return result;
   }
-  poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, id: number, notes: string[]) => Promise<void>, onError: (mate: string, err: unknown) => void, pipelineActive?: (id: string) => boolean) {
+  poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, batch: { readonly batchId: number; readonly notes: readonly string[]; readonly terminal: boolean }) => Promise<boolean>, onError: (mate: string, err: unknown) => void) {
     const now = Date.now();
     for (const { mate, earliestAt, hasBatch } of store.pendingWakesByMate()) {
       if (!mates.has(mate) || this.scheduled.has(mate) || (this.retryAfter.get(mate) ?? 0) > now) continue;
       if (!hasBatch && now - earliestAt < this.coalesceMs) continue;
       const last = this.lastWakeAt.get(mate); if (last !== undefined && now - last < this.minWakeGapMs) continue;
       this.scheduled.add(mate);
-      void this.run(mate, async () => { const batch = store.nextWakeBatch(mate, pipelineActive); if (!batch) return; await deliver(mate, batch.id, batch.notes); store.acknowledgeWakeBatch(mate, batch.id, batch.notes); this.lastWakeAt.set(mate, Date.now()); this.retryAfter.delete(mate); }).catch((err: unknown) => { this.retryAfter.set(mate, Date.now() + 60_000); onError(mate, err); }).finally(() => this.scheduled.delete(mate));
+      void this.run(mate, async () => {
+        const batch = store.dequeueWakes(mate);
+        if (!batch) return;
+        const delivered = await deliver(mate, batch);
+        store.ackWakes(mate, batch.batchId, delivered ? batch.notes : []);
+        if (delivered) this.lastWakeAt.set(mate, Date.now());
+        this.retryAfter.delete(mate);
+      }).catch((err: unknown) => { this.retryAfter.set(mate, Date.now() + 60_000); onError(mate, err); }).finally(() => this.scheduled.delete(mate));
     }
   }
 }
 
-export const workerNudge = "End this turn with a fleet-worker report: done with the commit, local results, and host-only checks; or blocked/needs-decision if implementation cannot proceed. Otherwise keep working in this conversation.";
+export const workerNudge = "End this turn with a fleet-worker report: merged once landed, done when ready for your mate, or blocked/needs-decision if you cannot proceed. Otherwise keep working in this conversation.";
 
 export function workerSettlement(turn: { status: string; reason?: string; detail?: unknown }, continuations: number, transientRetries = 0): { action: "stop" | "fail"; message: string } | { action: "continue"; message: string; delayMs: number } {
   const detail = typeof turn.detail === "string" ? turn.detail : JSON.stringify(turn.detail), message = turn.status === "done" ? "Worker replied without a handoff report" : `Worker turn ended ${turn.status} (${turn.reason ?? "unknown reason"}${detail ? `: ${detail}` : ""})`;
@@ -121,7 +127,7 @@ export function workerSettlement(turn: { status: string; reason?: string; detail
   return { action: "continue", message, delayMs: transient ? 1000 * 2 ** transientRetries : 0 };
 }
 
-export async function checkpointWorktree(host: HostConfig | undefined, cwd: string, branch: string): Promise<string> {
+export async function checkpointWorktree(host: HostConfig, cwd: string, branch: string): Promise<string> {
   const cmd = [
     "set -eu; umask 077; unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE", 'test "$(git rev-parse --show-toplevel)" = "$(pwd -P)" || exit 2', `expected=${shellQuote(`refs/heads/${branch}`)}`,
     'admin=$(git rev-parse --absolute-git-dir); op=; state=; for dir in rebase-merge rebase-apply; do if [ -d "$admin/$dir" ]; then op=rebase; state=$dir; break; fi; done',
@@ -136,12 +142,12 @@ export async function checkpointWorktree(host: HostConfig | undefined, cwd: stri
   return r.stdout.trim();
 }
 
-export async function restoreCheckpointCommit(host: HostConfig | undefined, cwd: string, branch: string): Promise<boolean> {
+export async function restoreCheckpointCommit(host: HostConfig, cwd: string, branch: string): Promise<boolean> {
   const r = await runOnHost(host, `sh -c ${shellQuote(`set -eu; unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE; test "$(git symbolic-ref -q HEAD)" = ${shellQuote(`refs/heads/${branch}`)} || exit 0; case "$(git log -1 --format=%s HEAD 2>/dev/null || true)" in "WIP: checkpoint "*) git rev-parse --verify HEAD~1 >/dev/null 2>&1 && git reset --mixed -q HEAD~1 && echo restored ;; esac`)}`, { cwd });
   return r.ok && r.stdout.trim() === "restored";
 }
 
-export async function progressSignature(host: HostConfig | undefined, cwd: string): Promise<string> {
+export async function progressSignature(host: HostConfig, cwd: string): Promise<string> {
   const meta = `while (<STDIN>) { chomp; my @s = lstat($_); print $_, "\\0", join(":", @s[1,2,7,9,10]), "\\0"; }`;
   const r = await runOnHost(host, `bash -o pipefail -c ${shellQuote(`git rev-parse HEAD && git diff --cached --raw --no-abbrev | git hash-object --stdin && git ls-files -z --modified --deleted --others --exclude-standard | perl -0e ${shellQuote(meta)} | git hash-object --stdin`)}`, { cwd });
   if (!r.ok) throw new Error("Cannot sample worktree");
@@ -203,10 +209,7 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
       ...owner, reset, earlier: view.before ?? null, messages,
       stream: {
         mateId: owner.mateId, busy: Boolean(live?.run || live?.generation), partialText: scrubber.scrubText(snap.partialText), partialThinking: scrubber.scrubText(snap.partialThinking), thinkingActive: snap.thinkingActive, startedAt: live?.generation?.message?.timestamp,
-        activeTools: [
-          ...(live?.tools ?? []).filter((s) => s.status !== "done").map((s) => ({ id: s.callId, name: scrubber.scrubText(s.name), summary: scrubber.scrubText(s.name), status: "running" as const, startedAt: 0, input: "", output: scrubber.scrubText(s.output ?? "") })),
-          ...(live?.nestedTools ?? []).flatMap((s): ChatToolTrace[] => { if (s.name !== "bash" || typeof s.arguments.command !== "string") return []; const input = scrubber.scrubText(s.arguments.command); return hasFleetInvocation(input) ? [{ id: s.callId, parentCallId: s.parentCallId, name: "bash", summary: "Shell command", input, output: scrubber.scrubText(s.output || s.summary?.error || ""), status: s.status === "done" ? (s.summary?.isError ? "error" : "done") : "running", startedAt: 0 }] : []; }),
-        ],
+        activeTools: (live?.tools ?? []).filter((s) => s.status !== "done").map((s) => ({ id: s.callId, name: scrubber.scrubText(s.name), summary: scrubber.scrubText(s.name), status: "running" as const, startedAt: 0, input: "", output: scrubber.scrubText(s.output ?? "") })),
       },
     });
   };

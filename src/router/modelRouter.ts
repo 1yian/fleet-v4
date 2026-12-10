@@ -6,6 +6,7 @@ import type { Api, Credential, Model, ModelThinkingLevel } from "@earendil-works
 import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
 import { z } from "zod";
@@ -29,9 +30,8 @@ const DEFAULT_TIERS: Record<string, readonly string[]> = {
   deep: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"],
   quick: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
   compact: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
-  reviewer: ["openai-codex/gpt-6.2-sol:low", "anthropic/claude-sonnet-5-5:medium"],
 };
-export const situations = { orchestrator: "First Mate & lanes", default: "Workers - standard", deep: "Workers - deep", quick: "Workers - quick", reviewer: "Reviewer", compact: "Compaction", dreaming: "Dreaming & memory", initiatives: "Initiative grouping", decisions: "Decisions / classifier", titles: "Thread titles" };
+export const situations = { orchestrator: "First Mate & lanes", default: "Workers - standard", deep: "Workers - deep", quick: "Workers - quick", compact: "Compaction", dreaming: "Dreaming & memory", initiatives: "Initiative grouping", decisions: "Decisions / classifier", titles: "Thread titles" };
 const baseTier: Record<string, string> = { dreaming: "compact", initiatives: "quick", decisions: "quick", titles: "quick" };
 const modelFamily = (p: string): ModelFamily => p.startsWith("anthropic") || p.includes("claude") ? "anthropic" : p.startsWith("openai") ? "openai" : p.startsWith("xai") ? "xai" : "other";
 const tokenDigest = (t: string) => createHash("sha256").update(t).digest("hex");
@@ -94,7 +94,7 @@ export class ModelRouter {
     this.accounts = new AccountStore(authPath, expandHome(config.dataDir));
     this.models = createModels({ credentials: this.accounts });
     this.multiPassPath = join(dirname(authPath), "multi-pass.json");
-    for (const p of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), typesafeProvider(), xaiProvider()]) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
+    for (const p of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider()]) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
     this.syncProviders();
     const tiersFile = readJsonFile<{ accounts?: Record<string, readonly string[]>; tiers?: Record<string, { chain?: readonly string[] }> }>(expandHome(config.piTiersPath), {});
     for (const [alias, ids] of Object.entries(tiersFile.accounts ?? {})) this.accountAliases.set(alias, ids);
@@ -210,13 +210,11 @@ export class ModelRouter {
       const source = (this.overrides[origin] ? "fleet.yaml" : this.inherited[origin] ? "Pi tiers.json" : "Built-in") + (origin === tier ? "" : ` · ${origin}`);
       const resolved = this.choose(tier, active, preferred, undefined, true);
       const matches = (spec: string, pool: readonly Model<Api>[]) => this.expandEntry(spec, true).some((c) => pool.some((m) => m.provider === c.provider && m.id === c.modelId));
-      return { tier, label, chain, classifier: tier === "decisions" ? activeClassifier : null, source, overridden: !!this.overrides[tier], connected: chain.some((s) => matches(s, catalog)), resolved, failover: !!resolved && !this.expandEntry(chain[0]!, true).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId), usage: this.recent.get(tier) ?? null, differentFamily: this.overrides.reviewer?.differentFamily !== false, useTypeSafe: this.useTypeSafe };
+      return { tier, label, chain, classifier: tier === "decisions" ? activeClassifier : null, source, overridden: !!this.overrides[tier], connected: chain.some((s) => matches(s, catalog)), resolved, failover: !!resolved && !this.expandEntry(chain[0]!, true).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId), usage: this.recent.get(tier) ?? null, useTypeSafe: this.useTypeSafe };
     });
     const keys = new Set([...this.accountAliases.keys(), ...catalog.map((m) => m.provider), ...catalog.map((m) => accountBase(m.provider) ?? m.provider)]);
     return { rows, groups: Object.fromEntries([...keys].map((k) => [k, this.expandEntry(`${k}/_`, true).map((c) => c.provider)])), accounts, models: catalog.map((m) => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, id: m.id })) };
   }
-
-  resolveReviewer = (builderProvider: string | undefined, tier = "reviewer") => this.resolve(tier, { excludeFamily: this.overrides.reviewer?.differentFamily !== false && builderProvider ? modelFamily(builderProvider) : undefined });
 
   async getAccountStatuses(): Promise<AccountStatus[]> {
     const now = Date.now(), subscriptions = this.subscriptions(), statuses: AccountStatus[] = [];

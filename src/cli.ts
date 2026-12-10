@@ -11,7 +11,6 @@ import { FleetRuntime } from "./harness/runtime.ts";
 import { DreamingService } from "./memory/dreaming.ts";
 import { ModelRouter } from "./router/modelRouter.ts";
 import type { PeerDiscovery } from "./runner/hosts.ts";
-import { checkSandboxReadiness } from "./runner/sandbox.ts";
 import { SecretScrubber } from "./security/secretScrubber.ts";
 import { SecretStore } from "./security/secretStore.ts";
 import { startFleetHttpServer } from "./server/http.ts";
@@ -20,15 +19,15 @@ export async function createFleetInstance(opts?: {
   readonly fleetHome?: string; readonly peerDiscovery?: PeerDiscovery; readonly startScheduler?: boolean;
   readonly pollIntervalMs?: number; readonly wakeCoalesceMs?: number; readonly minWakeGapMs?: number;
   readonly compactTokenThreshold?: number; readonly cacheColdMs?: number; readonly coldCompactMinTokens?: number;
-  readonly dreamEveryNTurns?: number; readonly dreamEveryNCards?: number; readonly beforeStart?: (runtime: FleetRuntime) => void;
+  readonly dreamEveryNTurns?: number; readonly dreamEveryNCards?: number; readonly optchatBudget?: number;
+  readonly staleCardThresholdMs?: number; readonly beforeStart?: (runtime: FleetRuntime) => void;
 }): Promise<FleetRuntime> {
   const fleetHome = resolveFleetHome(opts?.fleetHome), configStore = new ConfigStore(fleetHome), cfg = configStore.get(), secretStore = new SecretStore(fleetHome), bus = new EventBus();
   const scrubber = new SecretScrubber(secretStore, (e) => bus.publish("security.redacted", { count: e.count, names: e.names }));
   const cards = new CardStore(fleetHome, bus, (mate) => configStore.get().lanes.find((l) => l.id === mate)?.parentMateId ?? "firstmate");
-  cards.backfillDecisionProjects(cfg.repos);
   const router = new ModelRouter(cfg), decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
-  const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming, peerDiscovery: opts?.peerDiscovery, pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs, compactTokenThreshold: opts?.compactTokenThreshold, cacheColdMs: opts?.cacheColdMs, coldCompactMinTokens: opts?.coldCompactMinTokens, dreamEveryNTurns: opts?.dreamEveryNTurns, dreamEveryNCards: opts?.dreamEveryNCards });
+  const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming, peerDiscovery: opts?.peerDiscovery, pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs, compactTokenThreshold: opts?.compactTokenThreshold, cacheColdMs: opts?.cacheColdMs, coldCompactMinTokens: opts?.coldCompactMinTokens, dreamEveryNTurns: opts?.dreamEveryNTurns, dreamEveryNCards: opts?.dreamEveryNCards, optchatBudget: opts?.optchatBudget, staleCardThresholdMs: opts?.staleCardThresholdMs });
   opts?.beforeStart?.(runtime);
   if (opts?.startScheduler !== false) await runtime.start();
   return runtime;
@@ -66,14 +65,14 @@ async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
   } catch { process.stdout.write(`error: Fleet daemon unreachable at ${apiUrl}\nhelp: Start Fleet with \`fleet daemon start\` or \`fleet up\`\n`); return 1; }
 }
 
-const AXI_COMMANDS = new Set(["models", "queue", "cards", "card", "view", "dispatch", "initiative", "needs", "escalate", "return", "emit", "decide", "evidence", "merge", "close", "cancel", "setup", "ui", "status"]);
+const AXI_COMMANDS = new Set(["models", "cards", "card", "view", "dispatch", "initiative", "needs", "escalate", "return", "emit", "decide", "close", "cancel", "setup", "ui", "status"]);
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === "-v" || args[0] === "-V" || args[0] === "--version")) { console.log(FLEET_AXI_VERSION); return; }
   const cmd = args[0] ?? "up";
   if (AXI_COMMANDS.has(cmd)) { process.exitCode = await forwardAxiToDaemon(args); return; }
-  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet queue | models | cards | card <id> | dispatch | initiative | needs | escalate | return | emit | evidence | merge | close | cancel | status | setup | ui"); return; }
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet models | cards | card <id> | dispatch | initiative | needs | escalate | return | emit | close | cancel | status | setup | ui"); return; }
   if (cmd === "daemon") {
     const sub = args[1] ?? "status", fleetHome = resolveFleetHome();
     if (sub === "logs") { const raw = flagVal(args, "--lines") ?? flagVal(args, "-n"); return showDaemonLogs(fleetHome, { lines: raw ? Number(raw) || 100 : 100, follow: args.includes("--follow") || args.includes("-f") }); }
@@ -107,7 +106,7 @@ async function main(): Promise<void> {
       else { console.error("Usage: fleet host list | discover | add <ssh-target> | probe <id> | bootstrap <id>"); process.exitCode = 1; }
     } else if (cmd === "doctor") {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.runDiagnostics({ probeRemoteHosts: true })]);
-      console.log(JSON.stringify({ fleetHome: runtime.configStore.fleetHome, sandbox: checkSandboxReadiness(), accounts: accounts.map((a) => ({ id: a.id, family: a.family, authType: a.authType, healthy: a.healthy })), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), pulse: runtime.cards.getPulse(), diagnostics }, null, 2));
+      console.log(JSON.stringify({ fleetHome: runtime.configStore.fleetHome, accounts: accounts.map((a) => ({ id: a.id, family: a.family, authType: a.authType, healthy: a.healthy })), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), pulse: runtime.cards.getPulse(), diagnostics }, null, 2));
     } else { console.error(`Unknown command: ${cmd}`); process.exitCode = 1; }
   } finally { await runtime.stop(); runtime.cards.close(); }
 }

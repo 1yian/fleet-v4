@@ -7,7 +7,7 @@ const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const field = "rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 max-w-full";
 
 function Editor({ row, data, done }: { row: Row; data: RoutingStatus; done: () => void }) {
-  const [chain, setChain] = useState([...row.chain]), [differentFamily, family] = useState(row.differentFamily), [useTypeSafe, classifier] = useState(row.useTypeSafe);
+  const [chain, setChain] = useState([...row.chain]), [useTypeSafe, classifier] = useState(row.useTypeSafe);
   const [token, authorize] = useState(""), [error, fail] = useState(""), [busy, pending] = useState(false), [drag, dragging] = useState<number | null>(null);
   const move = (from: number, to: number) => { if (to < 0 || to >= chain.length) return; const next = [...chain]; next.splice(to, 0, next.splice(from, 1)[0]!); setChain(next); };
   const candidates = (provider: string, id: string) => data.models.filter((m) => m.id === id && (data.groups[provider] ?? [provider]).includes(m.account));
@@ -15,7 +15,7 @@ function Editor({ row, data, done }: { row: Row; data: RoutingStatus; done: () =
   const models = [...new Set(data.models.map((m) => `${m.provider}/${m.id}`))].sort();
   async function save(reset: boolean) {
     pending(true); fail("");
-    try { await api.saveRoute(row.tier, reset ? null : { chain, ...(row.tier === "reviewer" ? { differentFamily } : {}), ...(row.tier === "decisions" ? { useTypeSafe } : {}) }, token); done(); }
+    try { await api.saveRoute(row.tier, reset ? null : { chain, ...(row.tier === "decisions" ? { useTypeSafe } : {}) }, token); done(); }
     catch (e) { fail(String(e)); } finally { pending(false); }
   }
   return (
@@ -42,7 +42,6 @@ function Editor({ row, data, done }: { row: Row; data: RoutingStatus; done: () =
         <option value="">{models.length ? "Add connected model…" : "No connected models"}</option>
         {models.map((m) => <option key={m}>{m}</option>)}
       </select>
-      {row.tier === "reviewer" && <label className="block"><input type="checkbox" checked={differentFamily} onChange={(e) => family(e.target.checked)} /> Require different family than builder</label>}
       {row.tier === "decisions" && <label className="block"><input type="checkbox" checked={useTypeSafe} onChange={(e) => classifier(e.target.checked)} /> Try TypeSafe first, then fallback chain</label>}
       <div className="flex flex-wrap items-center gap-2">
         <Input type="password" aria-label="Captain operator token" placeholder="Captain operator token" value={token} onChange={(e) => authorize(e.target.value)} />
@@ -76,7 +75,6 @@ export function RoutingView() {
                 <Button size="sm" onClick={() => editing(edit === row.tier ? "" : row.tier)}>Edit</Button>
               </header>
               {edit === row.tier ? <Editor row={row} data={data} done={() => { editing(""); void load(); }} /> : <div className="flex flex-wrap gap-x-2 text-xs font-mono">{row.chain.map((s, i) => <span key={i}>{i + 1}. {s}</span>)}</div>}
-              {row.tier === "reviewer" && <p className="text-xs text-[var(--text-muted)]">{row.differentFamily ? "Different family required · preview without a builder" : "Same family allowed"}</p>}
               {row.tier === "decisions" && <p className="text-xs text-[var(--text-muted)]">TypeSafe {row.useTypeSafe ? (row.classifier ? "enabled" : "unavailable · using fallback") : "disabled"}</p>}
               <p className="text-xs text-[var(--text-muted)]">
                 {row.classifier && <>Resolved: {row.classifier} · Fallback chain: </>}

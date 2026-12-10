@@ -9,7 +9,7 @@ import { CdpPage } from "./cdp.ts";
 const shots = process.argv[2];
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-header-"));
 try {
-  const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: false });
+  const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   let page: CdpPage | undefined;
   try {
@@ -17,7 +17,7 @@ try {
     runtime.configStore.upsertHost({ ...local, id: "build-box", label: "Build box", sshTarget: "build-box.invalid" });
     for (const [id, name] of [["demo-app", "Demo App"], ["docs", "Documentation"]] as const) {
       const path = join(home, id);
-      runtime.configStore.upsertRepo({ id, name, source: path, path, hostId: local.id, baseBranch: "main", delivery: "direct", mergePolicy: "auto", rigor: "standard", mergeMethod: "squash", sandbox: true, cowPaths: [], startupScript: "", review_reviewer_per_round: "same", maxReviewRounds: 3 });
+      runtime.configStore.upsertRepo({ id, name, source: path, path, hostId: local.id, baseBranch: "main", cowPaths: [], startupScript: "" });
     }
     for (const title of ["Add CSV export", "Improve report filters"]) {
       const card = runtime.cards.create({ mate: "firstmate", project: "demo-app", title, body: title });

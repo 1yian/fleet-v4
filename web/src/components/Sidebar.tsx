@@ -2,7 +2,7 @@ import { useContext, useEffect, useId, useRef, useState, type CSSProperties } fr
 import { Check, Ellipsis, House, Inbox, Moon, PanelLeftClose, Plus, Search, Settings, Sun, X } from "lucide-react";
 import { BoardCardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
-import type { BootstrapPayload, Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
+import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, StatusDot } from "./ui.tsx";
@@ -13,8 +13,8 @@ export type NavView =
 
 interface Props {
   view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; lanes: LaneConfig[]; cards: Card[];
-  reviewProgress?: BootstrapPayload["reviewProgress"]; repos: RepoConfig[]; hosts: HostConfig[];
-  navigationPrefs: ReturnType<typeof useNavigationPrefs>; mergeQueue?: BootstrapPayload["mergeQueue"];
+  repos: RepoConfig[]; hosts: HostConfig[];
+  navigationPrefs: ReturnType<typeof useNavigationPrefs>;
   initiatives: Initiative[]; diagnostics?: DiagnosticsReport; theme: "dark" | "light";
   onToggleTheme: () => void; onOpenPalette: () => void; onCreateLane: (name: string) => Promise<void>;
   onRenameInitiative?: (id: string, title: string) => Promise<void>; onDeleteInitiative?: (id: string) => Promise<void>;
@@ -92,12 +92,12 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
   return null;
 }
 
-export function Sidebar({ view, onSelect, pulse, lanes, cards, reviewProgress, mergeQueue, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false }: Props) {
+export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false }: Props) {
   const [addingLane, setAddingLane] = useState(false), [newLaneName, setNewLaneName] = useState("");
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox", statusOf = useContext(BoardCardStatus);
   const needsAttention = cards.some((c) => c.holder === "firstmate" && statusOf(c) === "held");
-  const hasRunningCards = cards.some((c) => c.mate === "firstmate" && ["running", "reviewing"].includes(statusOf(c)));
+  const hasRunningCards = cards.some((c) => c.mate === "firstmate" && ["running", "in-review"].includes(statusOf(c)));
   const issues = (diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
   const navBtn = (active: boolean) => `fleet-press flex items-center justify-between rounded-lg px-3 py-2 text-[14px] cursor-pointer ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`;
 
@@ -146,7 +146,7 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, reviewProgress, m
               <input value={newLaneName} onChange={(e) => setNewLaneName(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setAddingLane(false); }} placeholder="Lane name..." className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
             </form>
           </Collapsible>
-          <MateTree mergeQueue={mergeQueue} view={view} onSelect={onSelect} lanes={lanes} cards={cards} reviewProgress={reviewProgress} repos={repos} hosts={hosts} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
+          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
         </div>
       </div>
 
