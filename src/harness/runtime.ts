@@ -1050,8 +1050,7 @@ export class FleetRuntime {
       } else await restoreCheckpointCommit(host, worktreePath, branchName).catch(() => false);
 
       const skills = await provisionSkills(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
-      const tier = { trivial: "quick", standard: "default", hard: "deep", visual: "visual", unclear: "default" }[tierDec.value];
-      const sel = await this.router.resolve(tier, { stickyKey: `card:${card.id}` });
+      const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
       const modelLabel = `${sel.provider}/${sel.modelId}`, prevRoute = this.cards.listEntries(card.id).findLast((e) => e.by === "system:runner" && e.meta?.tier)?.meta;

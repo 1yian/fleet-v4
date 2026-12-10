@@ -26,15 +26,44 @@ export interface AccountStatus {
   readonly requests: number; readonly inputTokens: number; readonly outputTokens: number; readonly cacheReadTokens: number; readonly costUsd: number;
 }
 
+const workerTiers = {
+  default: {
+    label: "Workers - standard",
+    description: "Typical feature, bug fix, or scoped code change with clear requirements. Use this tier when the task is underspecified or between tiers.",
+    chain: ["openai-codex/gpt-6.2-sol:medium", "anthropic/claude-sonnet-5-5:medium"],
+  },
+  deep: {
+    label: "Workers - deep",
+    description: "Complex architecture, subtle root-cause debugging, security, or multi-system design.",
+    chain: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"],
+  },
+  quick: {
+    label: "Workers - quick",
+    description: "Small, bounded chore with an obvious solution, such as a typo, rename, or simple documentation or config tweak.",
+    chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
+  },
+  visual: {
+    label: "Workers - visual",
+    description: "Work whose acceptance depends on visual quality or visual judgment: UI and UX, layout, styling, copy and design passes, landing pages and websites (including building the real site or app screens from approved designs, checked by screenshots), design systems, motion graphics, ads, video, or other creative media.",
+    chain: ["google-vertex/gemini-4-neon:high", "claude/claude-opus-5-5:xhigh", "openai-codex/gpt-6.2-astra:high"],
+  },
+};
+export const workerTierCriteria = Object.fromEntries(Object.entries(workerTiers).map(([tier, { description }]) => [tier, description])) as Readonly<Record<keyof typeof workerTiers, string>>;
+
 const DEFAULT_TIERS: Record<string, readonly string[]> = {
   orchestrator: ["anthropic/claude-sonnet-5-5:low", "openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"],
-  default: ["openai-codex/gpt-6.2-sol:medium", "anthropic/claude-sonnet-5-5:medium"],
-  deep: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"],
-  quick: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
-  visual: ["google-vertex/gemini-4-neon:high", "claude/claude-opus-5-5:xhigh", "openai-codex/gpt-6.2-astra:high"],
+  ...Object.fromEntries(Object.entries(workerTiers).map(([tier, { chain }]) => [tier, chain])),
   compact: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"],
 };
-export const situations = { orchestrator: "First Mate & lanes", default: "Workers - standard", deep: "Workers - deep", quick: "Workers - quick", visual: "Workers - visual", compact: "Compaction", dreaming: "Dreaming & memory", initiatives: "Initiative grouping", decisions: "Decisions / classifier", titles: "Thread titles" };
+export const situations: Readonly<Record<string, { readonly label: string; readonly description?: string }>> = {
+  orchestrator: { label: "First Mate & lanes" },
+  ...workerTiers,
+  compact: { label: "Compaction" },
+  dreaming: { label: "Dreaming & memory" },
+  initiatives: { label: "Initiative grouping" },
+  decisions: { label: "Decisions / classifier" },
+  titles: { label: "Thread titles" },
+};
 const baseTier: Record<string, string> = { dreaming: "compact", initiatives: "quick", decisions: "quick", titles: "quick" };
 const modelFamily = (p: string): ModelFamily => p.startsWith("anthropic") || p.includes("claude") ? "anthropic" : p.startsWith("openai") ? "openai" : p.startsWith("xai") ? "xai" : "other";
 const tokenDigest = (t: string) => createHash("sha256").update(t).digest("hex");
@@ -231,12 +260,12 @@ export class ModelRouter {
 
   async routingStatus(activeClassifier: string | null = null) {
     const accounts = await this.getAccountStatuses(), catalog = (await this.models.getAvailable()).filter((m) => accounts.some((a) => a.id === m.provider)), active = catalog.filter((m) => accounts.some((a) => a.id === m.provider && a.healthy)), preferred = new Set(accounts.filter((a) => a.preferred).map((a) => a.id));
-    const rows = Object.entries(situations).map(([tier, label]) => {
+    const rows = Object.entries(situations).map(([tier, { label, description }]) => {
       const chain = this.tierChains.get(tier)!, origin = this.overrides[tier] || this.inherited[tier] ? tier : baseTier[tier] ?? tier;
       const source = (this.overrides[origin] ? "fleet.yaml" : this.inherited[origin] ? "Pi tiers.json" : "Built-in") + (origin === tier ? "" : ` · ${origin}`);
       const resolved = this.choose(tier, active, preferred, undefined, true);
       const matches = (spec: string, pool: readonly Model<Api>[]) => this.expandEntry(spec, true).some((c) => pool.some((m) => m.provider === c.provider && m.id === c.modelId));
-      return { tier, label, chain, classifier: tier === "decisions" ? activeClassifier : null, source, overridden: !!this.overrides[tier], connected: chain.some((s) => matches(s, catalog)), resolved, failover: !!resolved && !this.expandEntry(chain[0]!, true).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId), usage: this.recent.get(tier) ?? null, useTypeSafe: this.useTypeSafe };
+      return { tier, label, description, chain, classifier: tier === "decisions" ? activeClassifier : null, source, overridden: !!this.overrides[tier], connected: chain.some((s) => matches(s, catalog)), resolved, failover: !!resolved && !this.expandEntry(chain[0]!, true).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId), usage: this.recent.get(tier) ?? null, useTypeSafe: this.useTypeSafe };
     });
     const keys = new Set(["claude", ...this.accountAliases.keys(), ...catalog.map((m) => m.provider), ...catalog.map((m) => accountBase(m.provider) ?? m.provider)]);
     return { rows, groups: Object.fromEntries([...keys].map((k) => [k, this.expandEntry(`${k}/_`, true).map((c) => c.provider)])), accounts, models: catalog.map((m) => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, id: m.id })) };

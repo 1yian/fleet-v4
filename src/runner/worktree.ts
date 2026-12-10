@@ -102,7 +102,7 @@ export async function choosePlacement(card: Card, repo: RepoConfig, hosts: reado
     id: "worker-placement",
     instructions: "Choose the eligible machine best suited to the card's needs, including platform, browser/local stack requirements, and balanced resource use. Preference is a tie breaker.",
     criteria: Object.fromEntries(eligible.map((m) => [m.id, `Run on ${m.id}`])),
-    abstain: "",
+    defaultValue: "",
     state: { machines, card: { title: card.title, body: card.body, project: repo.id, preference: repo.hostId } },
   });
   const chosen = eligible.find((m) => m.id === choice.value);
