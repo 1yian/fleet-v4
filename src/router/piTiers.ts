@@ -3,7 +3,7 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, 
 import { basename, dirname, join } from "node:path";
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-const TIER_NAME_RE = /^[a-z][a-z0-9-]*$/u;
+const REVIEWER_TIER = "reviewer";
 
 export class PiTiersError extends Error {}
 
@@ -89,7 +89,7 @@ export function fromPiTierProvider(
   if (Object.hasOwn(accounts, provider)) return { provider, account: null };
   const aliasEntry = Object.entries(accounts).find(([, members]) => members.includes(provider));
   if (aliasEntry) return { provider: aliasEntry[0], account: provider };
-  return { provider, account: null };
+  return { provider, account: provider === "claude" ? null : provider };
 }
 
 function atomicWriteFile(targetPath: string, content: string, mode: number) {
@@ -104,16 +104,15 @@ function atomicWriteFile(targetPath: string, content: string, mode: number) {
   }
 }
 
-export function writePiTierChain(
+export function writePiReviewerChain(
   path: string,
-  tierName: string,
   chain: readonly string[],
   opts: {
     readonly defaultDescription: string;
     readonly createIfMissing?: boolean;
   },
-): readonly string[] {
-  if (!TIER_NAME_RE.test(tierName) || tierName === "auto") throw new PiTiersError(`Invalid Pi tier name '${tierName}'`);
+): void {
+  const tierName = REVIEWER_TIER;
   if (!chain.length) throw new PiTiersError("Routing chain must contain at least one model");
 
   let originalRaw: string | null = null;
@@ -147,7 +146,7 @@ export function writePiTierChain(
     if (!isPlainObject(parsed)) throw new PiTiersError(`Cannot update ${path}: root must be a JSON object`);
     root = parsed;
   } else if (opts.createIfMissing === false) {
-    return chain;
+    return;
   }
 
   if (root["tiers"] !== undefined && !isPlainObject(root["tiers"])) {
@@ -172,10 +171,9 @@ export function writePiTierChain(
     tiers: { ...existingTiers, [tierName]: nextTier },
   };
   const nextRaw = `${JSON.stringify(nextDoc, null, 2)}\n`;
-  if (originalRaw === nextRaw) return piChain;
+  if (originalRaw === nextRaw) return;
 
   mkdirSync(dirname(target), { recursive: true });
   if (originalRaw !== null) atomicWriteFile(`${target}.bak`, originalRaw, mode);
   atomicWriteFile(target, nextRaw, mode);
-  return piChain;
 }

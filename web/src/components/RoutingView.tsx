@@ -105,7 +105,7 @@ const providerLabel = (id: string) =>
   PROVIDER_LABELS[id] ?? id.split(/[-_]/u).filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(" ");
 
 function parseSpec(spec: string) {
-  const [left = "", effort = "low"] = spec.split(":");
+  const [left = "", effort = ""] = spec.split(":");
   const slash = left.indexOf("/");
   const [provider = "", pin = ""] = (slash >= 0 ? left.slice(0, slash) : left).split("@");
   const modelId = slash >= 0 ? left.slice(slash + 1) : "";
@@ -113,7 +113,7 @@ function parseSpec(spec: string) {
 }
 
 function buildSpec(provider: string, pin: string, modelId: string, effort: string) {
-  return `${provider}${pin ? `@${pin}` : ""}/${modelId}:${effort}`;
+  return `${provider}${pin ? `@${pin}` : ""}/${modelId}${effort ? `:${effort}` : ""}`;
 }
 
 function defaultEffortFor(efforts: readonly string[]) {
@@ -277,7 +277,7 @@ function TierEditor({
   const nextUid = useRef(1);
   const [draft, setDraft] = useState<DraftItem[]>(() =>
     tier.storage === "pi"
-      ? tier.entries.map((entry) => ({ uid: nextUid.current++, spec: buildSpec(entry.provider, entry.account ?? "", entry.model, entry.effort) }))
+      ? tier.entries.map((entry) => ({ uid: nextUid.current++, spec: buildSpec(entry.provider, entry.account ?? "", entry.model, entry.hasEffort ? entry.effort : "") }))
       : tier.chain.map((spec) => ({ uid: nextUid.current++, spec })),
   );
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -353,7 +353,7 @@ function TierEditor({
   const addModel = (provider: string, modelId: string, effort: string) => {
     if (atLimit) return;
     const uid = nextUid.current++;
-    setDraft((prev) => [...prev, { uid, spec: buildSpec(provider, "", modelId, effort) }]);
+    setDraft((prev) => [...prev, { uid, spec: buildSpec(provider, piTier && !data.piAliases.includes(provider) ? provider : "", modelId, effort) }]);
     closePicker(draft.length + 1 >= maxChain ? uid : undefined);
     setAnnouncement(`Added ${resolveModelInfo(provider, "", modelId).name}`);
   };
@@ -373,7 +373,8 @@ function TierEditor({
       <fieldset disabled={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
       <div className="space-y-2.5">
         {draft.map((item, i) => {
-          const { provider, pin, modelId, effort } = parseSpec(item.spec);
+          const { provider, pin, modelId, effort: specEffort } = parseSpec(item.spec);
+          const effort = specEffort || (piTier ? "medium" : "low");
           const { name, matches, efforts, connected: itemConnected } = resolveModelInfo(provider, pin, modelId);
           const effortOptions = efforts.includes(effort as (typeof ALL_EFFORTS)[number]) ? efforts : [...efforts, effort];
           const accountIds = [...new Set([...matches.map((m) => m.account).filter((id) => !piTier || !data.piAliases.includes(id)), ...(pin ? [pin] : [])])];
@@ -463,11 +464,11 @@ function TierEditor({
                     onChange={(e) => {
                       const nextPin = e.target.value;
                       const next = resolveModelInfo(provider, nextPin, modelId);
-                      updateAt(i, buildSpec(provider, nextPin, modelId, next.connected && !next.efforts.includes(effort) ? defaultEffortFor(next.efforts) : effort));
+                      updateAt(i, buildSpec(provider, nextPin, modelId, specEffort && next.connected && !next.efforts.includes(specEffort) ? defaultEffortFor(next.efforts) : specEffort));
                     }}
                     className="w-full min-w-0 text-[13px]"
                   >
-                    <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>
+                    {(!piTier || pin === "" || data.piAliases.includes(provider)) && <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>}
                     {accountIds.map((accId) => {
                       const label = accountNames.get(accId);
                       return <option key={accId} value={accId}>{label && label !== accId ? `${label} (${accId})` : accId}</option>;
@@ -577,7 +578,7 @@ function TierCard({
               const pinnedLabel = entry.account ? accountNames.get(entry.account) ?? entry.account : null;
               const liveMatchesBase = tier.live && (tier.live.provider === entry.provider || (entry.provider === "claude" && tier.live.provider === "anthropic"));
               const liveAcc = isLive && tier.live && (!liveMatchesBase || tier.live.accountName !== tier.live.provider) ? tier.live.accountName : null;
-              const providerChip = pinnedLabel ? `${providerLabel(entry.provider)} · ${pinnedLabel}` : liveAcc ? `${providerLabel(entry.provider)} · ${liveAcc}` : providerLabel(entry.provider);
+              const providerChip = pinnedLabel && pinnedLabel !== entry.provider ? `${providerLabel(entry.provider)} · ${pinnedLabel}` : liveAcc ? `${providerLabel(entry.provider)} · ${liveAcc}` : providerLabel(entry.provider);
 
               return (
                 <li

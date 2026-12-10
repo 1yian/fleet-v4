@@ -15,7 +15,7 @@ import { z } from "zod";
 import type { FleetConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
 import { AccountStore, accountBase } from "./accountStore.ts";
-import { fromPiTierProvider, parseTierSpec, piTiersSignature, readPiTiers, writePiTierChain } from "./piTiers.ts";
+import { fromPiTierProvider, parseTierSpec, piTiersSignature, readPiTiers, writePiReviewerChain } from "./piTiers.ts";
 
 export type ModelFamily = "anthropic" | "openai" | "xai" | "other";
 export interface Allowance { remaining: number | null; resetAt: number | null; plan: string | null; checkedAt: number; }
@@ -175,7 +175,7 @@ export class ModelRouter {
   savePiTier(tier: TierId, chain: readonly string[] | null) {
     const meta = TIERS[tier];
     if (meta.storage !== "pi" || !meta.pi) throw new Error(`Tier '${tier}' is not backed by Pi tiers.json`);
-    writePiTierChain(this.piTiersPath, meta.pi, chain ?? meta.chain, {
+    writePiReviewerChain(this.piTiersPath, chain ?? meta.chain, {
       defaultDescription: meta.description,
       createIfMissing: chain !== null,
     });
@@ -321,7 +321,7 @@ export class ModelRouter {
         const parsed = parseTierSpec(spec, piNative ? "medium" : "low");
         const resolvedProvider = piNative && !parsed.pin ? fromPiTierProvider(parsed.provider, piAccounts) : { provider: parsed.provider, account: parsed.pin || null };
         const expanded = this.expandEntry(spec, true, piNative), known = findKnown(expanded);
-        return { spec, provider: resolvedProvider.provider, account: resolvedProvider.account, model: parsed.model, effort: parsed.effort, name: known ? named(known) : modelName(parsed.model), state: i === liveIndex ? "live" : entryState(expanded) };
+        return { spec, provider: resolvedProvider.provider, account: resolvedProvider.account, model: parsed.model, effort: parsed.effort, hasEffort: parsed.hasEffort, name: known ? named(known) : modelName(parsed.model), state: i === liveIndex ? "live" : entryState(expanded) };
       });
       const resolvedModel = resolved ? this.models.getModel(resolved.provider, resolved.modelId) : undefined;
       const live = resolved ? { index: liveIndex, provider: resolved.provider, accountName: accountById.get(resolved.provider)?.name ?? resolved.provider, model: resolved.modelId, name: resolvedModel ? named(resolvedModel) : modelName(resolved.modelId), effort: resolved.thinkingLevel } : null;
