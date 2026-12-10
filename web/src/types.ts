@@ -1,5 +1,5 @@
 export type {
-  CaptainDecision, Card, CardAction, CardState, CardUiPayload, Entry as EntryRecord, FleetPulse, GenerativeUiSpec, Initiative, LiveBusEvent, StructuredAction,
+  CanvasAnnotation, CanvasMeta, CanvasRevision, CaptainDecision, Card, CardAction, CardState, CardUiPayload, Entry as EntryRecord, FleetPulse, Initiative, LiveBusEvent, StructuredAction, VisualPayload,
 } from "../../src/board/types.ts";
 export type { FleetConfig, HostConfig, LaneConfig, RepoConfig } from "../../src/config/schema.ts";
 export type { DecisionStats } from "../../src/decisions/decide.ts";
@@ -11,7 +11,7 @@ export type { DiscoveredPeer, DiscoveredRepo, HostProbeResult } from "../../src/
 export type { SecretMeta } from "../../src/security/secretStore.ts";
 export type { DiagnosticsReport } from "../../src/system/diagnostics.ts";
 
-import type { CaptainDecision, Card, FleetPulse, Initiative, LiveBusEvent } from "../../src/board/types.ts";
+import type { CanvasAnnotation, CaptainDecision, Card, FleetPulse, Initiative, LiveBusEvent } from "../../src/board/types.ts";
 import type { FleetConfig } from "../../src/config/schema.ts";
 import type { DecisionStats } from "../../src/decisions/decide.ts";
 import type { AccountStatus } from "../../src/router/modelRouter.ts";
@@ -28,5 +28,5 @@ export interface BootstrapPayload {
   scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; diagnostics: DiagnosticsReport; recentEvents: LiveBusEvent[];
 }
 
-export interface CaptainAnswer { promptId?: string; actionId?: string; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; }
+export interface CaptainAnswer { promptId?: string; actionId?: string; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; annotations?: CanvasAnnotation[]; mode?: "iterate" | "resolve"; }
 export type RoutingStatus = Awaited<ReturnType<import("../../src/router/modelRouter.ts").ModelRouter["routingStatus"]>>;

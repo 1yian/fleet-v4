@@ -28,8 +28,12 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
   - `watching` re-parks a watched worker after confirmed landing or verified recovery; `regressed` holds the card with a revert PR for mate review.
   - `done` closes a watched card with evidence at window end, or holds a non-watched card for the owning mate alongside `blocked`, `needs-decision`, `failed`, and `stopped`.
 
-### 3. Decision Cards & Inbox
-- Approvals and product choices are ordinary decision cards (`fleet emit` / `fleet escalate`) rendered inline in chat and in the Inbox, with adaptable Markdown summaries, recommendations, consequences, actions, attachments, snooze, and generative UI specs.
+### 3. Decision Cards, OpenUI & Interactive Canvas
+- Approvals, proposals, plans, and merge reviews are unified decision cards (`fleet emit` / `fleet escalate`) rendered inline in chat and in the Inbox, supporting two visual surfaces under one Lavish-style annotation loop:
+  - **OpenUI (`--openui`)**: Declarative, reactive OpenUI Lang 1.0 components rendered natively in Fleet's React DOM with `$variables` and source provenance.
+  - **Interactive Canvas (`--tsx` / `--html` / `--file`)**: File-backed versioned (`v1`, `v2`, ...) sandboxed TSX/HTML artifacts transpiled by Bun with pre-bundled `react`, `lucide-react`, `@ui-sdk/core`, and `@ui-sdk/react`, synced Fleet light/dark CSS tokens, auto-height, and an injected click-element / text-highlight annotation bridge.
+- All UI syntax, catalog, `@ui-sdk` behaviors, and visual playbooks live behind the AXI (`fleet ui guide [topic]` / `fleet-worker ui guide [topic]`) rather than bloating base system prompts.
+- Captain annotations can either **Send feedback (Iterate)** - waking the owning Mate to revise the canvas in place (`v2` live reload via SSE) - or **Approve/Resolve** with all pinned notes and interactive control state attached and stamped into First Mate's OptChat.
 - Repeat-decision screening via Jev prevents asking the captain the same question twice unless `--force-ask` is passed.
 
 ### 4. Initiatives & Lanes

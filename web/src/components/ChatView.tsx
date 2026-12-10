@@ -7,7 +7,7 @@ import { api } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
 import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { CaptainAnswer, CaptainDecision, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, StructuredAction } from "../types.ts";
+import type { CanvasAnnotation, CaptainAnswer, CaptainDecision, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, StructuredAction, VisualPayload } from "../types.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
@@ -114,12 +114,35 @@ export function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: 
   </div>;
 }
 
-function TurnContent({ blocks = [], fleet, nav, text, live, state, patch }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean }) {
+function formatChatAnnotations(annotations: CanvasAnnotation[], reply?: string, uiState?: Record<string, unknown>): string {
+  const lines: string[] = [];
+  if (reply?.trim()) lines.push(reply.trim());
+  if (annotations.length) {
+    lines.push("Annotations on visual:");
+    annotations.forEach((a, i) => lines.push(`${i + 1}. [${a.targetLabel}]${a.quote ? ` ("${a.quote}")` : ""}: ${a.comment}`));
+  }
+  if (uiState && Object.keys(uiState).length) lines.push(`Interactive state: ${JSON.stringify(uiState)}`);
+  return lines.join("\n");
+}
+
+function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateName, onSend }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean; mateName?: string; onSend?: ChatProps["onSend"] }) {
   const refs = new Set(blocks.flatMap((b) => (b.type === "tools" ? [b.callId] : []))), anchor = (t: ChatToolTrace) => t.parentCallId ?? t.id, chips = (tools: FleetTool[]) => tools.map((f) => <FleetToolChips key={f.tool.id} {...f} {...nav} />);
+  const renderVisual = (partId: string, payload: VisualPayload) => (
+    <GenerativeUI
+      key={partId}
+      openui={payload.openui}
+      canvas={payload.canvas}
+      uiState={Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(partId + "/")).map(([k, v]) => [k.slice(partId.length + 1), v]))}
+      onStateChange={(p) => patch?.(Object.fromEntries(Object.entries(p).map(([k, v]) => [partId + "/" + k, v])))}
+      annotatable={Boolean(onSend)}
+      targetMateLabel={mateName ?? "First Mate"}
+      onIterate={onSend ? async ({ annotations, reply, uiState }) => { await onSend(formatChatAnnotations(annotations, reply, uiState), "steer"); } : undefined}
+    />
+  );
   return <div className="space-y-3">
     {chips(fleet.filter(({ tool }) => !refs.has(anchor(tool))))}
     {blocks.map((b, i) => b.type === "tools" ? (() => { const t = fleet.filter(({ tool }) => anchor(tool) === b.callId); return t.length ? <div key={b.callId}>{chips(t)}</div> : null; })()
-      : b.type === "visual" ? <GenerativeUI key={b.partId} spec={b.payload} uiState={Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(b.partId + "/")).map(([k, v]) => [k.slice(b.partId.length + 1), v]))} onStateChange={(p) => patch?.(Object.fromEntries(Object.entries(p).map(([k, v]) => [b.partId + "/" + k, v])))} />
+      : b.type === "visual" ? renderVisual(b.partId, b.payload)
       : b.type === "text" ? <MarkdownProse key={b.partId ?? i} text={b.text} /> : null)}
     {text && <MarkdownProse text={text} streaming={live} />}
   </div>;
@@ -151,9 +174,9 @@ const msgCopyText = (m: ChatMessage) => (m.text?.trim() ? m.text : m.turnContent
 const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
   ? (m.id.endsWith("-card") && !!m.cardId && m.text.startsWith(`Dispatched ${m.cardId}: `)) || m.text.startsWith("Background board update for ")
   : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
-const isBackgroundMessage = (m: ChatMessage) => !!m.fleetWake || (m.role === "assistant" && !msgCopyText(m).trim() && !m.ui?.spec && !m.ui?.html && !m.turnContent?.some((b) => b.type === "visual"));
+const isBackgroundMessage = (m: ChatMessage) => !!m.fleetWake || (m.role === "assistant" && !msgCopyText(m).trim() && !m.ui?.openui && !m.ui?.canvas && !m.turnContent?.some((b) => b.type === "visual"));
 const isPendingDelivery = (m: ChatMessage) => m.delivery === "steer" || m.delivery === "followUp";
-const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState }: { msg: ChatMessage; mateName: string; animate: boolean; last: boolean } & FleetNav & Partial<Pick<ChatProps, "onChatUiState">>) {
+const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend }: { msg: ChatMessage; mateName: string; animate: boolean; last: boolean } & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
   const enter = animate ? "fleet-msg-enter" : "";
   if (msg.fleetWake) return <FleetWakeRow msg={msg} wake={msg.fleetWake} mateName={mateName} enter={enter} />;
   if (msg.role === "system") {
@@ -170,8 +193,18 @@ const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOp
   const copy = msgCopyText(msg), time = fmtTime(msg.ts);
   const { fleet, other, hiddenSummaries } = splitTools(msg.tools);
   return <div className={`group space-y-3 ${enter}`}>
-    <div><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} /><TurnContent fleet={fleet} blocks={msg.turnContent} state={msg.ui?.uiState} patch={(p) => void onChatUiState?.(msg.id, p)} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} /></div>
-    {(msg.ui?.spec || msg.ui?.html) && <GenerativeUI spec={msg.ui.spec} html={msg.ui.html} uiState={msg.ui.uiState} onStateChange={(p) => void onChatUiState?.(msg.id, p)} />}
+    <div><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} /><TurnContent fleet={fleet} blocks={msg.turnContent} state={msg.ui?.uiState} patch={(p) => void onChatUiState?.(msg.id, p)} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} mateName={mateName} onSend={onSend} /></div>
+    {(msg.ui?.openui || msg.ui?.canvas) && (
+      <GenerativeUI
+        openui={msg.ui.openui}
+        canvas={msg.ui.canvas}
+        uiState={msg.ui.uiState}
+        onStateChange={(p) => void onChatUiState?.(msg.id, p)}
+        annotatable={Boolean(onSend)}
+        targetMateLabel={mateName}
+        onIterate={onSend ? async ({ annotations, reply, uiState }) => { await onSend(formatChatAnnotations(annotations, reply, uiState), "steer"); } : undefined}
+      />
+    )}
     {copy && <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}><CopyButton text={copy} label="Copy response" compact />{time && <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">{time}</span>}</div>}
   </div>;
 });
@@ -192,7 +225,7 @@ function FleetActivityGroup({ messages, children }: { messages: ChatMessage[]; c
 }
 
 type DecisionRow = { ts: number; element: React.ReactElement };
-const ChatMessages = memo(function ChatMessages({ messages, decisions, animateAfterId, mateId, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; animateAfterId?: string } & Pick<ChatProps, "mateId" | "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState">>) {
+const ChatMessages = memo(function ChatMessages({ messages, decisions, animateAfterId, mateId, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; animateAfterId?: string } & Pick<ChatProps, "mateId" | "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
   const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
   const render = (msg: ChatMessage) => <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} {...rest} />;
   const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
@@ -314,7 +347,7 @@ export function ChatView(p: ChatProps) {
       }} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           <ActivityTranscript key={p.mateId}>
-            <PreservePageAnchor first={delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} /></PreservePageAnchor>
+            <PreservePageAnchor first={delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
             <MateReply mateId={p.mateId} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
             {pending.map((msg) => <MessageRow key={msg.id} msg={msg} mateName={p.mateName} animate last={false} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />)}
           </ActivityTranscript>

@@ -486,15 +486,17 @@ async function run() {
       const runShim = (role: "mate" | "worker" | "dreamer", bin: string, args: string[], token: string) => runCmd([join(runtime.configStore.shimsDir, role, bin), ...args], undefined, { ...process.env, FLEET_API_URL: baseUrl, FLEET_AXI_TOKEN: token, FLEET_HOME: E2E_HOME });
       const opTok = runtime.getOperatorToken(), axiWorkerCard = runtime.cards.create({ mate: "firstmate", title: "AXI worker scope check", body: "Verify worker AXI token isolation.", state: "running", holder: "worker", createdBy: "firstmate" });
       const workerTok = runtime.mintAxiToken({ role: "worker", cardId: axiWorkerCard.id, mateId: "firstmate", convId: "axi-test-conv", epoch: axiWorkerCard.epoch }), dreamerTok = runtime.mintAxiToken({ role: "dreamer", convId: "axi-dreamer-conv" });
-      const [verMate, mateHome, badFlag, wHome, wEscalate, wUi, dHome, dMut, dreamRes] = await Promise.all([
+      const [verMate, mateHome, badFlag, uiGuideIdx, uiGuideSdk, wHome, wEscalate, wUi, dHome, dMut, dreamRes] = await Promise.all([
         runShim("mate", "fleet", ["--version"], ""), runShim("mate", "fleet", [], opTok), runShim("mate", "fleet", ["cards", "--bogus"], opTok),
+        runShim("mate", "fleet", ["ui", "guide"], opTok), runShim("mate", "fleet", ["ui", "guide", "ui-sdk"], opTok),
         runShim("worker", "fleet-worker", [], workerTok), runShim("mate", "fleet", ["dispatch", "--body", "sneaky"], workerTok),
-        runShim("worker", "fleet-worker", ["ui", "--spec", JSON.stringify({ blocks: [{ type: "metrics", items: [{ label: "AXI", value: "OK" }] }] })], workerTok),
+        runShim("worker", "fleet-worker", ["ui", "--openui", 'root = Col([Metrics([Metric("AXI", "OK", null, "good")])])'], workerTok),
         runShim("dreamer", "fleet-dreamer", [], dreamerTok), runShim("dreamer", "fleet-dreamer", ["dispatch", "--body", "nope"], dreamerTok), runtime.runProactiveDreamer("heartbeat"),
       ]);
       assert(verMate.exitCode === 0 && verMate.stdout.trim() === "0.2.0" && mateHome.exitCode === 0 && mateHome.stdout.includes("pulse:") && mateHome.stdout.includes("bin:"), "Mate AXI failed");
+      assert(uiGuideIdx.exitCode === 0 && uiGuideIdx.stdout.includes("fleet ui guide <topic>") && uiGuideSdk.exitCode === 0 && uiGuideSdk.stdout.includes("@ui-sdk/react"), "UI AXI guides failed");
       assert(badFlag.exitCode === 2 && badFlag.stdout.includes("unknown flag --bogus") && badFlag.stdout.includes("usage:"), "Bad flag help failed");
-      assert(wHome.exitCode === 0 && wHome.stdout.includes(axiWorkerCard.id) && wEscalate.exitCode === 2 && wEscalate.stdout.includes("unknown command 'dispatch'") && wUi.exitCode === 0 && runtime.cards.get(axiWorkerCard.id)?.cardUi?.spec?.blocks?.length === 1, "Worker AXI failed");
+      assert(wHome.exitCode === 0 && wHome.stdout.includes(axiWorkerCard.id) && wEscalate.exitCode === 2 && wEscalate.stdout.includes("unknown command 'dispatch'") && wUi.exitCode === 0 && Boolean(runtime.cards.get(axiWorkerCard.id)?.cardUi?.openui?.includes("AXI")), "Worker AXI failed");
       assert(dHome.exitCode === 0 && dMut.exitCode === 2 && dreamRes.checkpoint.content.includes("Heartbeat Checkpoint"), "Dreamer AXI/run failed");
       runtime.cards.cancelCard(axiWorkerCard.id, "Cleanup", "captain");
       console.log("   PASS: Role-scoped AXI, registered tools (including captain_zoom) & Proactive Dreamer verified.");
@@ -506,7 +508,7 @@ async function run() {
     await page.send("Network.enable");
     await page.send("Network.setBlockedURLs", { urls: ["https://fonts.googleapis.com/*", "https://fonts.gstatic.com/*"] });
     await page.goto(baseUrl); await page.waitForSelector('textarea[placeholder*="Message First Mate"]');
-    await page.fill('textarea[placeholder*="Message First Mate"]', "Check Fleet status by running `fleet status`, then give me a tight 2-sentence status summary and run `fleet ui --spec ...` with a metrics tile row for our machines and projects.");
+    await page.fill('textarea[placeholder*="Message First Mate"]', "Check Fleet status by running `fleet status`, then give me a tight 2-sentence status summary and run `fleet ui --openui ...` with a metrics tile row for our machines and projects.");
     await page.waitFor<boolean>(`(() => { if (Array.from(document.querySelectorAll(".fleet-user-message")).some((el) => el.textContent?.includes("Check Fleet status by running"))) return true; const ta = document.querySelector('textarea[placeholder*="Message First Mate"]'), btn = document.querySelector('button[aria-label="Send message"]'); if (ta && btn && !btn.disabled && ta.value.includes("Check Fleet status by running")) { btn.click(); return false; } return false; })()`, "Submit First Mate prompt", LIVE ? 30_000 : 10_000);
     await page.waitFor<boolean>(`(() => { const t = document.body.innerText, i = t.indexOf("Check Fleet status by running"); if (i < 0) return false; const a = t.slice(i); return ${LIVE ? '(a.length > 160 && !document.querySelector(\'button[aria-label="Stop response"]\'))' : 'a.includes("Fleet is healthy") && a.includes("Fleet Overview")'}; })()`, "First Mate response", LIVE ? 90_000 : 15_000);
     const bodyAfterChat = await page.eval<string>("document.body.innerText");

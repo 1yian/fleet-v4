@@ -107,7 +107,22 @@ export function CardDetailView({ cardId, initialCard, initiatives = [], refreshT
               {card.result && <div className="mt-3 pt-3 border-t border-[var(--border-hairline)] text-[13px] text-[var(--ok)]">Outcome: {card.result}</div>}
             </section>
 
-            {!isCaptainHeld && (card.cardUi?.spec || card.cardUi?.html) && <GenerativeUI spec={card.cardUi.spec} html={card.cardUi.html} uiState={card.cardUi.uiState} onStateChange={(p) => void onUiStateChange(card.id, p)} />}
+            {!isCaptainHeld && (card.cardUi?.openui || card.cardUi?.canvas) && (
+              <GenerativeUI
+                openui={card.cardUi.openui}
+                canvas={card.cardUi.canvas}
+                uiState={card.cardUi.uiState}
+                onStateChange={(p) => void onUiStateChange(card.id, p)}
+                annotatable={isOpen}
+                targetMateLabel={card.mate === "firstmate" ? "First Mate" : card.mate}
+                title={card.title}
+                onIterate={isOpen ? async ({ annotations, reply, uiState }) => {
+                  const lines = [reply?.trim(), ...annotations.map((a, i) => `${i + 1}. [${a.targetLabel}]${a.quote ? ` ("${a.quote}")` : ""}: ${a.comment}`), Object.keys(uiState).length ? `Interactive state: ${JSON.stringify(uiState)}` : ""].filter(Boolean);
+                  if (!lines.length) return;
+                  await runAction(async () => { const r = await api.replyCard(card.id, lines.join("\n")); setCard(r.card); setEntries((prev) => [...prev, r.entry]); });
+                } : undefined}
+              />
+            )}
             {card.prUrl && <a href={card.prUrl} target="_blank" rel="noreferrer" className="text-[13px] text-[var(--text-primary)] underline underline-offset-2">GitHub PR</a>}
 
             {card.worktreePath && (

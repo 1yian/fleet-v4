@@ -40,13 +40,44 @@ export const CardAttachmentSchema = z.object({
 });
 export type CardAttachment = z.infer<typeof CardAttachmentSchema>;
 
-export const UiBlockSchema: z.ZodType<Record<string, unknown>> = z.record(z.string(), z.unknown());
-export const GenerativeUiSpecSchema = z.object({ title: z.string().optional(), subtitle: z.string().optional(), layout: z.enum(["stack", "grid"]).optional(), blocks: z.array(UiBlockSchema).default([]) });
-export type GenerativeUiSpec = z.infer<typeof GenerativeUiSpecSchema>;
+export const CanvasRevisionSchema = z.object({
+  version: z.number().int().positive(),
+  kind: z.enum(["html", "tsx"]),
+  title: z.string().optional(),
+  summary: z.string().optional(),
+  createdAt: z.number().int(),
+});
+export type CanvasRevision = z.infer<typeof CanvasRevisionSchema>;
+
+export const CanvasMetaSchema = z.object({
+  scopeId: z.string().min(1),
+  version: z.number().int().positive(),
+  kind: z.enum(["html", "tsx"]),
+  revisions: z.array(CanvasRevisionSchema).default([]),
+});
+export type CanvasMeta = z.infer<typeof CanvasMetaSchema>;
+
+export const CanvasAnnotationSchema = z.object({
+  id: z.string().min(1),
+  version: z.number().int().positive().optional(),
+  source: z.enum(["canvas", "openui"]),
+  targetLabel: z.string().min(1),
+  selector: z.string().optional(),
+  quote: z.string().optional(),
+  comment: z.string().min(1),
+});
+export type CanvasAnnotation = z.infer<typeof CanvasAnnotationSchema>;
+
+export const VisualPayloadSchema = z.object({
+  openui: z.string().optional(),
+  canvas: CanvasMetaSchema.optional(),
+});
+export type VisualPayload = z.infer<typeof VisualPayloadSchema>;
 
 export const CardUiPayloadSchema = z.object({
   promptId: z.string().optional(), summary: z.string().optional(), recommendation: z.string().optional(), consequences: z.string().optional(),
-  spec: GenerativeUiSpecSchema.optional(), html: z.string().optional(), actions: z.array(CardActionSchema).default([]),
+  openui: z.string().optional(), canvas: CanvasMetaSchema.optional(),
+  actions: z.array(CardActionSchema).default([]),
   uiState: z.record(z.string(), z.unknown()).default({}),
 });
 export type CardUiPayload = z.infer<typeof CardUiPayloadSchema>;
@@ -112,28 +143,5 @@ export const reportAdvice = (status: ReportStatus, state: CardState) =>
       : status === "ready-to-merge"
         ? "Marked ready to merge and handed to your mate for merge approval. Stop work until resumed or closed."
         : "Handed back to your mate. Stop work until resumed.";
-
-const s = z.string(), textValue = z.union([s, z.number()]), list = <T extends z.ZodType>(item: T) => z.array(item).min(1).max(128), tone = z.enum(["info", "good", "warn", "bad", "neutral"]).optional();
-function catalog(stored: boolean) {
-  const obj = stored ? z.object : z.strictObject;
-  return z.discriminatedUnion("type", [
-    obj({ type: z.literal("metrics"), items: list(obj({ label: s, value: textValue, delta: s.optional(), tone })) }),
-    obj({ type: z.literal("table"), columns: list(s), rows: z.array(list(s)).max(128), searchable: z.boolean().optional() }),
-    obj({ type: z.literal("chart"), title: s.optional(), items: list(obj({ label: s, value: z.number().nonnegative(), max: z.number().positive().optional(), display: s.optional() })) }),
-    obj({ type: z.literal("code"), language: s.optional(), title: s.optional(), code: s }),
-    obj({ type: z.literal("diff"), filename: s.optional(), hunks: s }),
-    obj({ type: z.literal("options"), stateKey: s.optional(), prompt: s.optional(), options: list(obj({ id: s, label: s, description: s.optional(), recommended: z.boolean().optional() })) }),
-  ]);
-}
-export const VisualBlock = catalog(false), StoredBlock = catalog(true), VisualSpec = z.strictObject({ title: s.optional(), subtitle: s.optional(), layout: z.enum(["stack", "grid"]).optional(), blocks: list(VisualBlock) });
-export type Block = z.infer<typeof VisualBlock>;
-export function visualError(input: unknown): string | undefined {
-  let count = 0;
-  const bounded = (v: unknown, depth: number): boolean => ++count <= 4096 && depth <= 16 && (!v || typeof v !== "object" || Object.values(v).every((c) => bounded(c, depth + 1)));
-  if (!bounded(input, 0) || new TextEncoder().encode(JSON.stringify(input)).length > 65536) return "Visual exceeds size, depth or item limit";
-  const result = VisualSpec.safeParse(input);
-  if (result.success) return;
-  const issue = result.error.issues[0]!; return `${issue.path.join(".") || "spec"}: ${issue.message}. See ui --guide for supported types and properties.`;
-}
 
 export const referencedCards = (text: string) => [...new Set(text.match(/(?<![\w-])c-\d+(?:-[a-z0-9]+)?(?![\w-])/giu)?.map((id) => id.toLowerCase()))];
