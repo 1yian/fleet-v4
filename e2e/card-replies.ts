@@ -206,10 +206,16 @@ try {
   await fixture.close();
   fixture = undefined;
   rmdirSync(optchatLog);
-  const legacyGapLog = `${openGapLog}\n${legacyRecord(optchatBeforeConfirm.length + 2, "Saved on the next turn")}\n`;
+  const missingId = optchatBeforeConfirm.length;
+  const legacyGapLog = `${openGapLog}\n${legacyRecord(missingId, "Recovered missing turn")}\n${legacyRecord(missingId + 1, "Saved on the next turn")}\n`;
   writeFileSync(optchatLog, legacyGapLog);
   fixture = await start();
-  assert.equal(readFileSync(optchatLog, "utf8"), legacyGapLog, "Startup reconciliation does not discard archived records after an index gap");
+  assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "firstmate"), [
+    ...optchatBeforeConfirm,
+    `${missingId}+1|user: Recovered missing turn`,
+    `${missingId + 1}+1|user: Saved on the next turn`,
+  ], "Expected history IDs remain readable after a skipped out-of-order record");
+  assert.equal(readFileSync(optchatLog, "utf8"), legacyGapLog, "Startup reconciliation leaves the discontinuous archive byte-for-byte intact");
   assert.equal(fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === confirmCard.id)?.archived, false, "An archive blocked by an index gap leaves the decision pending");
   await fixture.close();
   fixture = undefined;

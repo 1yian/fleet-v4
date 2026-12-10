@@ -98,6 +98,7 @@ export class OptChatMemory {
   private readonly compaction: SawtoothView;
   private logEnd = 0;
   private logNeedsNewline = false;
+  private logHasIndexDiscontinuity = false;
   private scheduled = false;
   private stopped = false;
 
@@ -126,10 +127,13 @@ export class OptChatMemory {
         try {
           const e = JSON.parse(log.toString("utf8", start, end)) as OptChatEntry;
           if (e && Number.isSafeInteger(e.i) && typeof e.text === "string") {
-            if (e.i !== this.entries.length) break;
-            this.entries.push(e);
-            this.logNeedsNewline = newline === -1;
-            this.logEnd = this.logNeedsNewline ? end : end + 1;
+            if (e.i !== this.entries.length) {
+              this.logHasIndexDiscontinuity = true;
+            } else {
+              this.entries.push(e);
+              this.logNeedsNewline = newline === -1;
+              this.logEnd = this.logNeedsNewline ? end : end + 1;
+            }
           }
         } catch (error) {
           if (!(error instanceof SyntaxError)) throw error;
@@ -224,6 +228,7 @@ export class OptChatMemory {
   }
 
   append(kind: OptChatKind, rawText: string, date = new Date().toISOString()): OptChatEntry {
+    if (this.logHasIndexDiscontinuity) throw new Error("OptChat log has an index discontinuity");
     const text = this.scrub(rawText);
     const entry: OptChatEntry = { i: this.entries.length, kind, text, date };
     const line = `${this.logNeedsNewline ? "\n" : ""}${JSON.stringify(entry)}\n`;
