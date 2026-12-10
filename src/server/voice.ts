@@ -26,10 +26,12 @@ pcm = subprocess.run(['ffmpeg','-v','error','-protocol_whitelist','pipe','-i','p
 with t.Model(sys.argv[1], backend=sys.argv[2]) as model, model.session() as session:
     print(session.run(array.array('f', pcm), language='en').text)`;
 
-type Download = { model: Model; error?: string };
+type Download = { model: Model; dest: string; error?: string };
 
 export function voiceService(runtime: FleetRuntime) {
   const downloads = new Map<string, Download>(), locks = new Map<string, Promise<unknown>>();
+  let revision = Date.now();
+  const bump = () => { revision++; runtime.bus.publish("config.updated", { kind: "voice" }); };
   const exclusive = <T>(host: string, task: () => Promise<T>) => {
     const result = (locks.get(host) ?? Promise.resolve()).then(task);
     locks.set(host, result.catch(() => {}));
@@ -46,7 +48,7 @@ export function voiceService(runtime: FleetRuntime) {
   };
   const run = async (host: HostConfig | undefined, command: string, stdin?: Blob, timeoutMs = 12_000) => {
     if (!host) throw Error(unavailable);
-    const root = resolveRemotePathExpr(`${home(host)}/voice/${host.id}`);
+    const root = resolveRemotePathExpr(`${home(host)}/voice/${Buffer.from(host.id).toString("hex")}`);
     const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; ${command}`, { timeoutMs, stdin });
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
     return result.stdout.trim();
@@ -59,7 +61,7 @@ export function voiceService(runtime: FleetRuntime) {
   };
   async function status() {
     const snap = snapshot(), host = snap.host;
-    const job = host && downloads.get(host.id);
+    const running = host && downloads.get(host.id), job = running && running.dest === dest(host) ? running : undefined;
     let error: string | undefined;
     const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif test -f "$root/$m.part"; then wc -c < "$root/$m.part"; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
     const [hardware, files] = info.split("MARK\n"), [os, backend, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
@@ -87,12 +89,13 @@ export function voiceService(runtime: FleetRuntime) {
       current();
       await exclusive(slot, async () => {
         const host = current();
-        if (downloads.has(slot) && !downloads.get(slot)?.error) throw Error("Wait for the model download to finish.");
+        const running = downloads.get(slot);
+        if (running && !running.error) throw Error(running.dest === key ? "Wait for the model download to finish." : "Wait for the download on this machine's previous location to finish.");
         if (b.action === "download") {
           const m = models[id], url = `https://huggingface.co/handy-computer/${m.slug}-gguf/resolve/main/${m.slug}-Q8_0.gguf`;
-          const job: Download = { model: id };
+          const job: Download = { model: id, dest: key };
           downloads.set(slot, job);
-          void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => downloads.delete(slot), e => { job.error = String(e.message ?? e); });
+          void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
         } else if (b.action === "activate") {
           await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
           current();
@@ -136,6 +139,6 @@ export function voiceService(runtime: FleetRuntime) {
     if (!text.trim()) throw Error("No speech detected. Try recording again.");
     return { text: text.trim() };
   }
-  return { status, route: () => snapshot().route, change, transcribe };
+  return { status, route: () => snapshot().route, revision: () => revision, change: async (body: unknown) => { try { await change(body); } finally { bump(); } }, transcribe };
 }
 export type VoiceStatus = Awaited<ReturnType<ReturnType<typeof voiceService>["status"]>>;

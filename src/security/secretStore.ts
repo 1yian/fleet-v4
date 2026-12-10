@@ -12,6 +12,7 @@ export class SecretStore {
   private vault: SecretVault = {};
   private services: Record<string, string> = {};
   private revision = 0;
+  private readonly epoch = crypto.randomUUID();
 
   constructor(fleetHome: string) {
     this.secretsDir = join(fleetHome, "secrets");
@@ -44,7 +45,7 @@ export class SecretStore {
 
   getService = (name: string): string | undefined => this.services[name];
 
-  getServiceRevision = () => this.revision;
+  getServiceRevision = () => `${this.epoch}:${this.revision}`;
 
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
