@@ -41,11 +41,12 @@ export class CdpPage {
     };
   }
 
-  static async launch(opts: { readonly userDataDir: string; readonly initialUrl?: string; readonly captureShots?: boolean; readonly sandbox?: boolean }): Promise<CdpPage> {
+  static async launch(opts: { readonly userDataDir: string; readonly initialUrl?: string; readonly captureShots?: boolean; readonly sandbox?: boolean; readonly desktopMouse?: boolean }): Promise<CdpPage> {
     mkdirSync(opts.userDataDir, { recursive: true });
     for (const f of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) rmSync(join(opts.userDataDir, f), { force: true });
     const proc = Bun.spawn([
       findChromeBinary(), "--headless=new",
+      ...(opts.desktopMouse ? ["--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2"] : []),
       ...(opts.sandbox === false || process.env["FLEET_WORKER_SANDBOX"] === "1" ? ["--no-sandbox"] : []),
       "--incognito", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-gpu",
       "--disable-extensions", "--disable-background-networking", "--disable-background-timer-throttling",

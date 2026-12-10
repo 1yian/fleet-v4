@@ -14,16 +14,18 @@ try {
   let page: CdpPage | undefined;
   try {
     const add = (id: string, title: string, needs: string[] = [], project = "Demo app") => runtime.cards.create({ id, mate: "firstmate", project, title, body: title, needs, state: needs.length ? "waiting" : "queued" }).id;
-    const root = add("c-242", "Define export schema");
-    const other = add("c-243", "Polish the settings page");
-    const csv = add("c-177", "Build CSV export", [root]);
+    const root = add("c-242", "Golden rebuild of the customer conversation export pipeline");
+    const other = add("c-243", "Seller chats");
+    const exporter = add("c-247", "eLeads exporter");
+    const csv = add("c-177", "Build CSV export for the customer conversation archive", [root]);
     const json = add("c-178", "Build JSON export", [root]);
     const download = add("c-244", "Add download button", [csv]);
+    const verify = add("c-248", "Verify downloaded export", [download]);
     const docs = add("c-245", "Write export documentation", [csv, json]);
     const publish = add("c-246", "Publish release notes", [root], "Website");
-    assert(runtime.cards.createInitiativeWithCards({ mate: "firstmate", title: "Export rollout" }, [root, other, csv, json, download, docs], "manual"));
+    assert(runtime.cards.createInitiativeWithCards({ mate: "firstmate", title: "Export rollout" }, [root, other, exporter, csv, json, download, verify, docs], "manual"));
 
-    page = await CdpPage.launch({ userDataDir: join(home, "chrome"), captureShots: Boolean(shots) });
+    page = await CdpPage.launch({ userDataDir: join(home, "chrome"), captureShots: Boolean(shots), desktopMouse: true });
     await page.setViewport(1440, 900);
     await page.send("Network.enable");
     await page.send("Network.setBlockedURLs", { urls: ["https://fonts.googleapis.com/*", "https://fonts.gstatic.com/*"] });
@@ -32,62 +34,93 @@ try {
     const collapse = 'button[aria-label="Collapse initiative Export rollout"]';
     const expand = 'button[aria-label="Expand initiative Export rollout"]';
     const shot = async (name: string) => { if (shots) await page!.screenshot(join(shots, `${baselineDist ? "before" : "after"}-${name}.png`)); };
-    const assertBoard = async (scope: string) => {
+    const assertBoard = async (scope: string, state: string) => {
       const branch = await page!.eval(`(() => {
         const find = id => document.querySelector(${JSON.stringify(scope)} + ' [data-card-id="' + id + '"]');
-        const rows = ${JSON.stringify([root, csv, download, json])}.map(find);
-        const boxes = rows.map(row => Array.from(row.querySelector('[data-dependency-rail]').children, line => line.getBoundingClientRect().toJSON()));
+        const rows = ${JSON.stringify([root, csv, download, verify, json, other, exporter, docs])}.map(find);
+        const buttons = rows.map(row => row.querySelector('button[title]'));
+        const centers = buttons.map(button => {
+          const circle = button.querySelector('svg circle'), point = new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value);
+          return point.matrixTransform(circle.getScreenCTM());
+        });
+        const boxes = rows.map(row => Array.from(row.querySelector('[data-dependency-rail]')?.children ?? [], line => line.getBoundingClientRect()));
         const ticks = boxes.map(lines => lines.find(line => line.width > 1 && line.height === 1));
-        const trunk = ticks[0].left;
-        const connects = (a, b, lane) => {
-          const out = boxes[a].find(line => line.left === lane && line.width === 1 && line.top <= ticks[a].top && line.bottom > ticks[a].top + 1);
-          const into = boxes[b].find(line => line.left === lane && line.width === 1);
-          return out && into && out.bottom === into.top;
+        const vertical = (row, from) => boxes[row].find(line => line.width === 1 && line.left + .5 === centers[from].x);
+        const connects = (from, to) => {
+          const start = vertical(from, from), end = vertical(to, from);
+          return start?.top === centers[from].y && end?.bottom === centers[to].y &&
+            boxes.slice(from, to).every((_, i) => {
+              const line = vertical(from + i, from);
+              return line && line.bottom === vertical(from + i + 1, from)?.top;
+            });
         };
+        const wrapped = buttons.slice(0, 2).every(button => {
+          const title = button.querySelector('.line-clamp-2'), range = document.createRange();
+          range.selectNodeContents(title);
+          const [first, second] = range.getClientRects();
+          return second && first.left === second.left && first.top < second.top;
+        });
         return {
           order: Array.from(rows[0].parentElement.children, row => row.dataset.cardId),
-          trunk: ticks[1].left === trunk && ticks[3].left === trunk && connects(0, 1, trunk) && connects(1, 2, trunk) && connects(2, 3, trunk),
-          nested: ticks[2].left > trunk && connects(1, 2, ticks[2].left),
-          stops: boxes[3].some(line => line.width === 1 && line.bottom === ticks[3].bottom),
-          noBadges: rows.every(row => !row.querySelector('button[aria-label^="Open prerequisite"]')),
-          fits: rows.every(row => row.querySelector('button[title]').getBoundingClientRect().right <= window.innerWidth),
-          aligned: ticks.every((tick, i) => {
-            const glyph = rows[i].querySelector('button[title] svg').getBoundingClientRect();
-            return tick.right >= glyph.left && tick.right < glyph.right && tick.top >= glyph.top && tick.bottom <= glyph.bottom;
-          }) && ticks[1].right === ticks[3].right,
+          offsets: centers.map(dot => dot.x - centers[0].x),
+          trunk: connects(0, 4),
+          nested: connects(1, 2) && connects(2, 3) && !vertical(3, 1),
+          noBadges: rows.slice(0, 7).every(row => !row.querySelector('button[aria-label^="Open prerequisite"]')),
+          fits: buttons.every(button => button.getBoundingClientRect().right <= window.innerWidth),
+          wrapped,
+          aligned: !ticks[0] && [0, 1, 2, 0].every((parent, i) => {
+            const child = i + 1, tick = ticks[child];
+            return tick?.left === centers[parent].x && tick.right === centers[child].x && tick.top + .5 === centers[child].y;
+          }),
           multi: Array.from(find(${JSON.stringify(docs)}).querySelectorAll('button[aria-label^="Open prerequisite"]'), button => button.textContent),
           cross: Array.from(find(${JSON.stringify(publish)}).querySelectorAll('button[aria-label^="Open prerequisite"]'), button => button.textContent),
         };
       })()`);
-      assert.deepEqual(branch, { order: [root, csv, download, json, other, docs], trunk: true, nested: true, stops: true, noBadges: true, fits: true, aligned: true, multi: [csv, json], cross: [root] });
+      assert.deepEqual(branch, { order: [root, csv, download, verify, json, other, exporter, docs], offsets: [0, 16, 32, 48, 16, 0, 0, 0], trunk: true, nested: true, noBadges: true, fits: true, wrapped: true, aligned: true, multi: [csv, json], cross: [root] }, state);
     };
     await page.waitForSelector(`aside ${selector(json)}`);
     await shot("desktop");
+    if (!baselineDist) await assertBoard("aside", "desktop");
+    await page.clickSelector(`aside ${selector(root)} button[title]`);
+    await page.waitForSelector(`aside ${selector(root)} button[aria-current="page"]`);
+    const hoverButton = `aside ${selector(csv)} button[title]`;
+    const hover = await page.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector(${JSON.stringify(hoverButton)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const hoverBackground = `getComputedStyle(document.querySelector(${JSON.stringify(hoverButton)}).parentElement).backgroundColor`;
+    const idleBackground = await page.eval<string>(hoverBackground);
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...hover });
+    await page.waitFor(`${hoverBackground} !== ${JSON.stringify(idleBackground)}`, "dependent row hover highlight");
+    await shot("selected-hover");
     if (!baselineDist) {
-      await assertBoard("aside");
+      await assertBoard("aside", "selected prerequisite, hovered dependent");
       await page.clickSelector(`aside ${collapse}`);
       await page.waitFor(`(() => { const group = document.querySelector(${JSON.stringify(expand)})?.parentElement.nextElementSibling; return group?.inert && group.getBoundingClientRect().height === 0; })()`, "collapsed initiative hides dependencies");
       await shot("collapsed");
       await page.clickSelector(`aside ${expand}`);
-      await assertBoard("aside");
+      await page.waitFor('!document.querySelector("aside [data-card-id]")?.closest("[inert]")', "expanded initiative");
+      await assertBoard("aside", "reopened initiative");
       await page.clickSelector('button[aria-label="Close sidebar"]');
       await page.waitFor('document.querySelector("aside")?.closest("[inert]")?.getBoundingClientRect().width === 0', "closed desktop sidebar");
       await page.clickSelector('button[aria-label="Open sidebar"]');
-      await assertBoard("aside");
+      await assertBoard("aside", "reopened desktop sidebar");
     }
+
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
+    await page.setViewport(768, 800);
+    await shot("narrow-desktop");
+    if (!baselineDist) await assertBoard("aside", "768px desktop");
 
     await page.setViewport(390, 844);
     await page.clickSelector('button[aria-label="Open navigation"]');
     await page.waitForSelector(`dialog[open] ${selector(json)}`);
     await shot("mobile");
+    if (!baselineDist) await assertBoard("dialog[open]", "390px mobile");
+    await page.setViewport(320, 720);
+    await shot("narrow");
     if (!baselineDist) {
-      await assertBoard("dialog[open]");
-      await page.setViewport(320, 720);
-      await assertBoard("dialog[open]");
-      await shot("narrow");
+      await assertBoard("dialog[open]", "320px mobile");
       await page.clickSelector(`dialog[open] ${selector(json)} button[title]`);
       await page.waitFor('document.querySelector("main h1")?.innerText === "Build JSON export" && !document.querySelector("dialog[open]")', "dependent card opens from mobile navigation");
-      console.log("PASS: Captain sees a contiguous branching rail, fallback badges, and usable collapsed, expanded, and mobile navigation.");
+      console.log("PASS: Captain sees shared dot axes, centered connected rails, wrapped titles, and fallback badges across desktop and mobile navigation.");
     }
     assert.deepEqual(page.errors, [], "Browser errors");
   } finally {
