@@ -18,6 +18,8 @@ const rolloutTitle = "Choose a rollout plan", direction = "Start with the pilot 
 const confirmTitle = "Confirm worker restart policy", confirmLabel = "Confirm";
 const defaultApproveTitle = "Approve default action card", defaultApproveAck = "Approved via the default card button.";
 const exportAck = "CSV selected. I’ll bring the sample export back for review.";
+const retentionFollowUp = "When will the sample export be ready?", retentionFollowUpReply = "The sample export will be ready this afternoon.";
+let exportChoiceDeliveries = 0;
 const rolloutAck = "I’ll start with the pilot group and bring their feedback back here.";
 const confirmAck = "Confirmed. Workers will stay pinned to their machine across restarts.";
 const midTurnTitle = "Pick the Fleet logo (6 options)", midTurnChoice = "6 Meridian";
@@ -61,6 +63,7 @@ const start = async () => {
           return fauxAssistantMessage('{"items":[]}');
         }
         if (text.startsWith("Captain message from card ") && text.includes(exportTitle) && text.endsWith(choice)) {
+          exportChoiceDeliveries++;
           owesExportAck = true;
           return fauxAssistantMessage("`FLEET_SILENT`");
         }
@@ -68,6 +71,7 @@ const start = async () => {
           owesExportAck = false;
           return fauxAssistantMessage(exportAck);
         }
+        if (text === retentionFollowUp) return fauxAssistantMessage(retentionFollowUpReply);
         if (text.startsWith("Captain message from card ") && text.includes(rolloutTitle) && text.endsWith(direction)) return fauxAssistantMessage(rolloutAck);
         if (text.startsWith("Captain message from card ") && text.includes(confirmTitle) && text.endsWith(confirmLabel)) {
           confirmDeliveries += 1;
@@ -562,6 +566,7 @@ try {
   fixture = undefined;
   assert.equal(routedDecisionPrompts, 0, "Routing through the dependent does not also submit a First Mate decision turn");
 
+  assert.equal(exportChoiceDeliveries, 1, "First Mate received the original export choice once before retention");
   const retentionChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
   const exportAckId = retentionChat.find((m) => m.role === "assistant" && m.text === exportAck)?.id;
   assert(exportAckId, "The original export acknowledgement is saved before the retention scenario");
@@ -591,6 +596,12 @@ try {
   assert.deepEqual(reopenedChat.messages.filter((m) => m.text === exportAck).map((m) => m.id), [exportAckId], "Restart serves the same acknowledgement exactly once");
   assert(!reopenedChat.messages.some((m) => m.id === `${exportBubble.id}-resume`), "The acknowledged decision gets no restart notice");
   assert(!fixture.runtime.bus.recent().some((event) => event.type === "chat.message" && (event.data["message"] as ChatMessage | undefined)?.id === exportAckId), "Startup does not republish the acknowledgement");
+  const followUp = await fetch(`${fixture.url}/api/chats/firstmate/messages`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: retentionFollowUp, whenBusy: "followUp" }),
+  });
+  assert.equal(followUp.status, 200, await followUp.text());
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text === retentionFollowUpReply), "First Mate follow-up after the retention restart");
+  assert.equal(exportChoiceDeliveries, 1, "The retention restart did not redeliver the export choice to First Mate");
   console.log("PASS: Card captions, dependent routing, visual feedback, archive recovery, and restart acknowledgements.");
 } finally {
   gate.stop(true);
