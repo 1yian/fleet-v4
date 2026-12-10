@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
+import type { ChatMessage } from "../src/harness/runtime.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
@@ -223,12 +224,15 @@ try {
   const legacyText = "Saved after a malformed archive line";
   const legacyId = optchatBeforeConfirm.length;
   const legacyLine = `${legacyId}+1|user: ${legacyText}`;
-  const readableLegacySuffix = `{"text":"malformed\nnull\n${legacyRecord(legacyId, legacyText)}\n`;
-  appendFileSync(optchatLog, `${readableLegacySuffix}{"text":"torn\n`);
+  const readableLegacySuffix = `{"text":"malformed\nnull\n${legacyRecord(legacyId, legacyText)}\n{"text":"legacy malformed before torn write\n`;
+  const tornTail = '{"text":"torn';
+  appendFileSync(optchatLog, readableLegacySuffix + tornTail);
   fixture = await start();
   assert.equal(fixture.runtime.optchat.zoom("firstmate", legacyId, 1), legacyLine, "A sequential record after a malformed line remains readable at its saved ID");
   assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.endsWith(confirmArchive)).length, 1, "Restart recovers the unwritten decision after the readable suffix");
-  assert(readFileSync(optchatLog, "utf8").startsWith(sequentialLog + readableLegacySuffix), "Append preserves the legacy bytes before the torn tail");
+  const repairedLegacyLog = readFileSync(optchatLog, "utf8");
+  assert(repairedLegacyLog.startsWith(sequentialLog + readableLegacySuffix), "Append preserves the legacy bytes before the torn tail");
+  assert(!repairedLegacyLog.startsWith(sequentialLog + readableLegacySuffix + tornTail), "Only the unterminated fragment is removed");
   assert.equal(fixture.runtime.getChatHistory("firstmate").filter((m) => m.role === "assistant" && m.text === confirmAck).length, 1, "Archive recovery preserves the original acknowledgement");
   assert.equal(confirmDeliveries, 1, "Archive recovery does not redeliver the decision");
   await page.goto(fixture.url);
@@ -346,17 +350,23 @@ try {
   const restartAckEntry = fixture.runtime.cards.listEntries(restartAckCard.id).find((entry) => entry.by === "captain" && entry.kind === "decision");
   assert(restartAckEntry, "Resolving the held card records a captain decision");
   await entered.promise;
+  const legacyDecisionArchive = `From card ${restartAckCard.id} · ${restartAckTitle}\n${restartAckReply}`;
+  fixture.runtime.optchat.append("firstmate", "user", legacyDecisionArchive);
   await fixture.close(true);
   release.resolve();
   fixture = undefined;
-  const resumeId = `captain-${restartAckEntry.id}-resume`;
+  const decisionId = `captain-${restartAckEntry.id}`, resumeId = `${decisionId}-resume`;
   const noticePrefix = `Fleet restarted before acknowledging card ${restartAckCard.id} (${restartAckTitle}).`;
   const savedNotice = `${noticePrefix} Continuing.`;
   const chatFile = join(home, "harness", "chats", "firstmate.json");
-  const savedChat = JSON.parse(readFileSync(chatFile, "utf8")) as { id: string; text: string }[];
+  const savedChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
   const savedResume = savedChat.find((m) => m.id === resumeId);
   assert.equal(savedResume?.text, `${noticePrefix} Some tool work may be incomplete. Continuing.`, "Shutdown reports actual running tool work without exposing its command");
-  writeFileSync(chatFile, JSON.stringify(savedChat.map((m) => m.id === resumeId ? { ...m, text: savedNotice } : m)));
+  const oldDecision = savedChat.find((m) => m.id === decisionId);
+  assert(oldDecision?.awaitingReply && oldDecision.cardReply, "Upgrade starts with a pending card reply");
+  writeFileSync(chatFile, JSON.stringify(savedChat.map((m) => m.id === decisionId
+    ? { ...oldDecision, archived: undefined, cardReply: { ...oldDecision.cardReply, kind: undefined } }
+    : m.id === resumeId ? { ...m, text: savedNotice } : m)));
   failRestartAck = true;
   fixture = await start();
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.text.includes("Card acknowledgement not delivered (model_error)")), "failed acknowledgement recovery");
@@ -371,7 +381,13 @@ try {
   const recoveredMsg = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === `captain-${restartAckEntry.id}-a`);
   assert.equal(recoveredMsg?.role, "assistant");
   assert.equal(recoveredMsg?.text, restartAckVisible);
-  assert.equal(restartAckDecisionDeliveries, 1, "Restart during ack recovery never replays the original card decision");
+  assert.equal(restartAckDecisionDeliveries, 1, "Upgrading during ack recovery never replays the original card decision");
+  const recoveredDecision = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === decisionId);
+  assert.equal(recoveredDecision?.cardReply?.kind, "decided");
+  assert.equal(recoveredDecision?.text, restartAckReply, "Upgrade preserves the canonical decision text");
+  assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((entry) => entry.endsWith(legacyDecisionArchive)).length, 1, "Upgrade does not archive an already archived decision again");
+  await page.goto(fixture.url);
+  await page.waitForText(`You decided: ${restartAckReply}`);
   assert.equal(fixture.runtime.getChatHistory("firstmate").filter((m) => m.role === "assistant" && m.text === restartAckVisible).length, 1);
   assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "firstmate").slice(0, entriesBeforeMissingNewline.length), entriesBeforeMissingNewline, "Subsequent appends keep the recovered record readable after reopening");
 

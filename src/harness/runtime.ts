@@ -58,6 +58,7 @@ export interface CardReplyMeta {
   readonly id: string; readonly title: string; readonly kind?: "picked" | "decided";
 }
 const cardReplyArchiveText = (cardReply: CardReplyMeta, text: string) => `From card ${cardReply.id} · ${cardReply.title}\n${text}`;
+const cardDecisionKind = (entry: Entry | undefined): CardReplyMeta["kind"] => entry?.kind === "decision" ? (entry.meta?.decisionKind === "picked" ? "picked" : "decided") : undefined;
 export interface ChatMessage {
   readonly fleetWake?: FleetWake;
   readonly cardReply?: CardReplyMeta;
@@ -299,12 +300,20 @@ export class FleetRuntime {
     this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
     for (const file of readdirSync(this.chatLogDir).filter((f) => f.endsWith(".json"))) {
       const history = this.getChatHistory(file.slice(0, -5));
-      for (const msg of history.filter((m) => m.awaitingReply || (m.cardReply?.kind && m.archived === false))) {
+      for (const saved of history.filter((m) => m.awaitingReply || (m.cardReply?.kind && m.archived === false))) {
+        let msg = saved;
+        const cardReply = msg.cardReply;
+        if (msg.awaitingReply && cardReply && !cardReply.kind && msg.id.startsWith("captain-")) {
+          const entryId = msg.id.slice("captain-".length);
+          const kind = cardDecisionKind(this.cards.listEntries(cardReply.id).find((entry) => entry.id === entryId));
+          if (kind) msg = { ...msg, cardReply: { ...cardReply, kind } };
+        }
         if (msg.cardReply?.kind && (!msg.awaitingReply || history.some((m) => m.id === `${msg.id}-a`))) {
           const archived = this.reconcileCardArchive(msg);
           if (msg.awaitingReply || archived !== msg) this.appendChatMessage(msg.mateId, { ...archived, awaitingReply: undefined, delivery: undefined });
           continue;
         }
+        if (msg !== saved) this.appendChatMessage(msg.mateId, msg);
         const savedResume = history.find((m) => m.id === `${msg.id}-resume`);
         const note = savedResume?.text ?? this.restartNotice(msg);
         this.appendChatMessage(msg.mateId, { id: `${msg.id}-resume`, mateId: msg.mateId, role: "system", text: note, ts: Date.now() });
@@ -647,7 +656,7 @@ export class FleetRuntime {
 
   private receiveCaptainCardReply(card: Card, entry: Entry) {
     const mateId = "firstmate", id = `captain-${entry.id}`;
-    const kind: "picked" | "decided" | undefined = entry.kind === "decision" ? (entry.meta?.decisionKind === "picked" ? "picked" : "decided") : undefined;
+    const kind = cardDecisionKind(entry);
     const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title), ...(kind ? { kind } : {}) };
     const msg = this.appendChatMessage(mateId, {
       id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: id,
@@ -749,24 +758,25 @@ export class FleetRuntime {
       detachActivity = obs.detach;
       activeRunFirst = (obs.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
       const ackPrompt = "The captain's card reply needs a visible acknowledgement. Without repeating the work, tell the captain briefly what you did and what happens next. If you took no action, say so.";
-      const acknowledge = async () => {
-        const submit = (id: string) => conv.submit({ type: "input", content: ackPrompt, requestId: id }, BACKGROUND_CONTEXT).then(waitForMateInput);
-        const retryPrefix = `${requestId}-ack-retry`;
-        const saved = isDecision && resumeNote && input.awaitingReply?.startsWith(retryPrefix) ? input.awaitingReply : undefined;
-        const settled = await submit(saved ?? `${requestId}-ack`);
+      const submitAck = (id: string) => conv.submit({ type: "input", content: ackPrompt, requestId: id }, BACKGROUND_CONTEXT);
+      const retryPrefix = `${requestId}-ack-retry`;
+      const savedAck = isDecision && resumeNote && input.awaitingReply?.startsWith(`${retryPrefix}-`) ? input.awaitingReply : undefined;
+      const retryAck = async (settled: Awaited<ReturnType<typeof waitForMateInput>>) => {
         if (!resumeNote || settled.status !== "unanswered" || settled.reason === "aborted" || this.stopped) return settled;
-        if (!isDecision) return submit(`${requestId}-ack-resume-${crypto.randomUUID()}`);
+        if (!isDecision) return waitForMateInput(await submitAck(`${requestId}-ack-resume-${crypto.randomUUID()}`));
         const id = `${retryPrefix}-${crypto.randomUUID()}`;
         const row = this.getChatHistory(mateId).find((m) => m.id === requestId);
         if (row) this.appendChatMessage(mateId, { ...row, awaitingReply: id });
-        const retried = await submit(id);
+        const retried = await waitForMateInput(await submitAck(id));
         if (retried.status === "unanswered" && retried.reason !== "aborted" && !this.stopped) throw new Error(`Card acknowledgement not delivered (${retried.reason})`);
         return retried;
       };
-      const primary = await conv.submit({ type: "input", content: prompt, requestId: isDecision ? requestId : (input.awaitingReply ?? requestId), whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
+      const initial = await (savedAck ? submitAck(savedAck) : conv.submit({ type: "input", content: prompt, requestId: input.awaitingReply ?? requestId, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT));
       inbox.open(conv);
-      let first = await waitForMateInput(primary);
-      if (resumeNote && first.status === "unanswered" && first.reason !== "aborted" && !this.stopped) {
+      let first = await waitForMateInput(initial);
+      if (savedAck) {
+        first = await retryAck(first);
+      } else if (resumeNote && first.status === "unanswered" && first.reason !== "aborted" && !this.stopped) {
         if (isDecision) {
           if (first.entry === undefined) first = await waitForMateInput(await conv.submit({ type: "input", content: prompt, requestId: `${requestId}-retry` }, BACKGROUND_CONTEXT));
         } else {
@@ -801,9 +811,9 @@ export class FleetRuntime {
         let reply = await readAnswer(settled);
         const needsAck = settled.status === "done" ? isSilentWakeReply(reply.text)
           : Boolean(resumeNote && isDecision && settled.entry !== undefined && settled.reason !== "aborted");
-        if (acknowledgeCard && needsAck && !this.stopped && !this.getChatHistory(mateId).some((m) => m.id === fixedId)) {
+        if (acknowledgeCard && !savedAck && needsAck && !this.stopped && !this.getChatHistory(mateId).some((m) => m.id === fixedId)) {
           if (reply.answerId !== undefined) seen.add(reply.answerId);
-          settled = await acknowledge();
+          settled = await retryAck(await waitForMateInput(await submitAck(`${requestId}-ack`)));
           reply = await readAnswer(settled);
         }
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");

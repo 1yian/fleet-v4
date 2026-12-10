@@ -124,6 +124,7 @@ export class OptChatMemory {
       const log = readFileSync(this.logPath);
       for (let start = 0; start < log.length;) {
         const newline = log.indexOf(10, start), end = newline === -1 ? log.length : newline;
+        if (newline !== -1) this.logEnd = newline + 1;
         try {
           const e = JSON.parse(log.toString("utf8", start, end)) as OptChatEntry;
           if (e && Number.isSafeInteger(e.i) && typeof e.text === "string") {
@@ -131,8 +132,10 @@ export class OptChatMemory {
               this.logHasIndexDiscontinuity = true;
             } else {
               this.entries.push(e);
-              this.logNeedsNewline = newline === -1;
-              this.logEnd = this.logNeedsNewline ? end : end + 1;
+              if (newline === -1) {
+                this.logNeedsNewline = true;
+                this.logEnd = end;
+              }
             }
           }
         } catch (error) {
@@ -214,10 +217,13 @@ export class OptChatMemory {
     const tail = Buffer.alloc(size - this.logEnd);
     if (readSync(fd, tail, 0, tail.length, this.logEnd) !== tail.length) throw new Error("OptChat log changed while reading its tail");
     const start = this.logNeedsNewline && tail[0] === 10 ? 1 : 0;
-    const newline = tail.indexOf(10, start);
-    const end = newline === -1 ? tail.length : newline;
-    if (newline === -1 || newline === tail.length - 1) {
-      try { JSON.parse(tail.toString("utf8", start, end)); }
+    if (start) {
+      this.logEnd++;
+      this.logNeedsNewline = false;
+    }
+    if (start === tail.length) return;
+    if (tail.indexOf(10, start) === -1) {
+      try { JSON.parse(tail.toString("utf8", start)); }
       catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
         ftruncateSync(fd, this.logEnd);
@@ -231,16 +237,16 @@ export class OptChatMemory {
     if (this.logHasIndexDiscontinuity) throw new Error("OptChat log has an index discontinuity");
     const text = this.scrub(rawText);
     const entry: OptChatEntry = { i: this.entries.length, kind, text, date };
-    const line = `${this.logNeedsNewline ? "\n" : ""}${JSON.stringify(entry)}\n`;
     const fd = openSync(this.logPath, "a+");
     try {
       const { size } = fstatSync(fd);
       if (size < this.logEnd) throw new Error("OptChat log is shorter than its loaded history");
       if (size > this.logEnd) this.repairLogTail(fd, size);
+      const line = `${this.logNeedsNewline ? "\n" : ""}${JSON.stringify(entry)}\n`;
       appendFileSync(fd, line, "utf8");
+      this.logEnd += byteLen(line);
+      this.logNeedsNewline = false;
     } finally { closeSync(fd); }
-    this.logEnd += byteLen(line);
-    this.logNeedsNewline = false;
     this.entries.push(entry);
     this.pushPart(entry.i);
     if (this.fit()) this.saveView();
