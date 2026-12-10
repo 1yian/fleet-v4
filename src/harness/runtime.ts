@@ -1141,6 +1141,8 @@ export class FleetRuntime {
   }
 
   runWorkerCard = (card: Card, resumeMessage?: string, pendingId?: SubmissionId): Promise<void> => {
+    const active = this.activeWorkers.get(card.id);
+    if (active) return active;
     const promise = this.driveWorker(card, resumeMessage, pendingId).finally(() => {
       this.activeWorkers.delete(card.id);
       if (this.deferredCleanup.delete(card.id)) { const latest = this.cards.get(card.id); if (latest) this.removeCardWorktree(latest); }
@@ -1178,10 +1180,16 @@ export class FleetRuntime {
     const run = this.placementLock.then(async (): Promise<Card | null> => {
       const live = this.cards.get(card.id);
       if (!live || live.state !== card.state || live.epoch !== card.epoch) return null;
+      if (live.worktreePath) {
+        const owner = this.configStore.get().hosts.find((h) => h.id === live.host && h.enabled);
+        if (!owner || !(await probeHost(owner)).reachable) return null;
+        const current = this.cards.get(card.id);
+        return !this.stopped && current?.state === live.state && current.epoch === live.epoch ? current : null;
+      }
       const choice = await choosePlacement(live, repo, this.configStore.get().hosts, () => [...this.cards.list({ state: "running" }), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
       if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch) return null;
       if (choice.host === live.host) return live;
-      const placed = this.cards.updateExecution(card.id, { host: choice.host, ...(card.host && card.host !== choice.host ? { worktreePath: null, conversationId: null } : {}) });
+      const placed = this.cards.updateExecution(card.id, { host: choice.host });
       this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });
       return placed;
     });
@@ -1189,6 +1197,7 @@ export class FleetRuntime {
   }
 
   private async driveWorker(card: Card, resumeMessage?: string, pendingId?: SubmissionId): Promise<void> {
+    let workspace: Card | null = null;
     let lastRenewAt = 0, watch: Awaited<ReturnType<Conversation["watch"]>> | undefined, workerConvKey: string | undefined, stopMonitor: (() => void) | undefined;
     const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < 5_000)) return; lastRenewAt = now; this.cards.renewLease(card.id, leaseMs); };
     this.workerLeaseRenewers.set(card.id, renew); renew(WORKER_ACTIVE_LEASE_MS, true);
@@ -1201,7 +1210,7 @@ export class FleetRuntime {
       if (!canonical) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
       const placed = await this.placeWorker(card, canonical);
       if (!placed) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
-      const moved = !!placed.branchName && !placed.worktreePath; card = placed;
+      const moved = !!placed.branchName && !placed.worktreePath; card = placed; workspace = placed;
       const host = this.configStore.getHost(card.host), repo = this.configStore.executionRepo(canonical, host.id), home = this.homeHost(canonical);
       let { worktreePath, branchName } = card;
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
@@ -1220,7 +1229,7 @@ export class FleetRuntime {
         }
         const prov = await provisionWorktree({ workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, warmCache: host.id !== home.id, resumeRef: moved ? snapshot : null, branchFromRef: parent ? (host.id === home.id ? parentRef : `fleet-parent/${card.id}`) : null, branchFromWorktree: !moved && parent?.host === host.id && parentRef === parent.branchName ? parent.worktreePath : null, secretStore: this.secretStore, scrubber: this.scrubber });
         ({ worktreePath, branchName } = prov);
-        const provisioned = this.cards.updateExecution(card.id, { worktreePath, branchName }); if (provisioned) await this.saveManagedBranch(provisioned);
+        const provisioned = this.cards.updateExecution(card.id, { worktreePath, branchName }); if (provisioned) { workspace = provisioned; await this.saveManagedBranch(provisioned); }
         this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Provisioned worktree ${branchName} on ${host.id} (CoW: ${prov.cowCloned.join(", ") || "none"}, startup: ${prov.startupOk ? "ok" : "failed"} in ${prov.startupDurationMs}ms).` });
         if (prov.startupLog) this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-startup`, mateId: card.mate, role: "system", text: `Startup script output:\n${prov.startupLog}`, ts: Date.now(), cardId: card.id });
         if (this.stopped) return;
@@ -1318,7 +1327,8 @@ export class FleetRuntime {
       }
     } finally {
       stopMonitor?.();
-      await this.checkpointWorkerFiles(this.cards.get(card.id) ?? card).catch((err) => this.reportCheckpointFailure(card, err));
+      const latest = this.cards.get(card.id);
+      if (workspace && latest && latest.epoch === workspace.epoch) await this.checkpointWorkerFiles({ ...workspace, state: latest.state }).catch((err) => this.reportCheckpointFailure(card, err));
       if (workerConvKey) { this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.terminateConvs.delete(workerConvKey); }
       await watch?.stop().catch(() => {});
       this.inFlightWorkerTools.delete(card.id);
