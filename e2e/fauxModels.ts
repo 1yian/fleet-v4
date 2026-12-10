@@ -21,9 +21,9 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
         ? fauxAssistantMessage([fauxToolCall("bash", { command: "fleet-dreamer status" })], { stopReason: "toolUse" })
         : fauxAssistantMessage("# Heartbeat Checkpoint\n\n## What I Checked and What Is Next\n- Checked Fleet board via fleet-dreamer status; no urgent escalations.");
     } else if (userText.includes("Check Fleet status by running")) {
-      const spec = JSON.stringify({ title: "Fleet Overview", blocks: [{ type: "metrics", items: [{ label: "Machines", value: "1 online", tone: "good" }, { label: "Projects", value: "1 ready", tone: "info" }] }] });
+      const openui = `root = Col([Title("Fleet Overview", "md"), Metrics([Metric("Machines", "1 online", null, "good"), Metric("Projects", "1 ready", null, "info")])])`;
       msg = toolResults === 0
-        ? fauxAssistantMessage([fauxThinking("Checking live Fleet status and rendering overview metrics tiles."), fauxToolCall("bash", { command: "fleet status" }), fauxToolCall("bash", { command: `fleet ui --spec '${spec}'` })], { stopReason: "toolUse" })
+        ? fauxAssistantMessage([fauxThinking("Checking live Fleet status and rendering overview metrics tiles."), fauxToolCall("bash", { command: "fleet status" }), fauxToolCall("bash", { command: `fleet ui --openui '${openui}'` })], { stopReason: "toolUse" })
         : fauxAssistantMessage("Fleet is healthy with the demo machine online and Demo App cloned cleanly. Ready to dispatch work whenever you are.");
     } else if (userText.includes("Escalation proof: choose export format")) {
       msg = fauxAssistantMessage([fauxToolCall("bash", { command: `fleet-worker handoff --summary 'Choose an export format' --actions '[{"id":"csv","label":"Use CSV","effect":"reply"},{"id":"json","label":"Use JSON","effect":"reply"}]'` })], { stopReason: "toolUse" });

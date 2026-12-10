@@ -1,14 +1,20 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { extname } from "node:path";
 import { encode as encodeToon } from "@toon-format/toon";
 import {
-  formatReportLine, readReport, REPORT_STATUSES, visualError, WorkerReportSchema,
-  type Card, type CardAction, type Entry, type FleetPulse, type GenerativeUiSpec, type StructuredAction, type WorkerReport,
+  formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema,
+  type Card, type CardAction, type Entry, type FleetPulse, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
+import { validateCanvasSource } from "../ui/canvas.ts";
+import { getUiGuide, UI_GUIDE_TOPICS } from "../ui/guides.ts";
+import { validateOpenUi } from "../ui/openuiSpec.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 import { readSkill, skillsFor } from "./skills.ts";
 
-const UI_GUIDE_PATH = resolve(import.meta.dirname, "../../prompts/ui-compose.md");
+export interface VisualInput {
+  readonly openui?: string;
+  readonly canvas?: { readonly kind: "html" | "tsx"; readonly source: string; readonly title?: string; readonly summary?: string };
+}
 
 export type AxiPrincipal =
   | { readonly role: "mate"; readonly mateId: string; readonly convId?: string; readonly captain?: true }
@@ -35,12 +41,12 @@ export interface AxiBackend {
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
   readonly routeHold: (id: string, mate: string, command: "return" | "escalate", summary?: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean }) => Card;
-  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean }) => Promise<ActionReply>;
+  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly visual?: VisualInput; readonly forceAsk?: boolean }) => Promise<ActionReply>;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
-  readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: { readonly spec?: GenerativeUiSpec; readonly html?: string }) => string;
-  readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport, ui?: { readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string }) => Promise<ActionReply> | ActionReply;
+  readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: VisualInput & { readonly cardId?: string }) => string;
+  readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport, ui?: { readonly actions?: readonly CardAction[]; readonly visual?: VisualInput }) => Promise<ActionReply> | ActionReply;
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
 }
 
@@ -85,7 +91,34 @@ function parseCmd(raw: readonly string[], usage: string, desc: string, spec: Fla
 }
 
 const parseJsonArg = <T>(raw: unknown, flag: string, help: string) => { if (raw === undefined) return { ok: true as const, value: undefined }; try { return { ok: true as const, value: JSON.parse(String(raw)) as T }; } catch { return { ok: false as const, res: usageErr(`--${flag} must be valid JSON`, help) }; } };
-const parseVisualArg = (raw: unknown, help: string) => { const r = parseJsonArg<GenerativeUiSpec>(raw, "spec", help), bad = r.ok && raw !== undefined ? visualError(r.value) : undefined; return bad ? { ok: false as const, res: usageErr(bad, help) } : r; };
+function parseVisualInput(f: ParsedFlags, help: string): { readonly ok: true; readonly value?: VisualInput } | { readonly ok: false; readonly res: AxiResult } {
+  let openui = typeof f.openui === "string" ? f.openui : undefined;
+  let tsx = typeof f.tsx === "string" ? f.tsx : undefined;
+  let html = typeof f.html === "string" ? f.html : undefined;
+  const filePath = typeof f.file === "string" ? f.file.trim() : undefined;
+  if (filePath) {
+    if (!existsSync(filePath)) return { ok: false, res: cmdErr(`File not found on Fleet host: ${filePath}. Pass inline --tsx, --html, or --openui if authoring on a remote host.`) };
+    const text = readFileSync(filePath, "utf8");
+    const ext = extname(filePath).toLowerCase();
+    if (ext === ".tsx" || ext === ".jsx") tsx = text;
+    else if (ext === ".html" || ext === ".htm") html = text;
+    else if (ext === ".oui" || ext === ".openui") openui = text;
+    else return { ok: false, res: usageErr(`Unsupported visual file extension '${ext}' (expected .tsx, .jsx, .html, .htm, .oui, or .openui).`, help) };
+  }
+  if (tsx && html) return { ok: false, res: usageErr("Provide either --tsx or --html for a Canvas, not both.", help) };
+  if (openui !== undefined) {
+    const err = validateOpenUi(openui);
+    if (err) return { ok: false, res: usageErr(`${err} Run \`fleet ui guide openui\` for syntax and components.`, help) };
+  }
+  let canvas: VisualInput["canvas"];
+  if (tsx !== undefined || html !== undefined) {
+    const kind = tsx !== undefined ? "tsx" : "html", source = (tsx ?? html)!;
+    const err = validateCanvasSource(kind, source);
+    if (err) return { ok: false, res: usageErr(`${err} Run \`fleet ui guide canvas\` for Canvas rules.`, help) };
+    canvas = { kind, source, title: (f["canvas-title"] ?? f.title) as string | undefined, summary: (f["canvas-summary"] ?? f.summary) as string | undefined };
+  }
+  return { ok: true, value: openui !== undefined || canvas ? { ...(openui !== undefined ? { openui } : {}), ...(canvas ? { canvas } : {}) } : undefined };
+}
 const normalizeActions = (raw?: ReadonlyArray<{ id?: string; label?: string; style?: string; isDefault?: boolean; declines?: boolean; effect?: string }>): CardAction[] =>
   Array.isArray(raw) ? raw.filter((a) => typeof a?.id === "string" && typeof a?.label === "string").map((a) => ({ id: a.id!, label: a.label!, style: a.style === "primary" || a.style === "danger" ? a.style : "secondary", isDefault: Boolean(a.isDefault), declines: Boolean(a.declines), effect: a.effect === "approve" || a.effect === "decline" || a.effect === "cancel" ? a.effect : "reply" })) : [];
 const truncate = (text: string, limit: number, full: boolean) => (full || text.length <= limit ? { text, truncated: false } : { text: `${text.slice(0, limit)} ... (truncated, ${text.length} chars total)`, truncated: true });
@@ -153,12 +186,35 @@ const handleOverview = (backend: AxiBackend, bin: string, roleDir: string, descr
 
 function handleUi(principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, backend: AxiBackend, bin: string, rest: readonly string[]): AxiResult {
   const worker = principal.role === "worker";
-  const p = parseCmd(rest, `${bin} ui [--guide | --spec '<json>'${worker ? " | --html '<html>'" : ""}]`, worker ? "Attach visual evidence to your card" : "Insert a native visual into this chat turn", { guide: ["boolean", "Print Generative UI guide"], spec: ["string", "JSON Generative UI spec"], ...(worker ? { html: ["string", "Sandboxed HTML/SVG payload"] as const } : {}) });
+  if (rest[0] === "guide") {
+    const res = getUiGuide(rest[1]);
+    return res.ok ? ok(res.text) : usageErr(res.error, `usage: ${bin} ui guide [${UI_GUIDE_TOPICS.join("|")}]`);
+  }
+  const p = parseCmd(rest, `${bin} ui [guide [topic] | --openui '...' | --tsx '...' | --html '...' | --file <path>${worker ? "" : " [--card <id>]"}]`, worker ? "Attach OpenUI or Interactive Canvas to your card" : "Attach OpenUI or Interactive Canvas to this turn or a card", {
+    guide: ["boolean", `Print UI guide index (or use \`${bin} ui guide <topic>\`)`],
+    openui: ["string", "OpenUI Lang 1.0 declarative program"],
+    tsx: ["string", "Interactive TSX React Canvas source (imports react, lucide-react, @ui-sdk/core, @ui-sdk/react)"],
+    html: ["string", "Interactive HTML/SVG Canvas source"],
+    file: ["string", "Path to .tsx, .html, or .oui visual file on the Fleet host"],
+    title: ["string", "Optional Canvas revision title"],
+    summary: ["string", "Optional Canvas revision summary"],
+    ...(worker ? {} : { card: ["string", "Attach or update a card's visual / Canvas (creates v1, v2, ...)"] as const }),
+  });
   if (!p.ok) return p.res;
-  if (p.f.guide) return ok(readFileSync(UI_GUIDE_PATH, "utf8").trimEnd());
-  if (!p.f.spec && !p.f.html) return usageErr(worker ? "Provide --guide, --spec, or --html" : "Provide --guide or --spec", p.help);
-  const spec = parseVisualArg(p.f.spec, p.help);
-  return spec.ok ? ok({ status: "attached", ...(worker ? { card: principal.cardId } : {}), message: backend.attachUi(principal, { spec: spec.value, html: p.f.html as string | undefined }) }) : spec.res;
+  if (p.f.guide) {
+    const res = getUiGuide(p.pos[0]);
+    return res.ok ? ok(res.text) : usageErr(res.error, p.help);
+  }
+  const visual = parseVisualInput(p.f, p.help);
+  if (!visual.ok) return visual.res;
+  if (!visual.value) return usageErr("Provide `guide [topic]`, --openui, --tsx, --html, or --file", p.help);
+  const cardId = worker ? principal.cardId : (p.f.card as string | undefined);
+  try {
+    const message = backend.attachUi(principal, { ...visual.value, cardId });
+    return ok({ status: "attached", ...(cardId ? { card: cardId } : {}), message }, cardId ? { kind: "ui", text: `Updated visual on ${cardId}`, cardId, tone: "quiet" } : undefined);
+  } catch (err) {
+    return cmdErr(err instanceof Error ? err.message : String(err));
+  }
 }
 
 const SETUP_SPECS: Record<string, readonly [string, FlagMap]> = {
@@ -188,17 +244,18 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
   if (cmd === "ui") return handleUi(principal, backend, bin, rest);
   if (cmd === "report" || cmd === "handoff") {
     const alias = cmd === "handoff";
-    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"], ...(alias ? { recommendation: ["string", "Recommended path"] as const, actions: ["string", "JSON decision choices"] as const, spec: ["string", "JSON Generative UI spec"] as const, html: ["string", "Sandboxed HTML/SVG"] as const } : {}) });
+    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"], ...(alias ? { recommendation: ["string", "Recommended path"] as const, actions: ["string", "JSON decision choices"] as const, openui: ["string", "OpenUI Lang 1.0 program"] as const, tsx: ["string", "Interactive TSX Canvas source"] as const, html: ["string", "Interactive HTML/SVG Canvas source"] as const, file: ["string", "Path to .tsx/.html/.oui visual file"] as const } : {}) });
     if (!p.ok) return p.res;
     if (p.pos.length) return usageErr("Unexpected positional arguments.", p.help);
-    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help), specParsed = parseVisualArg(p.f.spec, p.help);
+    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help);
     if (!actionsParsed.ok) return actionsParsed.res;
-    if (!specParsed.ok) return specParsed.res;
+    const visualParsed = alias ? parseVisualInput(p.f, p.help) : { ok: true as const, value: undefined };
+    if (!visualParsed.ok) return visualParsed.res;
     const status = (p.f.status as string | undefined) ?? (p.f.recommendation || p.f.needs || p.f.actions ? "needs-decision" : "done");
     if (alias && status !== "ready-to-merge" && status !== "done" && status !== "merged" && status !== "needs-decision") return usageErr("handoff accepts only ready-to-merge, done, merged, or needs-decision.", p.help);
     const parsed = WorkerReportSchema.safeParse({ status, summary: p.f.summary, evidence: p.f.evidence, commit: p.f.commit, needs: p.f.needs ?? p.f.recommendation, pr: p.f.pr, replyTo: p.f["reply-to"] });
     if (!parsed.success) return usageErr(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), p.help);
-    const res = await backend.workerReport(principal, parsed.data, alias ? { actions: normalizeActions(actionsParsed.value as never), spec: specParsed.value, html: p.f.html as string | undefined } : undefined);
+    const res = await backend.workerReport(principal, parsed.data, alias ? { actions: normalizeActions(actionsParsed.value as never), visual: visualParsed.value } : undefined);
     const action: StructuredAction = { kind: "report", text: `Reported ${parsed.data.status}`, cardId: principal.cardId, tone: res.status === "failed" ? "error" : "neutral" };
     return res.status === "failed" ? cmdErr(res.message, undefined, action) : ok(alias ? { ...res, status: "handed_off" } : res, action);
   }
@@ -274,12 +331,12 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     try { const card = backend.routeHold(p.pos[0], principal.mateId, returning ? "return" : "escalate", p.f.summary as string | undefined, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true }); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: returning ? "return" : "escalate", text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
   }
   if (cmd === "emit" || cmd === "decide") {
-    const p = parseCmd(rest, `${bin} emit --title "..." --summary "..." [flags]`, "Surface a decision or proof card to captain's Inbox", { title: ["string!", "Short title"], summary: ["string!", "Summary"], card: ["string", "Existing card id"], blocks: ["list", "Open card IDs blocked on this decision"], project: ["string", "Project id"], initiative: ["string", "Initiative id"], recommendation: ["string", "Recommended option"], consequences: ["string", "Impact or risk"], actions: ["string", "JSON array of choices"], spec: ["string", "JSON Generative UI spec"], html: ["string", "Sandboxed HTML/SVG"], "force-ask": ["boolean", "Bypass repeat-decision gate"] }, { "card-id": "card" });
+    const p = parseCmd(rest, `${bin} emit --title "..." --summary "..." [flags]`, "Surface a decision, plan, or merge-review card to captain's Inbox", { title: ["string!", "Short title"], summary: ["string!", "Summary"], card: ["string", "Existing card id"], blocks: ["list", "Open card IDs blocked on this decision"], project: ["string", "Project id"], initiative: ["string", "Initiative id"], recommendation: ["string", "Recommended option"], consequences: ["string", "Impact or risk"], actions: ["string", "JSON array of choices"], openui: ["string", "OpenUI Lang 1.0 declarative visual"], tsx: ["string", "Interactive TSX React Canvas source"], html: ["string", "Interactive HTML/SVG Canvas source"], file: ["string", "Path to .tsx, .html, or .oui visual file"], "canvas-title": ["string", "Canvas revision title"], "canvas-summary": ["string", "Canvas revision summary"], "force-ask": ["boolean", "Bypass repeat-decision gate"] }, { "card-id": "card" });
     if (!p.ok) return p.res;
-    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help), specParsed = parseVisualArg(p.f.spec, p.help);
+    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help), visualParsed = parseVisualInput(p.f, p.help);
     if (!actionsParsed.ok) return actionsParsed.res;
-    if (!specParsed.ok) return specParsed.res;
-    const reply = await backend.emitCard(principal, { cardId: p.f.card as string | undefined, blocks: p.f.blocks as string[] | undefined, project: p.f.project as string | undefined, initiativeId: p.f.initiative as string | undefined, title: p.f.title as string, summary: p.f.summary as string, recommendation: p.f.recommendation as string | undefined, consequences: p.f.consequences as string | undefined, actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined, spec: specParsed.value, html: p.f.html as string | undefined, forceAsk: Boolean(p.f["force-ask"]) });
+    if (!visualParsed.ok) return visualParsed.res;
+    const reply = await backend.emitCard(principal, { cardId: p.f.card as string | undefined, blocks: p.f.blocks as string[] | undefined, project: p.f.project as string | undefined, initiativeId: p.f.initiative as string | undefined, title: p.f.title as string, summary: p.f.summary as string, recommendation: p.f.recommendation as string | undefined, consequences: p.f.consequences as string | undefined, actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined, visual: visualParsed.value, forceAsk: Boolean(p.f["force-ask"]) });
     const cardId = typeof reply.card === "string" ? reply.card : undefined;
     const action: StructuredAction = { kind: "emit", text: reply.status === "failed" ? "Decision bounced" : `Surfaced decision ${cardId ?? ""}`.trim(), cardId, tone: reply.status === "failed" ? "error" : "neutral" };
     return ok(reply, action);

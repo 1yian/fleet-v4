@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, GitBranch, Paperclip } from "lucide-react";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
-import type { CaptainAnswer, Card } from "../types.ts";
+import type { CanvasAnnotation, CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
@@ -25,18 +25,29 @@ const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; re
 
 export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
   const headingId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
-  const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false), [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
+  const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false), [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {}), [annotations, setAnnotations] = useState<CanvasAnnotation[]>([]);
   const snoozePresence = usePresence(showSnooze, 150);
   const isCaptainHeld = !resolved && card.state === "held" && card.holder === "captain", isSnoozed = cardStatus(card) === "snoozed";
   const actions = card.cardUi?.actions ?? [];
   const pullUrl = card.prUrl ?? undefined;
+  const targetMateLabel = card.mate === "firstmate" ? "First Mate" : card.mate;
 
-  const handleAction = async (actionId?: string) => {
+  const handleAction = async (actionId?: string, override?: { annotations?: CanvasAnnotation[]; reply?: string; uiState?: Record<string, unknown>; mode?: "iterate" | "resolve" }) => {
     if (busy || (!compact && draft.uploading)) return;
     setBusy(true);
     try {
-      await onResolve(card.id, { promptId: card.cardUi?.promptId, actionId, attachments: compact ? undefined : draft.files?.map((f) => f.id), reply: compact ? undefined : reply.trim() || undefined, uiState: localUiState });
-      if (!compact) setReply("", draft, { files: [] });
+      const pins = override?.annotations ?? annotations;
+      await onResolve(card.id, {
+        promptId: card.cardUi?.promptId,
+        actionId,
+        mode: override?.mode ?? "resolve",
+        attachments: compact ? undefined : draft.files?.map((f) => f.id),
+        reply: override?.reply ?? (compact ? undefined : reply.trim() || undefined),
+        uiState: override?.uiState ?? localUiState,
+        ...(pins.length ? { annotations: pins } : {}),
+      });
+      setAnnotations([]);
+      if (!compact && !override) setReply("", draft, { files: [] });
     } finally { setBusy(false); }
   };
   const handleSnoozePick = async (durationMs: number | null, reason: string) => { setShowSnooze(false); setBusy(true); try { await onSnooze(card.id, durationMs, reason); } finally { setBusy(false); } };
@@ -68,7 +79,22 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
             {card.cardUi.consequences && <div><dt className="text-[13px] font-medium text-[var(--text-primary)]">Consequences</dt><dd className="mt-1 text-[14px] text-[var(--text-secondary)]">{card.cardUi.consequences}</dd></div>}
           </dl>
         )}
-        {!resolved && (card.cardUi?.spec || card.cardUi?.html) && <GenerativeUI spec={card.cardUi.spec} html={card.cardUi.html} uiState={localUiState} onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, patch); }} />}
+        {!resolved && (card.cardUi?.openui || card.cardUi?.canvas) && (
+          <GenerativeUI
+            openui={card.cardUi.openui}
+            canvas={card.cardUi.canvas}
+            uiState={localUiState}
+            onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, patch); }}
+            annotations={annotations}
+            onAnnotationsChange={setAnnotations}
+            annotatable={isCaptainHeld}
+            targetMateLabel={targetMateLabel}
+            title={card.title}
+            actions={actions}
+            onIterate={isCaptainHeld ? async (payload) => handleAction(undefined, { ...payload, mode: "iterate" }) : undefined}
+            onApproveAction={isCaptainHeld ? async (actionId, payload) => handleAction(actionId, { ...payload, mode: "resolve" }) : undefined}
+          />
+        )}
         {card.attachments.length > 0 && (
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]"><Paperclip className="h-3 w-3" /> Evidence ({card.attachments.length})</div>

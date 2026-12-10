@@ -9,6 +9,7 @@ import { AccountSignIn } from "../router/accountStore.ts";
 import { situations } from "../router/modelRouter.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
+import { ensureCanvasSdk } from "../ui/canvas.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
 
 const CHAT_PAGE_SIZE = 16;
@@ -185,6 +186,22 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return c ? json({ card: c }) : notFound("Card not found");
     }],
     ["GET", /^\/api\/attachments\/([^/]+)\/([^/]+)$/u, ({ m }) => { const full = resolve(runtime.configStore.attachmentsDir, dec(m, 1), dec(m, 2)); return !full.startsWith(runtime.configStore.attachmentsDir) || !existsSync(full) ? new Response("Not found", { status: 404 }) : new Response(Bun.file(full)); }],
+    ["GET", /^\/api\/canvas-sdk\/(.+)$/u, async ({ m }) => {
+      const { dir } = await ensureCanvasSdk();
+      const rel = decodeURIComponent(m[1]!);
+      const full = resolve(dir, rel);
+      if (!full.startsWith(dir) || !existsSync(full)) return new Response("Not found", { status: 404 });
+      return new Response(Bun.file(full), { headers: { "Content-Type": MIME[extname(full)] ?? "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=3600", ...CORS } });
+    }],
+    ["GET", /^\/api\/canvas\/([^/]+)\/(\d+)\/entry\.js$/u, ({ m }) => {
+      const js = runtime.canvas.renderEntryModule(dec(m, 1), Number(m[2]));
+      return js ? new Response(js, { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store", ...CORS } }) : new Response("Not found", { status: 404 });
+    }],
+    ["GET", /^\/api\/canvas\/([^/]+)(?:\/(\d+))?$/u, async ({ m, url }) => {
+      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, url.origin);
+      const o = url.origin;
+      return html ? new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src ${o} data: blob:; script-src ${o} 'unsafe-inline'; style-src ${o} 'unsafe-inline'; img-src ${o} data: blob: https:; font-src ${o} data:;`, ...CORS } }) : new Response("Not found", { status: 404 });
+    }],
     ["GET", /^\/api\/lanes$/u, () => json({ lanes: runtime.configStore.get().lanes.map((l) => ({ ...l, charter: runtime.configStore.getCharter(l.id) })), firstmateCharter: runtime.configStore.getCharter("firstmate") })],
     ["POST", /^\/api\/lanes$/u, async ({ req }) => { const b = await readJson<Record<string, unknown>>(req), lane = runtime.configStore.upsertLane(LaneConfigSchema.parse(b), typeof b["charter"] === "string" ? b["charter"] : undefined); await notifyCfg("lane", lane.id); return json({ lane, charter: runtime.configStore.getCharter(lane.id) }); }],
     ["DELETE", /^\/api\/lanes\/([^/]+)$/u, async ({ m }) => { const ok = runtime.configStore.deleteLane(dec(m)); await notifyCfg("lane"); return json({ ok }); }],
