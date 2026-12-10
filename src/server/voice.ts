@@ -26,6 +26,8 @@ pcm = subprocess.run(['ffmpeg','-v','error','-protocol_whitelist','pipe','-i','p
 with t.Model(sys.argv[1], backend=sys.argv[2]) as model, model.session() as session:
     print(session.run(array.array('f', pcm), language='en').text)`;
 
+const inventory = `for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif n=$(wc -c < "$root/$m.part" 2>/dev/null); then echo $n; elif test -f "$root/$m.gguf"; then echo ready; else echo -; fi; done`;
+
 const lockRun = `command -v perl >/dev/null || { echo 'Install perl on this machine first.' >&2; exit 1; }; perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; flock(F, LOCK_EX | LOCK_NB) or do { print STDERR "This model is busy on the machine. Wait for the other transfer to finish.\\n"; exit 75 }; exec @ARGV or die "exec: $!"'`;
 
 type Download = { model: Model; dest: string; error?: string };
@@ -65,8 +67,8 @@ export function voiceService(runtime: FleetRuntime) {
     const snap = snapshot(), host = snap.host;
     const running = host && downloads.get(host.id), job = running && running.dest === dest(host) ? running : undefined;
     let error: string | undefined;
-    const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif n=$(wc -c < "$root/$m.part" 2>/dev/null); then echo $n; elif test -f "$root/$m.gguf"; then echo ready; else echo -; fi; done; echo LOCK; if command -v perl >/dev/null && ! perl -e 'use Fcntl qw(:flock); open(F, ">>", shift) or exit 2; flock(F, LOCK_SH | LOCK_NB) or exit 1' "$root/lock"; then echo busy; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
-    const [hardware, rest] = info.split("MARK\n"), [files, lock] = (rest ?? "").split("LOCK\n"), busy = lock?.trim() === "busy", [os, backend, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
+    const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; export root; if ! test -d "$root"; then echo -; echo -; elif command -v perl >/dev/null; then perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; flock(F, LOCK_SH | LOCK_NB) or print "BUSY\\n"; exec @ARGV or die "exec: $!"' "$root/lock" /bin/sh -c ${shellQuote(inventory)}; else ${inventory}; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
+    const [hardware, rest = ""] = info.split("MARK\n"), busy = rest.startsWith("BUSY\n"), files = busy ? rest.slice(5) : rest, [os, backend, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
     const recommended = !os ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
     return {
@@ -76,7 +78,7 @@ export function voiceService(runtime: FleetRuntime) {
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
       models: ids.map((id, index) => {
         const file = files?.split("\n")[index]?.trim();
-        return { id, name: models[id].name, bytes: models[id].bytes, downloaded: file === "ready", progress: Math.min(99, Math.floor(Number(file) / models[id].bytes * 100)) || 0, downloading: (job?.model === id && !job.error) || (busy && /^\d+$/u.test(file ?? "")) };
+        return { id, name: models[id].name, bytes: models[id].bytes, downloaded: file === "ready", progress: Math.min(99, Math.floor(Number(file) / models[id].bytes * 100)) || 0, downloading: job?.model === id && !job.error };
       }), error: error ?? job?.error,
     };
   }
