@@ -54,6 +54,7 @@ try {
     await expectText(eventRow, "Release Mate · project: fleet-v4");
     await expectText(eventRow, "Review the latest Fleet landing.");
     await expectText(eventRow, "On matching event");
+    assert.equal(await page.eval(`document.querySelectorAll('aside section[aria-label="Triggers"]').length`), 0, "Sidebar does not show the obsolete Triggers list when routines exist");
     assert.equal(await page.eval(`${read(`${eventRow} dl`)}.querySelectorAll('time').length`), 0, "An event cursor is not a timestamp");
     await page.clickSelector(`${checkRow} summary`);
     await expectText(checkRow, "unchanged");

@@ -607,7 +607,7 @@ async function run() {
 
 try {
   if (!LIVE && !fixtureChild) await launchFastFixture();
-  else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT, process.argv.includes("--shots"));
+  else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT);
   else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
   else {
     const startedAt = performance.now();
