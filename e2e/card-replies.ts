@@ -14,8 +14,13 @@ const shots = process.argv[2], home = mkdtempSync(join(tmpdir(), "fleet-card-rep
 new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
 const exportTitle = "Choose a format for the release export", choice = "Use CSV";
 const rolloutTitle = "Choose a rollout plan", direction = "Start with the pilot group and show me their feedback.";
+const confirmTitle = "Confirm worker restart policy", confirmLabel = "Confirm";
+const defaultApproveTitle = "Approve default action card", defaultApproveAck = "Approved via the default card button.";
 const exportAck = "CSV selected. I’ll bring the sample export back for review.";
 const rolloutAck = "I’ll start with the pilot group and bring their feedback back here.";
+const confirmAck = "Confirmed. Workers will stay pinned to their machine across restarts.";
+const midTurnTitle = "Pick the Fleet logo (6 options)", midTurnChoice = "6 Meridian";
+const midTurnAck = "Checked the pipeline and locked in 6 Meridian for the logo.";
 const laneDecisionTitle = "Approve ops staging deploy", laneDecisionReply = "Proceed with staging";
 const laneDecisionAck = "Passed your approval to Ops for the staging deploy.";
 const laneDecisionWakeReply = "Ops lane received staging approval and resumed the deploy.";
@@ -28,7 +33,13 @@ const restartAckVisible = "Recovered after restart and confirmed next steps.";
 
 let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { entered.resolve(); await release.promise; return new Response("ok"); } });
-let blockAckOnGate = false, expectRestartAck = false;
+let blockAckOnGate = false, expectRestartAck = false, midTurnDeliveries = 0, midTurnArchivedDuringOwnTurn = false, restartAckDecisionDeliveries = 0;
+
+const optchatVerbatimEntries = (runtime: Awaited<ReturnType<typeof createFleetInstance>>, mateId: string) => {
+  const latest = runtime.optchat.latestId(mateId), entries: string[] = [];
+  for (let i = 0; i <= latest; i++) entries.push(runtime.optchat.zoom(mateId, i, 1));
+  return entries;
+};
 
 const start = async () => {
   let owesExportAck = false;
@@ -45,6 +56,16 @@ const start = async () => {
           return fauxAssistantMessage(exportAck);
         }
         if (text.startsWith("Captain message from card ") && text.includes(rolloutTitle) && text.endsWith(direction)) return fauxAssistantMessage(rolloutAck);
+        if (text.startsWith("Captain message from card ") && text.includes(confirmTitle) && text.endsWith(confirmLabel)) return fauxAssistantMessage(confirmAck);
+        if (text.startsWith("Captain message from card ") && text.includes(defaultApproveTitle) && text.endsWith("Approve")) return fauxAssistantMessage(defaultApproveAck);
+        if (text.includes("Check release readiness") && round === 0) {
+          return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
+        }
+        if (text.startsWith("Captain message from card ") && text.includes(midTurnTitle) && text.endsWith(midTurnChoice)) {
+          midTurnDeliveries += 1;
+          midTurnArchivedDuringOwnTurn = optchatVerbatimEntries(inst, "firstmate").some((e) => e.includes(midTurnChoice));
+          return fauxAssistantMessage(midTurnAck);
+        }
         if (text.startsWith("Captain message from card ") && text.includes(laneDecisionTitle)) return fauxAssistantMessage(laneDecisionAck);
         if (text.startsWith("Fleet inbox for ops") && text.includes(laneDecisionTitle)) return fauxAssistantMessage(laneDecisionWakeReply);
         if (text.startsWith("Captain message from card ") && text.includes(laneReplyTitle)) return fauxAssistantMessage(laneReplyAck);
@@ -53,12 +74,13 @@ const start = async () => {
           return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
         }
         if (text.startsWith("Captain message from card ") && text.includes(restartAckTitle)) {
+          restartAckDecisionDeliveries += 1;
           return fauxAssistantMessage("FLEET_SILENT");
         }
         if (text.includes("visible acknowledgement") && expectRestartAck) {
           if (blockAckOnGate && round === 0) {
             blockAckOnGate = false;
-            return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
+            return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href} # ${restartAckReply}` })], { stopReason: "toolUse" });
           }
           expectRestartAck = false;
           return fauxAssistantMessage(restartAckVisible);
@@ -106,18 +128,18 @@ try {
   await page.clickText(nav, "Home");
 
   const verify = async () => {
-    const exportSource = `From card ${exportCard.id} · ${exportTitle}`, rolloutSource = `From card ${rolloutCard.id} · ${rolloutTitle}`;
+    const exportRef = `${exportCard.id} · ${exportTitle}`, rolloutRef = `${rolloutCard.id} · ${rolloutTitle}`;
     await page!.waitForText(exportAck);
     await page!.waitForText(rolloutAck);
-    const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();
-    const replies = await page!.eval<string[]>(`Array.from(document.querySelectorAll('main .fleet-user-message')).map(el => el.innerText)`);
-    assert.deepEqual(replies.map(normalize), [
-      `${exportSource}\n${choice}`, `${rolloutSource}\nReply: ${direction}`,
-    ].map(normalize), "Captain's card replies appear in arrival order");
+    assert.deepEqual(await page!.eval(`Array.from(document.querySelectorAll('main .fleet-user-message')).map(el => el.innerText)`), [
+      `You picked: ${choice}\n${exportRef}`,
+      `You decided: ${direction}\n${rolloutRef}`,
+    ], "Captain's card decisions render as You picked / You decided bubbles with quiet card refs in order");
     const timeline = await page!.eval<string>("document.querySelector('main').innerText");
-    assert(timeline.indexOf(exportSource) < timeline.indexOf(exportAck) && timeline.indexOf(rolloutSource) < timeline.indexOf(rolloutAck));
-    for (const ack of [exportAck, rolloutAck]) assert.equal(timeline.split(ack).length, 2, "Exactly one visible acknowledgement per reply");
+    assert(timeline.indexOf(exportRef) < timeline.indexOf(exportAck) && timeline.indexOf(rolloutRef) < timeline.indexOf(rolloutAck));
+    for (const ack of [exportAck, rolloutAck]) assert.equal(timeline.split(ack).length, 2, "Exactly one visible acknowledgement per decision");
     assert(!timeline.includes("FLEET_SILENT"));
+    assert(!timeline.includes("From card "));
     assert.equal(await page!.eval(`document.querySelectorAll('[data-fleet-activity], [data-fleet-wake]').length`), 0, "Card replies are not background wakes");
   };
 
@@ -140,6 +162,66 @@ try {
   if (shots) await page.screenshot(join(shots, "card-replies-phone.png"));
   assert.deepEqual(page.errors, []);
 
+  const confirmCard = fixture.runtime.cards.create({
+    mate: "firstmate", title: confirmTitle, body: "Confirm that resumed workers stay pinned to one machine.", state: "held", holder: "captain",
+    cardUi: { actions: [{ id: "confirm", label: confirmLabel, effect: "approve", style: "primary", isDefault: true, declines: false }, { id: "cancel", label: "Cancel", effect: "decline", style: "secondary", isDefault: false, declines: true }], uiState: {} },
+  });
+  const confirmRes = await fetch(`${fixture.url}/api/cards/${confirmCard.id}/resolve`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: confirmCard.cardUi?.promptId, actionId: "confirm" }),
+  });
+  assert.equal(confirmRes.status, 200);
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(confirmAck)), "confirm decision ack");
+  const confirmBubble = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === confirmCard.id);
+  assert.equal(confirmBubble?.cardReply?.kind, "decided");
+  assert.equal(confirmBubble?.text, confirmLabel);
+
+  const defaultApproveCard = fixture.runtime.cards.create({
+    mate: "firstmate", title: defaultApproveTitle, body: "Default approve/decline buttons.", state: "held", holder: "captain",
+  });
+  const defaultApproveRes = await fetch(`${fixture.url}/api/cards/${defaultApproveCard.id}/resolve`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actionId: "approve" }),
+  });
+  assert.equal(defaultApproveRes.status, 200);
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(defaultApproveAck)), "default approve ack");
+  const approveBubble = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === defaultApproveCard.id);
+  assert.equal(approveBubble?.cardReply?.kind, "decided");
+  assert.equal(approveBubble?.text, "Approve");
+  await page.reload();
+  await page.waitForText(defaultApproveAck);
+  const approveTimeline = await page.eval<string>("document.querySelector('main').innerText");
+  assert.equal(approveTimeline.split(defaultApproveAck).length, 2, "Default Approve produces one visible First Mate acknowledgement");
+  assert(approveTimeline.includes(`You decided: Approve\n${defaultApproveCard.id} · ${defaultApproveTitle}`), "Default Approve renders as You decided: Approve");
+
+  const midTurnCard = fixture.runtime.cards.create({
+    mate: "firstmate", title: midTurnTitle, body: "Pick one logo concept.", state: "held", holder: "captain",
+    cardUi: { actions: [{ id: "armada", label: "4 Armada", effect: "approve", style: "secondary", isDefault: false, declines: false }, { id: "meridian", label: midTurnChoice, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {} },
+  });
+  entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
+  const chatPromise = fixture.runtime.sendChatMessage("firstmate", "Check release readiness");
+  await entered.promise;
+  const [firstResolve, dupResolve] = await Promise.all([
+    fetch(`${fixture.url}/api/cards/${midTurnCard.id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: midTurnCard.cardUi?.promptId, actionId: "meridian" }) }),
+    fetch(`${fixture.url}/api/cards/${midTurnCard.id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: midTurnCard.cardUi?.promptId, actionId: "meridian" }) }),
+  ]);
+  assert.equal(firstResolve.status, 200);
+  assert.equal(dupResolve.status, 200);
+  assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.includes(midTurnChoice)).length, 0, "Queued card decision must not leak into OptChat while an earlier turn is still running");
+  release.resolve();
+  await chatPromise;
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(midTurnAck)), "mid-turn card decision ack");
+  await Bun.sleep(150);
+  const historyAfterMidTurn = fixture.runtime.getChatHistory("firstmate");
+  const midTurnBubbles = historyAfterMidTurn.filter((m) => m.cardReply?.id === midTurnCard.id);
+  assert.equal(midTurnBubbles.length, 1, "Mid-turn and duplicate resolve produce exactly one bubble");
+  assert.equal(midTurnBubbles[0]?.cardReply?.kind, "picked");
+  assert.equal(midTurnBubbles[0]?.delivery, undefined);
+  assert.equal(midTurnBubbles[0]?.awaitingReply, undefined);
+  assert.equal(midTurnBubbles[0]?.archived, undefined);
+  assert.equal(midTurnArchivedDuringOwnTurn, false, "Card decision is not duplicated in OptChat history during its own model call");
+  assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.includes(`user: From card ${midTurnCard.id} · ${midTurnTitle}\n${midTurnChoice}`)).length, 1, "Mid-turn card decision is archived in OptChat verbatim exactly once");
+  assert.equal(midTurnDeliveries, 1, "Mid-turn card decision reaches First Mate exactly once");
+  assert.equal(historyAfterMidTurn.filter((m) => m.role === "assistant" && m.text.includes(midTurnAck)).length, 1, "Mid-turn card decision produces one acknowledgement");
+
   fixture.runtime.configStore.upsertLane({ id: "ops", name: "Ops", parentMateId: "firstmate", description: "Ops lane", allowedRepos: [], tier: "orchestrator" });
   const laneEscalated = fixture.runtime.cards.create({ mate: "ops", title: laneDecisionTitle, body: "Escalated ops card.", state: "held", holder: "ops", directResume: false });
   fixture.runtime.cards.hold(laneEscalated.id, "firstmate", { by: "ops", reason: "Needs captain approval." });
@@ -158,6 +240,8 @@ try {
   assert.equal(laneReplyRes.status, 200);
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(laneReplyAck)), "firstmate ack for open lane card reply");
   await waitUntil(() => fixture!.runtime.getChatHistory("ops").some((m) => m.role === "assistant" && m.text.includes(laneReplyWakeReply)), "ops wake for open lane card reply");
+  const laneReplyBubble = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === laneHeld.id);
+  assert.equal(laneReplyBubble?.cardReply?.kind, undefined, "Ordinary card comments do not get a decision caption");
 
   const abortCard = fixture.runtime.cards.create({ mate: "firstmate", title: abortTitle, body: "Abort test.", state: "held", holder: "firstmate" });
   entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
@@ -192,6 +276,9 @@ try {
   const recoveredMsg = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === `captain-${restartAckEntry.id}-a`);
   assert.equal(recoveredMsg?.role, "assistant");
   assert.equal(recoveredMsg?.text, restartAckVisible);
+  assert.equal(restartAckDecisionDeliveries, 1, "Restart during ack recovery never replays the original card decision");
+  const resumeRow = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === `captain-${restartAckEntry.id}-resume`);
+  assert(resumeRow && !resumeRow.text.includes(restartAckReply), "Restart notice does not echo card reply text or argument-derived tool commands");
 
   console.log("PASS: Inbox decisions and typed replies appear in First Mate chat in order, wake lane mates, preserve aborted diagnostics, and recover ack after restart.");
 } finally {
