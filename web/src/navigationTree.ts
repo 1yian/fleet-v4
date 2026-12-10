@@ -1,7 +1,7 @@
 import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
 import type { Card, Initiative, LaneConfig, RepoConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "branchFrom" | "createdBy" | "workerStatus">;
+type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "branchFrom" | "createdBy" | "workerStatus" | "watch">;
 export interface Prerequisite { id: string; title: string; exists: boolean; problem?: "canceled" | "failed"; }
 export interface NavNode {
   key: string; title: string; card?: TreeCard; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
@@ -104,7 +104,7 @@ export function navigationTree(
     if (!closed) {
       leaf.prerequisites = [...new Set(c.needs)].flatMap((id): Prerequisite[] => {
         const need = cardsById.get(id);
-        if (need?.state === "done") return [];
+        if (need?.state === "done" || need?.watch) return [];
         const problem = need?.state === "canceled" ? "canceled" : undefined;
         return [{ id, title: need?.title ?? id, exists: !!need, problem }];
       });

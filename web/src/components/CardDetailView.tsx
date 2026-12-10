@@ -76,7 +76,7 @@ export function CardDetailView({ cardId, initialCard, initiatives = [], refreshT
           <button type="button" onClick={onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] place-items-center rounded-lg sm:size-8 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
           <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
           <h1 className="min-w-0 flex-1 text-[14px] font-semibold tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">{card.title}</h1>
-          <CardStatusLabel card={card} pill />
+          {card.state === "watching" ? <span className="w-full sm:w-auto"><CardStatusLabel card={card} pill /></span> : <CardStatusLabel card={card} pill />}
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0 empty:hidden">
           {isOpen && <Button variant="danger" size="xs" disabled={busy} onClick={() => void runAction(async () => { setCard((await api.cancelCard(card.id, "Canceled by captain")).card); setFeedback("Card canceled"); })}><XCircle className="h-3.5 w-3.5" /> Cancel</Button>}

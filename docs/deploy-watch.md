@@ -1,0 +1,29 @@
+# Deployment watches
+
+Set `deploy` on a repo in `fleet.yaml`, or use First Mate's `fleet setup update-repo --id <project> --deploy '<json>'`. Pass `null` to disable future watches. Existing watches keep the commands and deadlines they started with. Existing cards from before this feature finish under the old workflow.
+
+The commands run in the managed checkout on its clone host. `liveVersion` must print a single deployed Git SHA; Fleet resolves it there and accepts only the landed commit or a descendant. Use read-only `health` and `smoke` commands that exit nonzero on failure. `timeoutMinutes` is measured from the merged report; `windowMinutes` starts when Fleet first confirms deployment and `endsAt` stays fixed for that watch. Both default to 30 minutes. Checks, waking reasons, and evidence resume from durable card state after a Fleet restart.
+
+## Pre-landing failures and timeout resume
+
+Before the target commit or a descendant is live, health failures (including an unavailable deployment machine) are recorded durably on the watch without waking the worker. Fleet waits until `timeoutMinutes` expires, then wakes the worker with `timeout` so it can report `blocked`.
+
+Once the underlying deployment issue is resolved, the owning mate can explicitly re-park a timeout-blocked watch with `fleet return <id> --resume-watch --summary "..."`. This sets a fresh deploy timeout from the watch's stored config, grants no merge approval, keeps the same worker conversation parked in Watching, and lets the scheduler wake it when the release lands or times out again. `--resume-watch` is rejected for non-owning mates and for cards that are not timeout-blocked watches.
+
+## Post-landing health alarms and recovery
+
+After the target lands, a health, smoke, or version failure wakes the same worker with `unhealthy` while keeping the original `endsAt` and waking evidence across restarts. If checks still fail, the worker opens a revert PR and reports `regressed --pr <url> --evidence "..."` for mate review. If the alarm was transient and checks pass again, reporting `watching` with evidence triggers fresh live-version ancestry, health, and smoke verification before re-parking and persists the verified evidence without extending `endsAt`. If the window has already elapsed, `done` is accepted only after the same fresh checks pass; if any check still fails, Fleet rejects `watching` and `done` and prompts for `regressed` with a revert PR.
+
+## Merge approval rules
+
+Only the owning mate may pass `--approve` on `fleet return <id>`. Escalated `ready-to-merge` or `regressed` cards stay approvable by the owning mate after being returned (using the current worker epoch's latest report, never stale reports from earlier attempts). Active merge approvals survive automatic worker retries and restarts, and clear on `merged` or any hold (including a fresh `ready-to-merge`).
+
+## Fleet on maverick
+
+After the new server is live, apply the checked-in project settings with:
+
+```sh
+fleet setup update-repo --id fleet-v4 --deploy "$(cat docs/fleet-v4-maverick-deploy.json)"
+```
+
+This reads the last successful restart SHA, checks Fleet's own bootstrap endpoint and the web shell, and surfaces errors or rollbacks since the last restart. It does not pull, build, restart or revert Fleet. First Mate's existing two-minute origin/main routine still advances the managed checkout. No change is needed for Cleo.

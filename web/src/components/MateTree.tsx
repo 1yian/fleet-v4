@@ -3,7 +3,7 @@ import { Check, Hourglass, Pencil, X } from "lucide-react";
 import type { Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
-import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
+import { CardStatusGlyph, WatchLabel } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { Chevron, Collapsible } from "./ui.tsx";
 
@@ -117,6 +117,7 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
               <span style={{ marginTop: DOT_MARGIN_TOP }} className="flex shrink-0"><CardStatusGlyph status={status} /></span>
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>{runningSince !== null && <CardTime since={runningSince} tooltip={tooltip} />}</span>
+                {status === "watching" && <span className="block text-[11px] text-[var(--text-muted)]"><WatchLabel card={card} /></span>}
                 {status === "in-review" && <span className="block text-[11px] text-[var(--brand)]">In review</span>}
                 {status === "ready-to-merge" && <span className="block text-[11px] text-[var(--ok)]">Ready to merge</span>}
                 {detail && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{detail}</span>}

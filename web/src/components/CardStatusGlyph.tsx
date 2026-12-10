@@ -1,4 +1,4 @@
-import { useContext, type ReactNode } from "react";
+import { useEffect, useState, useContext, type ReactNode } from "react";
 import { BoardCardStatus, CARD_STATUS_LABELS, type CardStatus } from "../cardStatus.ts";
 import type { Card } from "../types.ts";
 
@@ -8,7 +8,7 @@ const attention = <>{ring}<circle cx="7" cy="7" r="1.5" fill="currentColor" stro
 const ready = <>{ring}<path d="m4.9 7 1.4 1.4 2.8-2.8" /></>;
 const complete = <><circle cx="7" cy="7" r="4.75" fill="currentColor" stroke="none" /><path d="m4.9 7 1.4 1.4 2.8-2.8" stroke="var(--bg-canvas)" /></>;
 const shapes: Record<CardStatus, ReactNode> = {
-  running: working, "in-review": working, "ready-to-merge": ready, "on-hold": ring, queued: ring, waiting: ring, held: attention,
+  watching: <>{ring}<path d="M7 4v3l2 1" /></>, running: working, "in-review": working, "ready-to-merge": ready, "on-hold": ring, queued: ring, waiting: ring, held: attention,
   captain: <circle cx="7" cy="7" r="5.75" fill="currentColor" stroke="none" />, snoozed: ring, done: complete,
   canceled: <>{ring}<path d="m3.5 10.5 7-7" /></>,
 };
@@ -27,13 +27,22 @@ export function CardStatusGlyph({ status, decorative, rollup, label = CARD_STATU
   );
 }
 
+export function WatchLabel({ card }: { card: Pick<Card, "watch"> }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => { const clock = setInterval(() => setNow(Date.now()), 10_000); return () => clearInterval(clock); }, []);
+  const w = card.watch;
+  if (!w) return <>Watching</>;
+  const minutes = Math.max(0, Math.ceil(((w.endsAt ?? w.timeoutAt) - now) / 60_000));
+  return <>Watching · {w.endsAt && w.live ? w.live.slice(0, 7) : "Awaiting deploy"} · {minutes}m left</>;
+}
+
 export function CardStatusLabel({ card, pill }: { card: Card; pill?: boolean }) {
   const status = useContext(BoardCardStatus)(card), label = CARD_STATUS_LABELS[status];
   const color = status === "captain" ? "var(--brand)" : status === "ready-to-merge" ? "var(--ok)" : "var(--text-secondary)";
   const bg = pill ? (status === "captain" ? "var(--brand-soft)" : status === "ready-to-merge" ? "var(--ok-soft)" : "var(--bg-hover)") : undefined;
   return (
     <span title={label} style={{ color, backgroundColor: bg }} className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] ${pill ? "rounded-full px-2 py-0.5 font-medium" : ""}`}>
-      <CardStatusGlyph status={status} decorative />{label}
+      <CardStatusGlyph status={status} decorative />{status === "watching" ? <WatchLabel card={card} /> : label}
     </span>
   );
 }

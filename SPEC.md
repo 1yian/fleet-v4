@@ -20,12 +20,13 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 
 ### 2. Workers & Mate-Authorized Delivery
 - Workers run in isolated git worktrees (local or over SSH on remote machines) with CoW dependency caches, project startup scripts, and write-only project/global secrets scrubbed from all outputs.
-- No OS sandbox, merge locks, or hardcoded mechanical merge/review/PR state machine: workers run real builds, tests, browsers, `git`, `gh`, and `no-mistakes` directly, then hand off `ready-to-merge` so the parent mate sequences and authorizes every merge (merging a clean PR directly or resuming the worker via `fleet return` to rebase and land).
-- Workers report status via `fleet-worker report --status <working|note|in-review|ready-to-merge|done|merged|blocked|needs-decision|failed|stopped>`.
+- No OS sandbox, merge locks, or hardcoded mechanical merge/review/PR state machine: workers run real builds, tests, browsers, `git`, `gh`, and `no-mistakes` directly, then hand off `ready-to-merge` so the owning mate sequences and authorizes every merge via `fleet return <id> --approve` and the worker performs the merge.
+- Workers report status via `fleet-worker report --status <working|note|in-review|ready-to-merge|watching|regressed|done|merged|blocked|needs-decision|failed|stopped>`.
   - `in-review` renders **In review** in the UI while the worker continues (e.g. running `no-mistakes`).
   - `ready-to-merge` holds the card for the parent mate with an explicit **Ready to merge** status and terminal wake.
-  - `merged` closes the card, unblocks dependents, and cleans up the worktree.
-  - `done`, `blocked`, `needs-decision`, `failed`, `stopped` hold the card for the owning mate.
+  - `merged` unblocks dependents. Without a project `deploy` setting it closes the card and cleans up the worktree; with one it parks the worker in **Watching** (see [`docs/deploy-watch.md`](docs/deploy-watch.md)).
+  - `watching` re-parks a watched worker after confirmed landing or verified recovery; `regressed` holds the card with a revert PR for mate review.
+  - `done` closes a watched card with evidence at window end, or holds a non-watched card for the owning mate alongside `blocked`, `needs-decision`, `failed`, and `stopped`.
 
 ### 3. Decision Cards & Inbox
 - Approvals and product choices are ordinary decision cards (`fleet emit` / `fleet escalate`) rendered inline in chat and in the Inbox, with adaptable Markdown summaries, recommendations, consequences, actions, attachments, snooze, and generative UI specs.
@@ -37,7 +38,7 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 
 ### 5. Jev Decision Layer & Full-Context Wake Screening
 - Default classifier: `jev-latest` (TypeSafe System One), with automatic fallback to large-context OpenCode classifiers (`google/gemini-decision-1`, `openai/gpt-6-luna-decisions`) and finally routed LLM closed-set fallback.
-- Terminal handoffs (captain replies, escalations, worker `done`/`blocked`/`needs-decision`/`failed`/`stopped`, Dreamer alerts) always wake the owning mate.
+- Terminal handoffs (captain replies, escalations, worker `ready-to-merge`/`regressed`/`done`/`blocked`/`needs-decision`/`failed`/`stopped`, Dreamer alerts) always wake the owning mate.
 - Routine/background wakes (`merged`, `worker.no_progress`, etc.) are screened by Jev with the mate's full live OptChat view, recent verbatim messages, and open cards (`wake` | `ignore` | `unclear`, failing open to `wake`).
 - A periodic stale-held-card sweep asks Jev whether a held card was dropped or is intentionally waiting, resurfacing dropped balls automatically.
 
