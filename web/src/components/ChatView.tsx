@@ -331,14 +331,10 @@ export function ChatView(p: ChatProps) {
         <button type="button" onClick={() => p.onOpenSettings("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>
       </div>
     </header>
-    {isEmpty ? (
-      <div className="flex-1 overflow-y-auto px-5 sm:px-7 flex flex-col items-center justify-center pb-14"><div className="w-full max-w-[var(--chat-max-w)] space-y-6 fleet-view-enter">
-        <div className="text-center space-y-2"><h2 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[var(--text-primary)]">{p.mateId === "firstmate" ? "What are we working on, captain?" : p.mateName}</h2>{p.projectCount === 0 ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">No projects connected yet. Tell me a repo name or URL to clone one in, or <button type="button" onClick={() => p.onOpenSettings("projects")} className="text-[var(--text-primary)] underline underline-offset-4 hover:text-[var(--brand)] transition-colors cursor-pointer">configure in Settings</button>.</p> : <p className="text-[14.5px] text-[var(--text-muted)]">{p.projectCount} {p.projectCount === 1 ? "project" : "projects"} across {p.machineCount} {p.machineCount === 1 ? "machine" : "machines"}.</p>}</div>
-        {composer}
-        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => void p.onSend(prompt)} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>
-      </div></div>
-    ) : <>
-      <div ref={scrollRef} onScroll={() => {
+    <div className={`flex min-h-0 flex-1 flex-col ${isEmpty ? "fleet-view-enter items-center justify-center gap-6 overflow-y-auto px-5 pb-14 sm:px-7" : ""}`}>
+      {isEmpty ? (
+        <div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[var(--text-primary)]">{p.mateId === "firstmate" ? "What are we working on, captain?" : p.mateName}</h2>{p.projectCount === 0 ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">No projects connected yet. Tell me a repo name or URL to clone one in, or <button type="button" onClick={() => p.onOpenSettings("projects")} className="text-[var(--text-primary)] underline underline-offset-4 hover:text-[var(--brand)] transition-colors cursor-pointer">configure in Settings</button>.</p> : <p className="text-[14.5px] text-[var(--text-muted)]">{p.projectCount} {p.projectCount === 1 ? "project" : "projects"} across {p.machineCount} {p.machineCount === 1 ? "machine" : "machines"}.</p>}</div>
+      ) : <div ref={scrollRef} onScroll={() => {
         const el = scrollRef.current; if (!el) return;
         setScrolled(el.scrollTop > 4); const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
         if (dist <= 1) pinned.current = true;
@@ -355,11 +351,12 @@ export function ChatView(p: ChatProps) {
           </ActivityTranscript>
           <div className="h-1" />
         </div>
+      </div>}
+      <div className="relative w-full shrink-0">
+        {!isEmpty && <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} tabIndex={showScrollBottom ? 0 : -1} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-14 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>}
+        <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>
-      <div className="relative shrink-0">
-        <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} tabIndex={showScrollBottom ? 0 : -1} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-14 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
-        <div className="fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6">{composer}</div>
-      </div>
-    </>}
+      {isEmpty && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => void p.onSend(prompt)} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
+    </div>
   </div>;
 }

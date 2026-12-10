@@ -57,7 +57,7 @@ export async function verifyVoice(home: string) {
     upstream = Number(port);
     const browser = await chromium.launch({ executablePath: findChromeBinary(), args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${wav}`, "--host-resolver-rules=MAP fleet-insecure.test 127.0.0.1", "--no-proxy-server"] });
     try {
-      const page = await browser.newPage({ viewport: { width: 1280, height: 1000 }, permissions: ["microphone"] });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, permissions: ["microphone"] });
       page.setDefaultTimeout(20_000);
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -74,7 +74,7 @@ export async function verifyVoice(home: string) {
       await help.waitFor();
       await page.screenshot({ path: join(dir, "desktop-insecure.png") });
       const openVoice = async (base = url) => {
-        await page.setViewportSize({ width: 1280, height: 1000 });
+        await page.setViewportSize({ width: 1440, height: 1000 });
         await visit(base);
         await page.getByRole("button", { name: "Settings", exact: true }).first().click();
         await page.getByRole("button", { name: "Voice", exact: true }).click();
@@ -126,12 +126,31 @@ export async function verifyVoice(home: string) {
         if (uploads.length !== baseline) throw Error("Cancelling a recording uploaded audio.");
         if (sent.length) throw Error(`Cancelling dictation sent a chat message: ${sent.join(" ")}`);
         await page.screenshot({ path: join(dir, `${width}-idle.png`) });
+        if (!index) {
+          await page.getByRole("button", { name: "Dictate message" }).click();
+          await page.getByRole("button", { name: "Stop recording" }).waitFor();
+          await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+          await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+          await page.getByRole("button", { name: "Home", exact: true }).click();
+          await page.getByRole("button", { name: "Dictate message" }).waitFor();
+          if (await draft.inputValue() !== "Draft:" || uploads.length !== baseline) throw Error("Leaving chat did not discard the recording without changing the draft.");
+        }
         for (let run = 0; run < 3; run++) {
           await draft.fill("Draft:");
           await page.getByRole("button", { name: "Dictate message" }).click();
           const stop = page.getByRole("button", { name: "Stop recording" });
           await stop.waitFor();
           const since = performance.now();
+          const decisionTitle = "Choose a rollout plan during dictation";
+          const emptyChat = page.getByRole("heading", { name: "What are we working on, captain?" });
+          let decisionId: string | undefined;
+          if (!index && run === 0) {
+            await emptyChat.waitFor();
+            decisionId = runtime.cards.create({ mate: "firstmate", title: decisionTitle, body: "Choose a pilot group.", state: "held", holder: "captain", cardUi: { summary: "Choose a pilot group.", actions: [], uiState: {} } }).id;
+            await page.locator("main").getByText(decisionTitle, { exact: true }).waitFor();
+            await emptyChat.waitFor({ state: "hidden" });
+            if (!(await stop.isVisible())) throw Error("An incoming decision stopped the recording in the same chat.");
+          }
           if (run === 0) {
             await page.waitForFunction(() => Number(document.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")) > 0);
             await page.screenshot({ path: join(dir, `${width}-recording.png`) });
@@ -147,6 +166,7 @@ export async function verifyVoice(home: string) {
           if (uploads.length !== baseline + run + 1) throw Error(`${host.id}: expected ${run + 1} transcription uploads after cancelling, saw ${uploads.length - baseline}.`);
           if (run === 0) await page.screenshot({ path: join(dir, `${width}-transcript.png`) });
           console.log(`${host.id} ${name} run ${run + 1}: ${ms.toFixed(0)} ms stop to draft. ${text}`);
+          if (decisionId) runtime.cards.cancelCard(decisionId, "Dictation transition verified", "captain");
         }
         await openVoice();
         if (index) await page.setViewportSize({ width: 390, height: 844 });
