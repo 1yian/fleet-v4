@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { CompactionTask, defineExtension, defineTool, GenerationTask, hook, section, ToolTask, type Conversation, type Extension, type Submission } from "@earendil-works/pi-durable";
+import { CompactionTask, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, section, ToolTask, type AfterToolsDecision, type Conversation, type Extension, type Submission } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { skillPrompt, type Skill } from "../axi/skills.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
@@ -73,6 +73,7 @@ export interface FleetHarnessCallbacks {
   readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly parentCallId?: string }) => void;
   readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => void;
   readonly consumeTerminateTurn?: (id: string) => boolean;
+  readonly isDraining?: () => boolean;
 }
 
 const textOut = (text: string, isError?: boolean) => ({ output: [{ type: "text" as const, text }], ...(isError ? { isError: true } : {}) });
@@ -81,6 +82,20 @@ const isInside = (target: string, root: string) => { const rel = relative(resolv
 const resolvedWritePath = (p: string): string => (existsSync(p) ? realpathSync(p) : join(resolvedWritePath(dirname(p)), basename(p)));
 const readAgentsFile = (p: string, s: SecretScrubber) => { if (!existsSync(p)) return undefined; try { const t = s.scrubText(readFileSync(p, "utf8")).trim(); return t ? t.slice(0, 8_000) : undefined; } catch { return undefined; } };
 
+const DrainStopTask = defineTask<Record<string, never>, { readonly phase: "done" }, AfterToolsDecision>({
+  name: "fleet.drain_stop",
+  version: 1,
+  initial: () => ({ phase: "done" }),
+  phases: {
+    done: async (_task, runtime, context) => {
+      await runtime.commit(async () => ({ status: "terminal", outcome: { status: "completed", result: { terminate: true } } }), context);
+    },
+  },
+  abort: async (_task, runtime, context) => {
+    await runtime.commit(async () => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+  },
+});
+
 export function createPiBaseExtension(opts: { readonly router?: ModelRouter; readonly fleetHome: string; readonly scrubber: SecretScrubber; readonly callbacks: FleetHarnessCallbacks; readonly matePrompt: string; readonly workerPrompt: string; readonly dreamerPrompt: string }): Extension {
   const { fleetHome, scrubber, callbacks } = opts;
   const secretDirs = [resolve(fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
@@ -88,6 +103,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
 
   return defineExtension({
     name: "fleet-base",
+    tasks: [DrainStopTask],
     sections: [
       section("preamble", () => PI_PREAMBLE, { tag: false }),
       section("tools", (i) => ROLE_TOOLS[metaOf(i)?.role ?? "mate"]),
@@ -110,7 +126,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
       hook(ToolTask, {
         beforeTool: (call, api) => {
           const k = String(api.conversationId), meta = callbacks.getMeta(k);
-          callbacks.onToolStart?.(k, { id: call.id, name: call.name, args: call.arguments, parentCallId: call.parent?.callId });
+          if (meta?.role === "worker" && callbacks.isDraining?.()) return { block: "Fleet is restarting cleanly; deferred until restart completes." };
           if (meta?.role === "dreamer" && (call.name === "write" || call.name === "edit")) return { block: "Blocked: read-only session cannot edit or write files." };
           if (meta?.role === "worker" && meta.worktreePath && typeof call.arguments["path"] === "string") {
             const raw = call.arguments["path"].replace(/^@/, ""), abs = resolve(meta.worktreePath, raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw === "~" ? homedir() : raw);
@@ -118,6 +134,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
             if ((call.name === "write" || call.name === "edit") && !isInside(abs, meta.worktreePath) && !isInside(abs, tmpdir()) && !isInside(abs, "/tmp")) return { block: `Blocked: only edit files inside ${meta.worktreePath}.` };
             if (call.name === "read" && secretDirs.some((d) => isInside(abs, d))) return { block: "Blocked: cannot read secret files." };
           }
+          callbacks.onToolStart?.(k, { id: call.id, name: call.name, args: call.arguments, parentCallId: call.parent?.callId });
           return undefined;
         },
         afterTool: (call, result, api) => {
@@ -130,7 +147,10 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
           return { ...result, ...(changed ? { output: nextOutput } : {}), ...(terminate ? { control: { ...result.control, terminate: true } } : {}) };
         },
       }),
-      hook(GenerationTask, { beforeRequest: (req) => ({ messages: req.messages.map((m) => ({ ...m, content: scrubContent(scrubber, m.content) })) as unknown as typeof req.messages }) }),
+      hook(GenerationTask, {
+        beforeRequest: (req) => ({ messages: req.messages.map((m) => ({ ...m, content: scrubContent(scrubber, m.content) })) as unknown as typeof req.messages }),
+        afterTools: (_assistant, _results, api) => (metaOf(api)?.role === "worker" && callbacks.isDraining?.() ? { tasks: [hookTask(DrainStopTask, {})] } : undefined),
+      }),
     ],
   });
 }

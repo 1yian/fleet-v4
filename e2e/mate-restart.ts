@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { serveFleet } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import type { ChatMessage } from "../src/harness/runtime.ts";
+import { createGitFixture } from "../test-support/gitFixture.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 if (import.meta.main) {
@@ -15,13 +17,22 @@ if (import.meta.main) {
       scenario(text, round) {
         if (text.includes("Use the captain's correction")) return fauxAssistantMessage("Verification resumed with the captain's correction.");
         if (text.includes("Check the host")) return round || text.includes("Continuing:") ? fauxAssistantMessage("Host verification finished.") : fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${process.env.PROOF_GATE}` })], { stopReason: "toolUse" });
+        if (text.includes("Drain worker tool across restart")) {
+          if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${process.env.PROOF_GATE} > tool-output.txt` })], { stopReason: "toolUse" });
+          return fauxAssistantMessage("Unexpected extra round before restart.");
+        }
+        if (text.includes("Fleet restarted cleanly after your previous tool finished")) {
+          return round === 0
+            ? fauxAssistantMessage([fauxToolCall("bash", { command: 'test "$(cat tool-output.txt)" = "Verified" && fleet-worker report --status merged --summary "Worker resumed after tool drain"' })], { stopReason: "toolUse" })
+            : fauxAssistantMessage("Done.");
+        }
       },
     }),
   });
 }
 
 export async function verifyMateRestart(root: string) {
-  let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), chat = "";
+  let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), baseUrl = "", chat = "";
   const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { entered.resolve(); await release.promise; return new Response("Verified"); } });
   const start = (graceMs = 600_000) => Bun.spawn([process.execPath, import.meta.path], { env: { ...process.env, HOME: root, FLEET_HOME: join(root, "restart-home"), PROOF_GATE: gate.url.href, PROOF_GRACE: String(graceMs) }, stdout: "pipe", stderr: "inherit" });
   let child = start(), timer: ReturnType<typeof setTimeout> | undefined;
@@ -33,12 +44,19 @@ export async function verifyMateRestart(root: string) {
       if (done) break;
       out += new TextDecoder().decode(value);
       const url = out.match(/Fleet running at (http:\/\/[^ ]+) /u)?.[1];
-      if (url) return `${url}/api/chats/firstmate`;
+      if (url) { baseUrl = url; return `${url}/api/chats/firstmate`; }
     }
     throw new Error("Fleet exited before opening its chat endpoint");
   };
   const history = async () => ((await (await fetch(chat)).json()) as { messages: ChatMessage[] }).messages;
   const send = (text: string) => fetch(`${chat}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+  const workerFixture = createGitFixture();
+  const workerRepo = join(workerFixture.root, "drain-repo");
+  mkdirSync(workerRepo, { recursive: true });
+  writeFileSync(join(workerRepo, "README.md"), "drain\n");
+  workerFixture.init(workerRepo);
+  workerFixture.git(workerRepo, "add", "README.md");
+  workerFixture.git(workerRepo, "commit", "-m", "init");
   const sequence = async () => {
     chat = await ready();
     const quiet = send("Check the host before deploy").then((r) => r.json()).catch(() => undefined);
@@ -66,12 +84,37 @@ export async function verifyMateRestart(root: string) {
       if (messages.at(-1)?.text === "Verification resumed with the captain's correction." && !messages.some((m) => m.delivery === "steer")) {
         assert(messages.some((m) => m.role === "system" && m.text.includes("Tool work may be incomplete: $ curl") && m.text.includes("Continuing: Check the host again")));
         assert.equal(messages.filter((m) => m.role === "user" && m.text === "Use the captain's correction").length, 1);
-        console.log("Mate restart proof passed: deploy drained the host command; forced restart delivered the interrupted turn and captain correction.");
+        break;
+      }
+      await Bun.sleep(50);
+    }
+    entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
+    const repoRes = await fetch(`${baseUrl}/api/repos`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: "drain-repo", name: "Drain Repo", source: workerRepo, cloneManaged: true }) });
+    const repoBody = await repoRes.text();
+    assert.equal(repoRes.status, 201, repoBody);
+    const cardRes = await fetch(`${baseUrl}/api/cards`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project: "drain-repo", title: "Drain worker tool", body: "Drain worker tool across restart" }) });
+    const cardBody = await cardRes.text();
+    assert.equal(cardRes.status, 201, cardBody);
+    const { card: workerCard } = JSON.parse(cardBody) as { card: { id: string } };
+    await entered.promise;
+    child.kill("SIGTERM");
+    await Bun.sleep(150);
+    assert.equal(child.exitCode, null, "SIGTERM must wait for in-flight worker tool call to finish");
+    release.resolve();
+    assert.equal(await child.exited, 0);
+    child = start();
+    chat = await ready();
+    for (;;) {
+      const detail = (await (await fetch(`${baseUrl}/api/cards/${workerCard.id}/summary`)).json()) as { card: { state: string; result: string } };
+      if (detail.card.state === "done") {
+        assert(detail.card.result.includes("Worker resumed after tool drain"), `Unexpected worker result: ${detail.card.result}`);
+        console.log("Mate & worker restart proof passed: deploy drained both mate and in-flight worker commands, then resumed cleanly.");
         return;
       }
+      assert(detail.card.state !== "canceled", "Worker card must not be canceled");
       await Bun.sleep(50);
     }
   };
   try { await Promise.race([sequence(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Mate restart proof timed out")), 45_000); })]); }
-  finally { clearTimeout(timer); release.resolve(); child.kill("SIGKILL"); await child.exited; gate.stop(true); }
+  finally { clearTimeout(timer); release.resolve(); child.kill("SIGKILL"); await child.exited; gate.stop(true); workerFixture.close(); }
 }
