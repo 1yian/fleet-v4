@@ -159,7 +159,7 @@ function ModelPicker({
           ))}
         </div>
       )}
-      <div className="max-h-60 overflow-y-auto" role="listbox" aria-label="Available models">
+      <div className="max-h-60 overflow-y-auto" role="group" aria-label="Available models">
         {uniqueModels.length === 0 ? (
           <p className="px-4 py-5 text-center text-[13px] text-[var(--text-muted)]">No connected model accounts. Connect an account in Settings &rarr; Accounts.</p>
         ) : grouped.length === 0 ? (
@@ -177,8 +177,6 @@ function ModelPicker({
                     <button
                       key={`${m.provider}/${m.id}`}
                       type="button"
-                      role="option"
-                      aria-selected={alreadyAdded}
                       onClick={() => onPick(m.provider, m.id, defaultEffortFor(m.efforts))}
                       className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                     >
@@ -207,11 +205,15 @@ function ModelPicker({
 function TierEditor({
   tier,
   data,
+  busy,
+  onBusy,
   onDone,
   onCancel,
 }: {
   tier: Tier;
   data: RoutingStatus;
+  busy: boolean;
+  onBusy: (busy: boolean) => void;
   onDone: () => void;
   onCancel: () => void;
 }) {
@@ -220,10 +222,10 @@ function TierEditor({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [announcement, setAnnouncement] = useState("");
   const handleRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+  const addRef = useRef<HTMLButtonElement>(null);
 
   const accountNames = useMemo(() => new Map(data.accounts.map((a) => [a.id, a.name])), [data.accounts]);
   const initialNames = useMemo(() => new Map(tier.entries.map((e) => [`${e.provider}/${e.model}`, e.name])), [tier.entries]);
@@ -237,20 +239,25 @@ function TierEditor({
   );
 
   const resolveModelInfo = useCallback(
-    (provider: string, modelId: string) => {
+    (provider: string, pin: string, modelId: string) => {
       const matches = candidatesFor(provider, modelId);
-      const match = matches[0];
-      const name = match?.name ?? initialNames.get(`${provider}/${modelId}`) ?? modelId;
-      const efforts = match?.efforts.length ? match.efforts : ALL_EFFORTS;
-      return { name, matches, efforts };
+      const exact = pin ? data.models.find((m) => m.id === modelId && m.account === pin) : matches[0];
+      const name = exact?.name ?? initialNames.get(`${provider}/${modelId}`) ?? modelId;
+      const efforts: readonly string[] = exact?.efforts.length ? exact.efforts : ALL_EFFORTS;
+      return { name, matches, efforts, connected: !!exact };
     },
-    [candidatesFor, initialNames],
+    [candidatesFor, data.models, initialNames],
   );
 
   const draftConnected = draft.some((item) => {
     const p = parseSpec(item.spec);
-    return candidatesFor(p.provider, p.modelId).some((m) => !p.pin || m.account === p.pin);
+    return resolveModelInfo(p.provider, p.pin, p.modelId).connected;
   });
+
+  const closePicker = () => {
+    setPickerOpen(false);
+    requestAnimationFrame(() => addRef.current?.focus());
+  };
 
   const move = (from: number, to: number, focusHandle = false) => {
     if (from < 0 || from >= draft.length || to < 0 || to >= draft.length || from === to) return;
@@ -259,7 +266,7 @@ function TierEditor({
     next.splice(to, 0, next.splice(from, 1)[0]!);
     setDraft(next);
     const parsed = parseSpec(moved.spec);
-    const { name } = resolveModelInfo(parsed.provider, parsed.modelId);
+    const { name } = resolveModelInfo(parsed.provider, parsed.pin, parsed.modelId);
     setAnnouncement(`Moved ${name} to position ${to + 1} of ${next.length}`);
     if (focusHandle) requestAnimationFrame(() => handleRefs.current[moved.uid]?.focus());
   };
@@ -271,19 +278,19 @@ function TierEditor({
   const removeAt = (index: number) => {
     if (draft.length <= 1) return;
     const removed = parseSpec(draft[index]!.spec);
-    const { name } = resolveModelInfo(removed.provider, removed.modelId);
+    const { name } = resolveModelInfo(removed.provider, removed.pin, removed.modelId);
     setDraft((prev) => prev.filter((_, i) => i !== index));
     setAnnouncement(`Removed ${name}`);
   };
 
   const addModel = (provider: string, modelId: string, effort: string) => {
     setDraft((prev) => [...prev, { uid: nextUid.current++, spec: buildSpec(provider, "", modelId, effort) }]);
-    setPickerOpen(false);
-    setAnnouncement(`Added ${resolveModelInfo(provider, modelId).name}`);
+    closePicker();
+    setAnnouncement(`Added ${resolveModelInfo(provider, "", modelId).name}`);
   };
 
   async function save(reset: boolean) {
-    setBusy(true);
+    onBusy(true);
     setError("");
     try {
       await api.saveRoute(tier.id, reset ? { chain: null } : { chain: draft.map((d) => d.spec) });
@@ -291,26 +298,26 @@ function TierEditor({
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      onBusy(false);
     }
   }
 
   return (
-    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] px-4 sm:px-5 py-4 space-y-4">
+    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] px-4 sm:px-5 py-4">
       <div role="status" aria-live="polite" className="sr-only">{announcement}</div>
+      <fieldset disabled={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
       <div className="space-y-2.5">
         {draft.map((item, i) => {
           const { provider, pin, modelId, effort } = parseSpec(item.spec);
-          const { name, matches, efforts } = resolveModelInfo(provider, modelId);
+          const { name, matches, efforts, connected: itemConnected } = resolveModelInfo(provider, pin, modelId);
           const effortOptions = efforts.includes(effort as (typeof ALL_EFFORTS)[number]) ? efforts : [...efforts, effort];
           const accountIds = [...new Set([...matches.map((m) => m.account), ...(pin ? [pin] : [])])];
-          const itemConnected = matches.some((m) => !pin || m.account === pin);
           const isDropTarget = dropIndex === i && dragIndex !== null && dragIndex !== i;
 
           return (
             <div
               key={item.uid}
-              draggable
+              draggable={!busy}
               onDragStart={(e) => {
                 setDragIndex(i);
                 e.dataTransfer.effectAllowed = "move";
@@ -388,7 +395,11 @@ function TierEditor({
                   <Select
                     aria-label={`Account ${i + 1}`}
                     value={pin}
-                    onChange={(e) => updateAt(i, buildSpec(provider, e.target.value, modelId, effort))}
+                    onChange={(e) => {
+                      const nextPin = e.target.value;
+                      const next = resolveModelInfo(provider, nextPin, modelId);
+                      updateAt(i, buildSpec(provider, nextPin, modelId, next.connected && !next.efforts.includes(effort) ? defaultEffortFor(next.efforts) : effort));
+                    }}
                     className="w-full min-w-0 text-[13px]"
                   >
                     <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>
@@ -405,9 +416,9 @@ function TierEditor({
       </div>
 
       {pickerOpen ? (
-        <ModelPicker models={data.models} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={() => setPickerOpen(false)} />
+        <ModelPicker models={data.models} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={closePicker} />
       ) : (
-        <Button variant="secondary" size="sm" onClick={() => setPickerOpen(true)}>
+        <Button ref={addRef} variant="secondary" size="sm" onClick={() => setPickerOpen(true)}>
           <Plus className="h-3.5 w-3.5" /> Add model
         </Button>
       )}
@@ -432,6 +443,7 @@ function TierEditor({
           <RotateCcw className="h-3.5 w-3.5" /> Reset to default
         </Button>
       </div>
+      </fieldset>
     </div>
   );
 }
@@ -450,6 +462,7 @@ function TierCard({
   onSaved: () => void;
 }) {
   const accountNames = useMemo(() => new Map(data.accounts.map((a) => [a.id, a.name])), [data.accounts]);
+  const [saving, setSaving] = useState(false);
 
   return (
     <article
@@ -477,7 +490,7 @@ function TierCard({
             <span className="hidden sm:inline-flex">
               <Badge tone={tier.overridden ? "info" : "neutral"}>{tier.source}</Badge>
             </span>
-            <Button size="xs" variant="secondary" aria-expanded={editing} onClick={onToggleEdit}>
+            <Button size="xs" variant="secondary" aria-expanded={editing} disabled={saving} onClick={onToggleEdit}>
               {editing ? "Close" : <><Pencil className="h-3 w-3" /> Edit</>}
             </Button>
           </div>
@@ -488,7 +501,7 @@ function TierCard({
       </header>
 
       {editing ? (
-        <TierEditor tier={tier} data={data} onDone={onSaved} onCancel={onToggleEdit} />
+        <TierEditor tier={tier} data={data} busy={saving} onBusy={setSaving} onDone={onSaved} onCancel={onToggleEdit} />
       ) : (
         <div className="px-4 sm:px-5 pb-4 space-y-2">
           <ol className="space-y-1.5" aria-label={`${tier.label} model chain`}>
@@ -576,9 +589,10 @@ function ClassifierCard({
   busy: boolean;
 }) {
   const { stats } = classifier;
-  const healthy = !!classifier.active && stats.jevStatus !== "degraded" && stats.jevStatus !== "key-rejected";
-  const tone = !classifier.enabled ? "neutral" : healthy ? "ok" : "warn";
-  const statusText = !classifier.enabled ? "Off" : !classifier.active ? "Unavailable" : healthy ? "Active" : "Degraded";
+  const rejected = stats.jevStatus === "key-rejected";
+  const healthy = !!classifier.active && stats.jevStatus !== "degraded" && !rejected;
+  const tone = !classifier.enabled ? "neutral" : rejected ? "danger" : healthy ? "ok" : "warn";
+  const statusText = !classifier.enabled ? "Off" : rejected ? "Key rejected" : !classifier.active ? "Unavailable" : healthy ? "Active" : "Degraded";
   const totalCalls = stats.answered + stats.abstained + stats.fallbackCalls;
 
   return (
@@ -714,7 +728,7 @@ export function RoutingView() {
                   data={data}
                   editing={editingTier === tier.id}
                   onToggleEdit={() => setEditingTier(editingTier === tier.id ? "" : tier.id)}
-                  onSaved={() => { setEditingTier(""); void load(); }}
+                  onSaved={() => { setEditingTier((current) => (current === tier.id ? "" : current)); void load(); }}
                 />
               ))}
             </div>

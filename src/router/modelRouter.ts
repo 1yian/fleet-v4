@@ -28,19 +28,18 @@ export interface AccountStatus {
 
 export type TierGroup = "firstmate" | "crew" | "background";
 export const TIERS = {
-  orchestrator: { group: "firstmate", label: "First Mate & lanes", description: "Talks with you, plans the work and dispatches crew. Lanes use this tier too unless they set their own.", pi: "orchestrator", chain: ["anthropic/claude-sonnet-5-5:low", "openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"] },
+  orchestrator: { group: "firstmate", label: "First Mate & lanes", pi: "orchestrator", chain: ["anthropic/claude-sonnet-5-5:low", "openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"] },
   quick: { group: "crew", label: "Quick", description: "Small, bounded chore with an obvious solution, such as a typo, rename, or simple documentation or config tweak.", pi: "quick", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
   default: { group: "crew", label: "Standard", description: "Typical feature, bug fix, or scoped code change with clear requirements. Use this tier when the task is underspecified or between tiers.", pi: "default", chain: ["openai-codex/gpt-6.2-sol:medium", "anthropic/claude-sonnet-5-5:medium"] },
   deep: { group: "crew", label: "Deep", description: "Complex architecture, subtle root-cause debugging, security, or multi-system design.", pi: "deep", chain: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"] },
   visual: { group: "crew", label: "Visual", description: "Work whose acceptance depends on visual quality or visual judgment: UI and UX, layout, styling, copy and design passes, landing pages and websites (including building the real site or app screens from approved designs, checked by screenshots), design systems, motion graphics, ads, video, or other creative media.", pi: null, chain: ["google-vertex/gemini-4-neon:high", "claude/claude-opus-5-5:xhigh", "openai-codex/gpt-6.2-astra:high"] },
-  background: { group: "background", label: "Background", description: "Compaction, dreaming and memory, initiative grouping, thread titles, and the decisions Jev can't make.", pi: "compact", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
-} as const satisfies Record<string, { readonly group: TierGroup; readonly label: string; readonly description: string; readonly pi: string | null; readonly chain: readonly string[] }>;
+  background: { group: "background", label: "Background", pi: "compact", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
+} as const satisfies Record<string, { readonly group: TierGroup; readonly label: string; readonly description?: string; readonly pi: string | null; readonly chain: readonly string[] }>;
 export type TierId = keyof typeof TIERS;
 export type WorkerTierId = { [K in TierId]: (typeof TIERS)[K]["group"] extends "crew" ? K : never }[TierId];
 export const workerTierCriteria = Object.fromEntries(
   (Object.entries(TIERS) as Array<[TierId, (typeof TIERS)[TierId]]>)
-    .filter(([, meta]) => meta.group === "crew")
-    .map(([id, meta]) => [id, meta.description]),
+    .flatMap(([id, meta]) => (meta.group === "crew" && "description" in meta ? [[id, meta.description]] : [])),
 ) as Readonly<Record<WorkerTierId, string>>;
 const modelName = (id: string) => id.split(/[-_]/u).reduce<string[]>((words, part) => (/^\d+$/u.test(part) && /\d$/u.test(words.at(-1) ?? "") ? [...words.slice(0, -1), `${words.at(-1)}.${part}`] : [...words, /^gpt$/iu.test(part) ? "GPT" : part.charAt(0).toUpperCase() + part.slice(1)]), []).join(" ");
 const modelFamily = (p: string): ModelFamily => p.startsWith("anthropic") || p.includes("claude") ? "anthropic" : p.startsWith("openai") ? "openai" : p.startsWith("xai") ? "xai" : "other";
@@ -257,7 +256,7 @@ export class ModelRouter {
       return usable.length ? "Cooling down" : accountById.get(listed[0]!.provider)?.status ?? "Unavailable";
     };
     const tiers = (Object.keys(TIERS) as TierId[]).map((id) => {
-      const { group, label, description, pi } = TIERS[id], chain = this.tierChains.get(id)!, overridden = !!this.overrides[id]?.chain, resolved = this.choose(id, active, preferred, undefined, true);
+      const meta = TIERS[id], { group, label, pi } = meta, description = "description" in meta ? meta.description : undefined, chain = this.tierChains.get(id)!, overridden = !!this.overrides[id]?.chain, resolved = this.choose(id, active, preferred, undefined, true);
       const liveIndex = resolved ? chain.findIndex((spec) => this.expandEntry(spec, true).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId)) : -1;
       const entries = chain.map((spec, i) => {
         const [left = "", effort = "low"] = spec.split(":"), slash = left.indexOf("/"), [provider = "", account = null] = left.slice(0, slash).split("@"), model = left.slice(slash + 1);

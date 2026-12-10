@@ -283,7 +283,7 @@ const DOT_T: Record<Tone, string> = { neutral: "bg-[var(--text-muted)]", ok: "bg
 const FIELD_BASE = "rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors";
 const FIELD_CLS = `text-[14px] ${FIELD_BASE}`;
 
-export const Button = ({ variant = "secondary", size = "sm", className = "", type = "button", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; size?: ButtonSize }) => (
+export const Button = ({ variant = "secondary", size = "sm", className = "", type = "button", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; size?: ButtonSize; ref?: Ref<HTMLButtonElement> }) => (
   <button type={type} className={`fleet-press inline-flex items-center justify-center font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] ${BTN_V[variant]} ${BTN_S[size]} ${className}`} {...props} />
 );
 export const Badge = ({ tone = "neutral", className = "", children }: { tone?: Tone; className?: string; children: ReactNode }) => (

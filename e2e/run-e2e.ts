@@ -573,7 +573,7 @@ async function run() {
       await page.clickText(`${firstMateCard} button`, "Edit");
       await page.clickText(`${firstMateCard} button`, "Add model");
       await page.fill(`${firstMateCard} input[aria-label="Search models"]`, "Astra");
-      await page.clickText(`${firstMateCard} [role="option"]`, "GPT 6.2 Astra");
+      await page.clickText(`${firstMateCard} [aria-label="Available models"] button`, "GPT 6.2 Astra");
       await page.eval(`document.querySelector('${firstMateCard} button[aria-label^="Reorder GPT 6.2 Astra"]').focus()`);
       await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
       await page.clickText(`${firstMateCard} button`, "Save chain");
