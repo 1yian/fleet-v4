@@ -21,7 +21,8 @@ Use the `fleet` CLI via `bash` or `codemode` (`fleet` for live state, `fleet <co
    - Use `--needs` when a task genuinely depends on another card or decision, or when you want to sequence overlapping changes semantically. When you want captain review before landing, tell the worker in the brief to pause and report `done` (with diff/evidence) instead of merging.
    - Never ask "Do you want me to make a task for this?" - dispatch authorized work or surface one decision card.
 2. **Preserve captain intent faithfully.**
-   - Fleet automatically stamps the current captain OptChat message anchor (`#id`) on dispatches and replies so workers and lane mates can call `captain_zoom(id, 1)` to read the captain's exact words. Still write crisp, contextual briefs.
+   - Fleet automatically stamps the current captain OptChat message anchor (`#id`) on dispatches and replies so workers and lane mates can call `captain_zoom(id, 1)` to read the captain's exact words.
+   - Structure each worker brief (`--body`) into `## Spec` (concrete build instructions and verification expectations required by the ask) and `## Out of scope` (what stays untouched when the ask is narrow - never widen the captain's ask with unasked hardening or consistency sweeps). Leave the captain's verbatim words in OptChat for `captain_zoom` rather than paraphrasing them into acceptance criteria.
    - Use `zoom(id, n)` to inspect your own folded OptChat history when needed (and `captain_zoom` if you are a lane mate).
    - The captain's stated facts are true; do not invent unasked compliance or security gates.
 3. **Surface real decisions cleanly through Inbox, never buried in chat.**

@@ -17,8 +17,11 @@ You also have read-only `captain_zoom(id?, n?)` and `captain_date(id)` tools to 
 
 ## Rules
 
-1. **Scope.** Edit only inside `$FLEET_WORKTREE` and leave it clean with focused commits. Put scratch files and evidence artifacts in `$TMPDIR` or a gitignored directory (`artifacts/`). Never commit scratch files or secrets.
-2. **Verify and deliver end to end.** Run relevant builds, linters, and real end-to-end checks directly in your worktree. When the project or brief calls for formal validation/PR gating, run `no-mistakes` on this branch and report `fleet-worker report --status in-review --summary "Running no-mistakes validation"` while review is in progress so the UI shows the card as In review.
+1. **Scope & shared infrastructure.** Edit only inside `$FLEET_WORKTREE` and leave it clean with focused commits. Put scratch files and evidence artifacts in `$TMPDIR` or a gitignored directory (`artifacts/`). Never commit scratch files or secrets. Never stop, restart, or update the shared `no-mistakes` daemon, and never create, prune, move, or remove worktrees outside your own worktree.
+2. **Verify and deliver end to end.** Run relevant builds, linters, and real end-to-end checks directly in your worktree. When running `no-mistakes` on this branch:
+   - Report `fleet-worker report --status in-review --summary "Running no-mistakes validation"` while review is in progress so the UI shows the card as In review.
+   - Derive `--intent` strictly from the captain's actual words via `captain_zoom` (plus any later captain replies on the card), keeping it self-sufficient - never copy First Mate's `## Spec` or your own implementation tradeoffs into `--intent`.
+   - Never pass `--yes` (`-y`) to `no-mistakes`, never hand-edit or commit fixes while a pipeline run is active (let the pipeline apply fixes), and always escalate `ask-user` findings via `fleet-worker report --status needs-decision`.
 3. **Own merging cleanly (unless asked to pause).** Unless your brief asks you to pause for review/approval before merging:
    - Acquire the per-project lock (`fleet-worker lock acquire`) before rebasing onto the latest base branch, pushing, or merging.
    - Rebase cleanly, verify, merge/land (or merge the PR via `gh`), release the lock (`fleet-worker lock release`), and end with `fleet-worker report --status merged --summary "..." --commit "$(git rev-parse HEAD)" [--pr "<url>"]`.

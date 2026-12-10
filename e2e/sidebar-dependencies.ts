@@ -13,16 +13,16 @@ try {
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: baselineDist });
   let page: CdpPage | undefined;
   try {
-    const add = (id: string, title: string, needs: string[] = [], project = "Demo app") => runtime.cards.create({ id, mate: "firstmate", project, title, body: title, needs, state: needs.length ? "waiting" : "queued" }).id;
-    const root = add("c-242", "Golden rebuild of the customer conversation export pipeline");
-    const other = add("c-243", "Seller chats");
-    const exporter = add("c-247", "eLeads exporter");
-    const csv = add("c-177", "Build CSV export for the customer conversation archive", [root]);
-    const json = add("c-178", "Build JSON export", [root]);
-    const download = add("c-244", "Add download button", [csv]);
-    const verify = add("c-248", "Verify downloaded export", [download]);
-    const docs = add("c-245", "Write export documentation", [csv, json]);
-    const publish = add("c-246", "Publish release notes", [root], "Website");
+    const add = async (id: string, title: string, needs: string[] = [], project = "Demo app") => { await Bun.sleep(2); return runtime.cards.create({ id, mate: "firstmate", project, title, body: title, needs, state: needs.length ? "waiting" : "queued" }).id; };
+    const root = await add("c-242", "Golden rebuild of the customer conversation export pipeline");
+    const other = await add("c-243", "Seller chats");
+    const exporter = await add("c-247", "eLeads exporter");
+    const csv = await add("c-177", "Build CSV export for the customer conversation archive", [root]);
+    const json = await add("c-178", "Build JSON export", [root]);
+    const download = await add("c-244", "Add download button", [csv]);
+    const verify = await add("c-248", "Verify downloaded export", [download]);
+    const docs = await add("c-245", "Write export documentation", [csv, json]);
+    const publish = await add("c-246", "Publish release notes", [root], "Website");
     assert(runtime.cards.createInitiativeWithCards({ mate: "firstmate", title: "Export rollout" }, [root, other, exporter, csv, json, download, verify, docs], "manual"));
 
     page = await CdpPage.launch({ userDataDir: join(home, "chrome"), captureShots: Boolean(shots), desktopMouse: true });

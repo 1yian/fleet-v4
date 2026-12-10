@@ -60,12 +60,13 @@ async function verifyFluidPlacement() {
   writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\nexec /bin/sh -c "$1"\n`);
   chmodSync(join(bin, "ssh"), 0o755); process.env["PATH"] = `${bin}:${prevPath}`;
   const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false });
+  const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   let nextPlacement = "";
   try {
     installFauxE2eProviders(runtime.router.models, {
       workerCommit,
       scenario: (user, tools) => user.includes("Card #") && tools === 0
-        ? fauxAssistantMessage([fauxToolCall("bash", { command: `test -f .startup && test -f node_modules/cached.txt && echo ok > done.txt && ${workerCommit} && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" })
+        ? fauxAssistantMessage([fauxToolCall("bash", { command: `test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && echo ok > done.txt && ${workerCommit} && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" })
         : undefined,
     });
     const prevDecide = runtime.decisions.decide.bind(runtime.decisions);
@@ -73,20 +74,23 @@ async function verifyFluidPlacement() {
       ? { value: nextPlacement, confidence: 0.99, outcome: "answered", source: "jev/jev-latest", abstained: false, latencyMs: 1 } as never : prevDecide(req)) as typeof prevDecide;
     await runtime.start();
     const local = runtime.configStore.getLocalHost();
-    const { repo } = await runtime.addOrCloneRepo({ id: "app", name: "App", source: src, cowPaths: ["node_modules"], startupScript: "touch .startup" });
+    const { repo } = await runtime.addOrCloneRepo({ id: "app", name: "App", source: src, cowPaths: ["node_modules"], startupScript: "true\nprintf '%s' \"$REMOTE_TEST_SECRET\" > .startup" });
+    runtime.secretStore.set(repo.id, "REMOTE_TEST_SECRET", "ssh-secret-ok");
     runtime.configStore.upsertHost({ id: "offline", label: "Offline", sshTarget: "offline.test", fleetHome: join(dir, "offline"), enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     const runPlaced = async (title: string, extra?: { branchFrom?: string }) => {
       const card = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title, body: title, branchFrom: extra?.branchFrom ?? null });
       const claimed = runtime.cards.claimCard(card.id)!; await runtime.runWorkerCard(claimed); return runtime.cards.get(card.id)!;
     };
     const parent = await runPlaced("Parent work");
-    assert(parent.host === local.id, "Offline peer received work");
+    assert(parent.host === local.id && parent.state === "held", `Offline peer received work or report failed: host=${parent.host} state=${parent.state}`);
     const parentHead = fixture.git(parent.worktreePath!, "rev-parse", "HEAD");
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remote, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
+    const boot = await runtime.bootstrapHostById("peer");
+    assert(boot.reachable && boot.shimsInstalled, `Peer bootstrap failed: ${JSON.stringify(boot)}`);
     const blocker = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Busy local", body: "Busy local", host: local.id, state: "running" });
     nextPlacement = "peer";
     const child = await runPlaced("Child work", { branchFrom: parent.id });
-    assert(child.host === "peer" && child.worktreePath!.startsWith(`${remote}/`) && fixture.git(child.worktreePath!, "rev-parse", "HEAD") === parentHead, `Child did not continue on idle peer: ${child.host}`);
+    assert(child.host === "peer" && child.state === "held" && child.worktreePath!.startsWith(`${remote}/`) && fixture.git(child.worktreePath!, "rev-parse", "HEAD") === parentHead, `Child did not complete and report on idle peer: host=${child.host} state=${child.state}`);
     runtime.cards.cancelCard(blocker.id, "done", "captain");
     runtime.configStore.upsertHost({ ...runtime.configStore.getHost("peer"), sshTarget: "offline.test" });
     nextPlacement = "";
@@ -94,8 +98,8 @@ async function verifyFluidPlacement() {
     const resumed = runtime.cards.claimCard(child.id)!; await runtime.runWorkerCard(resumed);
     const afterResume = runtime.cards.get(child.id)!;
     assert(afterResume.host === local.id && afterResume.worktreePath && fixture.git(afterResume.worktreePath, "rev-parse", "HEAD") === parentHead, "Offline worker did not resume from its managed checkpoint");
-    console.log("PASS: Classifier placement, offline exclusion, remote SSH startup/cache, cross-machine parent HEAD & checkpoint failover.");
-  } finally { process.env["PATH"] = prevPath; await runtime.stop(); runtime.cards.close(); }
+    console.log("PASS: Classifier placement, offline exclusion, remote SSH env/shim/startup/cache, cross-machine parent HEAD & checkpoint failover.");
+  } finally { server.stop(true); process.env["PATH"] = prevPath; await runtime.stop(); runtime.cards.close(); }
 }
 
 async function verifyJarvisCore() {
