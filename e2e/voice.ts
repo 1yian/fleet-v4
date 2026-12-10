@@ -70,12 +70,13 @@ export async function verifyVoice(home: string) {
           throw Error(`${host.id} model row: ${await row.innerText()}`, { cause: error });
         }
         if (await downloadError.count()) throw Error(`${host.id}: ${(await downloadError.allTextContents()).join(" ")}`);
+        const before = await page.evaluate(async () => (await (await fetch("/api/voice/route")).json()).route as string);
         await row.getByRole("button", { name: "Make active" }).click();
         await row.getByText("Active", { exact: true }).waitFor();
-        const stale = await page.evaluate(async () => {
-          const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "content-type": "audio/wav", "x-voice-route": "groq" }, body: new Blob([new Uint8Array(64)]) });
+        const stale = await page.evaluate(async (route) => {
+          const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "content-type": "audio/wav", "x-voice-route": route }, body: new Blob([new Uint8Array(64)]) });
           return { status: res.status, error: (await res.json()).error as string };
-        });
+        }, before);
         if (stale.status !== 422 || !/Voice settings changed/u.test(stale.error)) throw Error(`${host.id}: stale recording was not rejected: ${JSON.stringify(stale)}`);
         const width = index ? "phone" : "desktop";
         if (index) await page.setViewportSize({ width: 390, height: 844 });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { FleetRuntime } from "../harness/runtime.ts";
+import type { HostConfig } from "../config/schema.ts";
 import { resolveRemotePathExpr, runOnHost, shellQuote } from "../runner/hosts.ts";
 
 const models = {
@@ -9,7 +10,8 @@ const models = {
 const ids = ["nano", "full"] as const;
 type Model = typeof ids[number];
 const changeSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("configure"), provider: z.enum(["groq", "local"]).optional(), host: z.string().optional() }),
+  z.object({ action: z.literal("provider"), provider: z.enum(["groq", "local"]) }),
+  z.object({ action: z.literal("machine"), host: z.string().min(1) }),
   z.object({ action: z.enum(["download", "delete", "activate"]), host: z.string(), model: z.enum(ids) }),
   z.object({ action: z.literal("key"), key: z.string().trim().max(512) }),
 ]);
@@ -34,33 +36,36 @@ export function voiceService(runtime: FleetRuntime) {
     return result;
   };
   const cfg = () => runtime.configStore.get().voice;
+  const unavailable = "Select an available machine in Settings > Voice.";
+  const dest = (host: HostConfig) => JSON.stringify([host.id, host.sshTarget, host.fleetHome]);
   const machine = (id: string) => {
-    const host = id ? runtime.configStore.get().hosts.find(v => v.id === id && v.enabled) : runtime.configStore.getLocalHost();
-    if (!host?.enabled) throw Error("Select an available machine in Settings > Voice.");
+    const host = runtime.configStore.get().hosts.find(v => v.id === id && v.enabled);
+    if (!host) throw Error(unavailable);
     return host;
   };
-  const run = async (id: string, command: string, stdin?: Blob, timeoutMs = 12_000) => {
-    const host = machine(id), root = resolveRemotePathExpr(`${host.fleetHome || "~/.fleet-v4"}/voice/${host.id}`);
+  const run = async (host: HostConfig | undefined, command: string, stdin?: Blob, timeoutMs = 12_000) => {
+    if (!host) throw Error(unavailable);
+    const root = resolveRemotePathExpr(`${host.fleetHome || "~/.fleet-v4"}/voice/${host.id}`);
     const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; ${command}`, { timeoutMs, stdin });
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
     return result.stdout.trim();
   };
-  const route = () => {
-    const settings = cfg();
-    if (settings.provider === "groq") return "groq";
-    const host = settings.host ? runtime.configStore.get().hosts.find(v => v.id === settings.host) : runtime.configStore.getLocalHost();
-    return encodeURIComponent(JSON.stringify(["local", settings.host || host?.id, host?.enabled, host?.sshTarget, host?.fleetHome, host && settings.active[host.id]]));
+  const snapshot = () => {
+    const config = runtime.configStore.get(), saved = config.voice;
+    const found = saved.host ? config.hosts.find(v => v.id === saved.host) : runtime.configStore.getLocalHost();
+    const host = found?.enabled ? found : undefined, id = found?.id ?? saved.host, model = saved.active[id];
+    return { provider: saved.provider, id, host, model, route: saved.provider === "groq" ? "groq" : encodeURIComponent(JSON.stringify([id, host && [host.sshTarget, host.fleetHome], model])) };
   };
   async function status() {
-    const current = route(), settings = cfg(), host = settings.host || runtime.configStore.getLocalHost().id;
-    const job = downloads.get(host);
+    const snap = snapshot(), host = snap.host;
+    const job = host && downloads.get(dest(host));
     let error: string | undefined;
-    const info = settings.provider === "local" ? await run(host, `uname -s; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif test -f "$root/$m.part"; then wc -c < "$root/$m.part"; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
+    const info = snap.provider === "local" ? await run(host, `uname -s; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif test -f "$root/$m.part"; then wc -c < "$root/$m.part"; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
     const [hardware, files] = info.split("MARK\n"), [os, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
     const recommended = !os ? undefined : vram >= 8192 ? "full" : "nano";
     return {
-      route: current, provider: settings.provider, host, active: settings.active[host],
+      route: snap.route, provider: snap.provider, host: snap.id, active: snap.model,
       keyConfigured: !!runtime.secretStore.getService(keyName),
       hardware: os ? `${os === "Darwin" ? "macOS" : os} · ${chip} · ${Math.round(Number(ram) / 2 ** 30)} GB RAM${gpuName ? ` · ${gpuName} · ${Math.round(vram / 1024)} GB VRAM` : ""}` : undefined,
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
@@ -71,36 +76,35 @@ export function voiceService(runtime: FleetRuntime) {
     };
   }
   async function change(body: unknown) {
-    const b = changeSchema.parse(body), settings = cfg();
-    if (b.action === "key") {
-      runtime.secretStore.setService(keyName, b.key);
-      return;
+    const b = changeSchema.parse(body), saved = cfg();
+    if (b.action === "key") runtime.secretStore.setService(keyName, b.key);
+    else if (b.action === "provider") runtime.configStore.update({ voice: { ...saved, provider: b.provider } });
+    else if (b.action === "machine") runtime.configStore.update({ voice: { ...saved, host: machine(b.host).id } });
+    else {
+      const host = machine(b.host), key = dest(host), id = b.model;
+      const current = () => { const now = runtime.configStore.get().hosts.find(v => v.id === host.id && v.enabled); if (!now || dest(now) !== key) throw Error("This machine changed. Reopen Voice settings and try again."); };
+      await exclusive(key, async () => {
+        if (downloads.has(key) && !downloads.get(key)?.error) throw Error("Wait for the model download to finish.");
+        if (b.action === "download") {
+          const m = models[id], url = `https://huggingface.co/handy-computer/${m.slug}-gguf/resolve/main/${m.slug}-Q8_0.gguf`;
+          const job: Download = { model: id };
+          downloads.set(key, job);
+          void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => downloads.delete(key), e => { job.error = String(e.message ?? e); });
+        } else if (b.action === "activate") {
+          await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
+          current();
+          const latest = cfg();
+          runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host.id]: id } } });
+        } else {
+          await run(host, `rm -f "$root/${id}.gguf" "$root/${id}.part"`);
+          downloads.delete(key);
+          current();
+          const latest = cfg(), active = { ...latest.active };
+          if (active[host.id] === id) delete active[host.id];
+          runtime.configStore.update({ voice: { ...latest, active } });
+        }
+      });
     }
-    if (b.action === "configure") {
-      const host = b.host === undefined ? settings.host : machine(b.host).id;
-      runtime.configStore.update({ voice: { ...settings, provider: b.provider ?? settings.provider, host } });
-      return;
-    }
-    const host = machine(b.host).id, id = b.model;
-    await exclusive(host, async () => {
-      if (downloads.has(host) && !downloads.get(host)?.error) throw Error("Wait for the model download to finish.");
-      if (b.action === "download") {
-        const m = models[id], url = `https://huggingface.co/handy-computer/${m.slug}-gguf/resolve/main/${m.slug}-Q8_0.gguf`;
-        const job: Download = { model: id };
-        downloads.set(host, job);
-        void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => downloads.delete(host), e => { job.error = String(e.message ?? e); });
-      } else if (b.action === "activate") {
-        await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
-        const latest = cfg();
-        runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host]: id } } });
-      } else {
-        await run(host, `rm -f "$root/${id}.gguf" "$root/${id}.part"`);
-        const latest = cfg(), active = { ...latest.active };
-        if (active[host] === id) delete active[host];
-        runtime.configStore.update({ voice: { ...latest, active } });
-        downloads.delete(host);
-      }
-    });
   }
   async function transcribe(req: Request) {
     const type = req.headers.get("content-type")?.split(";")[0] ?? "";
@@ -109,10 +113,10 @@ export function voiceService(runtime: FleetRuntime) {
     if (Number(req.headers.get("content-length")) > maxAudioBytes) throw Error("Record a clip smaller than 25 MB.");
     const audio = await req.blob();
     if (!audio.size || audio.size > maxAudioBytes) throw Error("Record a non-empty clip smaller than 25 MB.");
-    if (req.headers.get("x-voice-route") !== route()) throw Error("Voice settings changed. Refresh and record again.");
-    const settings = cfg();
+    const snap = snapshot();
+    if (req.headers.get("x-voice-route") !== snap.route) throw Error("Voice settings changed. Refresh and record again.");
     let text: string;
-    if (settings.provider === "groq") {
+    if (snap.provider === "groq") {
       const key = runtime.secretStore.getService(keyName);
       if (!key) throw Error("Add a Groq API key in Settings > Voice.");
       const data = new FormData();
@@ -123,13 +127,12 @@ export function voiceService(runtime: FleetRuntime) {
       if (!response.ok) throw Error(response.status === 401 ? "Groq rejected the API key. Update it in Settings > Voice." : `Groq transcription failed (${response.status}). Try again.`);
       text = z.object({ text: z.string() }).parse(await response.json()).text;
     } else {
-      const host = machine(settings.host).id, id = settings.active[host];
-      if (!id) throw Error("Download and activate a local model in Settings > Voice.");
-      text = await run(host, `cd "$root"; backend=auto; if ${cudaAvailable}; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${id}.gguf "$backend"`, audio, 110_000);
+      if (!snap.model) throw Error("Download and activate a local model in Settings > Voice.");
+      text = await run(snap.host, `cd "$root"; backend=auto; if ${cudaAvailable}; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${snap.model}.gguf "$backend"`, audio, 110_000);
     }
     if (!text.trim()) throw Error("No speech detected. Try recording again.");
     return { text: text.trim() };
   }
-  return { status, route, change, transcribe };
+  return { status, route: () => snapshot().route, change, transcribe };
 }
 export type VoiceStatus = Awaited<ReturnType<ReturnType<typeof voiceService>["status"]>>;

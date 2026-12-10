@@ -32,9 +32,11 @@ export class SecretStore {
   }
 
   setService(name: string, value: string | undefined) {
-    if (value) this.services[name] = value;
-    else delete this.services[name];
-    writeFileSync(this.servicesPath, JSON.stringify(this.services, null, 2), { mode: 0o600 });
+    const next = { ...this.services };
+    if (value) next[name] = value;
+    else delete next[name];
+    writeFileSync(this.servicesPath, JSON.stringify(next, null, 2), { mode: 0o600 });
+    this.services = next;
     try { chmodSync(this.servicesPath, 0o600); } catch {}
   }
 

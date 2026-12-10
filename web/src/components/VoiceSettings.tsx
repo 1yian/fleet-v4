@@ -13,13 +13,15 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [attempt, setAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [key, setKey] = useState("");
-  const [test, setTest] = useState<{ text: string; ms: number }>();
+  const [test, setTest] = useState<{ text: string; ms: number; route: string }>();
   const downloading = status?.models.some(model => model.downloading);
+  const probeFailed = status?.provider === "local" && !status.hardware;
+  const shown = status && test?.route === status.route ? test : undefined;
   const locked = busy || stale;
   const shownError = error || loadError;
 
   useEffect(() => {
-    if (busy || !(stale || downloading)) return;
+    if (busy || !(stale || downloading || probeFailed)) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void api.voice().then(next => {
@@ -29,9 +31,9 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
         if (cancelled) return;
         setLoadError(err instanceof Error ? err.message : String(err)); setAttempt(n => n + 1);
       });
-    }, attempt || !stale ? 700 : 0);
+    }, attempt || !stale ? (probeFailed ? 3000 : 700) : 0);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [busy, stale, downloading, status, attempt]);
+  }, [busy, stale, downloading, probeFailed, status, attempt]);
 
   async function change(body: VoiceChange) {
     setBusy(true);
@@ -39,7 +41,6 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     try {
       await api.setVoice(body);
       if (body.action === "key") setKey("");
-      if (body.action === "configure") setTest(undefined);
       setStale(true);
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
@@ -54,10 +55,10 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     <SettingSection title="Voice" description="Turn spoken English into an editable draft. Fleet never sends the message for you.">
       {!status ? <SettingRow label={loadError || "Loading voice settings…"}>{null}</SettingRow> : <>
         <SettingRow label="Transcription provider" description={status.provider === "groq" ? "Recordings are sent to Groq for transcription." : "Recordings are processed on the selected Fleet machine."}>
-          <Select aria-label="Transcription provider" disabled={locked} value={status.provider} onChange={e => void change({ action: "configure", provider: e.target.value === "groq" ? "groq" : "local" })}><option value="local">Local</option><option value="groq">Groq</option></Select>
+          <Select aria-label="Transcription provider" disabled={locked} value={status.provider} onChange={e => void change({ action: "provider", provider: e.target.value === "groq" ? "groq" : "local" })}><option value="local">Local</option><option value="groq">Groq</option></Select>
         </SettingRow>
         {status.provider === "local" ? <SettingRow label="Machine" description={status.hardware}>
-          <Select aria-label="Voice machine" className="max-w-full" disabled={locked} value={status.host} onChange={e => void change({ action: "configure", host: e.target.value })}>
+          <Select aria-label="Voice machine" className="max-w-full" disabled={locked} value={status.host} onChange={e => void change({ action: "machine", host: e.target.value })}>
             {!selectedHost && <option value={status.host} disabled>Machine unavailable</option>}
             {hosts.map(host => <option key={host.id} value={host.id}>{host.label}</option>)}
           </Select>
@@ -86,9 +87,9 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
       {status.error && <p role="alert" className="px-5 py-3 text-[13px] text-[var(--danger)]">{status.error}</p>}
     </SettingSection>}
     {status && <SettingSection title="Try your microphone" description="Record a short clip to check the transcript and how long it takes.">
-      <SettingRow label="Test dictation" description={!secure ? microphoneHelp : !canTest ? status.provider === "local" ? "Download and activate a model first." : "Save an API key first." : test ? `${(test.ms / 1000).toFixed(2)} s from stop to transcript` : "This test won’t send a chat message."} vertical>
-        {secure && canTest && <VoiceMic key={status.route} route={status.route} label="Record test clip" onText={(text, ms) => setTest({ text, ms })} />}
-        {test && <p role="status" className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{test.text}</p>}
+      <SettingRow label="Test dictation" description={!secure ? microphoneHelp : !canTest ? status.provider === "local" ? "Download and activate a model first." : "Save an API key first." : shown ? `${(shown.ms / 1000).toFixed(2)} s from stop to transcript` : "This test won’t send a chat message."} vertical>
+        {secure && canTest && <VoiceMic key={status.route} route={status.route} label="Record test clip" onText={(text, ms) => setTest({ text, ms, route: status.route })} />}
+        {shown && <p role="status" className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{shown.text}</p>}
       </SettingRow>
     </SettingSection>}
   </div>;
