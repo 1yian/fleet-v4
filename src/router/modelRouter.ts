@@ -47,7 +47,13 @@ const piClaudeTransport = (base: Provider, agentDir: string): Provider => {
   return { ...base, streamSimple: createAnthropicOAuthStreamSimple(base.streamSimple) };
 };
 
-const vertexAdcKeys = new Set(["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]);
+const vertexProjectKeys = ["GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT"] as const;
+const vertexAdcAliases = new Map<string, readonly string[]>([
+  ["GOOGLE_APPLICATION_CREDENTIALS", ["GOOGLE_APPLICATION_CREDENTIALS"]],
+  ["GOOGLE_CLOUD_PROJECT", vertexProjectKeys],
+  ["GCLOUD_PROJECT", vertexProjectKeys],
+  ["GOOGLE_CLOUD_LOCATION", ["GOOGLE_CLOUD_LOCATION"]],
+]);
 const piVertexProvider = (agentDir: string): Provider => {
   const provider = googleVertexProvider(), apiKey = provider.auth.apiKey!;
   let piEnv: ReturnType<typeof parseEnv>;
@@ -55,11 +61,12 @@ const piVertexProvider = (agentDir: string): Provider => {
   return { ...provider, auth: { ...provider.auth, apiKey: { ...apiKey, resolve: async ({ ctx, ...opts }) => {
     const fallback: Record<string, string> = {};
     const resolved = await apiKey.resolve({ ...opts, ctx: { ...ctx, env: async (name) => {
-      const value = await ctx.env(name), fromPi = vertexAdcKeys.has(name) ? piEnv[name] : undefined;
-      if (value !== undefined || process.env[name] !== undefined || !fromPi) return value;
+      const value = await ctx.env(name), aliases = vertexAdcAliases.get(name), fromPi = aliases && piEnv[name]?.trim() ? piEnv[name] : undefined;
+      if (value !== undefined || !aliases || !fromPi) return value;
+      for (const alias of aliases) if (process.env[alias] !== undefined || (alias !== name && (await ctx.env(alias)) !== undefined)) return value;
       return fallback[name] = fromPi;
     } } });
-    return resolved && { ...resolved, env: { ...fallback, ...resolved.env } };
+    return resolved && Object.keys(fallback).length ? { ...resolved, env: { ...fallback, ...resolved.env } } : resolved;
   } } } };
 };
 
