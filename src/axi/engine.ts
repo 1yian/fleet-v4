@@ -17,7 +17,7 @@ export type AxiPrincipal =
 
 export interface AxiSetupInput {
   readonly action: string; readonly id?: string; readonly name?: string; readonly source?: string; readonly sshTarget?: string;
-  readonly hostId?: string; readonly baseBranch?: string; readonly cowPaths?: readonly string[]; readonly startupScript?: string;
+  readonly hostId?: string; readonly baseBranch?: string; readonly cowPaths?: readonly string[]; readonly startupScript?: string; readonly deploy?: string;
   readonly description?: string; readonly allowedRepos?: readonly string[]; readonly charter?: string;
   readonly searchPath?: string; readonly maxConcurrentWorkers?: number;
 }
@@ -34,7 +34,7 @@ export interface AxiBackend {
   readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<ActionReply>;
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
-  readonly routeHold: (id: string, mate: string, command: "return" | "escalate", summary?: string) => Card;
+  readonly routeHold: (id: string, mate: string, command: "return" | "escalate", summary?: string, approve?: boolean) => Card;
   readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly spec?: GenerativeUiSpec; readonly html?: string; readonly forceAsk?: boolean }) => Promise<ActionReply>;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
@@ -108,6 +108,7 @@ function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDeta
       id: card.id, title: card.title, state: card.state, ...(card.workerStatus ? { worker_status: card.workerStatus } : {}), holder: card.holder,
       project: card.project ?? "none", branch: card.branchName ?? "none", ...(card.prUrl ? { pr: card.prUrl } : {}),
       ...(card.captainMsgId !== null && card.captainMsgId >= 0 ? { captain_msg_id: card.captainMsgId } : {}),
+      ...(card.watch ? { deployment: card.watch } : {}),
       ...(card.needs.length ? { needs: card.needs.join(", ") } : {}),
       ...(unblocks.length ? { unblocks: unblocks.map((u) => `${u.id} (${u.state})`).join(", ") } : {}),
       ...(initiative ? { initiative: initiative.title } : {}),
@@ -166,7 +167,7 @@ const SETUP_SPECS: Record<string, readonly [string, FlagMap]> = {
   add_machine: ["Add and bootstrap an SSH machine", { "ssh-target": ["string!", "SSH host or user@host"], id: ["string", "Machine id"], name: ["string", "Display label"], "max-concurrent-workers": ["number", "Concurrent worker cap"] }],
   remove_machine: ["Remove a machine", { id: ["string!", "Machine id"] }],
   add_repo: ["Clone and register a project", { source: ["string!", "Git URL or path"], id: ["string", "Project id"], name: ["string", "Project name"], "host-id": ["string", "Machine id"], "base-branch": ["string", "Default base branch"], "cow-paths": ["list", "Copy-on-write paths"], "startup-script": ["string", "Worktree startup script"] }],
-  update_repo: ["Update project settings", { id: ["string!", "Project id"], name: ["string", "Project name"], "host-id": ["string", "Machine id"], "base-branch": ["string", "Base branch"], "cow-paths": ["list", "Copy-on-write paths"], "startup-script": ["string", "Worktree startup script"] }],
+  update_repo: ["Update project settings", { deploy: ["string", "JSON: liveVersion, health, smoke, windowMinutes, timeoutMinutes. Use null to disable."], id: ["string!", "Project id"], name: ["string", "Project name"], "host-id": ["string", "Machine id"], "base-branch": ["string", "Base branch"], "cow-paths": ["list", "Copy-on-write paths"], "startup-script": ["string", "Worktree startup script"] }],
   remove_repo: ["Remove a project", { id: ["string!", "Project id"] }],
   add_lane: ["Add or update a lane", { id: ["string", "Lane id"], name: ["string!", "Lane name"], description: ["string", "Lane description"], "allowed-repos": ["list", "Allowed project ids"], charter: ["string", "Lane charter markdown"] }],
   remove_lane: ["Remove a lane", { id: ["string!", "Lane id"] }],
@@ -179,7 +180,7 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
     const detail = backend.getCardDetail(principal.cardId);
     if (!detail) return cmdErr(`Assigned card ${principal.cardId} not found.`);
     const view = renderCardDetail(detail, false, `${bin} card --full`);
-    return ok({ bin: `~/.fleet-v4/shims/worker/${bin}`, description: "Interact with your assigned task card", ...view, help: [...(Array.isArray(view.help) ? (view.help as string[]) : []), `Use \`${bin} report --status in-review --summary "..."\` while running validation/no-mistakes, \`--status ready-to-merge\` when verified and ready for your mate to merge, \`--status merged\` once landed on approval, or \`--status done|blocked|needs-decision\` to hand back to your mate.`] });
+    return ok({ bin: `~/.fleet-v4/shims/worker/${bin}`, description: "Interact with your assigned task card", ...view, help: [...(Array.isArray(view.help) ? (view.help as string[]) : []), `Use \`${bin} report --status in-review --summary "..."\` while running validation/no-mistakes, \`--status ready-to-merge\` when verified and ready for your mate to approve, \`--status merged\` once landed on approval, or \`--status done|blocked|needs-decision\` to hand back to your mate.`] });
   }
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
@@ -267,10 +268,10 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     return reply.status === "failed" ? cmdErr(reply.message) : ok(reply, { kind: "needs", text: `Updated dependencies on ${p.pos[0]}`, cardId: p.pos[0], tone: "quiet" });
   }
   if (cmd === "escalate" || cmd === "return" || cmd === "reply") {
-    const returning = cmd !== "escalate", p = parseCmd(rest, `${bin} ${cmd} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return a held card to its worker or owning mate with guidance" : "Pass your hold one level up", { summary: [returning ? "string!" : "string", "Decision, answer, or guidance"] });
+    const returning = cmd !== "escalate", p = parseCmd(rest, `${bin} ${cmd} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return a held card to its worker or owning mate with guidance" : "Pass your hold one level up", { ...(cmd === "return" ? { approve: ["boolean", "Approve this worker to merge the reviewed PR"] as const } : {}), summary: [returning ? "string!" : "string", "Decision, answer, or guidance"] });
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
-    try { const card = backend.routeHold(p.pos[0], principal.mateId, returning ? "return" : "escalate", p.f.summary as string | undefined); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: returning ? "return" : "escalate", text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(String(e)); }
+    try { const card = backend.routeHold(p.pos[0], principal.mateId, returning ? "return" : "escalate", p.f.summary as string | undefined, p.f.approve === true); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: returning ? "return" : "escalate", text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(String(e)); }
   }
   if (cmd === "emit" || cmd === "decide") {
     const p = parseCmd(rest, `${bin} emit --title "..." --summary "..." [flags]`, "Surface a decision or proof card to captain's Inbox", { title: ["string!", "Short title"], summary: ["string!", "Summary"], card: ["string", "Existing card id"], blocks: ["list", "Open card IDs blocked on this decision"], project: ["string", "Project id"], initiative: ["string", "Initiative id"], recommendation: ["string", "Recommended option"], consequences: ["string", "Impact or risk"], actions: ["string", "JSON array of choices"], spec: ["string", "JSON Generative UI spec"], html: ["string", "Sandboxed HTML/SVG"], "force-ask": ["boolean", "Bypass repeat-decision gate"] }, { "card-id": "card" });
@@ -298,7 +299,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const p = parseCmd(rest.slice(1), `${bin} setup ${rawAction} [flags]`, spec[0], spec[1]);
     if (!p.ok) return p.res;
     const f = p.f;
-    const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, startupScript: f["startup-script"] as string | undefined, description: f.description as string | undefined, allowedRepos: f["allowed-repos"] as string[] | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
+    const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, deploy: f.deploy as string | undefined, startupScript: f["startup-script"] as string | undefined, description: f.description as string | undefined, allowedRepos: f["allowed-repos"] as string[] | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
     const targetId = typeof reply.id === "string" ? reply.id : undefined;
     return ok({ ...reply, action }, { kind: `setup:${action}`, text: `${rawAction}${targetId ? ` · ${targetId}` : ""}`, settings: setupSettingsTab(action), targetId, tone: reply.status === "failed" ? "error" : "neutral" });
   }

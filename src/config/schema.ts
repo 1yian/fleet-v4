@@ -1,10 +1,17 @@
 import { z } from "zod";
 
+export const DeploySchema = z.object({
+  liveVersion: z.string().trim().min(1), smoke: z.string().trim().min(1), health: z.string().trim().min(1),
+  windowMinutes: z.number().positive().default(30), timeoutMinutes: z.number().positive().default(30),
+});
+export type DeployConfig = z.infer<typeof DeploySchema>;
+
 export const RepoConfigSchema = z.object({
   id: z.string().min(1), name: z.string().min(1), source: z.string().default(""), path: z.string().min(1),
   hostId: z.string().default(""), cloneHostId: z.string().optional(), baseBranch: z.string().default("main"),
   cowPaths: z.array(z.string()).default(["node_modules", ".venv", "target"]),
   startupScript: z.string().default(""),
+  deploy: DeploySchema.optional(),
   lastSync: z.object({ at: z.number(), state: z.string() }).optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;

@@ -10,6 +10,7 @@ import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders, isMultiplyTask } from "./fauxModels.ts";
+import { verifyDeployWatch } from "./deploy-watch.ts";
 import { verifyTriggers } from "./triggers.ts";
 import { verifyMateRestart } from "./mate-restart.ts";
 
@@ -224,7 +225,7 @@ async function verifyJarvisCore() {
     assert(Boolean(readyWake?.terminal && readyWake.notes.some((n) => n.includes(cardA.id) && n.includes("ready-to-merge"))), `Expected terminal ready-to-merge wake for firstmate: ${JSON.stringify(readyWake)}`);
     if (readyWake) runtime.cards.ackWakes("firstmate", readyWake.batchId, readyWake.notes);
     const opTok = runtime.getOperatorToken();
-    const approveRes = await runtime.executeAxi(opTok, ["return", cardA.id, "--summary", "Approved - rebase and merge"]);
+    const approveRes = await runtime.executeAxi(opTok, ["return", cardA.id, "--approve", "--summary", "Approved - rebase and merge"]);
     assert(approveRes.exitCode === 0 && runtime.cards.get(cardA.id)?.state === "queued" && runtime.cards.get(cardA.id)?.workerStatus === null, `Expected mate approval to re-queue ready-to-merge card: ${approveRes.stdout}`);
     await runtime.runWorkerCard(runtime.cards.claimCard(cardA.id)!);
     assert(runtime.cards.get(cardA.id)?.state === "done" && runtime.cards.get(cardA.id)?.workerStatus === null, `Expected worker merged report to close cardA, got ${runtime.cards.get(cardA.id)?.state}`);
@@ -672,11 +673,12 @@ async function run() {
 
 try {
   if (!LIVE && !fixtureChild) await launchFastFixture();
+  else if (process.argv.includes("--deploy-only")) await verifyDeployWatch(E2E_ROOT, SHOTS);
   else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT);
   else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
   else {
     const startedAt = performance.now();
-    if (!LIVE) { await verifyTriggers(E2E_ROOT); await verifyFluidPlacement(); await verifyJarvisCore(); }
+    if (!LIVE) { await verifyDeployWatch(E2E_ROOT, SHOTS); await verifyTriggers(E2E_ROOT); await verifyFluidPlacement(); await verifyJarvisCore(); }
     if (!process.argv.includes("--placement-only")) {
       await verifyMateRestart(E2E_ROOT); await run();
       if (!process.exitCode) console.log(`[6/6] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${((performance.now() - startedAt) / 1000).toFixed(2)}s!`);

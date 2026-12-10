@@ -6,11 +6,11 @@ export type CardStatus = Card["state"] | "captain" | "snoozed" | "on-hold" | "in
 export const CARD_STATUS_LABELS: Record<CardStatus, string> = {
   running: "Running", "in-review": "In review", "ready-to-merge": "Ready to merge", queued: "Queued", waiting: "Waiting on dependencies",
   "on-hold": "On hold", held: "Needs mate attention", captain: "Waiting on captain", snoozed: "Snoozed",
-  done: "Done", canceled: "Canceled",
+  watching: "Watching", done: "Done", canceled: "Canceled",
 };
 
 export const STATUS_URGENCY: Record<CardStatus, number> = {
-  captain: 7, "ready-to-merge": 6, held: 6, "in-review": 5, running: 5, queued: 4, waiting: 3, "on-hold": 3, snoozed: 2, done: 1, canceled: 0,
+  watching: 2, captain: 7, "ready-to-merge": 6, held: 6, "in-review": 5, running: 5, queued: 4, waiting: 3, "on-hold": 3, snoozed: 2, done: 1, canceled: 0,
 };
 
 export const isMateHolder = (holder: string, laneIds?: ReadonlySet<string>) => holder === "firstmate" || laneIds?.has(holder) === true;

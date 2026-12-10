@@ -3,9 +3,9 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
-  CardUiPayloadSchema, EventBus, formatReportLine, REPORT_EFFECTS, reportIsTerminal,
+  CardUiPayloadSchema, EventBus, formatReportLine, latestWorkerReport, REPORT_EFFECTS, reportIsTerminal,
   type BoardEvent, type CaptainDecision, type Card, type CardAttachment, type CardState, type CardUiPayload,
-  type Entry, type EntryKind, type FleetPulse, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
+  type DeployWatch, type Entry, type EntryKind, type FleetPulse, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
 } from "./types.ts";
 
 type Row = Record<string, unknown>;
@@ -84,6 +84,8 @@ export class CardStore {
     addCol("cards", "running_since", "INTEGER");
     addCol("cards", "kind_source", "TEXT");
     addCol("cards", "worker_status", "TEXT");
+    addCol("cards", "watch_json", "TEXT");
+    addCol("cards", "merge_approval", "INTEGER");
     addCol("cards", "captain_msg_id", "INTEGER");
     addCol("mate_inbox", "quiet", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "terminal", "INTEGER NOT NULL DEFAULT 0");
@@ -170,7 +172,7 @@ export class CardStore {
 
   listStaleHeldCards(olderThanMs: number): Card[] {
     const cutoff = Date.now() - olderThanMs, now = Date.now();
-    const sql = `${CARD_SELECT} WHERE c.state = 'held' AND c.holder != 'captain' AND c.updated_at <= ? AND (c.snooze_until IS NULL OR c.snooze_until <= ?) AND NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done') AND NOT EXISTS (SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = c.holder AND e.card_id = c.id)`;
+    const sql = `${CARD_SELECT} WHERE c.state = 'held' AND c.holder != 'captain' AND c.updated_at <= ? AND (c.snooze_until IS NULL OR c.snooze_until <= ?) AND NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done' AND dep.watch_json IS NULL) AND NOT EXISTS (SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = c.holder AND e.card_id = c.id)`;
     return (this.db.query(sql).all(cutoff, now) as Row[]).map((r) => this.mapCard(r));
   }
 
@@ -261,7 +263,7 @@ export class CardStore {
     return clean;
   }
 
-  private unmetNeeds = (needs: readonly string[]) => needs.filter((id) => { const d = this.get(id); return !d || d.state !== "done"; });
+  unmetNeeds = (needs: readonly string[]) => needs.filter((id) => { const d = this.get(id); return !d || (!d.watch && d.state !== "done"); });
   listDependents = (depId: string): Card[] => (this.db.query(`${CARD_SELECT} WHERE EXISTS (SELECT 1 FROM json_each(c.needs_json) n WHERE n.value = ?) ORDER BY c.created_at ASC`).all(depId) as Row[]).map((r) => this.mapCard(r));
 
   addNeeds(cardId: string, extraNeeds: readonly string[]): Card {
@@ -285,7 +287,7 @@ export class CardStore {
       const by = input.createdBy ?? input.mate;
       if (state === "held" && holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may emit to the captain; escalate it one level at a time.");
       const title = input.title.trim() || "Untitled card", searchDescription = (input.searchDescription ?? input.body.slice(0, 140)).trim().slice(0, 140);
-      this.db.query(`INSERT INTO cards (id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, worker_status, captain_msg_id, created_by, kind_source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`)
+      this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, worker_status, captain_msg_id, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`)
         .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.directResume === false ? 0 : 1, input.cardUi ? uiJson(input.cardUi) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, by, input.kindSource ?? null, now, now);
       const card = this.get(id)!;
       this.emit("card.created", card.id, { card, holder: card.holder }, state === "held" && holder !== "captain" && by !== holder ? { mate: holder, note: `${card.id} ${card.title} - needs your attention (${by}).`, terminal: true } : undefined);
@@ -465,16 +467,57 @@ export class CardStore {
     })();
   }
 
-  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { cardUi?: CardUiPayload; synthetic?: boolean }): { readonly card: Card; readonly unlocked: readonly Card[] } | null {
+  returnWorker(id: string, by: string, summary: string, approve: boolean) {
+    return this.db.transaction(() => {
+      const card = this.get(id);
+      if (!card || card.state !== "held" || card.holder !== by || card.mate !== by) throw Error("Not the owning mate's hold");
+      if (approve && card.workerStatus !== "ready-to-merge" && latestWorkerReport(this.listEntries(id), card.epoch)?.report.status !== "regressed") throw Error("Only a reviewed merge or revert may be approved");
+      if (approve) this.patchCard(id, { merge_approval: card.epoch + 1 });
+      this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary }, null);
+      if (card.cardUi?.actions.length) this.updateCardUi(id, { actions: [] });
+      return this.queue(id, { resetAttempts: true, holder: "worker" })!;
+    })();
+  }
+
+  wakeWatch(card: Card, watch: DeployWatch) {
+    return this.db.transaction(() => {
+      const current = this.get(card.id);
+      if (current?.state !== "watching" || current.epoch !== card.epoch) return;
+      this.patchCard(card.id, { watch_json: JSON.stringify(watch) });
+      this.addEntry(card.id, { by: "system:deploy", kind: "status", text: `Deployment ${watch.reason}. Live: ${watch.live ?? "unconfirmed"}. ${watch.evidence}` });
+      this.queue(card.id, { resetAttempts: true, holder: "worker" });
+    })();
+  }
+
+  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { cardUi?: CardUiPayload; synthetic?: boolean; deploy?: DeployWatch["config"] }): { readonly card: Card; readonly unlocked: readonly Card[] } | null {
     return this.db.transaction(() => {
       const live = this.get(id);
       if (!live || live.state !== "running" || live.epoch !== epoch) return null;
-      const { summary, ...fields } = input, effect = REPORT_EFFECTS[input.status], patch: Record<string, string | number | null> = {};
+      const { summary, ...fields } = input, patch: Record<string, string | number | null> = {};
+      let effect: typeof REPORT_EFFECTS[keyof typeof REPORT_EFFECTS] = REPORT_EFFECTS[input.status];
+      const approval = (this.db.query("SELECT merge_approval FROM cards WHERE id=?").get(id) as {merge_approval: number | null}).merge_approval;
+      if (input.status === "ready-to-merge" && approval !== null) patch.merge_approval = -1;
+      if (input.status === "merged" && approval !== null && (opts?.deploy || approval !== 0 || live.watch)) {
+        if (approval !== epoch || !input.commit) throw Error("Report the full merge commit after an explicit mate approval");
+        const config = opts?.deploy ?? live.watch?.config;
+        if (config) {
+          const watch: DeployWatch = { config, commit: input.commit, live: null, reason: "pending", endsAt: null, timeoutAt: Date.now() + config.timeoutMinutes * 60_000, evidence: "" };
+          patch.watch_json = JSON.stringify(watch); effect = "park";
+        }
+      }
+      if (input.status === "watching" && (!live.watch || live.watch.reason !== "landed" || !input.evidence)) throw Error("Park only after a confirmed deployment and smoke evidence");
+      if (input.status === "regressed" && (!live.watch || !input.evidence || !input.pr || input.pr === live.prUrl)) throw Error("Report regression evidence and a new revert PR");
+      if (live.watch && input.status === "done") {
+        if (live.watch.reason !== "ended" || !input.evidence) throw Error("The live version and health must be confirmed at window end; include smoke evidence");
+        effect = "done";
+      }
       if (input.pr) patch.pr_url = input.pr;
       let unlocked: Card[] = [];
       if (effect === "continue") {
         if (input.status === "in-review") patch.worker_status = "in-review";
         else if (input.status === "working") patch.worker_status = "working";
+      } else if (effect === "park") {
+        Object.assign(patch, { state: "watching", holder: "worker", worker_status: null, lease_until: null, claim_by: null });
       } else if (effect === "done") {
         Object.assign(patch, { state: "done", result: summary, worker_status: null, lease_until: null, claim_by: null, snooze_until: null });
       } else {
@@ -487,8 +530,8 @@ export class CardStore {
       this.addEntry(id, { by, kind: "report", text: summary, meta: { report } }, { mate: card.mate, note: formatReportLine(card.id, summary, report), quiet: effect === "continue", terminal });
       const updated = this.get(id)!;
       if (input.status === "failed") this.emit("card.failed", id, { card: updated });
-      if (effect === "done") {
-        this.emit("card.done", id, { card: updated, result: summary });
+      if (effect === "done" || effect === "park") {
+        this.emit(effect === "park" ? "card.watching" : "card.done", id, { card: updated, result: summary });
         if (input.status === "merged") this.emit("merge.landed", id, { card: updated, commit: input.commit, pr: input.pr });
         unlocked = this.unlockDependents(id);
       } else if (effect === "hold") {
@@ -594,7 +637,7 @@ export class CardStore {
       host: (r.host as string | null) ?? null, needs: parseJson<string[]>(r.needs_json, []), conversationId: (r.conversation_id as string | null) ?? null,
       worktreePath: (r.worktree_path as string | null) ?? null, branchName: (r.branch_name as string | null) ?? null, prUrl: (r.pr_url as string | null) ?? null,
       directResume: Boolean(r.direct_resume), cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), attachments: parseJson<CardAttachment[]>(r.attachments_json, []),
-      workerStatus, captainMsgId: typeof r.captain_msg_id === "number" ? r.captain_msg_id : null,
+      watch: parseJson<DeployWatch | null>(r.watch_json, null), workerStatus, captainMsgId: typeof r.captain_msg_id === "number" ? r.captain_msg_id : null,
       snoozeUntil: (r.snooze_until as number | null) ?? null, epoch: r.epoch as number, attempts: r.attempts as number,
       leaseUntil: (r.lease_until as number | null) ?? null, runningSince: (r.running_since as number | null) ?? null,
       result: (r.result as string) ?? "", createdBy: (r.created_by as string) ?? "firstmate", kindSource: r.kind_source === "mate:emit" ? "mate:emit" : null,

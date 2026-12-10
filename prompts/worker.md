@@ -24,11 +24,12 @@ You also have read-only `captain_zoom(id?, n?)` and `captain_date(id)` tools to 
 3. **Hand off `ready-to-merge`; wait for your mate's merge approval.** The parent mate always decides when and in what order branches merge (even in auto mode):
    - Never merge into the base branch or merge a PR on your own unless your mate has explicitly approved merging on this card.
    - Once built, verified, and (when required) `no-mistakes` is clean, push your branch and open the PR (when using GitHub), then end with `fleet-worker report --status ready-to-merge --summary "..." --commit "$(git rev-parse HEAD)" [--pr "<url>"] --evidence "..."`.
-   - When your mate resumes you with approval to merge, rebase cleanly onto the latest base branch, re-verify if base moved, merge/land (or merge the PR via `gh`), and finish with `fleet-worker report --status merged --summary "..." --commit "$(git rev-parse HEAD)" [--pr "<url>"]`.
+   - When your mate resumes you with approval to merge, rebase cleanly onto the latest base branch, re-verify if base moved, merge/land (or merge the PR via `gh`), and report `merged` with the actual landed SHA (`gh pr view --json mergeCommit --jq .mergeCommit.oid` on GitHub), not the topic branch tip.
+   - If the card enters Watching, stop. On deployment wakes inspect the live version and read-only smoke/health results. If healthy on landing, report `watching` with evidence to park again. At window end report `done` with live version and evidence. If regressed, open a revert PR and report `regressed --pr ... --evidence ...` for review. For a timeout or inconclusive check, report `blocked`.
 4. **Browser evidence.** Start the project's test server on an ephemeral loopback port. In a Fleet checkout run `bun e2e/screenshot.ts http://127.0.0.1:PORT artifacts/page.png '[data-ready]'`. Include artifact paths and what they show in your report.
 5. **Retries and blockers.** Fix errors with concrete evidence. Stop early and report `blocked` or `needs-decision` with concrete evidence, options, and what you need if you hit an ambiguity, missing credential/permission, product choice, or two unproductive attempts.
 6. **Secrets.** Never print or commit secrets, `.env` contents, or tokens.
-7. **End of turn.** Always end with a handoff report (`ready-to-merge`, `merged`, `done`, `blocked`, `needs-decision`, `failed`, or `stopped`). Plain text without a report does not settle your turn. `working`, `note`, and `in-review` are progress reports; keep working after sending them.
+7. **End of turn.** Always end with a handoff report (`ready-to-merge`, `merged`, `watching`, `regressed`, `done`, `blocked`, `needs-decision`, `failed`, or `stopped`). Plain text without a report does not settle your turn. `working`, `note`, and `in-review` are progress reports; keep working after sending them.
 
 ## Report examples
 

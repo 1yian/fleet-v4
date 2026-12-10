@@ -20,7 +20,8 @@ import {
   latestWorkerReport, referencedCards, REPORT_EFFECTS, reportAdvice, visualError,
   type Card, type CardAction, type CardUiPayload, type EventBus, type GenerativeUiSpec, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
-import { HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
+import { inspectDeploy } from "../runner/deploy.ts";
+import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, InitiativeGrouping, type DreamingService } from "../memory/dreaming.ts";
@@ -354,7 +355,7 @@ export class FleetRuntime {
       dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }, p.mateId),
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
       addNeeds: (cardId, needs) => { try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; } catch (err) { return fail(`Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}`); } },
-      routeHold: (id, mate, command, summary) => {
+      routeHold: (id, mate, command, summary, approve = false) => {
         const card = this.cards.get(id);
         if (card?.state !== "held" || card.holder !== mate) throw new Error("Only the current holder may route this hold.");
         if (command === "return") {
@@ -363,10 +364,8 @@ export class FleetRuntime {
           const stamped = this.stampAnchor(this.scrub(clean));
           if (mate !== card.mate) return this.cards.hold(id, card.mate, { by: mate, reason: stamped })!;
           if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
-          if (card.needs.some((n) => this.cards.get(n)?.state !== "done")) throw new Error("Card still has unmet dependencies.");
-          this.cards.addEntry(id, { by: mate, kind: "reply", text: stamped }, null);
-          if (card.cardUi?.actions.length) this.cards.updateCardUi(id, { actions: [] });
-          return this.cards.queue(id, { resetAttempts: true, holder: "worker" })!;
+          if (this.cards.unmetNeeds(card.needs).length) throw new Error("Card still has unmet dependencies.");
+          return this.cards.returnWorker(id, mate, stamped, approve);
         }
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment.")) })!;
@@ -404,11 +403,12 @@ export class FleetRuntime {
         const opt = (text?: string) => (text === undefined ? undefined : this.scrub(text));
         const clean: WorkerReport = { ...report, summary: opt(report.summary)!, evidence: opt(report.evidence), needs: opt(report.needs), pr: opt(report.pr) === report.pr ? report.pr : undefined, replyTo: opt(report.replyTo) };
         const cardUi = ui && (ui.actions?.length || ui.spec || ui.html) ? { summary: clean.summary, recommendation: clean.needs, actions: ui.actions?.map((a) => ({ ...a, id: opt(a.id)!, label: opt(a.label)! })) ?? [], spec: ui.spec && (JSON.parse(this.scrub(JSON.stringify(ui.spec))) as GenerativeUiSpec), html: opt(ui.html), uiState: {} } : undefined;
-        const result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { cardUi });
+        const project = this.cards.get(p.cardId)?.project;
+        const result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { cardUi, deploy: project ? this.configStore.getRepo(project)?.deploy : undefined });
         if (!result) return fail(`Card ${p.cardId} is no longer running for this worker.`);
         const { card, unlocked } = result;
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
-        if (REPORT_EFFECTS[report.status] === "done") this.cleanupCardWorktreeIfPresent(card);
+        if (card.state === "done") this.cleanupCardWorktreeIfPresent(card);
         return { status: "reported", report: report.status, card: card.id, state: card.state, message: `Reported ${report.status}. ${card.id} is now ${card.state}.${unlocked.length ? ` Unblocked: ${unlocked.map((u) => u.id).join(", ")}.` : ""} ${reportAdvice(report.status, card.state)}` };
       },
       dreamerAlert: async (p, prompt) => {
@@ -477,7 +477,8 @@ export class FleetRuntime {
     if (action === "update_repo") {
       const existing = args.id ? this.configStore.getRepo(args.id) : undefined;
       if (!existing) return fail(args.id ? `Project '${args.id}' not found.` : "Provide id of the project to update.");
-      const updated = this.configStore.upsertRepo({ ...existing, ...(args.name ? { name: args.name } : {}), ...(args.hostId !== undefined ? { hostId: args.hostId } : {}), ...(args.baseBranch ? { baseBranch: args.baseBranch } : {}), ...(args.cowPaths ? { cowPaths: [...args.cowPaths] } : {}), ...(args.startupScript !== undefined ? { startupScript: args.startupScript } : {}) });
+      const deploy = args.deploy === undefined ? existing.deploy : DeploySchema.nullable().parse(JSON.parse(args.deploy)) ?? undefined;
+      const updated = this.configStore.upsertRepo({ ...existing, deploy, ...(args.name ? { name: args.name } : {}), ...(args.hostId !== undefined ? { hostId: args.hostId } : {}), ...(args.baseBranch ? { baseBranch: args.baseBranch } : {}), ...(args.cowPaths ? { cowPaths: [...args.cowPaths] } : {}), ...(args.startupScript !== undefined ? { startupScript: args.startupScript } : {}) });
       await this.notifyConfig("repo", updated.id);
       return { status: "ok", id: updated.id, message: `Updated project '${updated.id}'.` };
     }
@@ -874,11 +875,32 @@ export class FleetRuntime {
     return woken;
   }
 
+  private nextDeployCheck = 0;
+  private inspectingDeploy = false;
+  async checkDeployments() {
+    if (this.inspectingDeploy) return;
+    this.inspectingDeploy = true;
+    try {
+      for (const card of this.cards.list({ state: "watching" })) {
+        if (!card.watch) continue;
+        const repo = card.project && this.configStore.getRepo(card.project);
+        const host = repo && this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
+        const watch = repo && host && host.enabled ? await inspectDeploy(card.watch, host, repo.path, this.scrub) : { ...card.watch, reason: "unhealthy" as const, evidence: "Deployment machine unavailable" };
+        if (watch) this.cards.wakeWatch(card, watch);
+      }
+    } finally { this.inspectingDeploy = false; }
+  }
+
   private async tick(): Promise<void> {
     this.cleanOldAttachments();
     if (this.stopped) return;
     for (const [id, abort] of this.activeWorkerAborts) if (this.cards.get(id)?.state !== "running") void abort();
     this.reapExpiredLeases();
+    if (Date.now() >= this.nextDeployCheck && !this.draining) {
+      this.nextDeployCheck = Date.now() + 15_000;
+      const sweep = this.checkDeployments().catch((err) => { this.bus.publish("deploy.error", { reason: this.scrub(String(err)) }); });
+      this.backgroundTicks.add(sweep); void sweep.finally(() => this.backgroundTicks.delete(sweep));
+    }
     const checks = this.cards.triggers.tick(async (spec) => {
       const host = this.configStore.get().hosts.find((h) => h.id === (spec.machine ?? this.hostId));
       if (!host?.enabled) throw Error("Machine unavailable");
@@ -925,11 +947,11 @@ export class FleetRuntime {
     const available = enabledHosts.filter((h) => this.cards.list({ state: "running" }).filter((c) => c.host === h.id).length < h.maxConcurrentWorkers).map((h) => h.id);
     if (!available.length) return;
     const skip = [...this.placementRetries.entries()].filter(([, until]) => until > now).map(([id]) => id);
+    skip.push(...this.activeWorkers.keys());
     for (const [id, until] of this.placementRetries) if (until <= now) this.placementRetries.delete(id);
     for (let i = 0; i < 4; i++) {
       const next = this.cards.claimNextQueued(available, WORKER_ACTIVE_LEASE_MS, skip);
       if (!next) break;
-      if (this.activeWorkers.has(next.id)) continue;
       void this.runWorkerCard(next);
     }
   }
@@ -1074,7 +1096,7 @@ export class FleetRuntime {
       this.activeTurnTools.set(convKey, workerTools);
       const latestNote = !resumeMessage ? history.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:"))) : undefined;
       const anchorLine = card.captainMsgId !== null && card.captainMsgId >= 0 ? `Captain chat anchor: #${card.captainMsgId} (call captain_zoom(${card.captainMsgId}, 1) for exact captain words, or captain_zoom() to browse)` : "";
-      const localPrompt = resumeMessage ? this.stampAnchor(resumeMessage) : (latestNote
+      const localPrompt = card.watch && !resumeMessage && latestNote?.by !== card.mate && latestNote?.by !== "captain" ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance. Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}` : resumeMessage ? this.stampAnchor(resumeMessage) : (latestNote
         ? this.stampAnchor(`Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}Latest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`)
         : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n"));
       const baseId = `worker-${card.id}-${card.epoch}`, checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:runner" && e.meta?.workerRun === baseId);
