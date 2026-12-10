@@ -31,19 +31,25 @@ export async function verifyVoice(home: string) {
   const tempDir = temp.stdout.slice(temp.stdout.lastIndexOf(frame) + frame.length).trim();
   if (!temp.ok || !/^\/tmp\/fleet-voice-e2e\.\w+$/u.test(tempDir)) throw Error(`Cannot create remote test directory on ${target}: ${temp.stderr}`);
   remote.fleetHome = tempDir;
+  let upstream = 0;
+  const proxied = () => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async req => { const at = new URL(req.url); return fetch(`http://127.0.0.1:${upstream}${at.pathname}${at.search}`, { method: req.method, headers: req.headers, body: req.method === "GET" ? undefined : await req.arrayBuffer(), redirect: "manual" }); } });
+  const configured = proxied(), unconfigured = proxied();
+  const originalOrigin = process.env.FLEET_VOICE_ORIGIN;
+  process.env.FLEET_VOICE_ORIGIN = `http://127.0.0.1:${configured.port}`;
   let server: ReturnType<typeof startFleetHttpServer> | undefined;
   try {
     runtime.configStore.upsertHost(remote);
     server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
     const url = `http://127.0.0.1:${server.port}`, port = server.port;
+    upstream = Number(port);
     const browser = await chromium.launch({ executablePath: findChromeBinary(), args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${wav}`, "--host-resolver-rules=MAP fleet-insecure.test 127.0.0.1", "--no-proxy-server"] });
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 1000 }, permissions: ["microphone"] });
       page.setDefaultTimeout(20_000);
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
-      const sent: string[] = [], uploads: string[] = [];
-      page.on("request", request => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/voice/transcribe") uploads.push(request.url()); if (request.method() === "POST" && /\/api\/chats\/[^/]+\/messages$/u.test(new URL(request.url()).pathname)) sent.push(request.url()); });
+      const sent: string[] = [], uploads: string[] = [], uploadBodies: (Buffer | null)[] = [];
+      page.on("request", request => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/voice/transcribe") { uploads.push(request.url()); uploadBodies.push(request.postDataBuffer()); } if (request.method() === "POST" && /\/api\/chats\/[^/]+\/messages$/u.test(new URL(request.url()).pathname)) sent.push(request.url()); });
       const draft = page.getByRole("textbox", { name: "Message First Mate" });
       await screenshot(url, join(dir, "desktop-composer.png"), 'textarea[aria-label="Message First Mate"]');
       await page.goto(`http://fleet-insecure.test:${port}`);
@@ -135,13 +141,15 @@ export async function verifyVoice(home: string) {
         await page.getByText("Download and activate a model first.", { exact: true }).waitFor();
       }
       const syntheticKey = "gsk_synthetic_e2e_key_0000";
-      const groqCalls: { authorization: string | null; model: unknown; language: unknown; file: unknown }[] = [];
+      const groqCalls: { authorization: string | null; model: unknown; language: unknown; name: string; type: string; bytes: Uint8Array }[] = [];
       const realFetch = globalThis.fetch;
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (target !== "https://api.groq.com/openai/v1/audio/transcriptions") return realFetch(input, init);
         const form = init?.body as FormData;
-        groqCalls.push({ authorization: new Headers(init?.headers).get("authorization"), model: form.get("model"), language: form.get("language"), file: form.get("file") });
+        const sent = form.get("file");
+        if (!(sent instanceof File)) throw Error("Groq request carried no file");
+        groqCalls.push({ authorization: new Headers(init?.headers).get("authorization"), model: form.get("model"), language: form.get("language"), name: sent.name, type: sent.type, bytes: new Uint8Array(await sent.arrayBuffer()) });
         return Response.json({ text: phrase });
       }) as typeof fetch;
       try {
@@ -161,15 +169,29 @@ export async function verifyVoice(home: string) {
         const hostedText = await draft.inputValue();
         if (!hostedText.startsWith("Draft: ") || words(hostedText) !== words(`Draft: ${phrase}`)) throw Error(`hosted: ${hostedText} ${(await page.getByRole("alert").allTextContents()).join(" ")}`);
         if (sent.length) throw Error(`Hosted dictation sent a chat message: ${sent.join(" ")}`);
-        const call = groqCalls[0], file = call?.file;
-        if (groqCalls.length !== 1 || call?.authorization !== `Bearer ${syntheticKey}` || call.model !== "whisper-large-v3-turbo" || call.language !== "en" || !(file instanceof File) || !file.name.startsWith("clip.") || !file.size) throw Error(`hosted request contract: ${JSON.stringify(groqCalls.map(c => ({ ...c, file: c.file instanceof File ? { name: c.file.name, size: c.file.size } : c.file })))}`);
+        const call = groqCalls[0], uploaded = uploadBodies.at(-1);
+        const ascii = (from: number, to: number) => call ? String.fromCharCode(...call.bytes.slice(from, to)) : "";
+        const container = !call ? "" : call.bytes[0] === 0x1a && call.bytes[1] === 0x45 && call.bytes[2] === 0xdf && call.bytes[3] === 0xa3 ? "webm" : ascii(0, 4) === "OggS" ? "ogg" : ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE" ? "wav" : ascii(4, 8) === "ftyp" ? "m4a" : "";
+        const mimes: Record<string, string> = { webm: "audio/webm", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4" };
+        if (groqCalls.length !== 1 || !call || call.authorization !== `Bearer ${syntheticKey}` || call.model !== "whisper-large-v3-turbo" || call.language !== "en" || !container || !call.name.endsWith(`.${container}`) || call.type.split(";")[0] !== mimes[container] || !uploaded || !Buffer.from(call.bytes).equals(uploaded)) throw Error(`hosted request contract: ${JSON.stringify(groqCalls.map(c => ({ authorization: c.authorization, model: c.model, language: c.language, name: c.name, type: c.type, size: c.bytes.length, container })))}`);
         await openVoice();
         await page.getByRole("button", { name: "Remove key", exact: true }).click();
         await page.getByText("Add a key to use Whisper Large V3 Turbo.").waitFor();
       } finally { globalThis.fetch = realFetch; }
+      const provider = () => runtime.configStore.get().voice.provider;
+      const mutate = async (via: number, origin: string) => (await fetch(`http://127.0.0.1:${via}/api/voice`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ action: "provider", provider: "local" }) })).status;
+      const configuredOrigin = `http://127.0.0.1:${configured.port}`, otherOrigin = `http://127.0.0.1:${unconfigured.port}`;
+      if (provider() !== "groq") throw Error(`Expected the hosted provider before the origin checks, saw ${provider()}.`);
+      for (const [via, origin] of [[unconfigured.port, otherOrigin], [configured.port, otherOrigin], [unconfigured.port, configuredOrigin]] as const) {
+        if (await mutate(via!, origin) !== 403 || provider() !== "groq") throw Error(`Origin ${origin} through the proxy on ${via} was not rejected without changing Settings.`);
+      }
+      if (await mutate(configured.port!, configuredOrigin) !== 200 || provider() !== "local") throw Error("The configured loopback origin through its proxy did not change Settings.");
       if (errors.length) throw Error(errors.join("\n"));
     } finally { await browser.close(); }
   } finally {
+    if (originalOrigin === undefined) delete process.env.FLEET_VOICE_ORIGIN; else process.env.FLEET_VOICE_ORIGIN = originalOrigin;
+    configured.stop(true);
+    unconfigured.stop(true);
     server?.stop(true);
     await runtime.stop();
     runtime.cards.close();
