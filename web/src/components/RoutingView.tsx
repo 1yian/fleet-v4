@@ -97,6 +97,7 @@ const PROVIDER_LABELS: Record<string, string> = {
 const GROUPS: ReadonlyArray<{ readonly id: Tier["group"]; readonly title: string; readonly description: string }> = [
   { id: "firstmate", title: "First Mate", description: "Talks with you, plans work, and dispatches crew. Lanes use this tier unless they set their own." },
   { id: "crew", title: "Crew", description: "Jev picks a crew tier for each dispatched task using these descriptions. Unclear tasks fall back to Standard." },
+  { id: "review", title: "Code review", description: "Used by no-mistakes through Pi tiers. Changes save directly to Pi tiers.json." },
   { id: "background", title: "Background", description: "Compaction, dreaming and memory, initiative grouping, thread titles, and fallback decisions." },
 ];
 
@@ -274,7 +275,9 @@ function TierEditor({
   onCancel: () => void;
 }) {
   const nextUid = useRef(1);
-  const [draft, setDraft] = useState<DraftItem[]>(() => tier.chain.map((spec) => ({ uid: nextUid.current++, spec })));
+  const [draft, setDraft] = useState<DraftItem[]>(() =>
+    tier.entries.map((entry) => ({ uid: nextUid.current++, spec: buildSpec(entry.provider, entry.account ?? "", entry.model, entry.effort) })),
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
@@ -553,7 +556,7 @@ function TierCard({
             </Button>
           </div>
         </div>
-        {tier.group === "crew" && (
+        {tier.description && (
           <p className="text-[13px] leading-relaxed text-[var(--text-muted)]">{tier.description}</p>
         )}
       </header>

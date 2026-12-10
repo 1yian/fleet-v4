@@ -6,7 +6,8 @@ import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
-import { TIERS } from "../router/modelRouter.ts";
+import { TIERS, type TierId } from "../router/modelRouter.ts";
+import { PiTiersError } from "../router/piTiers.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 import { ensureCanvasSdk } from "../ui/canvas.ts";
@@ -78,13 +79,27 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/models$/u, async () => json(await runtime.routingStatus())],
     ["PUT", /^\/api\/models\/(\w+)$/u, async ({ req, m }) => {
       const tier = dec(m); if (!Object.hasOwn(TIERS, tier)) return notFound();
-      const parsed = z.object({ chain: z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).nullable().optional(), useTypeSafe: z.boolean().optional() }).strict().safeParse(await req.json());
-      if (!parsed.success || (parsed.data.chain === undefined && parsed.data.useTypeSafe === undefined) || (parsed.data.useTypeSafe !== undefined && tier !== "background")) return json({ error: "Invalid routing chain" }, 400);
-      const tiers = { ...runtime.configStore.get().tiers }, { chain, useTypeSafe } = parsed.data, next = { ...tiers[tier] };
-      if (chain && chain.length > Math.max(64, runtime.router.getTierChain(tier).length)) return json({ error: "Invalid routing chain" }, 400);
-      if (chain === null) { delete next.chain; if (tier !== "background") delete next.useTypeSafe; } else if (chain) next.chain = chain;
+      const tierId = tier as TierId;
+      let body: unknown;
+      try { body = await req.json(); } catch { return json({ error: "Invalid routing chain" }, 400); }
+      const parsed = z.object({ chain: z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).nullable().optional(), useTypeSafe: z.boolean().optional() }).strict().safeParse(body);
+      if (!parsed.success || (parsed.data.chain === undefined && parsed.data.useTypeSafe === undefined) || (parsed.data.useTypeSafe !== undefined && tierId !== "background")) return json({ error: "Invalid routing chain" }, 400);
+      const { chain, useTypeSafe } = parsed.data;
+      if (TIERS[tierId].storage === "pi") runtime.router.reloadPiTiers();
+      if (chain && chain.length > Math.max(64, runtime.router.getTierChain(tierId).length)) return json({ error: "Invalid routing chain" }, 400);
+      if (TIERS[tierId].storage === "pi") {
+        if (chain === undefined) return json({ error: "Invalid routing chain" }, 400);
+        try {
+          runtime.router.savePiTier(tierId, chain);
+          return json({ ok: true });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : "Failed to save Pi tiers.json" }, err instanceof PiTiersError ? 422 : 500);
+        }
+      }
+      const tiers = { ...runtime.configStore.get().tiers }, next = { ...tiers[tierId] };
+      if (chain === null) { delete next.chain; if (tierId !== "background") delete next.useTypeSafe; } else if (chain) next.chain = chain;
       if (useTypeSafe !== undefined) next.useTypeSafe = useTypeSafe;
-      if (next.chain || next.useTypeSafe !== undefined) tiers[tier] = next; else delete tiers[tier];
+      if (next.chain || next.useTypeSafe !== undefined) tiers[tierId] = next; else delete tiers[tierId];
       runtime.configStore.update({ tiers }); runtime.router.applyTiers(tiers); return json({ ok: true });
     }],
     ["GET", /^\/api\/accounts$/u, async () => json({ accounts: await runtime.router.getAccountStatuses(), agy: process.env.FLEET_ANTIGRAVITY === "1" ? !!Bun.which("agy") : null })],
