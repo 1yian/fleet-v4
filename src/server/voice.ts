@@ -37,7 +37,8 @@ export function voiceService(runtime: FleetRuntime) {
   };
   const cfg = () => runtime.configStore.get().voice;
   const unavailable = "Select an available machine in Settings > Voice.";
-  const dest = (host: HostConfig) => JSON.stringify([host.id, host.sshTarget, host.fleetHome]);
+  const home = (host: HostConfig) => (host.fleetHome.trim() || "~/.fleet-v4").replace(/\/+$/u, "") || "/";
+  const dest = (host: HostConfig) => JSON.stringify([host.id, host.sshTarget?.trim() || null, home(host)]);
   const machine = (id: string) => {
     const host = runtime.configStore.get().hosts.find(v => v.id === id && v.enabled);
     if (!host) throw Error(unavailable);
@@ -45,7 +46,7 @@ export function voiceService(runtime: FleetRuntime) {
   };
   const run = async (host: HostConfig | undefined, command: string, stdin?: Blob, timeoutMs = 12_000) => {
     if (!host) throw Error(unavailable);
-    const root = resolveRemotePathExpr(`${host.fleetHome || "~/.fleet-v4"}/voice/${host.id}`);
+    const root = resolveRemotePathExpr(`${home(host)}/voice/${host.id}`);
     const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; ${command}`, { timeoutMs, stdin });
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
     return result.stdout.trim();
@@ -54,16 +55,16 @@ export function voiceService(runtime: FleetRuntime) {
     const config = runtime.configStore.get(), saved = config.voice;
     const found = saved.host ? config.hosts.find(v => v.id === saved.host) : runtime.configStore.getLocalHost();
     const host = found?.enabled ? found : undefined, id = found?.id ?? saved.host, model = saved.active[id];
-    return { provider: saved.provider, id, host, model, route: saved.provider === "groq" ? "groq" : encodeURIComponent(JSON.stringify([id, host && [host.sshTarget, host.fleetHome], model])) };
+    return { provider: saved.provider, id, host, model, route: saved.provider === "groq" ? "groq" : encodeURIComponent(JSON.stringify([id, host && dest(host), model])) };
   };
   async function status() {
     const snap = snapshot(), host = snap.host;
     const job = host && downloads.get(dest(host));
     let error: string | undefined;
-    const info = snap.provider === "local" ? await run(host, `uname -s; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif test -f "$root/$m.part"; then wc -c < "$root/$m.part"; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
-    const [hardware, files] = info.split("MARK\n"), [os, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
+    const info = snap.provider === "local" ? await run(host, `uname -s; uname -m; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif test -f "$root/$m.part"; then wc -c < "$root/$m.part"; else echo 0; fi; done`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
+    const [hardware, files] = info.split("MARK\n"), [os, arch, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
-    const recommended = !os ? undefined : vram >= 8192 ? "full" : "nano";
+    const recommended = !os ? undefined : os === "Linux" && arch === "x86_64" && vram >= 8192 ? "full" : "nano";
     return {
       route: snap.route, provider: snap.provider, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
       keyConfigured: !!runtime.secretStore.getService(keyName),

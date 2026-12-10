@@ -41,8 +41,8 @@ export async function verifyVoice(home: string) {
       page.setDefaultTimeout(20_000);
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
-      const sent: string[] = [];
-      page.on("request", request => { if (request.method() === "POST" && /\/api\/chats\/[^/]+\/messages$/u.test(new URL(request.url()).pathname)) sent.push(request.url()); });
+      const sent: string[] = [], uploads: string[] = [];
+      page.on("request", request => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/voice/transcribe") uploads.push(request.url()); if (request.method() === "POST" && /\/api\/chats\/[^/]+\/messages$/u.test(new URL(request.url()).pathname)) sent.push(request.url()); });
       const draft = page.getByRole("textbox", { name: "Message First Mate" });
       await screenshot(url, join(dir, "desktop-composer.png"), 'textarea[aria-label="Message First Mate"]');
       await page.goto(`http://fleet-insecure.test:${port}`);
@@ -85,9 +85,14 @@ export async function verifyVoice(home: string) {
         await page.screenshot({ path: join(dir, `${width}-settings.png`) });
         await page.goto(url);
         await draft.fill("Draft:");
+        const baseline = uploads.length;
         await page.getByRole("button", { name: "Dictate message" }).click();
+        await page.getByRole("button", { name: "Stop recording" }).waitFor();
+        await Bun.sleep(1_000);
         await page.getByRole("button", { name: "Cancel dictation" }).click();
+        await Bun.sleep(1_000);
         if (await draft.inputValue() !== "Draft:") throw Error("Cancel changed the draft.");
+        if (uploads.length !== baseline) throw Error("Cancelling a recording uploaded audio.");
         if (sent.length) throw Error(`Cancelling dictation sent a chat message: ${sent.join(" ")}`);
         await page.screenshot({ path: join(dir, `${width}-idle.png`) });
         for (let run = 0; run < 3; run++) {
@@ -109,6 +114,7 @@ export async function verifyVoice(home: string) {
           const ms = performance.now() - started, text = await draft.inputValue();
           if (!text.startsWith("Draft: ") || words(text) !== words(`Draft: ${phrase}`)) throw Error(`${host.id}: ${text} ${(await page.getByRole("alert").allTextContents()).join(" ")}`);
           if (sent.length) throw Error(`Dictation sent a chat message: ${sent.join(" ")}`);
+          if (uploads.length !== baseline + run + 1) throw Error(`${host.id}: expected ${run + 1} transcription uploads after cancelling, saw ${uploads.length - baseline}.`);
           if (run === 0) await page.screenshot({ path: join(dir, `${width}-transcript.png`) });
           console.log(`${host.id} ${name} run ${run + 1}: ${ms.toFixed(0)} ms stop to draft. ${text}`);
         }
