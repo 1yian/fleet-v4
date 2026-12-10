@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type RoutingStatus } from "../api.ts";
-import { Badge, Button, Input } from "./ui.tsx";
+import { Badge, Button } from "./ui.tsx";
 
 type Row = RoutingStatus["rows"][number];
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -8,14 +8,14 @@ const field = "rounded border border-[var(--border-subtle)] bg-[var(--bg-surface
 
 function Editor({ row, data, done }: { row: Row; data: RoutingStatus; done: () => void }) {
   const [chain, setChain] = useState([...row.chain]), [useTypeSafe, classifier] = useState(row.useTypeSafe);
-  const [token, authorize] = useState(""), [error, fail] = useState(""), [busy, pending] = useState(false), [drag, dragging] = useState<number | null>(null);
+  const [error, fail] = useState(""), [busy, pending] = useState(false), [drag, dragging] = useState<number | null>(null);
   const move = (from: number, to: number) => { if (to < 0 || to >= chain.length) return; const next = [...chain]; next.splice(to, 0, next.splice(from, 1)[0]!); setChain(next); };
   const candidates = (provider: string, id: string) => data.models.filter((m) => m.id === id && (data.groups[provider] ?? [provider]).includes(m.account));
   const connected = chain.some((s) => { const i = s.indexOf("/"), [p, pin] = s.slice(0, i).split("@"); return candidates(p!, s.slice(i + 1).split(":")[0]!).some((m) => !pin || m.account === pin); });
   const models = [...new Set(data.models.map((m) => `${m.provider}/${m.id}`))].sort();
   async function save(reset: boolean) {
     pending(true); fail("");
-    try { await api.saveRoute(row.tier, reset ? null : { chain, ...(row.tier === "decisions" ? { useTypeSafe } : {}) }, token); done(); }
+    try { await api.saveRoute(row.tier, reset ? null : { chain, ...(row.tier === "decisions" ? { useTypeSafe } : {}) }); done(); }
     catch (e) { fail(String(e)); } finally { pending(false); }
   }
   return (
@@ -44,9 +44,8 @@ function Editor({ row, data, done }: { row: Row; data: RoutingStatus; done: () =
       </select>
       {row.tier === "decisions" && <label className="block"><input type="checkbox" checked={useTypeSafe} onChange={(e) => classifier(e.target.checked)} /> Try TypeSafe first, then fallback chain</label>}
       <div className="flex flex-wrap items-center gap-2">
-        <Input type="password" aria-label="Captain operator token" placeholder="Captain operator token" value={token} onChange={(e) => authorize(e.target.value)} />
-        <Button size="sm" variant="primary" disabled={!token || busy} onClick={() => void save(false)}>Save chain</Button>
-        <Button size="sm" disabled={!row.overridden || !token || busy} onClick={() => void save(true)}>Reset to default</Button>
+        <Button size="sm" variant="primary" disabled={busy} onClick={() => void save(false)}>Save chain</Button>
+        <Button size="sm" disabled={!row.overridden || busy} onClick={() => void save(true)}>Reset to default</Button>
         <Button size="sm" onClick={done}>Cancel</Button>
       </div>
       {!connected && <Badge tone="warn">No draft model on a connected account</Badge>}
