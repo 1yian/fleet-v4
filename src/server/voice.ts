@@ -84,7 +84,7 @@ export function voiceService(runtime: FleetRuntime) {
     const [hardware, rest = ""] = info.split("MARK\n"), restLines = rest.split("\n"), busy = restLines[0]?.trim() === "BUSY", files = busy ? "" : rest, tracked = busy ? (restLines[1] ?? "").trim() : "", [os, backend, runtimeState, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const setup = runtimeState === "stale" ? "stale" : runtimeState === "current" ? "current" : "none", vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
     const jobReady = !!job?.error && !!os && !busy && (job.model ? files.split("\n")[ids.indexOf(job.model)]?.trim() === "ready" : setup === "current");
-    if (jobReady && host) downloads.delete(host.id);
+    if (jobReady && host && downloads.get(host.id) === job) downloads.delete(host.id);
     const shown = jobReady ? undefined : job;
     const recommended = !os ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
     return {
@@ -116,7 +116,7 @@ export function voiceService(runtime: FleetRuntime) {
           downloads.set(slot, job);
           bump();
           const body = `set -eu; cd "$root"; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try again.", `set -eu; cd "$root"; ${install}`)}`;
-          void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
+          void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { if (downloads.get(slot) === job) downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
           return;
         }
         const id = b.model;
@@ -126,7 +126,7 @@ export function voiceService(runtime: FleetRuntime) {
           downloads.set(slot, job);
           bump();
           const body = `set -eu; cd "$root"; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${install}`)}; test ! -f ${id}.gguf || exit 0; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
-          void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
+          void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { if (downloads.get(slot) === job) downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
         } else if (b.action === "discard") {
           await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, `rm -f "$root/${id}.part"`)}`);
           downloads.delete(slot);

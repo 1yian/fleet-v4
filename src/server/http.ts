@@ -277,7 +277,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
         const self = local && !origin?.startsWith("https:") ? null : (await refreshTailscaleStatus())?.Self;
         const dns = self?.DNSName?.toLowerCase().replace(/\.$/u, "");
-        const direct = origin === url.origin && url.protocol === "http:" && Number(url.port || 80) === listener.port && (local || url.hostname === dns || url.hostname === self?.HostName?.toLowerCase());
+        const loopbackPeer = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(listener.requestIP(req)?.address ?? "");
+        const devProxy = local && loopbackPeer && origin === url.origin && url.protocol === "http:" && url.port === "5173" && listener.port === 4100;
+        const direct = devProxy || (origin === url.origin && url.protocol === "http:" && Number(url.port || 80) === listener.port && (local || url.hostname === dns || url.hostname === self?.HostName?.toLowerCase()));
         if (!direct && !(dns && origin === `https://${dns}`) && !(trustedVoiceOrigin && origin === trustedVoiceOrigin)) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (url.pathname === "/api/voice" && req.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
       }
