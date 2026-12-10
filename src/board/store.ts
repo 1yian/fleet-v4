@@ -380,11 +380,16 @@ export class CardStore {
     this.db.query("UPDATE cards SET updated_at = ? WHERE id = ?").run(now, cardId);
     const entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
     const card = this.get(cardId);
-    this.emit("card.entry", cardId, { entry }, wake ?? undefined);
-    if (wake === undefined && !entry.internal && entry.by === "captain" && card && (entry.kind === "decision"
-      || ((entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain" && card.holder !== "worker"))) {
-      this.onCaptainReply?.(card, entry);
-    }
+    const captainCard = wake === undefined && !entry.internal && entry.by === "captain" && card
+      && (entry.kind === "decision" || ((entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain" && card.holder !== "worker"))
+      ? card
+      : null;
+    const targetMate = captainCard ? (entry.kind === "decision" ? captainCard.mate : captainCard.holder) : undefined;
+    const autoWake = captainCard && targetMate && targetMate !== "firstmate"
+      ? { mate: targetMate, note: `${captainCard.id} ${captainCard.title} - captain ${entry.kind}: ${entry.text.slice(0, 200)}`, terminal: true }
+      : wake ?? undefined;
+    this.emit("card.entry", cardId, { entry }, autoWake);
+    if (captainCard) this.onCaptainReply?.(captainCard, entry);
     return entry;
   }
 

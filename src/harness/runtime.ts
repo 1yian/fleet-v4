@@ -610,16 +610,20 @@ export class FleetRuntime {
       let pendingCompactReason: "tokens" | "cache_cold" | undefined;
       const finish = async (settled: typeof first, wakeRequest?: string, acknowledgeCard = false) => {
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
+        const fixedId = wakeRequest || acknowledgeCard ? `${wakeRequest ?? requestId}-a` : undefined;
         let reply = await readAnswer(settled);
-        if (acknowledgeCard && !this.stopped && settled.status === "done" && isSilentWakeReply(reply.text)) {
+        if (acknowledgeCard && !this.getChatHistory(mateId).some((m) => m.id === fixedId) && !this.stopped && settled.status === "done" && isSilentWakeReply(reply.text)) {
           if (reply.answerId !== undefined) seen.add(reply.answerId);
           const content = "The captain's card reply needs a visible acknowledgement. Without repeating the work, tell the captain briefly what you did and what happens next. If you took no action, say so.";
           settled = await waitForMateInput(await conv.submit({ type: "input", content, requestId: `${requestId}-ack` }, BACKGROUND_CONTEXT));
+          if (resumeNote && settled.status === "unanswered" && settled.reason !== "aborted" && !this.stopped) {
+            settled = await waitForMateInput(await conv.submit({ type: "input", content, requestId: `${requestId}-ack-resume-${crypto.randomUUID()}` }, BACKGROUND_CONTEXT));
+          }
           reply = await readAnswer(settled);
         }
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
         const { answerId, answer, modelMessage, text: modelText } = reply;
-        const cleanText = acknowledgeCard && isSilentWakeReply(modelText) ? "I received your card reply, but couldn't confirm what happened next." : modelText;
+        const cleanText = acknowledgeCard && settled.status === "done" && isSilentWakeReply(modelText) ? "I received your card reply, but couldn't confirm what happened next." : modelText;
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
         const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText }), hasVisual = turnContent?.some((b) => b.type === "visual");
         const silentWake = Boolean(wakeRequest && !hasVisual && (settled.status === "done" ? isSilentWakeReply(cleanText) : !cleanText.trim()));
@@ -629,7 +633,7 @@ export class FleetRuntime {
           this.setLiveStream({ ...this.getLiveStream(mateId), turnContent: tail?.type === "text" ? turnContent.slice(0, -1) : turnContent, partialText: tail?.type === "text" ? tail.text : "", thinkingActive: false, activeTools: toolsList });
         }
         const role = cleanText.trim() || hasVisual ? "assistant" : "system", transcript = hasVisual ? turnTranscript(turnContent) : deliveredText;
-        const id = wakeRequest || acknowledgeCard ? `${wakeRequest ?? requestId}-a` : `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
+        const id = fixedId ?? `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
         const wakeStatus = settled.status !== "done" ? "incomplete" : silentWake ? "quiet" : role === "assistant" ? "delivered" : "incomplete";
         const recordWake = (trace?: Pick<ChatMessage, "startedAt" | "durationMs" | "thinking" | "tools">) => {
           const row = wakeRequest && this.getChatHistory(mateId).find((m) => m.id === wakeRequest);
