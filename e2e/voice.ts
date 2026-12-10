@@ -142,16 +142,18 @@ export async function verifyVoice(home: string) {
         await page.getByText("Download and activate a model first.", { exact: true }).waitFor();
       }
       const syntheticKey = "gsk_synthetic_e2e_key_0000";
-      const groqCalls: { authorization: string | null; model: unknown; language: unknown; name: string; type: string; bytes: Uint8Array }[] = [];
+      const groqCalls: { authorization: string | null; contentType: string | null; model: unknown; language: unknown; name: string; type: string; bytes: Uint8Array }[] = [];
+      const receiver = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async req => {
+        const form = await req.formData(), sent = form.get("file");
+        if (!(sent instanceof File)) return Response.json({ error: "no file" }, { status: 400 });
+        groqCalls.push({ authorization: req.headers.get("authorization"), contentType: req.headers.get("content-type"), model: form.get("model"), language: form.get("language"), name: sent.name, type: sent.type, bytes: new Uint8Array(await sent.arrayBuffer()) });
+        return Response.json({ text: phrase });
+      } });
       const realFetch = globalThis.fetch;
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (target !== "https://api.groq.com/openai/v1/audio/transcriptions") return realFetch(input, init);
-        const form = init?.body as FormData;
-        const sent = form.get("file");
-        if (!(sent instanceof File)) throw Error("Groq request carried no file");
-        groqCalls.push({ authorization: new Headers(init?.headers).get("authorization"), model: form.get("model"), language: form.get("language"), name: sent.name, type: sent.type, bytes: new Uint8Array(await sent.arrayBuffer()) });
-        return Response.json({ text: phrase });
+        return realFetch(`http://127.0.0.1:${receiver.port}/openai/v1/audio/transcriptions`, init);
       }) as typeof fetch;
       const proxyUrl = `http://127.0.0.1:${configured.port}`;
       try {
@@ -175,11 +177,11 @@ export async function verifyVoice(home: string) {
         const ascii = (from: number, to: number) => call ? String.fromCharCode(...call.bytes.slice(from, to)) : "";
         const container = !call ? "" : call.bytes[0] === 0x1a && call.bytes[1] === 0x45 && call.bytes[2] === 0xdf && call.bytes[3] === 0xa3 ? "webm" : ascii(0, 4) === "OggS" ? "ogg" : ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE" ? "wav" : ascii(4, 8) === "ftyp" ? "m4a" : "";
         const mimes: Record<string, string> = { webm: "audio/webm", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4" };
-        if (groqCalls.length !== 1 || !call || call.authorization !== `Bearer ${syntheticKey}` || call.model !== "whisper-large-v3-turbo" || call.language !== "en" || !container || !call.name.endsWith(`.${container}`) || call.type.split(";")[0] !== mimes[container] || !uploaded || !Buffer.from(call.bytes).equals(Buffer.from(uploaded))) throw Error(`hosted request contract: ${JSON.stringify(groqCalls.map(c => ({ authorized: c.authorization === `Bearer ${syntheticKey}`, model: c.model, language: c.language, name: c.name, type: c.type, size: c.bytes.length, container })))}`);
+        if (groqCalls.length !== 1 || !call || call.authorization !== `Bearer ${syntheticKey}` || !call.contentType?.startsWith("multipart/form-data; boundary=") || call.model !== "whisper-large-v3-turbo" || call.language !== "en" || !container || !call.name.endsWith(`.${container}`) || call.type.split(";")[0] !== mimes[container] || !uploaded || !Buffer.from(call.bytes).equals(Buffer.from(uploaded))) throw Error(`hosted request contract: ${JSON.stringify(groqCalls.map(c => ({ authorized: c.authorization === `Bearer ${syntheticKey}`, model: c.model, language: c.language, name: c.name, type: c.type, size: c.bytes.length, container })))}`);
         await openVoice();
         await page.getByRole("button", { name: "Remove key", exact: true }).click();
         await page.getByText("Add a key to use Whisper Large V3 Turbo.").waitFor();
-      } finally { globalThis.fetch = realFetch; }
+      } finally { globalThis.fetch = realFetch; receiver.stop(true); }
       const provider = () => runtime.configStore.get().voice.provider;
       const mutate = async (via: number, origin: string) => (await fetch(`http://127.0.0.1:${via}/api/voice`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ action: "provider", provider: "local" }) })).status;
       const configuredOrigin = `http://127.0.0.1:${configured.port}`, otherOrigin = `http://127.0.0.1:${unconfigured.port}`;
