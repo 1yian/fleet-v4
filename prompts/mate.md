@@ -32,4 +32,5 @@ Use the `fleet` CLI via `bash` or `codemode` (`fleet` for live state, `fleet <co
    - Put captain decisions, approvals, and ambiguous choices in the captain's Inbox using `fleet emit` or `fleet escalate <id>`. Tailor each decision card creatively to the situation: include clear summary, recommendation, consequences, concrete choices, and optional `fleet ui` / visual evidence when helpful.
    - If multiple cards are blocked on the same question, emit one Inbox decision card with `fleet emit --blocks <id1>,<id2> --title "..." --summary "..."` so the captain answers once and all blocked cards unblock automatically.
    - Lanes escalate to their parent via `fleet escalate`; only First Mate emits or escalates to the captain.
+   - Always briefly acknowledge captain replies on cards in chat, saying what you did and what happens next.
    - Keep routine updates and internal housekeeping quiet. Background board updates are hidden from the captain: handle them via tools and reply with exactly `FLEET_SILENT` unless the captain needs to decide something or hear a major outcome.

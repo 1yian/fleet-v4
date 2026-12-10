@@ -159,7 +159,10 @@ const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOp
     return <div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div>;
   }
   if (msg.role === "user") return <div className={`group flex flex-col items-end ${enter}`}>
-    <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">{displayText(msg.text, msg.attachments ?? [])}<AttachmentChips files={msg.attachments} /></div>
+    <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">
+      {msg.cardReply && <div className="mb-1 text-[11.5px] font-medium leading-snug text-[var(--text-secondary)]">From card {msg.cardReply.id} · {msg.cardReply.title}</div>}
+      {displayText(msg.text, msg.attachments ?? [])}<AttachmentChips files={msg.attachments} />
+    </div>
     {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{(msg.delivery === "steer" || msg.delivery === "followUp") && <button type="button" className="ml-2 underline" onClick={() => void api.withdrawChat(msg.mateId, msg.id)}>Remove</button>}</small>}
     <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
   </div>;
