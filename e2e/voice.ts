@@ -1,5 +1,4 @@
 import { mkdirSync } from "node:fs";
-import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
@@ -24,7 +23,7 @@ export async function verifyVoice(home: string) {
   mkdirSync(dir, { recursive: true });
   const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
   const local = runtime.configStore.getLocalHost();
-  const target = process.env.FLEET_VOICE_REMOTE || ((hostname().split(".")[0] ?? "").toLowerCase() === "p620" ? "maverick" : "p620");
+  const target = process.env.FLEET_VOICE_REMOTE || "maverick";
   const remoteId = target.replace(/^.*@/u, "").replace(/[^a-z0-9_.-]/giu, "-");
   const remote = { ...local, id: remoteId, label: remoteId, sshTarget: target };
   const temp = await runOnHost(remote, "mktemp -d /tmp/fleet-voice-e2e.XXXXXXXX");

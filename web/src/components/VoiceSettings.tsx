@@ -17,7 +17,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [loadError, setLoadError] = useState("");
   const [key, setKey] = useState("");
   const [test, setTest] = useState<{ text: string; ms: number }>();
-  const downloading = status?.provider === "local" && status.models.some(model => model.downloading);
+  const downloading = status?.provider === "local" && (status.busy || status.models.some(model => model.downloading));
   const dirty = loaded !== wanted;
   const selectedHost = data.config.hosts.find(host => host.enabled && host.id === status?.host);
   const probeFailed = status?.provider === "local" && !status.observed && !!selectedHost;
