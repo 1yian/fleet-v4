@@ -1,91 +1,714 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, GripVertical, Pencil, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { api, type RoutingStatus } from "../api.ts";
-import { Badge, Button } from "./ui.tsx";
+import { Badge, Button, Select, StatusDot } from "./ui.tsx";
 
-type Row = RoutingStatus["rows"][number];
-const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-const field = "rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 max-w-full";
+type Tier = RoutingStatus["tiers"][number];
+type CatalogModel = RoutingStatus["models"][number];
 
-function Editor({ row, data, done }: { row: Row; data: RoutingStatus; done: () => void }) {
-  const [chain, setChain] = useState([...row.chain]), [useTypeSafe, classifier] = useState(row.useTypeSafe);
-  const [error, fail] = useState(""), [busy, pending] = useState(false), [drag, dragging] = useState<number | null>(null);
-  const move = (from: number, to: number) => { if (to < 0 || to >= chain.length) return; const next = [...chain]; next.splice(to, 0, next.splice(from, 1)[0]!); setChain(next); };
-  const candidates = (provider: string, id: string) => data.models.filter((m) => m.id === id && (data.groups[provider] ?? [provider]).includes(m.account));
-  const connected = chain.some((s) => { const i = s.indexOf("/"), [p, pin] = s.slice(0, i).split("@"); return candidates(p!, s.slice(i + 1).split(":")[0]!).some((m) => !pin || m.account === pin); });
-  const models = [...new Set(data.models.map((m) => `${m.provider}/${m.id}`))].sort();
-  async function save(reset: boolean) {
-    pending(true); fail("");
-    try { await api.saveRoute(row.tier, reset ? null : { chain, ...(row.tier === "decisions" ? { useTypeSafe } : {}) }); done(); }
-    catch (e) { fail(String(e)); } finally { pending(false); }
-  }
+const ALL_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const EFFORT_LABELS: Record<string, string> = {
+  off: "Off",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+const EFFORT_CHIPS: Record<string, string> = {
+  off: "Reasoning off",
+  minimal: "Minimal effort",
+  low: "Low effort",
+  medium: "Medium effort",
+  high: "High effort",
+  xhigh: "Extra high",
+  max: "Max effort",
+};
+const PROVIDER_LABELS: Record<string, string> = {
+  anthropic: "Anthropic",
+  claude: "Claude",
+  "openai-codex": "OpenAI Codex",
+  "google-vertex": "Google Vertex",
+  xai: "xAI",
+  opencode: "OpenCode",
+  typesafe: "TypeSafe",
+};
+
+const GROUPS: ReadonlyArray<{ readonly id: Tier["group"]; readonly title: string; readonly description: string }> = [
+  { id: "firstmate", title: "First Mate", description: "Talks with you, plans work, and dispatches crew. Lanes use this tier unless they set their own." },
+  { id: "crew", title: "Crew", description: "Jev picks a crew tier for each dispatched task using these descriptions. Unclear tasks fall back to Standard." },
+  { id: "background", title: "Background", description: "Compaction, dreaming and memory, initiative grouping, thread titles, and fallback decisions." },
+];
+
+const providerLabel = (id: string) =>
+  PROVIDER_LABELS[id] ?? id.split(/[-_]/u).filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(" ");
+
+const modelDisplayName = (id: string) =>
+  id.split(/[-_]/u).reduce<string[]>(
+    (words, part) => (/^\d+$/u.test(part) && /\d$/u.test(words.at(-1) ?? "") ? [...words.slice(0, -1), `${words.at(-1)}.${part}`] : [...words, /^gpt$/iu.test(part) ? "GPT" : part.charAt(0).toUpperCase() + part.slice(1)]),
+    [],
+  ).join(" ");
+
+function parseSpec(spec: string) {
+  const [left = "", effort = "low"] = spec.split(":");
+  const slash = left.indexOf("/");
+  const [provider = "", pin = ""] = (slash >= 0 ? left.slice(0, slash) : left).split("@");
+  const modelId = slash >= 0 ? left.slice(slash + 1) : "";
+  return { provider, pin, modelId, effort };
+}
+
+function buildSpec(provider: string, pin: string, modelId: string, effort: string) {
+  return `${provider}${pin ? `@${pin}` : ""}/${modelId}:${effort}`;
+}
+
+function defaultEffortFor(efforts: readonly string[]) {
+  if (efforts.includes("medium")) return "medium";
+  if (efforts.includes("low")) return "low";
+  return efforts[0] ?? "low";
+}
+
+interface DraftItem {
+  readonly uid: number;
+  readonly spec: string;
+}
+
+function ModelPicker({
+  models,
+  existingSpecs,
+  onPick,
+  onClose,
+}: {
+  models: readonly CatalogModel[];
+  existingSpecs: readonly string[];
+  onPick: (provider: string, modelId: string, effort: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [providerFilter, setProviderFilter] = useState("all");
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => { searchRef.current?.focus(); }, []);
+
+  const uniqueModels = useMemo(() => {
+    const map = new Map<string, { provider: string; id: string; name: string; efforts: readonly string[]; accounts: number }>();
+    for (const m of models) {
+      const key = `${m.provider}/${m.id}`;
+      const existing = map.get(key);
+      if (existing) existing.accounts += 1;
+      else map.set(key, { provider: m.provider, id: m.id, name: m.name, efforts: m.efforts, accounts: 1 });
+    }
+    return [...map.values()].sort((a, b) => providerLabel(a.provider).localeCompare(providerLabel(b.provider)) || a.name.localeCompare(b.name));
+  }, [models]);
+
+  const providers = useMemo(() => [...new Set(uniqueModels.map((m) => m.provider))], [uniqueModels]);
+
+  const grouped = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const filtered = uniqueModels.filter((m) => {
+      if (providerFilter !== "all" && m.provider !== providerFilter) return false;
+      if (!q) return true;
+      return m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || m.provider.toLowerCase().includes(q) || providerLabel(m.provider).toLowerCase().includes(q);
+    });
+    const byProvider = new Map<string, typeof filtered>();
+    for (const m of filtered) {
+      const list = byProvider.get(m.provider) ?? [];
+      list.push(m);
+      byProvider.set(m.provider, list);
+    }
+    return [...byProvider.entries()];
+  }, [uniqueModels, query, providerFilter]);
+
+  const inChain = useMemo(() => new Set(existingSpecs.map((s) => { const p = parseSpec(s); return `${p.provider}/${p.modelId}`; })), [existingSpecs]);
+
   return (
-    <div className="space-y-3 border-l-2 border-[var(--border-subtle)] pl-3 text-xs">
-      {chain.map((spec, i) => {
-        const [model, level = "low"] = spec.split(":") as [string, string?], slash = model.indexOf("/"), [provider, pin = ""] = model.slice(0, slash).split("@"), id = model.slice(slash + 1);
-        const update = (v: string) => setChain(chain.map((old, j) => (i === j ? v : old))), accounts = candidates(provider!, id);
-        return (
-          <div key={i} draggable onDragStart={() => dragging(i)} onDragEnd={() => dragging(null)} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (drag !== null) move(drag, i); dragging(null); }} className="flex flex-wrap items-center gap-2">
-            <span className="cursor-grab text-[var(--text-muted)]">⠿ {i + 1}</span>
-            <code>{provider}/{id}</code>
-            <select aria-label={`Reasoning ${i + 1}`} className={field} value={level} onChange={(e) => update(`${model}:${e.target.value}`)}>{levels.map((l) => <option key={l}>{l}</option>)}</select>
-            <select aria-label={`Account ${i + 1}`} className={field} value={pin} onChange={(e) => update(`${provider}${e.target.value ? "@" + e.target.value : ""}/${id}:${level}`)}>
-              <option value="">Automatic account</option>
-              {[...new Set([...accounts.map((m) => m.account), ...(pin ? [pin] : [])])].map((a) => <option key={a}>{a}</option>)}
-            </select>
-            <button aria-label="Move earlier" disabled={!i} onClick={() => move(i, i - 1)}>↑</button>
-            <button aria-label="Move later" disabled={i === chain.length - 1} onClick={() => move(i, i + 1)}>↓</button>
-            <button disabled={chain.length === 1} onClick={() => setChain(chain.filter((_, j) => i !== j))}>Remove</button>
-          </div>
-        );
-      })}
-      <select aria-label="Add model" className={field} value="" disabled={!models.length} onChange={(e) => setChain([...chain, `${e.target.value}:low`])}>
-        <option value="">{models.length ? "Add connected model…" : "No connected models"}</option>
-        {models.map((m) => <option key={m}>{m}</option>)}
-      </select>
-      {row.tier === "decisions" && <label className="block"><input type="checkbox" checked={useTypeSafe} onChange={(e) => classifier(e.target.checked)} /> Try TypeSafe first, then fallback chain</label>}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="primary" disabled={busy} onClick={() => void save(false)}>Save chain</Button>
-        <Button size="sm" disabled={!row.overridden || busy} onClick={() => void save(true)}>Reset to default</Button>
-        <Button size="sm" onClick={done}>Cancel</Button>
+    <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden shadow-[var(--shadow-card)]">
+      <div className="fleet-field-shell flex items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2 focus-within:ring-2 focus-within:ring-inset focus-within:ring-[var(--brand)] !outline-none">
+        <Search className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
+        <input
+          ref={searchRef}
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } }}
+          placeholder="Search models or providers..."
+          aria-label="Search models"
+          className="h-7 flex-1 min-w-0 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+        />
+        {query && (
+          <Button variant="ghost" size="xs" className="!h-7 !px-1.5" aria-label="Clear search" onClick={() => { setQuery(""); searchRef.current?.focus(); }}>
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        )}
+        <Button variant="ghost" size="xs" className="!h-7 !px-2" aria-label="Close model picker" onClick={onClose}>
+          Close
+        </Button>
       </div>
-      {!connected && <Badge tone="warn">No draft model on a connected account</Badge>}
-      {error && <p role="alert">{error}</p>}
+      {providers.length > 1 && (
+        <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-inset)]/60 px-3 py-2">
+          <button
+            type="button"
+            onClick={() => setProviderFilter("all")}
+            className={`rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${providerFilter === "all" ? "border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
+          >
+            All providers
+          </button>
+          {providers.map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setProviderFilter(p)}
+              className={`rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${providerFilter === p ? "border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
+            >
+              {providerLabel(p)}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="max-h-60 overflow-y-auto" role="listbox" aria-label="Available models">
+        {uniqueModels.length === 0 ? (
+          <p className="px-4 py-5 text-center text-[13px] text-[var(--text-muted)]">No connected model accounts. Connect an account in Settings &rarr; Accounts.</p>
+        ) : grouped.length === 0 ? (
+          <p className="px-4 py-5 text-center text-[13px] text-[var(--text-muted)]">No connected models match &ldquo;{query.trim()}&rdquo;.</p>
+        ) : (
+          grouped.map(([provider, items]) => (
+            <div key={provider}>
+              <div className="sticky top-0 z-10 border-b border-[var(--border-hairline)] bg-[var(--bg-inset)] px-3 py-1.5 text-[11.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                {providerLabel(provider)}
+              </div>
+              <div className="divide-y divide-[var(--border-hairline)]">
+                {items.map((m) => {
+                  const alreadyAdded = inChain.has(`${m.provider}/${m.id}`);
+                  return (
+                    <button
+                      key={`${m.provider}/${m.id}`}
+                      type="button"
+                      role="option"
+                      aria-selected={alreadyAdded}
+                      onClick={() => onPick(m.provider, m.id, defaultEffortFor(m.efforts))}
+                      className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">{m.name}</div>
+                        <div className="text-[11.5px] text-[var(--text-muted)] truncate">
+                          {providerLabel(m.provider)}{m.accounts > 1 ? ` · ${m.accounts} accounts` : ""}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {alreadyAdded && <Badge tone="neutral">In chain</Badge>}
+                        <Plus className="h-4 w-4 text-[var(--text-muted)]" />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TierEditor({
+  tier,
+  data,
+  onDone,
+  onCancel,
+}: {
+  tier: Tier;
+  data: RoutingStatus;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const nextUid = useRef(1);
+  const [draft, setDraft] = useState<DraftItem[]>(() => tier.chain.map((spec) => ({ uid: nextUid.current++, spec })));
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [announcement, setAnnouncement] = useState("");
+  const handleRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+
+  const accountNames = useMemo(() => new Map(data.accounts.map((a) => [a.id, a.name])), [data.accounts]);
+  const initialNames = useMemo(() => new Map(tier.entries.map((e) => [`${e.provider}/${e.model}`, e.name])), [tier.entries]);
+
+  const candidatesFor = useCallback(
+    (provider: string, modelId: string) => {
+      const members = data.groups[provider] ?? [provider];
+      return data.models.filter((m) => m.id === modelId && members.includes(m.account));
+    },
+    [data.groups, data.models],
+  );
+
+  const resolveModelInfo = useCallback(
+    (provider: string, modelId: string) => {
+      const matches = candidatesFor(provider, modelId);
+      const anyMatch = matches[0] ?? data.models.find((m) => m.id === modelId);
+      const name = anyMatch?.name ?? initialNames.get(`${provider}/${modelId}`) ?? modelDisplayName(modelId);
+      const efforts = anyMatch?.efforts.length ? anyMatch.efforts : ALL_EFFORTS;
+      return { name, matches, efforts };
+    },
+    [candidatesFor, data.models, initialNames],
+  );
+
+  const draftConnected = draft.some((item) => {
+    const p = parseSpec(item.spec);
+    return candidatesFor(p.provider, p.modelId).some((m) => !p.pin || m.account === p.pin);
+  });
+
+  const move = (from: number, to: number, focusHandle = false) => {
+    if (to < 0 || to >= draft.length || from === to) return;
+    const moved = draft[from]!;
+    const next = [...draft];
+    next.splice(to, 0, next.splice(from, 1)[0]!);
+    setDraft(next);
+    const parsed = parseSpec(moved.spec);
+    const { name } = resolveModelInfo(parsed.provider, parsed.modelId);
+    setAnnouncement(`Moved ${name} to position ${to + 1} of ${next.length}`);
+    if (focusHandle) requestAnimationFrame(() => handleRefs.current[moved.uid]?.focus());
+  };
+
+  const updateAt = (index: number, spec: string) => {
+    setDraft((prev) => prev.map((item, i) => (i === index ? { ...item, spec } : item)));
+  };
+
+  const removeAt = (index: number) => {
+    if (draft.length <= 1) return;
+    const removed = parseSpec(draft[index]!.spec);
+    const { name } = resolveModelInfo(removed.provider, removed.modelId);
+    setDraft((prev) => prev.filter((_, i) => i !== index));
+    setAnnouncement(`Removed ${name}`);
+  };
+
+  const addModel = (provider: string, modelId: string, effort: string) => {
+    setDraft((prev) => [...prev, { uid: nextUid.current++, spec: buildSpec(provider, "", modelId, effort) }]);
+    setPickerOpen(false);
+    setAnnouncement(`Added ${resolveModelInfo(provider, modelId).name}`);
+  };
+
+  async function save(reset: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      await api.saveRoute(tier.id, reset ? { chain: null } : { chain: draft.map((d) => d.spec) });
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] px-5 py-4 space-y-4">
+      <div role="status" aria-live="polite" className="sr-only">{announcement}</div>
+      <div className="space-y-2.5">
+        {draft.map((item, i) => {
+          const { provider, pin, modelId, effort } = parseSpec(item.spec);
+          const { name, matches, efforts } = resolveModelInfo(provider, modelId);
+          const effortOptions = efforts.includes(effort as (typeof ALL_EFFORTS)[number]) ? efforts : [...efforts, effort];
+          const accountIds = [...new Set([...matches.map((m) => m.account), ...(pin ? [pin] : [])])];
+          const itemConnected = matches.some((m) => !pin || m.account === pin);
+          const isDropTarget = dropIndex === i && dragIndex !== null && dragIndex !== i;
+
+          return (
+            <div
+              key={item.uid}
+              draggable
+              onDragStart={(e) => {
+                setDragIndex(i);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", String(i));
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                if (dropIndex !== i) setDropIndex(i);
+              }}
+              onDragLeave={() => { if (dropIndex === i) setDropIndex(null); }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const from = dragIndex ?? Number(e.dataTransfer.getData("text/plain"));
+                if (Number.isInteger(from)) move(from, i);
+                setDragIndex(null);
+                setDropIndex(null);
+              }}
+              onDragEnd={() => { setDragIndex(null); setDropIndex(null); }}
+              className={`rounded-xl border bg-[var(--bg-surface)] p-3 space-y-2.5 transition-colors ${isDropTarget ? "border-[var(--brand)] ring-2 ring-[var(--brand-soft)]" : "border-[var(--border-subtle)]"} ${dragIndex === i ? "opacity-55" : ""}`}
+            >
+              <div className="flex items-center gap-2">
+                <button
+                  ref={(el) => { handleRefs.current[item.uid] = el; }}
+                  type="button"
+                  aria-label={`Reorder ${name}, position ${i + 1} of ${draft.length}. Use Up and Down arrow keys.`}
+                  title="Drag or press Up/Down arrows to reorder"
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowUp" && i > 0) { e.preventDefault(); move(i, i - 1, true); }
+                    else if (e.key === "ArrowDown" && i < draft.length - 1) { e.preventDefault(); move(i, i + 1, true); }
+                  }}
+                  className="inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-grab active:cursor-grabbing"
+                >
+                  <GripVertical className="h-4 w-4" />
+                </button>
+                <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[11px] font-semibold tabular-nums text-[var(--text-secondary)]">
+                  {i + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">{name}</span>
+                    {!itemConnected && <Badge tone="warn">Not connected</Badge>}
+                  </div>
+                  <div className="text-[12px] text-[var(--text-muted)] truncate">{providerLabel(provider)}</div>
+                </div>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <Button variant="ghost" size="xs" className="!px-2" aria-label={`Move step ${i + 1} earlier`} title="Move earlier" disabled={i === 0} onClick={() => move(i, i - 1)}>
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button variant="ghost" size="xs" className="!px-2" aria-label={`Move step ${i + 1} later`} title="Move later" disabled={i === draft.length - 1} onClick={() => move(i, i + 1)}>
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button variant="ghost" size="xs" className="!px-2 hover:!text-[var(--danger)]" aria-label={`Remove step ${i + 1}`} title="Remove model" disabled={draft.length === 1} onClick={() => removeAt(i)}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:pl-9">
+                <label className="grid gap-1 text-[12px] text-[var(--text-secondary)]">
+                  Reasoning effort
+                  <Select
+                    aria-label={`Reasoning effort ${i + 1}`}
+                    value={effort}
+                    onChange={(e) => updateAt(i, buildSpec(provider, pin, modelId, e.target.value))}
+                    className="w-full text-[13px]"
+                  >
+                    {effortOptions.map((lvl) => (
+                      <option key={lvl} value={lvl}>{EFFORT_LABELS[lvl] ?? lvl}</option>
+                    ))}
+                  </Select>
+                </label>
+                <label className="grid gap-1 text-[12px] text-[var(--text-secondary)]">
+                  Account
+                  <Select
+                    aria-label={`Account ${i + 1}`}
+                    value={pin}
+                    onChange={(e) => updateAt(i, buildSpec(provider, e.target.value, modelId, effort))}
+                    className="w-full text-[13px]"
+                  >
+                    <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>
+                    {accountIds.map((accId) => {
+                      const label = accountNames.get(accId);
+                      return <option key={accId} value={accId}>{label && label !== accId ? `${label} (${accId})` : accId}</option>;
+                    })}
+                  </Select>
+                </label>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {pickerOpen ? (
+        <ModelPicker models={data.models} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={() => setPickerOpen(false)} />
+      ) : (
+        <Button variant="secondary" size="sm" onClick={() => setPickerOpen(true)}>
+          <Plus className="h-3.5 w-3.5" /> Add model
+        </Button>
+      )}
+
+      {!draftConnected && (
+        <div className="flex items-center">
+          <Badge tone="warn">None of these models are on a connected account</Badge>
+        </div>
+      )}
+      {error && <p role="alert" className="text-[13px] text-[var(--danger)]">{error}</p>}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="primary" disabled={busy} onClick={() => void save(false)}>
+            {busy ? "Saving..." : "Save chain"}
+          </Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={onCancel}>
+            Cancel
+          </Button>
+        </div>
+        <Button size="sm" variant="ghost" disabled={!tier.overridden || busy} onClick={() => void save(true)}>
+          <RotateCcw className="h-3.5 w-3.5" /> Reset to default
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function TierCard({
+  tier,
+  data,
+  editing,
+  onToggleEdit,
+  onSaved,
+}: {
+  tier: Tier;
+  data: RoutingStatus;
+  editing: boolean;
+  onToggleEdit: () => void;
+  onSaved: () => void;
+}) {
+  const accountNames = useMemo(() => new Map(data.accounts.map((a) => [a.id, a.name])), [data.accounts]);
+
+  return (
+    <article
+      data-tier={tier.id}
+      aria-label={tier.label}
+      className={`rounded-xl border bg-[var(--bg-surface)] overflow-hidden transition-colors ${editing ? "border-[var(--border-strong)]" : "border-[var(--border-subtle)]"}`}
+    >
+      <header className="px-5 pt-4 pb-3 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">{tier.label}</h3>
+            {tier.id === "default" && <Badge tone="brand">Default</Badge>}
+            {!tier.live ? (
+              <Badge tone="danger"><StatusDot tone="danger" /> No healthy model</Badge>
+            ) : tier.failover ? (
+              <Badge tone="warn"><StatusDot tone="warn" /> Failing over</Badge>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Badge tone={tier.overridden ? "info" : "neutral"}>{tier.source}</Badge>
+            <Button size="xs" variant="secondary" aria-expanded={editing} onClick={onToggleEdit}>
+              {editing ? "Close" : <><Pencil className="h-3 w-3" /> Edit</>}
+            </Button>
+          </div>
+        </div>
+        {tier.group === "crew" && (
+          <p className="text-[13px] leading-relaxed text-[var(--text-muted)]">{tier.description}</p>
+        )}
+      </header>
+
+      {editing ? (
+        <TierEditor tier={tier} data={data} onDone={onSaved} onCancel={onToggleEdit} />
+      ) : (
+        <div className="px-5 pb-4 space-y-2">
+          <ol className="space-y-1.5" aria-label={`${tier.label} model chain`}>
+            {tier.entries.map((entry, i) => {
+              const isLive = entry.state === "live";
+              const isFailoverLive = isLive && i > 0;
+              const pinnedLabel = entry.account ? accountNames.get(entry.account) ?? entry.account : null;
+              const liveMatchesBase = tier.live && (tier.live.provider === entry.provider || (entry.provider === "claude" && tier.live.provider === "anthropic"));
+              const liveAcc = isLive && tier.live && (!liveMatchesBase || tier.live.accountName !== tier.live.provider) ? tier.live.accountName : null;
+              const providerChip = pinnedLabel ? `${providerLabel(entry.provider)} · ${pinnedLabel}` : liveAcc ? `${providerLabel(entry.provider)} · ${liveAcc}` : providerLabel(entry.provider);
+
+              return (
+                <li
+                  key={`${entry.spec}-${i}`}
+                  className={`rounded-lg border px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${isLive ? "border-[var(--border-subtle)] bg-[var(--bg-inset)]" : "border-transparent bg-[var(--bg-inset)]/55"}`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
+                        isLive
+                          ? isFailoverLive
+                            ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                            : "bg-[var(--ok-soft)] text-[var(--ok)]"
+                          : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                      }`}
+                    >
+                      {i + 1}
+                    </span>
+                    <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">{entry.name}</span>
+                    <span className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
+                      {providerChip}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pl-7 sm:pl-0 shrink-0">
+                    <span className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] whitespace-nowrap">
+                      {EFFORT_CHIPS[entry.effort] ?? entry.effort}
+                    </span>
+                    {isLive ? (
+                      <Badge tone={isFailoverLive ? "warn" : "ok"}>
+                        <StatusDot tone={isFailoverLive ? "warn" : "ok"} /> {isFailoverLive ? "Failover" : "Live"}
+                      </Badge>
+                    ) : entry.state === "ready" ? (
+                      <span className="px-1 text-[11.5px] text-[var(--text-muted)]">Standby</span>
+                    ) : (
+                      <Badge tone="warn">{entry.state}</Badge>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+
+          {tier.live && tier.live.index === -1 && (
+            <div className="rounded-lg border border-[var(--warn)]/25 bg-[var(--warn-soft)] px-3 py-2 text-[12.5px] text-[var(--warn)]">
+              None of the models above are available. Failing over to <strong>{tier.live.name}</strong> ({providerLabel(tier.live.provider)}).
+            </div>
+          )}
+
+          {tier.usage && (
+            <p className="pt-0.5 text-[12px] text-[var(--text-muted)] tabular-nums">
+              {tier.usage.requests} {tier.usage.requests === 1 ? "request" : "requests"} this session · last used {new Date(tier.usage.lastAt).toLocaleTimeString()}
+            </p>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function ClassifierCard({
+  classifier,
+  onToggle,
+  busy,
+}: {
+  classifier: RoutingStatus["classifier"];
+  onToggle: (next: boolean) => void;
+  busy: boolean;
+}) {
+  const tone = !classifier.enabled ? "neutral" : classifier.active ? "ok" : "warn";
+  const statusText = !classifier.enabled ? "Off · using Background" : classifier.active ? "Active" : "Unavailable · using Background";
+  const { stats } = classifier;
+  const totalCalls = stats.answered + stats.abstained + stats.fallbackCalls;
+
+  return (
+    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">Fast classifier (Jev)</h3>
+          <Badge tone={tone}>
+            {tone !== "neutral" && <StatusDot tone={tone} />}
+            {statusText}
+          </Badge>
+        </div>
+        <p className="text-[13px] text-[var(--text-muted)]">
+          Runs before the Background chain for quick task routing, wake screening, and grouping.
+        </p>
+        {totalCalls > 0 && (
+          <p className="text-[12px] text-[var(--text-muted)] tabular-nums">
+            {stats.answered} answered · {stats.abstained} abstained · {stats.fallbackCalls} fallback
+          </p>
+        )}
+      </div>
+      <div className="shrink-0 flex items-center gap-2.5">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={classifier.enabled}
+          aria-label="Use Jev fast classifier"
+          disabled={busy}
+          onClick={() => onToggle(!classifier.enabled)}
+          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border p-[3px] transition-colors cursor-pointer disabled:opacity-45 ${
+            classifier.enabled
+              ? "border-transparent bg-[var(--accent-bg)]"
+              : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`inline-block h-4 w-4 rounded-full transition-transform duration-150 ${
+              classifier.enabled
+                ? "translate-x-5 bg-[var(--accent-fg)]"
+                : "translate-x-0 bg-[var(--text-muted)]"
+            }`}
+          />
+        </button>
+      </div>
     </div>
   );
 }
 
 export function RoutingView() {
-  const [data, setData] = useState<RoutingStatus | null>(null), [error, fail] = useState(""), [edit, editing] = useState("");
-  const load = useCallback(async () => { try { setData(await api.routing()); fail(""); } catch (e) { fail(String(e)); } }, []);
-  useEffect(() => { void load(); const id = setInterval(() => void load(), 15000); return () => clearInterval(id); }, [load]);
+  const [data, setData] = useState<RoutingStatus | null>(null);
+  const [error, setError] = useState("");
+  const [editingTier, setEditingTier] = useState("");
+  const [classifierBusy, setClassifierBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setData(await api.routing());
+      setError("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const id = setInterval(() => void load(), 15_000);
+    return () => clearInterval(id);
+  }, [load]);
+
+  const toggleClassifier = async (next: boolean) => {
+    setClassifierBusy(true);
+    setError("");
+    try {
+      await api.saveRoute("background", { useTypeSafe: next });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setClassifierBusy(false);
+    }
+  };
+
+  const coolingDown = data?.accounts.filter((a) => a.cooldownUntil) ?? [];
+
   return (
-    <section className="space-y-3">
-      <header><h2 className="font-semibold">Model routing</h2><p className="text-xs text-[var(--text-muted)]">Fleet tries each chain in order. Overrides apply to new selections and never change Pi settings.</p></header>
-      {error && <p role="alert">{error}</p>}
-      {!data && !error && <p>Loading routing…</p>}
-      {data && (
-        <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-subtle)]">
-          {data.rows.map((row) => (
-            <article key={row.tier} aria-label={row.label} className="p-3 space-y-2">
-              <header className="flex items-center gap-2">
-                <strong className="text-sm">{row.label}</strong>
-                <code className="text-xs text-[var(--text-muted)]">{row.tier}</code>
-                <span className="ml-auto"><Badge tone="neutral">{row.source}</Badge></span>
-                <Button size="sm" onClick={() => editing(edit === row.tier ? "" : row.tier)}>Edit</Button>
-              </header>
-              {row.description && <p className="max-w-prose text-xs text-[var(--text-muted)]">{row.description}</p>}
-              {edit === row.tier ? <Editor row={row} data={data} done={() => { editing(""); void load(); }} /> : <div className="flex flex-wrap gap-x-2 text-xs font-mono">{row.chain.map((s, i) => <span key={i}>{i + 1}. {s}</span>)}</div>}
-              {row.tier === "decisions" && <p className="text-xs text-[var(--text-muted)]">TypeSafe {row.useTypeSafe ? (row.classifier ? "enabled" : "unavailable · using fallback") : "disabled"}</p>}
-              <p className="text-xs text-[var(--text-muted)]">
-                {row.classifier && <>Resolved: {row.classifier} · Fallback chain: </>}
-                {row.resolved ? `${row.failover ? "Failover" : "Resolved"}: ${row.resolved.provider}/${row.resolved.modelId}:${row.resolved.thinkingLevel}` : "No healthy model"} · {row.usage ? `${row.usage.requests} requests · last ${new Date(row.usage.lastAt).toLocaleString()}` : "No recorded usage this session"}
-              </p>
-              {edit !== row.tier && !row.connected && <Badge tone="warn">No chain model on a connected account</Badge>}
-            </article>
+    <div className="space-y-6">
+      {error && (
+        <div role="alert" className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-3 text-[13px] text-[var(--danger)]">
+          {error}
+        </div>
+      )}
+
+      {data?.migration && (
+        <div role="status" className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-[13px] text-[var(--text-secondary)]">
+          Migrated previous {data.migration.from.join(", ")} overrides from <code className="fleet-inline-code">fleet.yaml</code> into the Background tier.
+        </div>
+      )}
+
+      {coolingDown.length > 0 && (
+        <div role="status" className="rounded-xl border border-[var(--warn)]/30 bg-[var(--warn-soft)] px-4 py-3 text-[13px] text-[var(--warn)] space-y-1">
+          {coolingDown.map((a) => (
+            <div key={a.id}>
+              <strong>{a.name}</strong> is cooling down until {new Date(a.cooldownUntil!).toLocaleTimeString()}.
+            </div>
           ))}
         </div>
       )}
-      {data?.accounts.filter((a) => a.cooldownUntil).map((a) => <p key={a.id} className="text-xs">{a.id} cooling down until {new Date(a.cooldownUntil!).toLocaleTimeString()}</p>)}
-    </section>
+
+      {!data && !error && (
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-6 text-[13.5px] text-[var(--text-muted)]">
+          Loading model routing...
+        </div>
+      )}
+
+      {data && GROUPS.map((group) => {
+        const groupTiers = data.tiers.filter((t) => t.group === group.id);
+        return (
+          <section key={group.id} aria-label={group.title} className="space-y-3">
+            <div>
+              <h2 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]">{group.title}</h2>
+              <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">{group.description}</p>
+            </div>
+            <div className="space-y-3">
+              {group.id === "background" && (
+                <ClassifierCard classifier={data.classifier} onToggle={(next) => void toggleClassifier(next)} busy={classifierBusy} />
+              )}
+              {groupTiers.map((tier) => (
+                <TierCard
+                  key={tier.id}
+                  tier={tier}
+                  data={data}
+                  editing={editingTier === tier.id}
+                  onToggleEdit={() => setEditingTier(editingTier === tier.id ? "" : tier.id)}
+                  onSaved={() => { setEditingTier(""); void load(); }}
+                />
+              ))}
+            </div>
+          </section>
+        );
+      })}
+    </div>
   );
 }

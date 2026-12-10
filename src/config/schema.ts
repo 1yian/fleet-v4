@@ -30,8 +30,7 @@ export const HostConfigSchema = z.object({
 });
 export type HostConfig = z.infer<typeof HostConfigSchema>;
 
-export const RoutingTierSchema = z.object({ chain: z.array(z.string()).min(1), useTypeSafe: z.boolean().optional() });
-export type RoutingTierConfig = z.infer<typeof RoutingTierSchema>;
+export const RoutingTierSchema = z.object({ chain: z.array(z.string()).min(1).optional(), useTypeSafe: z.boolean().optional() });
 
 export const FleetConfigSchema = z.object({
   dataDir: z.string().default(""), host: z.string().default("127.0.0.1"), port: z.number().int().positive().default(4100),

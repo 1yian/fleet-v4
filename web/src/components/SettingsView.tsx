@@ -191,12 +191,11 @@ function LanesMemorySection({ data, charterRevision, onRefresh, onOpenLane }: Pi
 function ModelsSafetySection({ data }: { data: BootstrapPayload }) {
   return <div className="space-y-6">
     <RoutingView />
-    <SettingSection title="Safety & Classification">
-      <SettingRow label="Fast classifier (Jev)" description={`${data.jev.answered} answered · ${data.jev.abstained} abstained · ${data.jev.fallbackCalls} fallback`}><Badge tone={data.jev.jevStatus === "ready" ? "ok" : "warn"}>{data.jev.jevStatus}</Badge></SettingRow>
+    <SettingSection title="Safety">
       <SettingRow label="Secret scrubber" description={`${data.scrubber.registeredSecrets} secret(s) tracked · ${data.scrubber.totalRedactions} redaction(s)`}><Badge tone="ok">Active</Badge></SettingRow>
     </SettingSection>
     <SettingSection title="Connected model accounts" description="Automatic failover pool shared across Mates and Workers.">
-      {data.accounts.map((acc) => <SettingRow key={acc.id} label={acc.id} description={`${acc.family} · ${acc.authType} · ${acc.requests} req · ${(acc.inputTokens + acc.outputTokens).toLocaleString()} tokens`}><Badge tone={acc.healthy ? "ok" : "warn"}>{acc.status}</Badge></SettingRow>)}
+      {data.accounts.map((acc) => <SettingRow key={acc.id} label={acc.name !== acc.id ? `${acc.name} (${acc.id})` : acc.id} description={`${acc.family} · ${acc.authType} · ${acc.requests} req · ${(acc.inputTokens + acc.outputTokens).toLocaleString()} tokens`}><Badge tone={acc.healthy ? "ok" : "warn"}>{acc.status}</Badge></SettingRow>)}
     </SettingSection>
   </div>;
 }

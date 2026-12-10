@@ -110,8 +110,8 @@ async function verifyFluidPlacement() {
     expectRoute(await runPlaced("Fix a typo, or maybe rewrite the docs"), "default", "openai-codex/gpt-6.2-sol", "abstained");
     const token = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
     const models = await runtime.executeAxi(token, ["models"]);
-    assert(models.exitCode === 0 && models.stdout.includes("Workers - visual") && models.stdout.includes("claude/claude-opus-5-5:xhigh"), "fleet models must expose the Visual chain");
-    console.log("PASS: Jev routes ordinary, visual, trivial and hard cards to default, visual, quick and deep; low confidence uses default.");
+    assert(models.exitCode === 0 && models.stdout.includes("Visual") && models.stdout.includes("claude/claude-opus-5-5:xhigh") && models.stdout.includes("Background"), "fleet models must expose Visual and Background chains");
+    console.log("PASS: Jev routes ordinary, visual, trivial and hard cards to default, visual, quick and deep; low confidence uses default; fleet models lists Visual & Background.");
     assert(parent.host === local.id && parent.state === "held", `Offline peer received work or report failed: host=${parent.host} state=${parent.state}`);
     const parentHead = fixture.git(parent.worktreePath!, "rev-parse", "HEAD");
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remote, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
@@ -559,28 +559,43 @@ async function run() {
     await page.waitForText("Instructions saved.");
     await page.waitForText("Focus on Demo App PRs and CI");
     if (SHOTS) await page.screenshot(join(SHOTS_DIR, "06b-settings-lanes.png"));
-    await page.clickText("nav button", "Models"); await page.waitForText("Connected model accounts"); await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
+    await page.clickText("nav button", "Models"); await page.waitForText("Connected model accounts"); await page.waitForText("Fast classifier (Jev)"); await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
     if (!LIVE) {
-      const visualRow = 'article[aria-label="Workers - visual"]';
-      await page.waitForText("3. openai-codex/gpt-6.2-astra:high");
-      const descriptions = [["standard", "Typical feature"], ["deep", "Complex architecture"], ["quick", "Small, bounded chore"], ["visual", "Work whose acceptance depends on visual quality"]];
-      for (const [label, description] of descriptions) {
-        assert(await page.eval(`document.querySelector('article[aria-label="Workers - ${label}"]')?.textContent.includes(${JSON.stringify(description)})`), `Settings must show Jev's description for ${label}`);
+      const firstMateCard = 'article[data-tier="orchestrator"]';
+      const quickCard = 'article[data-tier="quick"]';
+      const visualCard = 'article[data-tier="visual"]';
+      const backgroundCard = 'article[data-tier="background"]';
+      const descriptions = [["quick", "Small, bounded chore"], ["default", "Typical feature"], ["deep", "Complex architecture"], ["visual", "Work whose acceptance depends on visual quality"]];
+      for (const [tier, description] of descriptions) {
+        assert(await page.eval(`document.querySelector('article[data-tier="${tier}"]')?.textContent?.includes(${JSON.stringify(description)})`), `Settings must show Jev's description for ${tier}`);
       }
-      if (SHOTS) {
-        await page.eval(`document.querySelector('${visualRow}').scrollIntoView({ block: 'center' })`);
-        await page.screenshot(join(REPO_ROOT, "artifacts", "visual-routing-desktop.png"));
-      }
-      await page.clickText(`${visualRow} button`, "Edit");
-      await page.selectOption(`${visualRow} select[aria-label="Reasoning 1"]`, "medium");
-      if (SHOTS) {
-        await page.setViewport(390, 844, 2);
-        await page.eval(`document.querySelector('${visualRow}').scrollIntoView({ block: 'center' })`);
-        await page.screenshot(join(REPO_ROOT, "artifacts", "visual-routing-phone.png"));
-        await page.setViewport(1440, 900, 2);
-      }
-      await page.clickText(`${visualRow} button`, "Save chain");
-      await page.waitForText("1. google-vertex/gemini-4-neon:medium");
+
+      await page.clickText(`${firstMateCard} button`, "Edit");
+      await page.clickText(`${firstMateCard} button`, "Add model");
+      await page.fill(`${firstMateCard} input[aria-label="Search models"]`, "Astra");
+      await page.clickText(`${firstMateCard} [role="option"]`, "GPT 6.2 Astra");
+      await page.eval(`document.querySelector('${firstMateCard} button[aria-label^="Reorder GPT 6.2 Astra"]').focus()`);
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
+      await page.clickText(`${firstMateCard} button`, "Save chain");
+      await page.waitFor(`document.querySelector('${firstMateCard}')?.textContent?.includes('GPT 6.2 Astra') && document.querySelector('${firstMateCard}')?.textContent?.includes('fleet.yaml')`, "First Mate edit saved");
+
+      await page.clickText(`${visualCard} button`, "Edit");
+      await page.selectOption(`${visualCard} select[aria-label="Reasoning effort 1"]`, "medium");
+      await page.clickText(`${visualCard} button`, "Save chain");
+      await page.waitFor(`document.querySelector('${visualCard}')?.textContent?.includes('Medium effort')`, "Visual effort saved");
+
+      await page.clickText(`${quickCard} button`, "Edit");
+      await page.selectOption(`${quickCard} select[aria-label="Reasoning effort 1"]`, "high");
+      await page.clickText(`${quickCard} button`, "Save chain");
+      await page.waitFor(`document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick override saved");
+      await page.clickText(`${quickCard} button`, "Edit");
+      await page.clickText(`${quickCard} button`, "Reset to default");
+      await page.waitFor(`!document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick reset to default");
+
+      await page.clickText(`${backgroundCard} button`, "Edit");
+      await page.clickSelector(`${backgroundCard} button[aria-label="Move step 2 earlier"]`);
+      await page.clickText(`${backgroundCard} button`, "Save chain");
+      await page.waitFor(`document.querySelector('${backgroundCard}')?.textContent?.includes('fleet.yaml')`, "Background reorder saved");
     }
 
     const history = (project: string) => Array.from({ length: 11 }, (_, i) => runtime.cards.create({ mate: "firstmate", project, title: `${project} closed ${i}`, body: "Sidebar history fixture", state: i % 2 ? "canceled" : "done" }));
@@ -669,6 +684,19 @@ async function run() {
       const dl = Date.now() + 3_000;
       while (Date.now() < dl && !autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests")) await Bun.sleep(20);
       assert(autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests") && autoRt.dreaming.readScope("global").handbook.includes("Prefer E2E tests"), "Continuous dreaming failed");
+      const bgTier = (await autoRt.routingStatus()).tiers.find((t) => t.id === "background");
+      assert(bgTier && (bgTier.usage?.requests ?? 0) >= 1, `Expected compaction/dreaming to route through background tier, got ${JSON.stringify(bgTier?.usage)}`);
+      const migrateHome = join(E2E_ROOT, "migrate-tiers-home");
+      mkdirSync(migrateHome, { recursive: true });
+      writeFileSync(join(migrateHome, "fleet.yaml"), "tiers:\n  compact:\n    chain:\n      - anthropic/claude-haiku-4-5:low\n  dreaming:\n    chain:\n      - openai-codex/gpt-6.2-sol:medium\n      - anthropic/claude-haiku-4-5:low\n  decisions:\n    useTypeSafe: false\n");
+      const migratedRt = await createFleetInstance({ fleetHome: migrateHome, peerDiscovery: () => [], startScheduler: false });
+      try {
+        const migCfg = migratedRt.configStore.get().tiers;
+        const migStatus = await migratedRt.routingStatus();
+        assert(!migCfg["compact"] && !migCfg["dreaming"] && !migCfg["decisions"], `Legacy tier keys must be removed after migration: ${JSON.stringify(migCfg)}`);
+        assert(JSON.stringify(migCfg["background"]?.chain) === JSON.stringify(["anthropic/claude-haiku-4-5:low", "openai-codex/gpt-6.2-sol:medium"]) && migCfg["background"]?.useTypeSafe === false, `Unexpected migrated background tier: ${JSON.stringify(migCfg["background"])}`);
+        assert(migStatus.migration?.from.includes("compact") && migStatus.migration.from.includes("dreaming") && migStatus.classifier.enabled === false, `Expected migration notice and disabled classifier: ${JSON.stringify(migStatus.migration)}`);
+      } finally { await migratedRt.stop(); migratedRt.cards.close(); }
       const chatBeforeWakes = autoRt.getChatHistory("firstmate").length, autoMateToken = autoRt.mintAxiToken({ role: "mate", mateId: "firstmate" });
       assert((await autoRt.executeAxi(autoMateToken, ["wait", "c-1", "--on", "captain"])).exitCode === 2, "Removed wait command must fail");
       const directEscCard = autoRt.cards.create({ mate: "firstmate", title: "Direct escalate card", body: "Needs captain input", project: "demo-app", state: "held", holder: "firstmate" });
@@ -708,9 +736,16 @@ async function run() {
     const restarted = await createFleetInstance({ fleetHome: E2E_HOME, peerDiscovery: () => [], startScheduler: false });
     try {
       if (!LIVE) {
-        const visual = (await restarted.routingStatus()).rows.find((row) => row.tier === "visual");
-        assert(visual?.overridden && visual.chain[0] === "google-vertex/gemini-4-neon:medium", "Browser edit must persist across Fleet restart");
-        console.log("PASS: Visual chain edited in Settings and persisted across Fleet restart.");
+        const afterRestart = await restarted.routingStatus();
+        const orch = afterRestart.tiers.find((t) => t.id === "orchestrator");
+        const quick = afterRestart.tiers.find((t) => t.id === "quick");
+        const visual = afterRestart.tiers.find((t) => t.id === "visual");
+        const bg = afterRestart.tiers.find((t) => t.id === "background");
+        assert(orch?.overridden && orch.chain.includes("openai-codex/gpt-6.2-astra:medium") && orch.chain.indexOf("openai-codex/gpt-6.2-astra:medium") === orch.chain.length - 2, `First Mate add+keyboard reorder must persist across restart: ${JSON.stringify(orch?.chain)}`);
+        assert(visual?.overridden && visual.chain[0] === "google-vertex/gemini-4-neon:medium", "Visual edit must persist across Fleet restart");
+        assert(quick && !quick.overridden, "Quick reset must persist across Fleet restart");
+        assert(bg?.overridden && bg.chain[0] === "openai-codex/gpt-5.6-terra:low", `Background reorder must persist across restart: ${JSON.stringify(bg?.chain)}`);
+        console.log("PASS: First Mate, Crew (edit + reset), and Background (reorder) persisted across Fleet restart.");
       }
       const parked = restarted.cards.get(parkCard.id)!;
       assert(parked.state === "running" && parked.attempts === 1 && parked.leaseUntil === null && !restarted.cards.listEntries(parkCard.id).some((e) => e.text.includes("Harness is closed")), "Restart recovery check failed");

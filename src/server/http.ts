@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { z } from "zod";
 import { attachedText } from "../attachments.ts";
-import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema, RoutingTierSchema } from "../config/schema.ts";
+import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
-import { situations } from "../router/modelRouter.ts";
+import { TIERS } from "../router/modelRouter.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 import { ensureCanvasSdk } from "../ui/canvas.ts";
@@ -77,10 +77,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["GET", /^\/api\/models$/u, async () => json(await runtime.routingStatus())],
     ["PUT", /^\/api\/models\/(\w+)$/u, async ({ req, m }) => {
-      const tier = dec(m); if (!Object.hasOwn(situations, tier)) return notFound();
-      const parsed = RoutingTierSchema.extend({ chain: z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).max(64) }).strict().nullable().safeParse(await req.json());
-      if (!parsed.success) return json({ error: "Invalid routing chain" }, 400);
-      const tiers = { ...runtime.configStore.get().tiers }; if (parsed.data) tiers[tier] = parsed.data; else delete tiers[tier];
+      const tier = dec(m); if (!Object.hasOwn(TIERS, tier)) return notFound();
+      const parsed = z.object({ chain: z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).max(64).nullable().optional(), useTypeSafe: z.boolean().optional() }).strict().safeParse(await req.json());
+      if (!parsed.success || (parsed.data.useTypeSafe !== undefined && tier !== "background")) return json({ error: "Invalid routing chain" }, 400);
+      const tiers = { ...runtime.configStore.get().tiers }, { chain, useTypeSafe } = parsed.data, next = { ...tiers[tier] };
+      if (chain === null) delete next.chain; else if (chain) next.chain = chain;
+      if (useTypeSafe !== undefined) next.useTypeSafe = useTypeSafe;
+      if (next.chain || next.useTypeSafe !== undefined) tiers[tier] = next; else delete tiers[tier];
       runtime.configStore.update({ tiers }); runtime.router.applyTiers(tiers); return json({ ok: true });
     }],
     ["GET", /^\/api\/accounts$/u, async () => json({ accounts: await runtime.router.getAccountStatuses(), agy: process.env.FLEET_ANTIGRAVITY === "1" ? !!Bun.which("agy") : null })],

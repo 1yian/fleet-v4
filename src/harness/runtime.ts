@@ -88,7 +88,7 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
   const clean = rawPrompt.replaceAll(/\s+/gu, " ").trim();
   const fallback = { title: clean.length > 36 ? `${clean.slice(0, 33).trim()}...` : clean || "New task", searchDescription: clean.slice(0, 100) || "Fleet task" };
   try {
-    const out = await router.completeText("titles", { systemPrompt: PROMPT("thread-title.md"), prompt: `Task:\n${clean.slice(0, 800)}`, timeoutMs: 12_000 });
+    const out = await router.completeText("background", { systemPrompt: PROMPT("thread-title.md"), prompt: `Task:\n${clean.slice(0, 800)}`, timeoutMs: 12_000 });
     const p = out?.text ? (JSON.parse(out.text.replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "").trim()) as { title?: string; searchDescription?: string }) : null;
     return { title: p?.title?.trim().slice(0, 36) || fallback.title, searchDescription: p?.searchDescription?.trim().slice(0, 100) || fallback.searchDescription };
   } catch { return fallback; }
@@ -301,7 +301,7 @@ export class FleetRuntime {
   }
 
   getRegisteredTools = (role: "mate" | "worker" | "dreamer" = "mate"): readonly string[] => this.roleToolNames[role];
-  routingStatus = async () => { const c = await this.decisions.activeClassifier(); return this.router.routingStatus(c ? `${c.provider}/${c.id}` : null); };
+  routingStatus = async () => { const c = await this.decisions.activeClassifier(), status = await this.router.routingStatus(c ? `${c.provider}/${c.id}` : null); return { ...status, classifier: { ...status.classifier, stats: this.decisions.getStats() }, migration: this.configStore.migratedTiers }; };
   getOperatorToken = () => this.operatorToken;
 
   mintAxiToken(principal: AxiPrincipal): string {
@@ -347,7 +347,7 @@ export class FleetRuntime {
         const init = card.initiativeId ? this.cards.getInitiative(card.initiativeId) : null;
         return { card, entries: this.cards.listEntries(cardId, false), initiative: init ? { id: init.id, title: init.title } : null, unblocks: this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state })) };
       },
-      getModels: async () => { const { rows, accounts } = await this.routingStatus(); return { routing: rows, accounts }; },
+      getModels: async () => { const { tiers, classifier, accounts } = await this.routingStatus(); return { routing: tiers.map(({ id, group, label, chain, source, live }) => ({ tier: id, group, label, chain, source, live: live ? `${live.provider}/${live.model}:${live.effort}` : null })), classifier, accounts }; },
       getAccounts: () => this.router.getAccountStatuses(),
       getStatus: async (probe) => {
         const r = await this.diagnostics.run({ probeRemoteHosts: probe });
@@ -862,7 +862,7 @@ export class FleetRuntime {
 
   async runProactiveDreamer(kind: "heartbeat" | "daily" = "heartbeat") {
     if (kind === "heartbeat") await this.dreaming.clusterInitiatives();
-    const dreamerCharter = this.configStore.getCharter("dreamer"), sel = await this.router.resolve("dreaming");
+    const dreamerCharter = this.configStore.getCharter("dreamer"), sel = await this.router.resolve("background");
     if (!sel) {
       const startedAt = new Date(), recentText = this.conversationHistory("firstmate").slice(-25).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
       const saved = await this.dreaming.runProactiveDreamer(kind, recentText, dreamerCharter);

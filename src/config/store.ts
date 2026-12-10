@@ -7,10 +7,27 @@ import { FleetConfigSchema, type FleetConfig, type HostConfig, type LaneConfig, 
 export const expandHome = (raw: string) => (raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : resolve(raw));
 export const resolveFleetHome = (explicitHome?: string) => expandHome(explicitHome ?? process.env["FLEET_HOME"] ?? "~/.fleet-v4");
 const upsertById = <T extends { readonly id: string }>(items: readonly T[], item: T) => items.some((x) => x.id === item.id) ? items.map((x) => (x.id === item.id ? item : x)) : [...items, item];
+const LEGACY_BACKGROUND_TIERS = ["compact", "dreaming", "decisions", "initiatives", "titles"] as const;
+
+export interface TierMigrationNotice {
+  readonly from: readonly string[];
+  readonly chain: readonly string[];
+  readonly useTypeSafe?: boolean;
+}
+
+function foldLegacyBackgroundTiers(tiers: FleetConfig["tiers"]) {
+  const legacy = LEGACY_BACKGROUND_TIERS.filter((t) => tiers[t]);
+  if (!legacy.length) return null;
+  const rest = Object.fromEntries(Object.entries(tiers).filter(([t]) => t !== "background" && !legacy.some((l) => l === t)));
+  const chain = [...new Set([tiers["background"], ...legacy.map((t) => tiers[t])].flatMap((e) => e?.chain ?? []))], useTypeSafe = tiers["background"]?.useTypeSafe ?? tiers["decisions"]?.useTypeSafe;
+  const background = { ...(chain.length ? { chain } : {}), ...(useTypeSafe === undefined ? {} : { useTypeSafe }) };
+  return { legacy, chain, useTypeSafe, tiers: Object.keys(background).length ? { ...rest, background } : rest };
+}
 
 export class ConfigStore {
   readonly fleetHome: string; readonly configPath: string; readonly chartersDir: string; readonly memoryDir: string;
   readonly attachmentsDir: string; readonly evidenceDir: string; readonly reposDir: string; readonly workspacesDir: string; readonly shimsDir: string;
+  migratedTiers: TierMigrationNotice | null = null;
   private current: FleetConfig; private lastMtimeMs = 0;
 
   constructor(fleetHome: string) {
@@ -26,6 +43,13 @@ export class ConfigStore {
   private parseDisk(): FleetConfig {
     const parsed = FleetConfigSchema.parse(parseYaml(readFileSync(this.configPath, "utf8")) ?? {}), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
     if (cfg.repos.some((r) => r.cloneHostId === undefined)) { cfg.repos = cfg.repos.map((r) => (r.cloneHostId !== undefined ? r : { ...r, cloneHostId: r.hostId, hostId: ["fleet-v4", "cleo"].includes(r.id) ? "" : r.hostId })); this.writeConfig(cfg); }
+    const folded = foldLegacyBackgroundTiers(cfg.tiers);
+    if (folded) {
+      cfg.tiers = folded.tiers;
+      this.migratedTiers = { from: folded.legacy, chain: folded.chain, ...(folded.useTypeSafe === undefined ? {} : { useTypeSafe: folded.useTypeSafe }) };
+      this.writeConfig(cfg);
+      console.info(`Fleet moved model tier overrides ${folded.legacy.join(", ")} into the Background tier${folded.chain.length ? `: ${folded.chain.join(" > ")}` : ""}`);
+    }
     return cfg;
   }
 
@@ -41,7 +65,7 @@ export class ConfigStore {
 
   reloadIfChanged(): boolean {
     if (!existsSync(this.configPath)) return false;
-    try { const mtime = statSync(this.configPath).mtimeMs; if (mtime <= this.lastMtimeMs) return false; this.current = this.parseDisk(); this.lastMtimeMs = mtime; return true; } catch { return false; }
+    try { const mtime = statSync(this.configPath).mtimeMs; if (mtime <= this.lastMtimeMs) return false; this.lastMtimeMs = mtime; this.current = this.parseDisk(); return true; } catch { return false; }
   }
 
   get = (): FleetConfig => { this.reloadIfChanged(); return this.current; };

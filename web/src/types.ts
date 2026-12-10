@@ -29,4 +29,4 @@ export interface BootstrapPayload {
 }
 
 export interface CaptainAnswer { promptId?: string; actionId?: string; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; annotations?: CanvasAnnotation[]; mode?: "iterate" | "resolve"; }
-export type RoutingStatus = Awaited<ReturnType<import("../../src/router/modelRouter.ts").ModelRouter["routingStatus"]>>;
+export type { RoutingStatus } from "./api.ts";
