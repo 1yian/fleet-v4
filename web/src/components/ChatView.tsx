@@ -1,7 +1,7 @@
 import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDown, ArrowUp, Check, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, Radio, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
 import { api } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
@@ -124,11 +124,33 @@ function TurnContent({ blocks = [], fleet, nav, text, live, state, patch }: { st
   </div>;
 }
 
+const fleetWakeLabels = { screening: "Screening", pending: "Delivering", delivered: "Delivered", quiet: "Handled quietly", incomplete: "Not completed" };
+
+function FleetWakeRow({ msg, wake, enter }: { msg: ChatMessage; wake: NonNullable<ChatMessage["fleetWake"]>; enter: string }) {
+  const status = wake.status === "skipped" ? (wake.source.startsWith("jev/") ? "Skipped by Jev" : "Skipped by screening") : fleetWakeLabels[wake.status];
+  const firstNote = msg.text.split("\n", 1)[0]?.replace(/^- /u, "");
+  return <details data-fleet-wake className={`group/wake rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-muted)] ${enter}`}>
+    <summary className="flex min-h-9 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-xl px-2.5 py-1.5 hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden">
+      <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 group-open/wake:rotate-90" />
+      <Radio aria-hidden="true" className="size-3.5 shrink-0" />
+      <span className="shrink-0 font-medium text-[var(--text-secondary)]">Fleet wake</span>
+      <span className="shrink-0 rounded-full border border-[var(--border-hairline)] px-1.5 leading-4.5">{status}</span>
+      <time className="ml-auto shrink-0 tabular-nums sm:order-last" dateTime={new Date(msg.ts).toISOString()}>{fmtTime(msg.ts)}</time>
+      <span className="basis-full truncate pl-11 group-open/wake:hidden sm:min-w-0 sm:flex-1 sm:basis-auto sm:pl-0">{firstNote}</span>
+    </summary>
+    <div className="space-y-2 border-t border-[var(--border-hairline)] px-3 py-2.5 [overflow-wrap:anywhere]">
+      {wake.status === "skipped" && <p><strong className="font-medium text-[var(--text-secondary)]">Skip reason:</strong> {wake.reason}</p>}
+      <p className="whitespace-pre-wrap text-[var(--text-secondary)]">{msg.text}</p>
+    </div>
+  </details>;
+}
+
 const msgCopyText = (m: ChatMessage) => (m.text?.trim() ? m.text : m.turnContent?.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n") ?? "");
 const MessageRow = memo(function MessageRow({ msg, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState }: { msg: ChatMessage; animate: boolean; last: boolean } & FleetNav & Partial<Pick<ChatProps, "onChatUiState">>) {
   const enter = animate ? "fleet-msg-enter" : "";
+  if (msg.fleetWake) return <FleetWakeRow msg={msg} wake={msg.fleetWake} enter={enter} />;
   if (msg.role === "system") {
-    if ((msg.id.endsWith("-card") && msg.cardId && msg.text.startsWith(`Dispatched ${msg.cardId}: `)) || msg.id.startsWith("fleet-wake-") || msg.text.startsWith("Fleet inbox for ") || msg.text.startsWith("Background board update for ")) return null;
+    if ((msg.id.endsWith("-card") && msg.cardId && msg.text.startsWith(`Dispatched ${msg.cardId}: `)) || msg.text.startsWith("Background board update for ")) return null;
     return <div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div>;
   }
   if (msg.role === "user") return <div className={`group flex flex-col items-end ${enter}`}>

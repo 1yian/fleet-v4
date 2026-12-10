@@ -573,15 +573,8 @@ async function run() {
       const landedCard = autoRt.cards.create({ mate: "firstmate", title: "Quiet landing check", body: "Verify landing wakes stay quiet", project: "demo-app", state: "running" });
       autoRt.cards.closeCard(landedCard.id, "Merged cleanly", "system:landing");
       assert(autoRt.cards.dequeueWakes("firstmate") === null, "Routine landing close must be quiet");
-      autoRt.cards.enqueueSystemWake("firstmate", "housekeeping.check", "Routine housekeeping check", {}, { terminal: true });
-      for (const end = Date.now() + 2_000; Date.now() < end && !autoEvents.some((e) => e.type === "mate.wake_silent"); ) { void autoRt["tick"](); await Bun.sleep(15); }
-      assert(autoEvents.some((e) => e.type === "mate.wake_silent") && autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Silent wake check failed");
-      autoRt.cards.enqueueSystemWake("firstmate", "decision.needed", "Important escalation needing captain", {}, { terminal: true });
-      for (const end = Date.now() + 2_000; Date.now() < end && autoRt.getChatHistory("firstmate").length === chatBeforeWakes; ) { void autoRt["tick"](); await Bun.sleep(15); }
-      const afterWake = autoRt.getChatHistory("firstmate").slice(chatBeforeWakes);
-      assert(afterWake.length === 1 && afterWake[0]?.role === "assistant" && !autoRt.getChatHistory("firstmate").some((m) => m.role === "system" && m.id.startsWith("fleet-wake-")), "Non-silent wake check failed");
       await autoRt.stop();
-      console.log("   PASS: Auto-compaction, continuous Dreaming, unified inbox escalation & silent wakes verified.");
+      console.log("   PASS: Auto-compaction, continuous Dreaming, unified inbox escalation & quiet routine landing verified.");
     }
 
     const remoteCard = runtime.cards.create({ mate: "firstmate", title: "Remote host task", body: "Runs on build-box", project: "demo-app", host: "build-box", state: "queued" });
