@@ -12,7 +12,8 @@ type Model = typeof ids[number];
 const changeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("provider"), provider: z.enum(["groq", "local"]) }),
   z.object({ action: z.literal("machine"), host: z.string().min(1) }),
-  z.object({ action: z.enum(["download", "delete", "activate"]), host: z.string(), destination: z.string(), model: z.enum(ids) }),
+  z.object({ action: z.enum(["download", "delete", "activate", "discard"]), host: z.string(), destination: z.string(), model: z.enum(ids) }),
+  z.object({ action: z.literal("repair"), host: z.string(), destination: z.string() }),
   z.object({ action: z.literal("key"), key: z.string().trim().max(512) }),
 ]);
 export type VoiceChange = z.infer<typeof changeSchema>;
@@ -36,7 +37,9 @@ const lockCmd = (mode: "EX" | "SH", seconds: number, busy: string) => `command -
 const under = (lock: string, mode: "EX" | "SH", seconds: number, busy: string, command: string) => `${lockCmd(mode, seconds, busy)} ${lock} /bin/sh -c ${shellQuote(command)}`;
 const transferBusy = "This model is busy on the machine. Wait for the other transfer to finish.";
 
-type Download = { model: Model; dest: string; error?: string };
+const install = `${runtimeWant}; ${runtimeReady} || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; rm -f env/.voice-setup; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; echo "$want" > env/.voice-setup; }`;
+
+type Download = { model?: Model; dest: string; error?: string };
 
 export function voiceService(runtime: FleetRuntime) {
   const frame = `@@fleet-voice-${crypto.randomUUID()}@@`;
@@ -60,7 +63,7 @@ export function voiceService(runtime: FleetRuntime) {
   const run = async (host: HostConfig | undefined, command: string, stdin?: Blob, timeoutMs = 12_000) => {
     if (!host) throw Error(unavailable);
     const root = resolveRemotePathExpr(`${home(host)}/voice/${Buffer.from(host.id).toString("hex")}`);
-    const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; export root; printf '%s\\n' ${shellQuote(frame)}; ${command}`, { timeoutMs, stdin });
+    const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; case "$root" in /*) ;; *) root="$(pwd)/$root" ;; esac; export root; printf '%s\\n' ${shellQuote(frame)}; ${command}`, { timeoutMs, stdin });
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
     const at = result.stdout.lastIndexOf(frame);
     if (at < 0) throw Error(`Voice command on ${host.label} returned no framed output.`);
@@ -76,7 +79,7 @@ export function voiceService(runtime: FleetRuntime) {
     const snap = snapshot(), host = snap.host;
     const running = host && downloads.get(host.id), job = running && running.dest === dest(host) ? running : undefined;
     let error: string | undefined;
-    const busyScript = job && !job.error ? `echo BUSY; wc -c < "$root/${job.model}.part" 2>/dev/null || echo -` : "echo BUSY";
+    const busyScript = job?.model && !job.error ? `echo BUSY; wc -c < "$root/${job.model}.part" 2>/dev/null || echo -` : "echo BUSY";
     const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; ${runtimeWant}; if ${runtimeReady}; then echo current; elif test -e "$root/env/bin/python" || test -f "$root/env/.voice-setup"; then echo stale; else echo none; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; if ! test -d "$root"; then echo -; echo -; elif command -v perl >/dev/null; then perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my ($b, $n) = @ARGV; exec "/bin/sh", "-c", (flock(F, LOCK_SH | LOCK_NB) ? $n : $b) or die "exec: $!"' "$root/lock" ${shellQuote(busyScript)} ${shellQuote(inventory)}; else echo 'Install perl on this machine first.' >&2; exit 1; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
     const [hardware, rest = ""] = info.split("MARK\n"), restLines = rest.split("\n"), busy = restLines[0]?.trim() === "BUSY", files = busy ? "" : rest, tracked = busy ? (restLines[1] ?? "").trim() : "", [os, backend, runtimeState, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const setup = runtimeState === "stale" ? "stale" : runtimeState === "current" ? "current" : "none", vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
@@ -98,21 +101,33 @@ export function voiceService(runtime: FleetRuntime) {
     else if (b.action === "provider") { runtime.configStore.update({ voice: { ...saved, provider: b.provider } }); bump(); }
     else if (b.action === "machine") { runtime.configStore.update({ voice: { ...saved, host: machine(b.host).id } }); bump(); }
     else {
-      const key = b.destination, id = b.model, slot = b.host;
+      const key = b.destination, slot = b.host;
       const current = () => { const now = machine(b.host); if (dest(now) !== key) throw Error("This machine changed. Reopen Voice settings and try again."); return now; };
       current();
       await exclusive(slot, async () => {
         const host = current();
         const running = downloads.get(slot);
         if (running && !running.error) throw Error(running.dest === key ? "Wait for the model download to finish." : "Wait for the download on this machine's previous location to finish.");
+        if (b.action === "repair") {
+          const job: Download = { dest: key };
+          downloads.set(slot, job);
+          bump();
+          const body = `set -eu; cd "$root"; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try again.", `set -eu; cd "$root"; ${install}`)}`;
+          void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
+          return;
+        }
+        const id = b.model;
         if (b.action === "download") {
           const m = models[id], url = `https://huggingface.co/handy-computer/${m.slug}-gguf/resolve/main/${m.slug}-Q8_0.gguf`;
           const job: Download = { model: id, dest: key };
           downloads.set(slot, job);
           bump();
-          const install = `${runtimeWant}; ${runtimeReady} || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; rm -f env/.voice-setup; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; echo "$want" > env/.voice-setup; }`;
           const body = `set -eu; cd "$root"; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${install}`)}; test ! -f ${id}.gguf || exit 0; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
           void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
+        } else if (b.action === "discard") {
+          await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, `rm -f "$root/${id}.part"`)}`);
+          downloads.delete(slot);
+          bump();
         } else if (b.action === "activate") {
           await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
           current();

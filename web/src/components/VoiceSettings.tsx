@@ -44,7 +44,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   useEffect(() => setWanted(n => n + 1), [data.voiceRevision, hostsKey]);
 
   async function change(body: VoiceChange) {
-    const keepsRoute = body.action === "download" || (body.action === "delete" && body.model !== status?.active);
+    const keepsRoute = body.action === "download" || body.action === "repair" || body.action === "discard" || (body.action === "delete" && body.model !== status?.active);
     if (!keepsRoute) { setTest(undefined); setHoldMic(true); }
     setBusy(true);
     setError("");
@@ -92,13 +92,13 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
             <Button size="xs" variant="ghost" disabled={locked || downloading} aria-label={`Delete ${model.name}`} onClick={() => void change({ action: "delete", model: model.id, host: status.host, destination: status.destination })}>Delete</Button>
           </> : <>
             <Button size="xs" disabled={locked || downloading || !selectedHost || !status.observed} aria-label={`Download ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host, destination: status.destination })}>Download</Button>
-            {model.partial && <Button size="xs" variant="ghost" disabled={locked || downloading} aria-label={`Delete partial ${model.name}`} onClick={() => void change({ action: "delete", model: model.id, host: status.host, destination: status.destination })}>Delete partial</Button>}
+            {model.partial && <Button size="xs" variant="ghost" disabled={locked || downloading} aria-label={`Delete partial ${model.name}`} onClick={() => void change({ action: "discard", model: model.id, host: status.host, destination: status.destination })}>Delete partial</Button>}
           </>}
         </div>
         {status.recommended === model.id && <p className="mt-2 text-[13px] text-[var(--text-muted)]">{status.reason}</p>}
       </SettingRow>)}
       {installed && status.setup !== "current" && <SettingRow label="Voice runtime" description="The runtime on this machine needs an update. Installed models are kept.">
-        <Button size="xs" disabled={locked || downloading || !selectedHost || !status.observed} onClick={() => void change({ action: "download", model: installed.id, host: status.host, destination: status.destination })}>Update runtime</Button>
+        <Button size="xs" disabled={locked || downloading || !selectedHost || !status.observed} onClick={() => void change({ action: "repair", host: status.host, destination: status.destination })}>Update runtime</Button>
       </SettingRow>}
       {status.error && <p role="alert" className="px-5 py-3 text-[13px] text-[var(--danger)]">{status.error}</p>}
     </SettingSection>}
