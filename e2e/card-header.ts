@@ -9,7 +9,7 @@ import { CdpPage } from "./cdp.ts";
 const shot = process.argv[2];
 const home = mkdtempSync(join(tmpdir(), "fleet-card-header-"));
 try {
-  const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: false });
+  const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   let page: CdpPage | undefined;
   try {

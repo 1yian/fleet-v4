@@ -16,7 +16,11 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
   const lastToolResult = context.messages.findLast((m) => m.role === "toolResult")?.content.map((b) => (b.type === "text" ? b.text : "")).join("\n") ?? "";
   let msg = scenario?.(userText, toolResults, { systemText: sysText, lastToolResult });
   if (!msg) {
-    if (userText.includes("Check Fleet status by running")) {
+    if (sysText.includes("Proactive Dreamer") || userText.includes("Proactive Dreamer")) {
+      msg = toolResults === 0
+        ? fauxAssistantMessage([fauxToolCall("bash", { command: "fleet-dreamer status" })], { stopReason: "toolUse" })
+        : fauxAssistantMessage("# Heartbeat Checkpoint\n\n## What I Checked and What Is Next\n- Checked Fleet board via fleet-dreamer status; no urgent escalations.");
+    } else if (userText.includes("Check Fleet status by running")) {
       const spec = JSON.stringify({ title: "Fleet Overview", blocks: [{ type: "metrics", items: [{ label: "Machines", value: "1 online", tone: "good" }, { label: "Projects", value: "1 ready", tone: "info" }] }] });
       msg = toolResults === 0
         ? fauxAssistantMessage([fauxThinking("Checking live Fleet status and rendering overview metrics tiles."), fauxToolCall("bash", { command: "fleet status" }), fauxToolCall("bash", { command: `fleet ui --spec '${spec}'` })], { stopReason: "toolUse" })
@@ -26,7 +30,7 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
     } else if (userText.includes("Captain answered: Use CSV")) {
       msg = toolResults === 0
         ? fauxAssistantMessage([fauxToolCall("bash", { command: `printf 'CSV\\n' > format.txt && ${workerCommit} && git diff --check HEAD^ HEAD` })], { stopReason: "toolUse" })
-        : fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Committed CSV selection" --commit "$(git rev-parse HEAD)" --checks "git diff --check HEAD^ HEAD=pass"' })], { stopReason: "toolUse" });
+        : fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status merged --summary "Committed CSV selection" --commit "$(git rev-parse HEAD)"' })], { stopReason: "toolUse" });
     } else if (userText.includes("Call the codemode tool once")) {
       msg = toolResults === 0
         ? fauxAssistantMessage([fauxToolCall("codemode", { code: 'const r = await tools.bash({ command: "fleet cards" }); return { exitCode: r.exitCode, len: r.output.length };' })], { stopReason: "toolUse" })
@@ -36,16 +40,16 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
     } else if (isMultiplyTask(userText)) {
       if (toolResults === 0) {
         msg = fauxAssistantMessage([
-          fauxThinking("Adding multiply helper and test in the sandboxed worktree."),
+          fauxThinking("Adding multiply helper and test in the worktree."),
           fauxToolCall("write", { path: "src/math.ts", content: "export function add(a: number, b: number): number {\n  return a + b;\n}\n\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n" }),
           fauxToolCall("write", { path: "src/math.test.ts", content: 'import { expect, test } from "bun:test";\nimport { add, multiply } from "./math.ts";\ntest("add works", () => {\n  expect(add(2, 3)).toBe(5);\n});\ntest("multiply works", () => {\n  expect(multiply(3, 4)).toBe(12);\n});\n' }),
         ], { stopReason: "toolUse" });
       } else if (toolResults <= 2) {
-        msg = fauxAssistantMessage([fauxToolCall("bash", { command: `bun test && ${workerCommit} && echo 'Multiply verification and commit completed'` })], { stopReason: "toolUse" });
-      } else if (!lastToolResult.includes("Multiply verification and commit completed")) {
-        msg = fauxAssistantMessage(`Multiply verification or commit failed: ${lastToolResult}`);
+        msg = fauxAssistantMessage([fauxToolCall("bash", { command: `bun test && ${workerCommit} && fleet-worker report --status in-review --summary "Tests passed; landing to main" && fleet-worker lock acquire && git push "$(git rev-parse --git-common-dir)/.." HEAD:main && fleet-worker lock release && echo 'Multiply verification and merge completed'` })], { stopReason: "toolUse" });
+      } else if (!lastToolResult.includes("Multiply verification and merge completed")) {
+        msg = fauxAssistantMessage(`Multiply verification or merge failed: ${lastToolResult}`);
       } else {
-        msg = fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Added multiply and a regression test" --commit "$(git rev-parse HEAD)" --checks "bun test=pass"' })], { stopReason: "toolUse" });
+        msg = fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status merged --summary "Added multiply, tested, and merged to main" --commit "$(git rev-parse HEAD)" --evidence "bun test passed"' })], { stopReason: "toolUse" });
       }
     } else if (userText.includes("OAuth token rotation")) {
       let ids: string[] = [];
@@ -62,10 +66,6 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
       msg = { ...fauxAssistantMessage("Handled high-context request."), usage: { input: 200_000, output: 500, cacheRead: 60_000, cacheWrite: 0, totalTokens: 260_500, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
     } else if (userText.includes("Trigger cold-cache compaction")) {
       msg = { ...fauxAssistantMessage("Handled cold-cache request."), usage: { input: 30_000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 30_200, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-    } else if (sysText.includes("Proactive Dreamer") || userText.includes("heartbeat") || userText.includes("Proactive Dreamer")) {
-      msg = toolResults === 0
-        ? fauxAssistantMessage([fauxToolCall("bash", { command: "fleet-dreamer status" })], { stopReason: "toolUse" })
-        : fauxAssistantMessage("# Heartbeat Checkpoint\n\n## What I Checked and What Is Next\n- Checked Fleet board via fleet-dreamer status; no urgent escalations.");
     } else msg = fauxAssistantMessage([fauxText("OK")]);
   }
   return { ...msg, api: model.api, provider: model.provider, model: model.id, timestamp: Date.now() };
@@ -106,7 +106,7 @@ function streamInstant(model: Model<Api>, context: TranscriptContext, workerComm
 const makeChatModels = (provider: string, api: Api, ids: readonly string[]): Model<Api>[] =>
   ids.map((id) => ({ id, name: id, api, provider, baseUrl: "http://127.0.0.1:0", reasoning: true, input: ["text"], cost: ZERO_COST, contextWindow: 200_000, maxTokens: 16_384 }));
 
-export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", breakingChoice = "non_breaking", scenario }: { workerCommit?: string; breakingChoice?: "breaking" | "non_breaking"; scenario?: Scenario } = {}): void {
+export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", wakeChoice = "wake", staleChoice = "dropped", scenario }: { workerCommit?: string; wakeChoice?: "wake" | "ignore" | "unclear"; staleChoice?: "dropped" | "waiting" | "unclear"; scenario?: Scenario } = {}): void {
   const stream = (model: Model<Api>, context: TranscriptContext) => streamInstant(model, context, workerCommit, scenario);
   models.clearProviders();
   const auth = {
@@ -122,7 +122,12 @@ export function installFauxE2eProviders(models: MutableModels, { workerCommit = 
       "typesafe-system-one": {
         classify: async (model, ctx) => {
           const q = ctx.questions["choice"], keys = q?.type === "choice" ? Object.keys(q.criteria) : [];
-          const choice = keys.includes("non_breaking") ? breakingChoice : keys.includes("standard") ? "standard" : keys.includes("new") ? "new" : (keys[0] ?? "standard");
+          const stateStr = JSON.stringify(ctx.state ?? "");
+          const choice = keys.includes("ignore") && keys.includes("wake")
+            ? (stateStr.includes("Routine noise") ? "ignore" : wakeChoice)
+            : keys.includes("dropped") && keys.includes("waiting")
+              ? staleChoice
+              : keys.includes("standard") ? "standard" : keys.includes("new") ? "new" : (keys[0] ?? "standard");
           return { api: model.api, provider: model.provider, model: model.id, answers: { choice: { type: "choice", choice, confidence: 0.99, probabilities: { [choice]: 0.99 } } }, stopReason: "stop", timestamp: Date.now() };
         },
       },

@@ -12,7 +12,7 @@ function TraceStep({ step, ...nav }: { step: Step } & FleetNav) {
   const [open, setOpen] = useState(false);
   const { tool, verb, target, note, fleet } = step;
   const chips = fleet && <FleetToolChips tool={tool} actions={fleet.actions} {...nav} />;
-  if (chips && !fleet?.hasOtherCommands) return chips;
+  if (chips) return chips;
   return (
     <>
       {chips}

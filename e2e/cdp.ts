@@ -73,6 +73,7 @@ export class CdpPage {
     const page = new CdpPage(proc, ws, Boolean(opts.captureShots));
     await Promise.all([
       page.send("Runtime.enable"),
+      page.send("Emulation.setFocusEmulationEnabled", { enabled: true }),
       ...(opts.captureShots ? [page.setViewport(1440, 900, 2), page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] })] : []),
     ]);
     return page;

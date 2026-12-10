@@ -1,21 +1,18 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, Link2, Server, Terminal, XCircle } from "lucide-react";
-import { readEvidence, reviewBuilderId } from "../../../src/board/types.ts";
-import type { BootstrapPayload, CaptainAnswer, Card, CardEntry, ChatMessage, Initiative } from "../types.ts";
+import type { CaptainAnswer, Card, ChatMessage, EntryRecord, Initiative } from "../types.ts";
 import { api } from "../api.ts";
 import { AttachmentChips, attachmentEvents, ReplyField } from "./Attachments.tsx";
 import { displayText, type Attachment } from "../../../src/attachments.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
-import { queueStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
-import { MarkdownProse } from "./ChatView.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { WorkerTrace } from "./WorkerTrace.tsx";
 import { Badge, Button, SegmentedControl, SidebarOpenButton } from "./ui.tsx";
 
 interface Props {
-  mergeQueue?: BootstrapPayload["mergeQueue"]; cardId: string; initialCard?: Card; initiatives?: Initiative[]; boardCards?: Card[]; refreshTick: number;
+  cardId: string; initialCard?: Card; initiatives?: Initiative[]; refreshTick: number;
   sidebarCollapsed?: boolean; onToggleSidebar?: () => void; onBack: () => void;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>; onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
@@ -42,15 +39,15 @@ function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply
   const composer = useComposerDraft(`card:${card.id}`), { draft, setDraft } = composer, trimmed = draft.text.trim();
   return (
     <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if ((!trimmed && !draft.files?.length) || draft.uploading || busy || !setDraft("", draft, { files: [], error: undefined })) return; onReply(trimmed, draft.files?.map((f) => f.id)); }} className="fleet-field-shell flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]">
-      <ReplyField composer={composer} label={`Reply on ${card.id}`} placeholder={card.kindSource === "host:review" ? "Guide the reviewer…" : `Reply on ${card.id} (wakes ${card.holder})...`} />
+      <ReplyField composer={composer} label={`Reply on ${card.id}`} placeholder={`Reply on ${card.id} (wakes ${card.holder})...`} />
       <Button type="submit" size="xs" disabled={busy || !!draft.uploading || (!trimmed && !draft.files?.length)}>Reply <CornerDownLeft className="h-3.5 w-3.5" /></Button>
     </form>
   );
 }
 
-export function CardDetailView({ mergeQueue, cardId, initialCard, initiatives = [], boardCards = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
+export function CardDetailView({ cardId, initialCard, initiatives = [], refreshTick, sidebarCollapsed, onToggleSidebar, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const [tab, setTab] = useState<"trace" | "summary">(!initialCard?.conversationId || (initialCard.state === "held" && initialCard.holder === "captain") ? "summary" : "trace");
-  const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<CardEntry[]>([]), [needsCards, setNeedsCards] = useState<Card[]>([]), [unblocksCards, setUnblocksCards] = useState<Card[]>([]);
+  const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]), [needsCards, setNeedsCards] = useState<Card[]>([]), [unblocksCards, setUnblocksCards] = useState<Card[]>([]);
   const [workerLogs, setWorkerLogs] = useState<ChatMessage[]>([]), [diff, setDiff] = useState<{ stat: string; diff: string; files: string[]; dirty: boolean } | null>(null), [diffState, setDiffState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [busy, setBusy] = useState(false), [feedback, setFeedback] = useState<string | null>(null);
 
@@ -68,9 +65,7 @@ export function CardDetailView({ mergeQueue, cardId, initialCard, initiatives = 
 
   const hasWorker = Boolean(card.conversationId || (card.project && card.kindSource !== "mate:emit"));
   const isCaptainHeld = card.state === "held" && card.holder === "captain", isOpen = card.state !== "done" && card.state !== "canceled";
-  const mateInitiatives = initiatives.filter((i) => i.mate === card.mate), builderId = reviewBuilderId(card);
-  const reviewLinks = builderId ? [{ id: builderId, label: "Builder" }] : boardCards.filter((ch) => reviewBuilderId(ch) === card.id).map((ch) => ({ id: ch.id, label: "Review" }));
-  const queued = queueStatus(card, mergeQueue);
+  const mateInitiatives = initiatives.filter((i) => i.mate === card.mate);
   const runAction = async (fn: () => Promise<void>) => { setBusy(true); setFeedback(null); try { await fn(); await onRefresh(); } catch (err) { setFeedback(err instanceof Error ? err.message : String(err)); } finally { setBusy(false); } };
 
   return (
@@ -81,7 +76,7 @@ export function CardDetailView({ mergeQueue, cardId, initialCard, initiatives = 
           <button type="button" onClick={onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] place-items-center rounded-lg sm:size-8 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
           <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
           <h1 className="min-w-0 flex-1 text-[14px] font-semibold tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">{card.title}</h1>
-          {queued ? <Badge>{queued.label}</Badge> : <CardStatusLabel card={card} pill />}
+          <CardStatusLabel card={card} pill />
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0 empty:hidden">
           {isOpen && <Button variant="danger" size="xs" disabled={busy} onClick={() => void runAction(async () => { setCard((await api.cancelCard(card.id, "Canceled by captain")).card); setFeedback("Card canceled"); })}><XCircle className="h-3.5 w-3.5" /> Cancel</Button>}
@@ -89,7 +84,6 @@ export function CardDetailView({ mergeQueue, cardId, initialCard, initiatives = 
       </header>
 
       {feedback && <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--text-secondary)]">{feedback}</div>}
-      {reviewLinks.length > 0 && <nav aria-label="Related review cards" className="flex flex-wrap items-center gap-3 px-5 sm:px-7 py-2 border-b border-[var(--border-hairline)]">{reviewLinks.map(({ id, label }) => <button key={id} type="button" onClick={() => onOpenCard(id)} className="inline-flex items-center gap-1.5 cursor-pointer text-[12px] text-[var(--text-secondary)] underline decoration-current/40 underline-offset-2 hover:text-[var(--text-primary)]"><Link2 className="h-3.5 w-3.5" aria-hidden /> {label}: {id}</button>)}</nav>}
       {hasWorker && <nav aria-label="Card views" className="flex items-center gap-3 px-5 sm:px-7 py-2 border-b border-[var(--border-hairline)]"><SegmentedControl ariaLabel="Card views" size="xs" value={tab} onChange={setTab} options={[{ value: "trace", label: "Worker trace" }, { value: "summary", label: `Summary${isCaptainHeld ? " · Decision" : ""}` }]} />{tab === "trace" && <span className="ml-auto text-[12px] text-[var(--text-muted)]">Read only</span>}</nav>}
 
       {hasWorker && tab === "trace" ? (
@@ -100,9 +94,9 @@ export function CardDetailView({ mergeQueue, cardId, initialCard, initiatives = 
             <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
               {card.project && <Badge tone="neutral">{card.project}</Badge>}
               {entries.filter((e) => e.by === "system:runner" && typeof e.meta?.tier === "string").slice(-1).map((e) => <Badge key={e.id} tone="neutral">tier: {String(e.meta?.tier)}</Badge>)}
-              {card.rigor && <Badge tone={card.rigor === "careful" ? "warn" : "neutral"}>rigor: {card.rigor}</Badge>}
               {card.host && <Badge tone="neutral"><Server className="h-3 w-3" /> {card.host}</Badge>}
               {card.branchName && <Badge tone="neutral" className="font-mono"><GitBranch className="h-3 w-3" /> {card.branchName}</Badge>}
+              {card.captainMsgId !== null && <Badge tone="neutral" className="font-mono">anchor #{card.captainMsgId}</Badge>}
               <span>Owner: {card.mate}</span>
             </div>
 
@@ -114,33 +108,7 @@ export function CardDetailView({ mergeQueue, cardId, initialCard, initiatives = 
             </section>
 
             {!isCaptainHeld && (card.cardUi?.spec || card.cardUi?.html) && <GenerativeUI spec={card.cardUi.spec} html={card.cardUi.html} uiState={card.cardUi.uiState} onStateChange={(p) => void onUiStateChange(card.id, p)} />}
-            {card.prUrl && <a href={card.verify?.pull?.url ?? card.prUrl} target="_blank" rel="noreferrer">GitHub PR {card.verify?.pull?.state} · CI {card.verify?.pull?.ci ?? "pending"}</a>}
-            {card.verify && (
-              <Box title="Verification" right={<Badge tone={card.verify.status === "failed" ? "danger" : card.verify.status === "running" ? "warn" : "ok"}>{card.verify.status}{card.verify.breakingVerdict ? ` · ${card.verify.breakingVerdict}` : ""}</Badge>}>
-                <div className="p-4 space-y-2.5">
-                  {(card.verify.verifiedHead || card.verify.verdict || card.verify.proofAccepted) && (
-                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                      {card.verify.verifiedHead && <Badge tone="neutral" className="font-mono">head {card.verify.verifiedHead.slice(0, 8)}</Badge>}
-                      {card.verify.verdict && <Badge tone={card.verify.verdict.code === "clear" ? "ok" : "warn"}>verdict: {card.verify.verdict.code} · {card.verify.verdict.risk} risk</Badge>}
-                      {card.verify.proofAccepted && <Badge tone="ok">live proof accepted</Badge>}
-                      {card.verify.reviewRounds > 0 && <span className="text-[var(--text-muted)]">round {card.verify.reviewRounds}</span>}
-                    </div>
-                  )}
-                  {card.verify.reviewNotes && <div className="text-[12.5px] text-[var(--text-secondary)]"><span className="font-medium text-[var(--text-primary)]">Review ({card.verify.reviewerModel || "reviewer"}):</span> {card.verify.reviewNotes}</div>}
-                  {card.verify.verdict && card.verify.verdict.findings.length > 0 && (
-                    <ul aria-label="Review findings" className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-                      {card.verify.verdict.findings.map((f) => (
-                        <li key={f.id} className="space-y-1.5 py-3 text-[13px]">
-                          <div className="flex flex-wrap items-center gap-1.5"><Badge tone={f.severity === "error" ? "danger" : f.severity === "warning" ? "warn" : "neutral"}>{f.severity}</Badge><span className="font-mono text-[var(--text-primary)]">{f.id}</span><span className="font-mono text-[var(--text-muted)] [overflow-wrap:anywhere]">{f.file}:{f.line}</span><Badge tone="neutral">{f.action}</Badge></div>
-                          <p className="text-[14px] text-[var(--text-primary)]">{f.text}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {card.verify.landingMessage && <div className={`text-[12.5px] whitespace-pre-wrap ${card.verify.status === "merged" ? "text-[var(--ok)]" : "text-[var(--text-secondary)]"}`}>{card.verify.pull?.ci === "failed" ? <MarkdownProse text={card.verify.landingMessage} /> : card.verify.landingMessage}</div>}
-                </div>
-              </Box>
-            )}
+            {card.prUrl && <a href={card.prUrl} target="_blank" rel="noreferrer" className="text-[13px] text-[var(--text-primary)] underline underline-offset-2">GitHub PR</a>}
 
             {card.worktreePath && (
               <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
@@ -160,16 +128,12 @@ export function CardDetailView({ mergeQueue, cardId, initialCard, initiatives = 
             {entries.length > 0 && (
               <Box title="Timeline">
                 <div className="divide-y divide-[var(--border-hairline)]">
-                  {entries.map((e) => {
-                    const evidence = readEvidence(e);
-                    return (
-                      <div key={e.id} className="px-4 py-2.5 space-y-1">
-                        <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]"><span><span className="font-medium text-[var(--text-secondary)]">{e.by}</span> · {evidence?.kind ?? e.kind}</span><span>{new Date(e.createdAt).toLocaleTimeString()}</span></div>
-                        <div className="text-[12.5px] text-[var(--text-primary)] whitespace-pre-wrap">{displayText(e.text, (e.meta?.attachments ?? []) as Attachment[])}<AttachmentChips files={e.meta?.attachments as Attachment[] | undefined} /></div>
-                        {evidence && <div className="text-[11px] text-[var(--text-muted)] wrap-anywhere"><div>{evidence.host} · <code>{evidence.head}</code></div>{evidence.command && <pre className="whitespace-pre-wrap">{evidence.command}{evidence.result && `: ${evidence.result}`}</pre>}{evidence.files.map((f) => <a key={f.id} className="mr-3 underline" download={f.name} href={`/api/cards/${card.id}/evidence/${f.id}`}>{f.name}</a>)}</div>}
-                      </div>
-                    );
-                  })}
+                  {entries.map((e) => (
+                    <div key={e.id} className="px-4 py-2.5 space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]"><span><span className="font-medium text-[var(--text-secondary)]">{e.by}</span> · {e.kind}</span><span>{new Date(e.createdAt).toLocaleTimeString()}</span></div>
+                      <div className="text-[12.5px] text-[var(--text-primary)] whitespace-pre-wrap">{displayText(e.text, (e.meta?.attachments ?? []) as Attachment[])}<AttachmentChips files={e.meta?.attachments as Attachment[] | undefined} /></div>
+                    </div>
+                  ))}
                 </div>
               </Box>
             )}

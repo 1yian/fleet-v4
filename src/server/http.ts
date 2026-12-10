@@ -3,13 +3,11 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { z } from "zod";
 import { attachedText } from "../attachments.ts";
-import { boardReviewProgress, readEvidence } from "../board/types.ts";
-import { HostConfigSchema, LaneConfigSchema, MERGE_POLICIES, RepoConfigSchema, RoutingTierSchema, type MergePolicy } from "../config/schema.ts";
+import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema, RoutingTierSchema } from "../config/schema.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
 import { situations } from "../router/modelRouter.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
-import { checkSandboxReadiness } from "../runner/sandbox.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
 
@@ -90,14 +88,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["DELETE", /^\/api\/accounts\/([\w-]+)$/u, async ({ m }) => { const id = dec(m); if (!(await runtime.router.getAccountStatuses()).some((a) => a.id === id)) return notFound(); await runtime.router.accounts.delete(id); return json({ ok: true }); }],
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
-    ["POST", /^\/api\/queue\/([^/]+)$/u, async ({ req, m }) => { const deny = requireOperator(req); if (deny) return deny; const { id, action } = await readJson<{ id: string; action: string }>(req); return runtime.manageQueue(dec(m), id, action) ? json({ ok: true }) : json({ error: "Queue changed or landing in progress." }, 409); }],
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
       const cards = runtime.cards.list(), history = runtime.getChatHistory("firstmate"), since = history[Math.max(0, history.length - CHAT_PAGE_SIZE)]?.ts ?? Number.MAX_SAFE_INTEGER;
-      return json({ config: runtime.configStore.get(), mergeQueue: runtime.cards.mergeQueue.list(), pulse: runtime.cards.getPulse(), cards, initiatives: runtime.cards.listInitiatives(), reviewProgress: boardReviewProgress(cards, (id) => runtime.cards.listEntries(id)), inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), captainDecisions: runtime.cards.listCaptainDecisions({ since, includeOpen: true }), accounts, jev: runtime.decisions.getStats(), sandbox: checkSandboxReadiness(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40) });
+      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), captainDecisions: runtime.cards.listCaptainDecisions({ since, includeOpen: true }), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), diagnostics, recentEvents: runtime.bus.recent(40) });
     }],
     ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
-    ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", sandbox: checkSandboxReadiness(), accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
+    ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
     ["GET", /^\/api\/hosts$/u, () => json({ hosts: runtime.configStore.get().hosts, probes: runtime.diagnostics.getCachedHostProbes(), discoveredPeers: runtime.discoverPeers() })],
     ["GET", /^\/api\/hosts\/discover$/u, () => json({ peers: runtime.discoverPeers() })],
     ["POST", /^\/api\/hosts$/u, async ({ req }) => {
@@ -133,11 +130,15 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/initiatives$/u, ({ url }) => json({ initiatives: runtime.cards.listInitiatives(url.searchParams.get("mate") ?? undefined) })],
     ["POST", /^\/api\/initiatives$/u, async ({ req }) => {
       const b = await readJson<{ mate?: string; title?: string; summary?: string; cardIds?: string[] }>(req);
-      if (!b.title?.trim()) return json({ error: "title is required" }, 400);
-      const initiative = Array.isArray(b.cardIds) && b.cardIds.every((id) => typeof id === "string") && runtime.cards.createInitiativeWithCards({ mate: b.mate ?? "firstmate", title: b.title, summary: b.summary }, b.cardIds, "manual");
-      return initiative ? json({ initiative }, 201) : json({ error: "An initiative needs at least two distinct cards from the same mate" }, 400);
+      if (!b.title?.trim()) return json({ error: "Title is required." }, 400);
+      const mate = b.mate ?? "firstmate", ids = [...new Set((b.cardIds ?? []).map((id) => id.trim()).filter(Boolean))];
+      if (ids.length < 2) return json({ error: "An initiative needs at least two cards." }, 400);
+      for (const cid of ids) { const c = runtime.cards.get(cid); if (!c || c.mate !== mate) return json({ error: `Card ${cid} not found for ${mate}.` }, 400); }
+      const initiative = runtime.cards.createInitiative({ mate, title: b.title.trim(), summary: b.summary });
+      for (const cid of ids) runtime.cards.assignCardInitiative(cid, initiative.id, "manual");
+      return json({ initiative }, 201);
     }],
-    ["PATCH", /^\/api\/initiatives\/([^/]+)$/u, async ({ req, m }) => { const b = await readJson<{ title?: string; summary?: string }>(req), u = runtime.cards.renameInitiative(dec(m), b.title ?? "", b.summary); return u ? json({ initiative: u }) : notFound("Initiative not found"); }],
+    ["PATCH", /^\/api\/initiatives\/([^/]+)$/u, async ({ req, m }) => { const b = await readJson<{ title?: string; summary?: string }>(req), u = runtime.cards.updateInitiative(dec(m), b); return u ? json({ initiative: u }) : notFound("Initiative not found"); }],
     ["DELETE", /^\/api\/initiatives\/([^/]+)$/u, ({ m }) => (runtime.cards.deleteInitiative(dec(m)) ? json({ ok: true }) : notFound("Initiative not found"))],
     ["POST", /^\/api\/cards\/([^/]+)\/needs$/u, async ({ req, m }) => { try { return json({ card: runtime.cards.addNeeds(dec(m), (await readJson<{ needs?: string[] }>(req)).needs ?? []) }); } catch (e) { return json({ error: e instanceof Error ? e.message : String(e) }, 400); } }],
     ["PATCH", /^\/api\/cards\/([^/]+)\/initiative$/u, async ({ req, m }) => { try { const c = runtime.cards.assignCardInitiative(dec(m), (await readJson<{ initiativeId: string | null }>(req)).initiativeId ?? null); return c ? json({ card: c }) : notFound("Card not found"); } catch (e) { return json({ error: e instanceof Error ? e.message : String(e) }, 400); } }],
@@ -150,23 +151,17 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const diff = card.worktreePath ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", runtime.configStore.getHost(card.host ?? repo?.cloneHostId)) : null;
       return m[2] === "diff" ? json({ diff }) : json({ ...sum(), workerLogs: runtime.getWorkerLogs(id), diff });
     }],
-    ["GET", /^\/api\/cards\/(c-[0-9a-z-]+)\/evidence\/([0-9a-f-]+)$/u, ({ m }) => {
-      const cardId = dec(m), file = runtime.cards.listEntries(cardId, false).flatMap((e) => readEvidence(e)?.files ?? []).find((f) => f.id === dec(m, 2));
-      const path = file && join(runtime.configStore.evidenceDir, cardId, file.id);
-      return !file || !path || !existsSync(path) ? notFound("Evidence file not found") : new Response(Bun.file(path), { headers: { "Content-Type": file.mime, "Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff" } });
-    }],
     ["POST", /^\/api\/cards\/([^/]+)\/reply$/u, async ({ req, m }) => {
       const id = dec(m); if (!runtime.cards.get(id)) return notFound("Card not found");
       const b = await readJson<{ text?: string; attachments?: string[] }>(req), attachments = resolveAttachments(b.attachments), text = attachedText(b.text ?? "", attachments);
       if (!text) return json({ error: "Reply text required" }, 400);
       const entry = runtime.cards.addEntry(id, { by: "captain", kind: "reply", text, meta: attachments.length ? { attachments } : null });
-      await runtime.steerReviewer(id, text); return json({ entry, card: runtime.cards.get(id) });
+      return json({ entry, card: runtime.cards.get(id) });
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => { const c = await runtime.resolveCaptainCard(dec(m), await readJson(req)); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/snooze$/u, async ({ req, m }) => { const b = await readJson<{ snoozeUntil?: number | null; reason?: string }>(req), c = runtime.cards.snooze(dec(m), b.snoozeUntil ?? null, b.reason); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/unsnooze$/u, ({ m }) => { const c = runtime.cards.unsnooze(dec(m)); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["PATCH", /^\/api\/cards\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const c = runtime.cards.updateUiState(dec(m), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {}); return c ? json({ card: c }) : notFound("Card not found"); }],
-    ["POST", /^\/api\/cards\/([^/]+)\/merge$/u, async ({ m }) => { const id = dec(m); return json({ message: await runtime.handleMergeRequest("captain", id), card: runtime.cards.get(id) }); }],
     ["POST", /^\/api\/cards\/([^/]+)\/cancel$/u, async ({ req, m }) => { const r = runtime.cards.cancelCard(dec(m), (await readJson<{ reason?: string }>(req)).reason ?? "Canceled by captain", "captain"); return r ? json(r) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/attachments$/u, async ({ req, m }) => {
       const id = dec(m), b = await readJson<{ name: string; mime: string; contentBase64: string }>(req), dir = join(runtime.configStore.attachmentsDir, id);
@@ -192,12 +187,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         return json(await runtime.addOrCloneRepo({
           id: typeof b["id"] === "string" ? b["id"] : undefined, name: typeof b["name"] === "string" ? b["name"] : undefined, source,
           hostId: typeof b["hostId"] === "string" ? b["hostId"] : undefined, baseBranch: typeof b["baseBranch"] === "string" ? b["baseBranch"] : undefined,
-          delivery: RepoConfigSchema.shape.delivery.parse(b.delivery), mergeMethod: RepoConfigSchema.shape.mergeMethod.parse(b.mergeMethod), prCiTimeoutMs: RepoConfigSchema.shape.prCiTimeoutMs.parse(b.prCiTimeoutMs),
-          publishToOrigin: b["publishToOrigin"] === true, mergePolicy: MERGE_POLICIES.includes(b["mergePolicy"] as MergePolicy) ? (b["mergePolicy"] as MergePolicy) : "ask_on_breaking",
-          rigor: b["rigor"] === "quick" || b["rigor"] === "standard" || b["rigor"] === "careful" ? b["rigor"] : "standard",
-          review_reviewer_per_round: b["review_reviewer_per_round"] === "fresh" ? "fresh" : "same", sandbox: typeof b["sandbox"] === "boolean" ? b["sandbox"] : true,
-          cowPaths: Array.isArray(b["cowPaths"]) ? (b["cowPaths"] as string[]) : undefined, hostChecks: RepoConfigSchema.shape.hostChecks.parse(b.hostChecks),
-          startupScript: typeof b["startupScript"] === "string" ? b["startupScript"] : "", maxReviewRounds: typeof b["maxReviewRounds"] === "number" ? b["maxReviewRounds"] : 2,
+          cowPaths: Array.isArray(b["cowPaths"]) ? (b["cowPaths"] as string[]) : undefined,
+          startupScript: typeof b["startupScript"] === "string" ? b["startupScript"] : "",
         }), 201);
       }
       const input = RepoConfigSchema.parse(b), prev = runtime.configStore.getRepo(input.id);

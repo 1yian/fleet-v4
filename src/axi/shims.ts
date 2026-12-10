@@ -1,53 +1,67 @@
-export const FLEET_AXI_VERSION = "0.1.0";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-export function buildAxiShimScript(binName: "fleet" | "fleet-worker" | "fleet-dreamer"): string {
+export const FLEET_AXI_VERSION = "0.2.0";
+
+export function axiShimScript(commandName: "fleet" | "fleet-worker" | "fleet-dreamer"): string {
+  const tokenBlock = commandName === "fleet"
+    ? `TOKEN="\${FLEET_AXI_TOKEN:-}"
+if [ -z "$TOKEN" ] && [ -f "$HOME_DIR/secrets/axi.token" ]; then
+  TOKEN=$(cat "$HOME_DIR/secrets/axi.token" 2>/dev/null)
+fi`
+    : `TOKEN="\${FLEET_AXI_TOKEN:-}"`;
   return `#!/bin/sh
-if [ "$#" -eq 1 ] && { [ "$1" = "-v" ] || [ "$1" = "-V" ] || [ "$1" = "--version" ]; }; then
-  printf '%s\\n' "${FLEET_AXI_VERSION}"
-  exit 0
-fi
-BIN_NAME="${binName}"
+set -u
+HOME_DIR="\${FLEET_HOME:-$HOME/.fleet-v4}"
 API_URL="\${FLEET_API_URL:-}"
-TOKEN="\${FLEET_AXI_TOKEN:-}"
-FLEET_HOME="\${FLEET_HOME:-$HOME/.fleet-v4}"
-if [ -z "$API_URL" ] && [ -r "$FLEET_HOME/fleet.pid" ]; then
-  H=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$FLEET_HOME/fleet.pid" | head -n 1)
-  P=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\\([0-9]*\\).*/\\1/p' "$FLEET_HOME/fleet.pid" | head -n 1)
-  if [ "$H" = "0.0.0.0" ] || [ -z "$H" ]; then H="127.0.0.1"; fi
-  if [ -n "$P" ]; then API_URL="http://$H:$P"; fi
+if [ -z "$API_URL" ] && [ -f "$HOME_DIR/fleet.pid" ]; then
+  PID_HOST=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$HOME_DIR/fleet.pid" 2>/dev/null | head -n 1)
+  PID_PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$HOME_DIR/fleet.pid" 2>/dev/null | head -n 1)
+  if [ -n "$PID_PORT" ]; then
+    [ "$PID_HOST" = "0.0.0.0" ] || [ -z "$PID_HOST" ] && PID_HOST="127.0.0.1"
+    API_URL="http://$PID_HOST:$PID_PORT"
+  fi
 fi
-API_URL="\${API_URL:-http://127.0.0.1:4100}"
-if [ -z "$TOKEN" ] && [ -r "$FLEET_HOME/secrets/axi.token" ]; then
-  TOKEN=$(cat "$FLEET_HOME/secrets/axi.token" 2>/dev/null || true)
-fi
-TMP="\${TMPDIR:-/tmp}/fleet-axi-$$.out"
-trap 'rm -f "$TMP"' EXIT HUP INT TERM
-N="$#"
-I=0
-while [ "$I" -lt "$N" ]; do
-  ARG="$1"
-  shift
-  set -- "$@" --data-urlencode "a=$ARG"
-  I=$((I + 1))
+[ -z "$API_URL" ] && API_URL="http://127.0.0.1:4100"
+${tokenBlock}
+TMP_OUT=$(mktemp "\${TMPDIR:-/tmp}/fleet-axi.XXXXXX")
+trap 'rm -f "$TMP_OUT"' EXIT
+N=$#
+for a in "$@"; do
+  set -- "$@" --data-urlencode "a=$a"
 done
-CODE=$(curl -sS -m 120 -o "$TMP" -w '%{http_code}' -X POST \\
+while [ "$N" -gt 0 ]; do shift; N=$((N - 1)); done
+HTTP_CODE=$(curl --silent --show-error --max-time 120 --output "$TMP_OUT" --write-out "%{http_code}" \\
+  -X POST "$API_URL/api/axi" \\
   -H "Authorization: Bearer $TOKEN" \\
-  --data-urlencode "bin=$BIN_NAME" \\
-  "$@" \\
-  "$API_URL/api/axi" 2>/dev/null || printf '000')
-if [ "$CODE" = "000" ]; then
-  printf 'error: Fleet daemon unreachable at %s\\nhelp: Verify Fleet is running (fleet daemon status)\\n' "$API_URL"
-  exit 1
-fi
-cat "$TMP"
-case "$CODE" in
+  -H "Content-Type: application/x-www-form-urlencoded" "$@" 2>/dev/null) || HTTP_CODE="000"
+if [ -s "$TMP_OUT" ]; then cat "$TMP_OUT"; fi
+case "$HTTP_CODE" in
   200) exit 0 ;;
   400) exit 2 ;;
+  000)
+    printf 'error: Fleet daemon unreachable at %s\\nhelp: Ensure Fleet is running (\\\`fleet status\\\` or \\\`fleet daemon status\\\`).\\n' "$API_URL"
+    exit 1
+    ;;
   *) exit 1 ;;
 esac
 `;
 }
 
-export const FLEET_MATE_SHIM = buildAxiShimScript("fleet");
-export const FLEET_WORKER_SHIM = buildAxiShimScript("fleet-worker");
-export const FLEET_DREAMER_SHIM = buildAxiShimScript("fleet-dreamer");
+export const FLEET_WORKER_SHIM = axiShimScript("fleet-worker");
+export const roleShimsDir = (shimsDir: string, role: "mate" | "worker" | "dreamer") => join(shimsDir, role);
+
+export function ensureRoleShims(shimsDir: string): void {
+  const roles: ReadonlyArray<{ readonly role: "mate" | "worker" | "dreamer"; readonly bin: "fleet" | "fleet-worker" | "fleet-dreamer" }> = [
+    { role: "mate", bin: "fleet" },
+    { role: "worker", bin: "fleet-worker" },
+    { role: "dreamer", bin: "fleet-dreamer" },
+  ];
+  for (const { role, bin } of roles) {
+    const dir = roleShimsDir(shimsDir, role);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, bin);
+    writeFileSync(file, axiShimScript(bin), "utf8");
+    chmodSync(file, 0o755);
+  }
+}

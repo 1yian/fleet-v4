@@ -4,13 +4,12 @@ import type { CardStore } from "../board/store.ts";
 import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import type { AccountStatus, ModelRouter } from "../router/modelRouter.ts";
-import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscaleStatus, runOnHost, type DiscoveredPeer, type HostProbeResult, type PeerDiscovery } from "../runner/hosts.ts";
-import { checkSandboxReadiness } from "../runner/sandbox.ts";
+import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscaleStatus, type DiscoveredPeer, type HostProbeResult, type PeerDiscovery } from "../runner/hosts.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 
-export interface DiagnosticIssue { readonly id: string; readonly severity: "error" | "warn" | "info"; readonly category: "auth" | "host" | "repo" | "lane" | "jev" | "sandbox"; readonly title: string; readonly detail: string; readonly fixHint: string; }
+export interface DiagnosticIssue { readonly id: string; readonly severity: "error" | "warn" | "info"; readonly category: "auth" | "host" | "repo" | "lane" | "jev"; readonly title: string; readonly detail: string; readonly fixHint: string; }
 export interface SetupStep { readonly id: string; readonly label: string; readonly done: boolean; readonly detail: string; }
-export interface RepoHealth { readonly id: string; readonly name: string; readonly hostId: string; readonly managedClone: boolean; readonly cloneExists: boolean; readonly hasStartupScript: boolean; readonly secretCount: number; readonly mergePolicy: string; readonly rigor: string; readonly sandbox: boolean; readonly baseBranch: string; }
+export interface RepoHealth { readonly id: string; readonly name: string; readonly hostId: string; readonly managedClone: boolean; readonly cloneExists: boolean; readonly hasStartupScript: boolean; readonly secretCount: number; readonly baseBranch: string; }
 export interface DiagnosticsReport {
   readonly overallStatus: "healthy" | "needs_setup" | "degraded";
   readonly server: { readonly running: boolean; readonly url: string; readonly tailscaleUrl: string | null; readonly localHostId: string };
@@ -37,25 +36,30 @@ export class DiagnosticsEngine {
   getLastReport = () => this.lastReport;
 
   discoverPeers(onError?: (detail: string) => void): DiscoveredPeer[] {
-    const discover = this.deps.peerDiscovery ?? discoverNetworkPeers;
-    if (!discover) return [];
-    try { return discover(this.deps.configStore.get().hosts, onError); } catch (err) { onError?.(err instanceof Error ? err.message : String(err)); return []; }
+    try {
+      const configured = this.deps.configStore.get().hosts;
+      if (this.deps.peerDiscovery) {
+        const cfgIds = new Set(configured.map((h) => h.id.toLowerCase()));
+        const cfgTargets = new Set(configured.map((h) => h.sshTarget?.toLowerCase()).filter(Boolean));
+        return this.deps.peerDiscovery().map((p) => ({ ...p, alreadyConfigured: cfgIds.has(p.id.toLowerCase()) || cfgTargets.has(p.sshTarget.toLowerCase()) }));
+      }
+      return discoverNetworkPeers(configured, onError);
+    } catch (err) { onError?.(err instanceof Error ? err.message : String(err)); return []; }
   }
 
   async run(opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> {
     const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
-    const jevStats = this.deps.decisions.getStats(), sandbox = checkSandboxReadiness(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now();
+    const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now();
     for (const host of cfg.hosts) {
       const cached = this.hostProbes.get(host.id);
-      if (opts?.probeRemoteHosts || (!host.sshTarget && (!cached || now - cached.probedAt >= 30_000)) || (!cached && host.enabled)) { const probe = await probeHost(host); this.hostProbes.set(host.id, probe); hostProbes.push(probe); }
+      if (opts?.probeRemoteHosts || (!host.sshTarget && (!cached || now - cached.checkedAt >= 30_000)) || (!cached && host.enabled)) { const probe = await probeHost(host); this.hostProbes.set(host.id, probe); hostProbes.push(probe); }
       else if (cached) hostProbes.push(cached);
     }
     const issues: DiagnosticIssue[] = [], add = (id: string, severity: DiagnosticIssue["severity"], category: DiagnosticIssue["category"], title: string, detail: string, fixHint: string) => issues.push({ id, severity, category, title, detail, fixHint });
     const discoveredPeers = this.discoverPeers((d) => add("peer-discovery", "info", "host", "Peer discovery incomplete", d, "Configure machines manually or check SSH config access.")), healthyAccounts = accounts.filter((a) => a.healthy);
     issues.push(...accountSetupIssues(accounts));
     if (!healthyAccounts.length) add("auth-none", "error", "auth", "No authenticated model accounts", "Workers and Mates cannot run without at least one working model provider.", "Authenticate an Anthropic or OpenAI account.");
-    if (jevStats.jevStatus === "key-rejected") add("jev-rejected", "warn", "jev", "Fast classifier key rejected (using model fallback)", "Quick routing and breaking-change checks are falling back to a fast LLM automatically.", "Update your TypeSafe API key if you want sub-second native classification.");
-    if (!sandbox.available) add("sandbox-missing", "warn", "sandbox", `Sandbox tool (${sandbox.tool}) unavailable`, "Workers will run without OS-level filesystem write isolation until installed.", sandbox.platform === "linux" ? "Install bubblewrap (bwrap)." : "Ensure macOS sandbox-exec is available.");
+    if (jevStats.jevStatus === "key-rejected") add("jev-rejected", "warn", "jev", "Fast classifier key rejected (using model fallback)", "Quick routing and wake screening are falling back automatically.", "Update your TypeSafe API key if you want sub-second native classification.");
     for (const p of hostProbes) {
       if (!p.reachable) add(`host-offline-${p.hostId}`, "error", "host", `Machine "${p.label}" is unreachable`, p.error || `SSH connection to ${p.sshTarget} failed.`, `Verify SSH access to ${p.sshTarget} or disable the machine.`);
       else {
@@ -67,10 +71,9 @@ export class DiagnosticsEngine {
     if (!cfg.repos.length) add("repos-empty", "info", "repo", "No projects added yet", "Add a project so First Mate can dispatch isolated Workers.", "Ask First Mate to add a project or add one in Projects.");
     for (const repo of cfg.repos) {
       const host = this.deps.configStore.getHost(repo.cloneHostId ?? repo.hostId), isManaged = this.deps.configStore.isManagedRepo(repo);
-      if (repo.delivery === "pr" && !(await runOnHost(host, "gh auth status >/dev/null 2>&1", { timeoutMs: 10_000 }).catch(() => ({ ok: false }))).ok) add(`repo-gh-${repo.id}`, "error", "repo", `GitHub CLI unavailable for ${repo.name}`, `PR delivery requires authenticated gh on ${host.label}.`, "Install gh and run gh auth login on the project machine.");
       if (repo.lastSync?.state.startsWith("STUCK:")) add(`repo-sync-${repo.id}`, "error", "repo", `${repo.id}: ${repo.lastSync.state.slice(7)}`, repo.lastSync.state, "Inspect the clone and origin before reconciling the base.");
       const cloneExists = host.sshTarget ? Boolean(this.hostProbes.get(host.id)?.reachable) : existsSync(join(expandHome(repo.path), ".git"));
-      repoHealths.push({ id: repo.id, name: repo.name, hostId: host.id, managedClone: isManaged, cloneExists, hasStartupScript: repo.startupScript.trim().length > 0, secretCount: secrets.filter((s) => s.scope === repo.id || s.scope === "global").length, mergePolicy: repo.mergePolicy, rigor: repo.rigor, sandbox: repo.sandbox, baseBranch: repo.baseBranch });
+      repoHealths.push({ id: repo.id, name: repo.name, hostId: host.id, managedClone: isManaged, cloneExists, hasStartupScript: repo.startupScript.trim().length > 0, secretCount: secrets.filter((s) => s.scope === repo.id || s.scope === "global").length, baseBranch: repo.baseBranch });
       if (!cloneExists && !host.sshTarget) add(`repo-missing-${repo.id}`, "error", "repo", `Project "${repo.name}" clone is missing`, `Expected git repository at ${repo.path}.`, "Re-clone the project into Fleet's managed workspace.");
       else if (!isManaged) add(`repo-unmanaged-${repo.id}`, "warn", "repo", `Project "${repo.name}" points to a personal checkout`, "Fleet should work from its own clean clone so Workers never conflict with your uncommitted edits.", "Migrate this project to a Fleet-managed clone.");
     }
@@ -84,7 +87,7 @@ export class DiagnosticsEngine {
     ];
     return (this.lastReport = {
       overallStatus: issues.some((i) => i.severity === "error") ? "degraded" : !repoHealths.length || !healthyAccounts.length ? "needs_setup" : "healthy",
-      server: { running: this.serverAddress !== null, url: `http://${bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost}:${bindPort}`, tailscaleUrl: this.serverAddress && (bindHost === "0.0.0.0" || bindHost === ts.ip) && ts.hostname ? `http://${ts.hostname}:${bindPort}` : null, localHostId: localHost.id },
+      server: { running: this.serverAddress !== null, url: `http://${bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost}:${bindPort}`, tailscaleUrl: this.serverAddress && (bindHost === "0.0.0.0" || bindHost === ts.ip) && ts.hostName ? `http://${ts.hostName}:${bindPort}` : null, localHostId: localHost.id },
       setupProgress: { completed: steps.filter((s) => s.done).length, total: steps.length, steps },
       issues, hosts: hostProbes, discoveredPeers, repos: repoHealths, checkedAt: Date.now(),
     });
@@ -97,7 +100,7 @@ export class DiagnosticsEngine {
       `Server: ${report?.server.running ? `LIVE at ${report.server.url}${report.server.tailscaleUrl ? ` (Tailscale: ${report.server.tailscaleUrl})` : ""}` : "LIVE (in-process)"} | Primary machine: ${localId}`,
       `Machines (${cfg.hosts.length}):\n${cfg.hosts.map((h) => { const p = this.hostProbes.get(h.id); return `  - ${h.id} (${h.sshTarget ? `ssh:${h.sshTarget}` : "local"}, ${p ? (p.reachable ? `online (${p.platform}, ${p.cpus}c/${p.memoryGb}GB)` : "OFFLINE") : "unchecked"}, maxWorkers=${h.maxConcurrentWorkers})`; }).join("\n")}`,
       availPeers.length && `Available Tailscale/SSH machines not yet added: ${availPeers.map((p) => `${p.id} (${p.os})`).join(", ")}`,
-      cfg.repos.length ? `Projects (${cfg.repos.length}):\n${cfg.repos.map((r) => { const h = report?.repos.find((rh) => rh.id === r.id); return `  - ${r.id} (machine=${r.hostId || localId}, branch=${r.baseBranch}, merge=${r.mergePolicy}, rigor=${r.rigor}, ${h ? (h.managedClone ? "managed clone" : "personal checkout") : "registered"})`; }).join("\n")}` : "Projects: none configured yet.",
+      cfg.repos.length ? `Projects (${cfg.repos.length}):\n${cfg.repos.map((r) => { const h = report?.repos.find((rh) => rh.id === r.id); return `  - ${r.id} (machine=${r.hostId || localId}, branch=${r.baseBranch}, ${h ? (h.managedClone ? "managed clone" : "personal checkout") : "registered"})`; }).join("\n")}` : "Projects: none configured yet.",
       cfg.lanes.length ? `Lanes (${cfg.lanes.length}):\n${cfg.lanes.map((l) => `  - ${l.id} (${l.name}${l.allowedRepos.length ? `, projects: ${l.allowedRepos.join(",")}` : ""})`).join("\n")}` : "Lanes: none yet (First Mate handles all projects directly).",
       secretNames.length && `Stored secrets (names only): ${secretNames.map((s) => `${s.scope}:${s.name}`).join(", ")}`,
       activeIssues.length && `Active issues:\n${activeIssues.slice(0, 6).map((i) => `  - [${i.severity}] ${i.title}: ${i.detail}`).join("\n")}`,

@@ -1,9 +1,8 @@
-import { fleetToolActions } from "../../src/axi/chatActions.ts";
-import type { ChatMessage, ChatToolTrace } from "./types.ts";
+import type { ChatMessage, ChatToolTrace, StructuredAction } from "./types.ts";
 
 export const elapsed = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`; };
 type Kind = "read" | "search" | "list" | "edit" | "write" | "command" | "fleet" | "other";
-export interface Step { tool: ChatToolTrace; kind: Kind; verb: string; target: string; note: string; fleet?: ReturnType<typeof fleetToolActions>; test?: string; commit?: string; }
+export interface Step { tool: ChatToolTrace; kind: Kind; verb: string; target: string; note: string; fleet?: { actions: readonly StructuredAction[] }; test?: string; commit?: string; }
 
 function firstCommand(input: string) {
   const tokens = input.trim().match(/(?:[^\s'";&|\\]+|\\.|'(?:[^']*)'|"(?:\\.|[^"\\])*")+|&&|\|\||[;|&\n]/g) ?? [];
@@ -41,8 +40,7 @@ export function summarize(tool: ChatToolTrace): Step {
   const short: string[] = [];
   for (const w of words) { if (short.length && [...short, w].join(" ").length > 78) break; short.push(w); }
   const shell: Step = { ...step, kind: "command", verb: "Ran", target: short.join(" ") + (short.length < words.length || compound ? " …" : ""), note: status };
-  const fleet = fleetToolActions(tool);
-  if (fleet.actions.length) return { ...shell, fleet, kind: "fleet", verb: "Fleet", target: fleet.hasOtherCommands ? shell.target : [bin, params[0]].join(" ") };
+  if (tool.actions?.length) return { ...shell, fleet: { actions: tool.actions }, kind: "fleet", verb: "Fleet", target: tool.actions[0]!.text };
   if (bin === "rg" || bin === "grep") {
     const pos = params.filter((p) => !p.startsWith("-")), flagsOk = params.every((p) => !p.startsWith("-") || /^-[niFsSH]+$/.test(p));
     const plain = !compound && tool.status === "done" && flagsOk && !tool.output.includes("<harness>");

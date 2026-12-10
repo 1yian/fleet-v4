@@ -7,14 +7,13 @@ const working = <>{ring}<path d="M7 2a5 5 0 0 0 0 10Z" fill="currentColor" strok
 const attention = <>{ring}<circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none" /></>;
 const complete = <><circle cx="7" cy="7" r="4.75" fill="currentColor" stroke="none" /><path d="m4.9 7 1.4 1.4 2.8-2.8" stroke="var(--bg-canvas)" /></>;
 const shapes: Record<CardStatus, ReactNode> = {
-  running: working, reviewing: working, "review-builder": ring, "review-mate": attention, "review-passed": complete,
-  "review-blocked": ring, "on-hold": ring, queued: ring, waiting: ring, held: attention,
+  running: working, "in-review": working, "on-hold": ring, queued: ring, waiting: ring, held: attention,
   captain: <circle cx="7" cy="7" r="5.75" fill="currentColor" stroke="none" />, snoozed: ring, done: complete,
   canceled: <>{ring}<path d="m3.5 10.5 7-7" /></>,
 };
 const tones: Partial<Record<CardStatus, string>> = {
-  running: "var(--text-secondary)", reviewing: "var(--text-secondary)",
-  held: "color-mix(in srgb, var(--warn) 55%, var(--text-muted))", "review-mate": "color-mix(in srgb, var(--warn) 55%, var(--text-muted))",
+  running: "var(--text-secondary)", "in-review": "var(--brand)",
+  held: "color-mix(in srgb, var(--warn) 55%, var(--text-muted))",
   captain: "var(--brand)",
 };
 

@@ -1,8 +1,7 @@
-import { reviewBuilderId, type ReviewProgress } from "../../src/board/types.ts";
 import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
 import type { Card, Initiative, LaneConfig, RepoConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "verify" | "branchFrom" | "createdBy">;
+type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "branchFrom" | "createdBy" | "workerStatus">;
 export interface Prerequisite { id: string; title: string; exists: boolean; problem?: "canceled" | "failed"; }
 export interface NavNode {
   key: string; title: string; card?: TreeCard; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
@@ -64,7 +63,7 @@ function orderWithHistory(rows: NavNode[]): NavNode[] {
 
 export function navigationTree(
   lanes: readonly LaneConfig[], cards: readonly TreeCard[], initiatives: readonly Initiative[],
-  repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed = false, reviewProgress?: Readonly<Record<string, ReviewProgress>>,
+  repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed = false,
 ) {
   const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], cardCount: 0, closedCount: 0, ...extra });
   const root = mk("workspace", "Workspace"), mates = new Map<string, NavNode>([["firstmate", root]]);
@@ -83,18 +82,13 @@ export function navigationTree(
   const reposById = new Map(repos.map((r) => [r.id, r])), initById = new Map(initiatives.map((i) => [i.id, i]));
   const cardsById = new Map<string, TreeCard>();
   for (const c of cards) { const prev = cardsById.get(c.id); if (!prev || c.updatedAt >= prev.updatedAt) cardsById.set(c.id, c); }
-  const reviewsByBuilder = new Map<string, TreeCard[]>();
-  for (const c of cardsById.values()) {
-    const bId = reviewBuilderId(c);
-    if (bId && (showClosed || !isClosed(c))) { const list = reviewsByBuilder.get(bId) ?? []; list.push(c); reviewsByBuilder.set(bId, list); }
-  }
   const now = Date.now(), laneIds = new Set(lanes.map((l) => l.id));
-  const cardRow = (c: TreeCard, builder?: TreeCard) => mk(`card:${c.id}`, c.title, {
-    card: c, cardCount: 1, closedCount: Number(isClosed(c)), status: cardStatus(c, now, laneIds, builder, reviewProgress?.[c.id]),
+  const cardRow = (c: TreeCard) => mk(`card:${c.id}`, c.title, {
+    card: c, cardCount: 1, closedCount: Number(isClosed(c)), status: cardStatus(c, now, laneIds),
   });
   for (const c of cardsById.values()) {
     const closed = isClosed(c);
-    if (reviewBuilderId(c) || (closed && !showClosed)) continue;
+    if (closed && !showClosed) continue;
     const mate = mates.get(c.mate) ?? root;
     let projects = projectsByMate.get(mate);
     if (!projects) projectsByMate.set(mate, projects = new Map());
@@ -104,12 +98,11 @@ export function navigationTree(
       projects.set(c.project, group = mk(`project:${JSON.stringify([mateId, c.project])}`, repo?.name ?? c.project ?? "No project", { project: { id: c.project, mateId, hostId: repo?.hostId } }));
     }
     const leaf = cardRow(c);
-    leaf.children = (reviewsByBuilder.get(c.id) ?? []).map((r) => cardRow(r, c)).sort(compareCards);
     if (!closed) {
       leaf.prerequisites = [...new Set(c.needs)].flatMap((id): Prerequisite[] => {
         const need = cardsById.get(id);
         if (need?.state === "done") return [];
-        const problem = need?.state === "canceled" ? "canceled" : need?.state === "held" && need.verify?.status === "failed" ? "failed" : undefined;
+        const problem = need?.state === "canceled" ? "canceled" : undefined;
         return [{ id, title: need?.title ?? id, exists: !!need, problem }];
       });
     }

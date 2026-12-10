@@ -7,8 +7,7 @@ import { api } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
 import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { CaptainAnswer, CaptainDecision, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport } from "../types.ts";
-import { fleetToolActions, type FleetAction } from "../../../src/axi/chatActions.ts";
+import type { CaptainAnswer, CaptainDecision, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, StructuredAction } from "../types.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
@@ -21,10 +20,10 @@ interface ChatProps {
   onSnoozeCard: (cardId: string, durationMs: number | null, reason: string) => Promise<void>; onUnsnoozeCard: (cardId: string) => Promise<void>;
   onCardUiState: (cardId: string, patch: Record<string, unknown>) => Promise<void>; onOpenCard: (cardId: string) => void;
   onOpenSettings: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
-  onOpenFleetSetup: (tab: NonNullable<FleetAction["settings"]>, id?: string) => void;
+  onOpenFleetSetup: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
 }
 export type FleetNav = Partial<Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">>;
-type FleetTool = { tool: ChatToolTrace; actions: FleetAction[] };
+type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
 const fmtDur = (ms?: number) => (!ms || ms < 100 ? "<0.1s" : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
 const fmtTime = (ts?: number) => { try { return ts ? new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""; } catch { return ""; } };
 
@@ -92,9 +91,8 @@ export function ActivityDrawer({ thinking, thinkingActive, tools = [], hiddenSum
 function splitTools(tools: ChatToolTrace[] = []) {
   const fleet: FleetTool[] = [], other: ChatToolTrace[] = [], hiddenSummaries = new Set<string>();
   for (const tool of tools) {
-    const { actions, hasOtherCommands, hasHiddenFleetCalls } = fleetToolActions(tool, "mate");
-    if (actions.length) fleet.push({ tool, actions });
-    if (!actions.length || hasOtherCommands || hasHiddenFleetCalls) { other.push(tool); if (actions.length || hasHiddenFleetCalls) hiddenSummaries.add(tool.id); }
+    if (tool.actions?.length) { fleet.push({ tool, actions: tool.actions }); hiddenSummaries.add(tool.id); }
+    else other.push(tool);
   }
   return { fleet, other, hiddenSummaries };
 }
@@ -106,7 +104,7 @@ export function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: 
       {actions.map((a, i) => {
         const navigate = a.cardId && onOpenCard ? () => onOpenCard(a.cardId!) : a.settings && onOpenFleetSetup ? () => onOpenFleetSetup(a.settings!, a.targetId) : undefined;
         const tone = a.tone === "error" ? "border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]" : a.tone === "quiet" ? "border-[var(--border-hairline)] text-[var(--text-muted)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]";
-        const style = `inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-left text-[12.5px] ${tone}`, label = <>{a.tone === "running" && <StatusDot tone="brand" pulse />}<span className="break-words min-w-0">{a.text}</span></>;
+        const style = `inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-left text-[12.5px] ${tone}`, label = <span className="break-words min-w-0">{a.text}</span>;
         return navigate ? <button key={i} type="button" className={`fleet-press cursor-pointer hover:bg-[var(--bg-hover)] ${style}`} onClick={navigate}>{label}</button> : <span key={i} className={style}>{label}</span>;
       })}
       <button type="button" className="fleet-press shrink-0 rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer" aria-expanded={open} aria-label="Fleet command details" title="Fleet command details" onClick={() => setOpen(!open)}><Chevron open={open} /></button>

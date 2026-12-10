@@ -144,7 +144,7 @@ export function App() {
   const handleCreateLane = async (name: string) => {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     if (!id) return;
-    await api.saveLane({ id, name, description: "", allowedRepos: [], tier: "orchestrator" });
+    await api.saveLane({ id, name, parentMateId: "firstmate", description: "", allowedRepos: [], tier: "orchestrator" });
     await refreshBootstrap(); selectView({ kind: "lane", laneId: id });
   };
   const toggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), []);
@@ -154,7 +154,7 @@ export function App() {
   const openCard = useCallback((cardId: string) => selectView({ kind: "card", cardId }), [selectView]);
   const patchChatUi = useCallback(async (messageId: string, patch: Record<string, unknown>) => { await api.patchChatUiState(activeMateId, messageId, patch); }, [activeMateId]);
   const lanes = data?.config.lanes;
-  const onOpenFleetSetup = useCallback((tab: "projects" | "machines" | "lanes", id?: string) => {
+  const onOpenFleetSetup = useCallback((tab: "general" | "projects" | "machines" | "lanes" | "models", id?: string) => {
     if (tab === "lanes" && id && lanes?.some((l) => l.id === id)) selectView({ kind: "lane", laneId: id });
     else selectView({ kind: "settings", tab, projectId: tab === "projects" ? id : undefined });
   }, [lanes, selectView]);
@@ -164,13 +164,13 @@ export function App() {
 
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const sharedSidebarProps = {
-    view, onSelect: selectView, pulse: data.pulse, mergeQueue: data.mergeQueue, lanes: data.config.lanes, cards: data.cards, reviewProgress: data.reviewProgress,
+    view, onSelect: selectView, pulse: data.pulse, lanes: data.config.lanes, cards: data.cards,
     repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs, diagnostics: data.diagnostics, theme,
     onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")), onCreateLane: handleCreateLane, onRenameInitiative: renameInitiative, onDeleteInitiative: deleteInitiative,
   };
 
   return (
-    <BoardCardStatus.Provider value={boardCardStatus(data.cards, new Set(data.config.lanes.map((l) => l.id)), data.reviewProgress)}>
+    <BoardCardStatus.Provider value={boardCardStatus(data.cards, new Set(data.config.lanes.map((l) => l.id)))}>
       <div className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
         <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -193,9 +193,9 @@ export function App() {
           <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
             {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSend={(text, mode, attachments) => handleSendChat(activeMateId, text, mode, attachments)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
             {view.kind === "lane" && <LaneView key={view.laneId} id={view.laneId} config={data.config} cards={data.cards} charterRevision={charterRevision} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />}
-            {view.kind === "project" && <ProjectView queue={data.mergeQueue?.filter((r) => r.project === view.projectId)} key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />}
+            {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onSelect={selectView} />}
             {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
-            {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives} boardCards={data.cards} mergeQueue={data.mergeQueue} cardId={view.cardId} refreshTick={refreshTick} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={openCard} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup} />}
+            {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} initiatives={data.initiatives} cardId={view.cardId} refreshTick={refreshTick} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={openCard} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup} />}
             {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onOpenLane={(laneId) => selectView({ kind: "lane", laneId })} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onToggleTheme={setTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
           </div>
         </main>

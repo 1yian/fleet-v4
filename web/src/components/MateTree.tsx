@@ -1,8 +1,8 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, Hourglass, Pencil, X } from "lucide-react";
-import type { BootstrapPayload, Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
+import type { Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
 import { isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
-import { CARD_STATUS_LABELS, queueStatus } from "../cardStatus.ts";
+import { CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { Chevron, Collapsible } from "./ui.tsx";
@@ -63,8 +63,8 @@ function DependencyRail({ rail }: { rail: NonNullable<NavNode["rail"]> }) {
   </span>;
 }
 
-export const MateTree = memo(function MateTree({ mergeQueue = [], lanes, cards, reviewProgress, repos, hosts, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed }: {
-  lanes: LaneConfig[]; mergeQueue?: BootstrapPayload["mergeQueue"]; cards: Card[]; reviewProgress?: BootstrapPayload["reviewProgress"];
+export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed }: {
+  lanes: LaneConfig[]; cards: Card[];
   repos: RepoConfig[]; hosts: HostConfig[]; initiatives: Initiative[]; prefs: Record<string, boolean>; save: (k: string, v: boolean) => void;
   showClosed: boolean; view: NavView; onSelect: (v: NavView) => void;
   onRenameInitiative?: (id: string, title: string) => Promise<void>; onDeleteInitiative?: (id: string) => Promise<void>;
@@ -75,7 +75,7 @@ export const MateTree = memo(function MateTree({ mergeQueue = [], lanes, cards, 
     const h = n.children.findIndex((r) => r.card && isClosed(r.card));
     return h < 0 ? n.children : n.children.slice(0, h + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE));
   }, [closedLimits]);
-  const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed, reviewProgress), [lanes, cards, initiatives, repos, showClosed, reviewProgress]);
+  const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed), [lanes, cards, initiatives, repos, showClosed]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const clockActive = useMemo(() => cards.some((c) => c.state === "running"), [cards]);
   const hostLabel = (id: string) => hostLabels.get(id) ?? (id || "local");
@@ -100,22 +100,22 @@ export const MateTree = memo(function MateTree({ mergeQueue = [], lanes, cards, 
   function row(n: NavNode): ReactNode {
     const { card, lane, project, initiative, rail } = n, expanded = isExpanded(n, prefs);
     if (card) {
-      const active = view.kind === "card" && view.cardId === card.id, queued = queueStatus(card, mergeQueue), status = queued?.status ?? n.status!, needs = n.prerequisites ?? [];
+      const active = view.kind === "card" && view.cardId === card.id, status = n.status!, needs = n.prerequisites ?? [];
       const prerequisite = rail?.incoming ? needs[0]! : undefined;
       const waiting = prerequisite ? (prerequisite.problem ? `Blocked by ${prerequisite.title} (${prerequisite.problem})` : `Starts after ${prerequisite.title}`) : null;
-      const detail = card.state === "held" && card.verify?.status === "failed" ? "Verification failed" : prerequisite?.problem ? waiting : null;
-      const runningSince = status === "running" && card.runningSince != null ? card.runningSince : null;
-      const tooltip = [card.id, n.title, queued?.label ?? CARD_STATUS_LABELS[status], card.host ? hostLabel(card.host) : null, waiting, detail !== waiting ? detail : null].filter(Boolean).join(" · ");
+      const detail = prerequisite?.problem ? waiting : null;
+      const runningSince = (status === "running" || status === "in-review") && card.runningSince != null ? card.runningSince : null;
+      const tooltip = [card.id, n.title, CARD_STATUS_LABELS[status], card.host ? hostLabel(card.host) : null, waiting, detail !== waiting ? detail : null].filter(Boolean).join(" · ");
       return (
         <li key={n.key} data-card-id={card.id} className={`relative flex flex-col ${isClosed(card) ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]"}`}>
           <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : ""}`}>
             <button type="button" aria-current={active ? "page" : undefined} onClick={() => onSelect({ kind: "card", cardId: card.id })} title={tooltip} style={rail ? { paddingLeft: railInset(rail) } : undefined} className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 py-1.5 pl-1 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg">
-              <CardStatusGlyph status={status} label={queued?.label} className="mt-0.5" />
+              <CardStatusGlyph status={status} className="mt-0.5" />
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>{runningSince !== null && <CardTime since={runningSince} tooltip={tooltip} />}</span>
-                {card.verify?.pull && <span className="block text-[11px]">PR {card.verify.pull.state} · CI {card.verify.pull.ci}{card.verify.pull.hold?.kind === "approval" ? " · needs GitHub approval" : card.verify.pull.hold?.kind === "blocked" ? " · blocked" : ""}</span>}
-                {(queued?.label || detail) && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{queued?.label ?? detail}</span>}
-                {waiting && waiting !== (queued?.label ?? detail) && <span className="sr-only">{waiting}</span>}
+                {status === "in-review" && <span className="block text-[11px] text-[var(--brand)]">In review</span>}
+                {detail && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{detail}</span>}
+                {waiting && waiting !== detail && <span className="sr-only">{waiting}</span>}
               </span>
             </button>
             {!!n.children.length && toggleBtn(n, expanded)}
@@ -152,7 +152,6 @@ export const MateTree = memo(function MateTree({ mergeQueue = [], lanes, cards, 
     }
     const target: NavView | null = project ? (project.id === null ? null : { kind: "project", projectId: project.id, mateId: project.mateId }) : lane ? { kind: "lane", laneId: lane.id } : null;
     const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId : lane && ((view.kind === "chat" && view.mateId === lane.id) || (view.kind === "lane" && view.laneId === lane.id));
-    const queue = mergeQueue.filter((r) => r.project === project?.id);
     const machine = project?.id != null ? (project.hostId !== undefined ? (project.hostId ? hostLabel(project.hostId) : "Automatic") : "Not configured") : null;
     return (
       <li key={n.key}>
@@ -164,7 +163,6 @@ export const MateTree = memo(function MateTree({ mergeQueue = [], lanes, cards, 
           </button>
           {target && (n.children.length > 0 || lane) && toggleBtn(n, expanded, project ? "project " : "")}
         </div>
-        {project?.id && <small className="block ml-7 truncate text-[var(--text-muted)]">Merge queue: {queue.length} · next: {queue.find((r) => r.phase !== "pending")?.id ?? "—"}</small>}
         {renderChildren(n, expanded)}
       </li>
     );

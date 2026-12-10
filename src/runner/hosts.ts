@@ -4,182 +4,168 @@ import { join, posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { FileError, LineScanner, err, ok, type BinaryReader, type ExecutionEnv, type ExecutionError, type FileInfo, type Result, type ShellExecOptions, type ShellExecResult } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { FLEET_WORKER_SHIM } from "../axi/shims.ts";
+import { FLEET_WORKER_SHIM, roleShimsDir } from "../axi/shims.ts";
 import type { Skill } from "../axi/skills.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
 import { attachmentRoot, lookupAttachment } from "../server/attachments.ts";
-import { reviewExec, roleShimsDir, type ReviewLaunch } from "./sandbox.ts";
 
 export interface HostCommandResult { readonly signalCode?: NodeJS.Signals | number | null; readonly ok: boolean; readonly exitCode: number; readonly stdout: string; readonly stderr: string; readonly durationMs: number; }
-export interface HostToolPresence { readonly git: string | null; readonly bun: string | null; readonly node: string | null; readonly gh: string | null; readonly sandboxTool: string | null; }
+export interface HostToolPresence { readonly git: string | null; readonly bun: string | null; readonly node: string | null; readonly gh: string | null; }
 export interface HostProbeResult {
   readonly hostId: string; readonly label: string; readonly sshTarget: string | null; readonly reachable: boolean;
-  readonly latencyMs: number; readonly hostname: string; readonly platform: string; readonly arch: string;
-  readonly load?: number; readonly freeMemoryGb?: number; readonly cpus: number; readonly memoryGb: number; readonly diskFree: string;
-  readonly tools: HostToolPresence; readonly fleetHomeExists: boolean; readonly shimsInstalled: boolean; readonly error?: string; readonly probedAt: number;
+  readonly latencyMs: number; readonly platform: string; readonly arch: string; readonly hostname: string;
+  readonly cpus: number; readonly memoryGb: number; readonly freeMemoryGb: number; readonly loadAvg1m: number;
+  readonly fleetHome: string; readonly shimsInstalled: boolean; readonly tools: HostToolPresence;
+  readonly checkedAt: number; readonly error?: string;
 }
 export interface DiscoveredPeer { readonly id: string; readonly label: string; readonly sshTarget: string; readonly source: "tailscale" | "ssh_config"; readonly os: string; readonly online: boolean; readonly ip: string | null; readonly alreadyConfigured: boolean; }
-export interface DiscoveredRepo { readonly id: string; readonly name: string; readonly path: string; readonly hostId: string; readonly baseBranch: string; readonly suggestedCowPaths: readonly string[]; readonly remoteUrl: string | null; readonly dirty: boolean; }
 export interface RepoInspectionResult { readonly exists: boolean; readonly isGitRepo: boolean; readonly hostId: string; readonly resolvedPath: string; readonly baseBranch: string; readonly currentBranch: string; readonly remoteUrl: string | null; readonly dirty: boolean; readonly suggestedCowPaths: readonly string[]; readonly error?: string; }
+export interface DiscoveredRepo { readonly id: string; readonly name: string; readonly path: string; readonly hostId: string; readonly baseBranch: string; readonly suggestedCowPaths: readonly string[]; readonly remoteUrl: string | null; readonly dirty: boolean; }
+export type PeerDiscovery = () => readonly Omit<DiscoveredPeer, "alreadyConfigured">[];
 
-const SSH_ARGS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "StrictHostKeyChecking=accept-new"];
-export const shellQuote = (v: string): string => `'${v.replaceAll("'", "'\"'\"'")}'`;
-export const resolveRemotePathExpr = (p: string): string => p === "~" ? '"$HOME"' : p.startsWith("~/") ? `"$HOME"/${shellQuote(p.slice(2))}` : shellQuote(p);
-const buildRemoteScript = (command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string> }) => [
-  'export PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
-  ...Object.entries(opts?.env ?? {}).filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(k)).map(([k, v]) => `export ${k}=${shellQuote(v)}`),
-  ...(opts?.cwd ? [`cd ${resolveRemotePathExpr(opts.cwd)}`] : []), `{\n${command}\n}`,
-].join(" && ");
+export const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+export const resolveRemotePathExpr = (raw: string) => (raw === "~" ? '"$HOME"' : raw.startsWith("~/") ? `"$HOME"/${shellQuote(raw.slice(2))}` : shellQuote(raw));
+const SSH_ARGS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
+const tailscaleBins = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
 
-async function runHostCheck(host: HostConfig | undefined, command: string, timeout: number): Promise<HostCommandResult> {
-  const started = Date.now(), clean = 'cd "$HOME" && exec env -i HOME="$HOME" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" /bin/sh -c ' + shellQuote(command);
-  const watchdog = 'my ($sec,$cmd)=@ARGV; my $pid=fork(); defined $pid or exit 125; if (!$pid) { POSIX::setsid(); exec "/bin/sh","-c",$cmd; exit 125 } $SIG{ALRM}=sub { kill 9,-$pid; exit 124 }; alarm $sec; waitpid $pid,0; exit (($? & 127) ? 128+($? & 127) : $? >> 8)';
-  const proc = Bun.spawn(host?.sshTarget ? ["ssh", ...SSH_ARGS, host.sshTarget, `exec perl -MPOSIX -e ${shellQuote(watchdog)} ${Math.ceil(timeout / 1000)} ${shellQuote(clean)}`] : ["/bin/sh", "-c", clean], { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
-  let failure = "";
-  const abort = (why: string) => { failure = why; try { process.kill(-proc.pid, "SIGKILL"); } catch { proc.kill("SIGKILL"); } };
-  const timer = setTimeout(() => abort("Check timed out"), timeout);
-  const collect = async (stream: ReadableStream<Uint8Array>) => {
-    const chunks: Uint8Array[] = [], reader = stream.getReader();
-    for (let size = 0;;) {
-      const { value, done } = await reader.read(); if (done) break;
-      if ((size += value.length) > 1024 * 1024) { abort("Check output exceeds 1 MiB"); await reader.cancel(); break; }
-      chunks.push(value);
-    }
-    return Buffer.concat(chunks).toString();
-  };
-  try {
-    const [stdout, stderr, code] = await Promise.all([collect(proc.stdout), collect(proc.stderr), proc.exited]);
-    return { ok: !failure && code === 0, exitCode: failure ? -1 : code, stdout: failure ? "" : stdout, stderr: failure || stderr, durationMs: Date.now() - started };
-  } finally { clearTimeout(timer); }
-}
-
-export async function runOnHost(host: HostConfig | undefined, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly isolatedCheck?: boolean }): Promise<HostCommandResult> {
-  if (opts?.isolatedCheck) return runHostCheck(host, command, opts.timeoutMs ?? 30_000);
-  const started = Date.now();
-  const proc = host?.sshTarget
-    ? Bun.spawn(["ssh", ...SSH_ARGS, host.sshTarget, "/bin/sh", "-s"], { stdin: new Blob([buildRemoteScript(command, opts)]), stdout: "pipe", stderr: "pipe" })
-    : Bun.spawn(["/bin/sh", "-c", command], { cwd: opts?.cwd ? expandHome(opts.cwd) : process.cwd(), env: { ...process.env, ...opts?.env }, stdout: "pipe", stderr: "pipe" });
-  const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, opts?.timeoutMs ?? 60_000);
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  clearTimeout(timer);
-  return { ok: exitCode === 0 && !proc.signalCode, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - started };
-}
-
-export function runOnHostSync(host: HostConfig | undefined, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string> }): HostCommandResult {
-  const started = Date.now(), res = host?.sshTarget
-    ? Bun.spawnSync(["ssh", ...SSH_ARGS, host.sshTarget, "/bin/sh", "-lc", shellQuote(buildRemoteScript(command, opts))])
-    : Bun.spawnSync(["/bin/sh", "-c", command], { cwd: opts?.cwd ? expandHome(opts.cwd) : process.cwd(), env: { ...process.env, ...opts?.env } });
-  return { ok: res.exitCode === 0, exitCode: res.exitCode, stdout: res.stdout.toString(), stderr: res.stderr.toString(), durationMs: Date.now() - started };
-}
-
-export function parseKeyValues(text: string): Record<string, string> {
+function parseKeyValues(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of text.split("\n")) { const i = line.indexOf("="); if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
   return out;
 }
 
-export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
-  if (!host.sshTarget) {
-    const started = Date.now(), fhPath = expandHome(host.fleetHome || "~/.fleet-v4");
-    return {
-      hostId: host.id, label: host.label, sshTarget: null, reachable: true, latencyMs: Math.max(0, Date.now() - started),
-      hostname: hostname().split(".")[0] || host.id, platform: platform(), arch: arch(), load: loadavg()[0], freeMemoryGb: freemem() / 1024 ** 3,
-      cpus: Math.max(1, cpus().length), memoryGb: Math.round(totalmem() / 1024 ** 3), diskFree: "local",
-      tools: { git: Bun.which("git"), bun: Bun.which("bun"), node: Bun.which("node"), gh: Bun.which("gh"), sandboxTool: existsSync("/usr/bin/sandbox-exec") ? "sandbox-exec" : (Bun.which("bwrap") ? "bwrap" : null) },
-      fleetHomeExists: existsSync(fhPath), shimsInstalled: existsSync(join(roleShimsDir(join(fhPath, "shims"), "worker"), "fleet-worker")), probedAt: Date.now(),
-    };
+export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number }): Promise<HostCommandResult> {
+  const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
+  let fullCmd = command;
+  if (host.sshTarget) {
+    const envPrefix = opts?.env ? Object.entries(opts.env).map(([k, v]) => `${k}=${shellQuote(v)}`).join(" ") : "";
+    const cd = opts?.cwd ? `cd ${resolveRemotePathExpr(opts.cwd)} && ` : "";
+    fullCmd = `${cd}${envPrefix ? `${envPrefix} ` : ""}${command}`;
   }
-  const fh = resolveRemotePathExpr(host.fleetHome || "~/.fleet-v4");
-  const cmd = [
-    'echo "HOST=$(hostname -s 2>/dev/null || hostname)"', 'echo "OS=$(uname -s | tr A-Z a-z)"', 'echo "ARCH=$(uname -m)"',
-    'echo "CPUS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 1)"',
-    'echo "LOAD=$(awk \'{print $1}\' /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg | awk \'{print $2}\')"',
-    'echo "FREE_GB=$(awk \'/MemAvailable/{print $2/1048576}\' /proc/meminfo 2>/dev/null || vm_stat | awk \'/page size/{s=$8} /Pages free/{print $3*s/1073741824}\')"',
-    'echo "MEM_BYTES=$(sysctl -n hw.memsize 2>/dev/null || awk \'/MemTotal/{print $2*1024}\' /proc/meminfo 2>/dev/null || echo 0)"',
-    'echo "DISK=$(df -h "$HOME" 2>/dev/null | awk \'NR==2{print $4}\')"',
-    'echo "GIT=$(command -v git 2>/dev/null || true)"', 'echo "BUN=$(command -v bun 2>/dev/null || true)"', 'echo "NODE=$(command -v node 2>/dev/null || true)"', 'echo "GH=$(command -v gh 2>/dev/null || true)"',
-    'if [ -x /usr/bin/sandbox-exec ]; then echo "SANDBOX=sandbox-exec"; elif command -v bwrap >/dev/null 2>&1; then echo "SANDBOX=bwrap"; else echo "SANDBOX="; fi',
-    `[ -d ${fh} ] && echo "FLEET_HOME=1" || echo "FLEET_HOME=0"`, `[ -x ${fh}/shims/fleet-worker ] && [ ! -e ${fh}/shims/git ] && [ ! -e ${fh}/shims/gh ] && echo "SHIMS=1" || echo "SHIMS=0"`,
-  ].join("; ");
-  const res = await runOnHost(host, cmd, { timeoutMs: 12_000 });
-  if (!res.ok) return { hostId: host.id, label: host.label, sshTarget: host.sshTarget, reachable: false, latencyMs: res.durationMs, hostname: host.id, platform: "unknown", arch: "unknown", cpus: 0, memoryGb: 0, diskFree: "unknown", tools: { git: null, bun: null, node: null, gh: null, sandboxTool: null }, fleetHomeExists: false, shimsInstalled: false, error: (res.stderr || res.stdout || `SSH exited with code ${res.exitCode}`).trim().slice(0, 400), probedAt: Date.now() };
-  const kv = parseKeyValues(res.stdout), mem = Number(kv["MEM_BYTES"] || "0");
-  return {
-    hostId: host.id, label: host.label, sshTarget: host.sshTarget, reachable: true, latencyMs: res.durationMs,
-    hostname: kv["HOST"] || host.id, platform: kv["OS"] || "unknown", arch: kv["ARCH"] || "unknown",
-    cpus: Math.max(1, Number(kv["CPUS"] || "1") || 1), memoryGb: mem > 0 ? Math.round(mem / 1024 ** 3) : 0,
-    load: Number(kv["LOAD"]), freeMemoryGb: Number(kv["FREE_GB"]), diskFree: kv["DISK"] || "unknown",
-    tools: { git: kv["GIT"] || null, bun: kv["BUN"] || null, node: kv["NODE"] || null, gh: kv["GH"] || null, sandboxTool: kv["SANDBOX"] || null },
-    fleetHomeExists: kv["FLEET_HOME"] === "1", shimsInstalled: kv["SHIMS"] === "1", probedAt: Date.now(),
-  };
+  const argv = host.sshTarget ? ["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -lc ${shellQuote(fullCmd)}`] : ["/bin/sh", "-lc", command];
+  try {
+    const proc = Bun.spawn(argv, {
+      cwd: host.sshTarget ? undefined : (opts?.cwd ? expandHome(opts.cwd) : undefined),
+      env: host.sshTarget ? process.env : { ...process.env, ...opts?.env },
+      stdout: "pipe", stderr: "pipe", timeout: timeoutMs,
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    return { ok: exitCode === 0, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - startedAt };
+  } catch (error) {
+    return { ok: false, exitCode: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error), durationMs: Date.now() - startedAt };
+  }
 }
 
-export const remoteSkillsRoot = (worktree: string) => posix.resolve(worktree, "../../skills");
-
-export async function provisionSkills(host: HostConfig, worktree: string, skills: Skill[]) {
-  const target = host.sshTarget;
-  if (!target || !skills.length) return skills;
-  const root = remoteSkillsRoot(worktree), ready = await runOnHost(host, `mkdir -p ${shellQuote(root)}`);
-  if (!ready.ok) throw Error(`Cannot provision skills: ${ready.stderr}`);
-  return Promise.all(skills.map(async (skill) => {
-    const dir = posix.join(root, skill.name);
-    const proc = Bun.spawn(["rsync", "-rlc", "--safe-links", "--delete", "-e", ["ssh", ...SSH_ARGS].join(" "), "--", `${skill.dir}/`, `${target}:${shellQuote(`${dir}/`)}`], { env: { ...process.env, RSYNC_OLD_ARGS: "1" }, stdout: "ignore", stderr: "pipe", timeout: 60_000 });
-    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-    if (code) throw Error(`Cannot sync skill ${skill.name}: ${stderr.trim()}`);
-    const protect = await runOnHost(host, `find ${shellQuote(dir)} -type f -exec chmod a-w {} +`);
-    if (!protect.ok) throw Error(`Cannot protect skill ${skill.name}: ${protect.stderr.trim()}`);
-    return { ...skill, dir };
-  }));
+export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
+  const startedAt = Date.now();
+  if (!host.sshTarget) {
+    const bin = (n: string) => Bun.which(n) ?? null;
+    const fleetHome = expandHome(host.fleetHome);
+    return {
+      hostId: host.id, label: host.label, sshTarget: null, reachable: true, latencyMs: Date.now() - startedAt,
+      platform: platform(), arch: arch(), hostname: hostname(), cpus: cpus().length,
+      memoryGb: Math.round((totalmem() / 1024 ** 3) * 10) / 10, freeMemoryGb: Math.round((freemem() / 1024 ** 3) * 10) / 10,
+      loadAvg1m: Math.round((loadavg()[0] ?? 0) * 100) / 100, fleetHome,
+      shimsInstalled: existsSync(join(fleetHome, "shims", "worker", "fleet-worker")),
+      tools: { git: bin("git"), bun: bin("bun"), node: bin("node"), gh: bin("gh") }, checkedAt: Date.now(),
+    };
+  }
+  const probeScript = [
+    'echo "OS=$(uname -s)"; echo "ARCH=$(uname -m)"; echo "HOST=$(hostname)"',
+    'echo "CPUS=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)"',
+    'echo "MEM=$(awk \'/MemTotal/{printf "%.1f", $2/1048576}\' /proc/meminfo 2>/dev/null || sysctl -n hw.memsize 2>/dev/null | awk \'{printf "%.1f", $1/1073741824}\' || echo 0)"',
+    'echo "FREE=$(awk \'/MemAvailable/{printf "%.1f", $2/1048576}\' /proc/meminfo 2>/dev/null || echo 0)"',
+    'echo "LOAD=$(uptime | awk -F\'load averages?: \' \'{print $2}\' | awk -F\',| \' \'{print $1}\' || echo 0)"',
+    `FH=${resolveRemotePathExpr(host.fleetHome)}; echo "FH=$FH"; [ -x "$FH/shims/worker/fleet-worker" ] && echo "SHIMS=1" || echo "SHIMS=0"`,
+    'for b in git bun node gh; do p=$(command -v "$b" 2>/dev/null || true); echo "BIN_$b=$p"; done',
+  ].join("; ");
+  const res = await runOnHost(host, probeScript, { timeoutMs: 15_000 });
+  if (!res.ok) return { hostId: host.id, label: host.label, sshTarget: host.sshTarget, reachable: false, latencyMs: Date.now() - startedAt, platform: "unknown", arch: "unknown", hostname: host.sshTarget, cpus: 0, memoryGb: 0, freeMemoryGb: 0, loadAvg1m: 0, fleetHome: host.fleetHome, shimsInstalled: false, tools: { git: null, bun: null, node: null, gh: null }, checkedAt: Date.now(), error: (res.stderr || res.stdout || "SSH unreachable").trim().slice(0, 300) };
+  const kv = parseKeyValues(res.stdout);
+  return {
+    hostId: host.id, label: host.label, sshTarget: host.sshTarget, reachable: true, latencyMs: Date.now() - startedAt,
+    platform: (kv["OS"] || "linux").toLowerCase(), arch: kv["ARCH"] || "unknown", hostname: kv["HOST"] || host.sshTarget,
+    cpus: Number(kv["CPUS"]) || 1, memoryGb: Number(kv["MEM"]) || 0, freeMemoryGb: Number(kv["FREE"]) || 0, loadAvg1m: Number(kv["LOAD"]) || 0,
+    fleetHome: kv["FH"] || host.fleetHome, shimsInstalled: kv["SHIMS"] === "1",
+    tools: { git: kv["BIN_git"] || null, bun: kv["BIN_bun"] || null, node: kv["BIN_node"] || null, gh: kv["BIN_gh"] || null }, checkedAt: Date.now(),
+  };
 }
 
 export async function bootstrapRemoteHost(host: HostConfig): Promise<HostProbeResult> {
   if (!host.sshTarget) return probeHost(host);
-  const res = await runOnHost(host, [`FLEET_DIR=${resolveRemotePathExpr(host.fleetHome || "~/.fleet-v4")}`, 'mkdir -p "$FLEET_DIR/workspaces" "$FLEET_DIR/shims"', 'rm -f "$FLEET_DIR/shims/git" "$FLEET_DIR/shims/gh"', `cat > "$FLEET_DIR/shims/fleet-worker" << 'FLEET_SHIM_EOF'\n${FLEET_WORKER_SHIM}FLEET_SHIM_EOF`, 'chmod 755 "$FLEET_DIR/shims/fleet-worker" && ln -sf fleet-worker "$FLEET_DIR/shims/fleet"'].join("\n"), { timeoutMs: 20_000 });
-  const probed = await probeHost(host);
-  return res.ok ? probed : { ...probed, error: (res.stderr || res.stdout || "Remote bootstrap failed").trim().slice(0, 400) };
+  const b64 = Buffer.from(FLEET_WORKER_SHIM, "utf8").toString("base64");
+  const cmd = `set -eu; FH=${resolveRemotePathExpr(host.fleetHome)}; mkdir -p "$FH/shims/worker" "$FH/repos" "$FH/workspaces"; printf %s ${shellQuote(b64)} | base64 -d > "$FH/shims/worker/fleet-worker"; chmod +x "$FH/shims/worker/fleet-worker"`;
+  const res = await runOnHost(host, cmd, { timeoutMs: 25_000 });
+  const probe = await probeHost(host);
+  return res.ok ? probe : { ...probe, shimsInstalled: false, error: (res.stderr || res.stdout || "Bootstrap failed").trim().slice(0, 300) };
 }
 
-type TailscaleStatus = { Self?: { HostName?: string; DNSName?: string; TailscaleIPs?: string[] }; Peer?: Record<string, { HostName?: string; OS?: string; Online?: boolean; TailscaleIPs?: string[] }> } | null;
-let tailscaleCache: { at: number; value: TailscaleStatus } | null = null, tailscaleInflight: Promise<TailscaleStatus> | null = null;
-const cachedTailscale = () => (tailscaleCache && Date.now() - tailscaleCache.at < 15_000 ? tailscaleCache : null);
-
-export async function refreshTailscaleStatus(): Promise<TailscaleStatus> {
-  if (cachedTailscale()) return tailscaleCache!.value;
-  return tailscaleInflight ??= (async () => {
-    try {
-      const proc = Bun.spawn(["tailscale", "status", "--json"], { stdout: "pipe", stderr: "ignore" }), [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-      return (tailscaleCache = { at: Date.now(), value: code === 0 ? (JSON.parse(stdout) as TailscaleStatus) : null }).value;
-    } catch { return (tailscaleCache = { at: Date.now(), value: null }).value; } finally { tailscaleInflight = null; }
-  })();
-}
-
-function readTailscaleStatus(): TailscaleStatus {
-  if (cachedTailscale()) return tailscaleCache!.value;
-  const res = Bun.spawnSync(["tailscale", "status", "--json"]);
-  let value: TailscaleStatus = null;
-  if (res.exitCode === 0) try { value = JSON.parse(res.stdout.toString()) as TailscaleStatus; } catch {}
-  return (tailscaleCache = { at: Date.now(), value }).value;
-}
-
-export const getLocalTailscaleInfo = () => { const ts = readTailscaleStatus(); return { hostname: ts?.Self?.HostName ?? null, ip: ts?.Self?.TailscaleIPs?.[0] ?? null }; };
-export type PeerDiscovery = false | typeof discoverNetworkPeers;
-
-export function discoverNetworkPeers(configuredHosts: readonly HostConfig[], onError?: (detail: string) => void): DiscoveredPeer[] {
-  const peers = new Map<string, DiscoveredPeer>(), cfgTargets = new Set(configuredHosts.map((h) => (h.sshTarget ?? h.id).toLowerCase())), cfgIds = new Set(configuredHosts.map((h) => h.id.toLowerCase()));
-  for (const p of Object.values(readTailscaleStatus()?.Peer ?? {})) {
-    const name = (p.HostName ?? "").trim(), os = (p.OS ?? "unknown").toLowerCase();
-    if (!name || os === "ios" || os === "android") continue;
-    const id = name.toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-"), ip = p.TailscaleIPs?.[0] ?? null;
-    peers.set(id, { id, label: name, sshTarget: name, source: "tailscale", os, online: Boolean(p.Online), ip, alreadyConfigured: cfgIds.has(id) || cfgTargets.has(name.toLowerCase()) || Boolean(ip && cfgTargets.has(ip)) });
+interface TailscaleStatus { Self?: { HostName?: string; DNSName?: string; TailscaleIPs?: string[]; OS?: string }; Peer?: Record<string, { HostName?: string; DNSName?: string; TailscaleIPs?: string[]; OS?: string; Online?: boolean }> }
+let cachedTailscale: { at: number; value: TailscaleStatus | null } | null = null;
+const readTailscaleSync = (): TailscaleStatus | null => {
+  for (const bin of tailscaleBins) {
+    const p = Bun.which(bin) ?? (existsSync(bin) ? bin : null); if (!p) continue;
+    try { const r = Bun.spawnSync([p, "status", "--json"], { stdout: "pipe", stderr: "pipe" }); if (r.exitCode === 0) return JSON.parse(new TextDecoder().decode(r.stdout)) as TailscaleStatus; } catch {}
   }
-  let config = "";
-  try { config = readFileSync(join(homedir(), ".ssh", "config"), "utf8"); } catch (e) { onError?.(e instanceof Error ? e.message : String(e)); }
-  for (const line of config.split("\n")) {
-    for (const token of /^\s*Host\s+(.+)$/iu.exec(line)?.[1]?.trim().split(/\s+/u) ?? []) {
-      if (!token || token.includes("*") || token.includes("?")) continue;
-      const id = token.toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-");
-      if (!peers.has(id)) peers.set(id, { id, label: token, sshTarget: token, source: "ssh_config", os: "ssh", online: true, ip: null, alreadyConfigured: cfgIds.has(id) || cfgTargets.has(token.toLowerCase()) });
+  return null;
+};
+
+export async function refreshTailscaleStatus(): Promise<TailscaleStatus | null> {
+  if (cachedTailscale && Date.now() - cachedTailscale.at < 30_000) return cachedTailscale.value;
+  for (const bin of tailscaleBins) {
+    const p = Bun.which(bin) ?? (existsSync(bin) ? bin : null); if (!p) continue;
+    try {
+      const proc = Bun.spawn([p, "status", "--json"], { stdout: "pipe", stderr: "pipe", timeout: 5_000 });
+      const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+      if (code === 0) { const v = JSON.parse(out) as TailscaleStatus; cachedTailscale = { at: Date.now(), value: v }; return v; }
+    } catch {}
+  }
+  cachedTailscale = { at: Date.now(), value: null };
+  return null;
+}
+
+export function getTailscaleSelfIp(): string | null {
+  const ts = cachedTailscale?.value ?? readTailscaleSync();
+  return ts?.Self?.TailscaleIPs?.find((ip) => !ip.includes(":")) ?? ts?.Self?.TailscaleIPs?.[0] ?? null;
+}
+
+export function getLocalTailscaleInfo(): { readonly ip: string | null; readonly dnsName: string | null; readonly hostName: string | null } {
+  const ts = cachedTailscale?.value ?? readTailscaleSync();
+  return {
+    ip: ts?.Self?.TailscaleIPs?.find((ip) => !ip.includes(":")) ?? ts?.Self?.TailscaleIPs?.[0] ?? null,
+    dnsName: ts?.Self?.DNSName?.replace(/\.$/u, "") ?? null,
+    hostName: ts?.Self?.HostName ?? null,
+  };
+}
+
+export function discoverNetworkPeers(configuredHosts: readonly HostConfig[], _onError?: (detail: string) => void): DiscoveredPeer[] {
+  return discoverPeers(configuredHosts);
+}
+
+export function discoverPeers(configuredHosts: readonly HostConfig[], override?: PeerDiscovery): DiscoveredPeer[] {
+  const cfgIds = new Set(configuredHosts.map((h) => h.id.toLowerCase()));
+  const cfgTargets = new Set(configuredHosts.map((h) => h.sshTarget?.toLowerCase()).filter(Boolean));
+  if (override) return override().map((p) => ({ ...p, alreadyConfigured: cfgIds.has(p.id.toLowerCase()) || cfgTargets.has(p.sshTarget.toLowerCase()) }));
+  const peers = new Map<string, DiscoveredPeer>();
+  const ts = cachedTailscale?.value ?? readTailscaleSync();
+  for (const peer of Object.values(ts?.Peer ?? {})) {
+    const label = peer.HostName || peer.DNSName?.replace(/\.$/u, "") || "";
+    const ip = peer.TailscaleIPs?.find((x) => !x.includes(":")) ?? peer.TailscaleIPs?.[0] ?? null;
+    const sshTarget = peer.DNSName?.replace(/\.$/u, "") || label || ip || "";
+    if (!sshTarget) continue;
+    const id = (label || sshTarget).toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-");
+    peers.set(id, { id, label: label || sshTarget, sshTarget, source: "tailscale", os: peer.OS || "unknown", online: Boolean(peer.Online), ip, alreadyConfigured: cfgIds.has(id) || cfgTargets.has(sshTarget.toLowerCase()) });
+  }
+  const sshCfg = join(homedir(), ".ssh", "config");
+  if (existsSync(sshCfg)) {
+    for (const line of readFileSync(sshCfg, "utf8").split("\n")) {
+      const m = /^\s*Host\s+(.+)$/iu.exec(line); if (!m) continue;
+      for (const token of m[1]!.trim().split(/\s+/u)) {
+        if (!token || token.includes("*") || token.includes("?")) continue;
+        const id = token.toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-");
+        if (!peers.has(id)) peers.set(id, { id, label: token, sshTarget: token, source: "ssh_config", os: "ssh", online: true, ip: null, alreadyConfigured: cfgIds.has(id) || cfgTargets.has(token.toLowerCase()) });
+      }
     }
   }
   return [...peers.values()].sort((a, b) => Number(b.online) - Number(a.online) || a.id.localeCompare(b.id));
@@ -238,34 +224,35 @@ export async function remoteAttachmentRefs(host: HostConfig, prompt: string) {
   if (!target || !prompt.includes(`${attachmentRoot}/`)) return prompt;
   return rewriteAttachmentRefs(prompt, async (source, name) => {
     const proc = Bun.spawn(["ssh", ...SSH_ARGS, "--", target, `/bin/sh -c ${shellQuote(remoteUploadScript(name))}`], { stdin: Bun.file(source), stdout: "pipe", stderr: "ignore", timeout: 120_000 });
-    const [code, path] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-    if (code || !path.startsWith("/")) throw Error(`Remote attachment transfer failed: ${name}`);
-    return path;
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    if (code !== 0 || !out.trim()) throw new Error(`Failed uploading attachment ${name} to ${host.id}`);
+    return out.trim();
   });
 }
 
-export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig; readonly worktreePath: string; readonly baseBranch: string; readonly extraEnv?: Record<string, string>; readonly sandboxRepo?: string; readonly skillsRoot?: string; readonly review?: ReviewLaunch }): ExecutionEnv {
-  const shimsDirExpr = `${resolveRemotePathExpr(opts.host.fleetHome || "~/.fleet-v4")}/shims`, resolveRemote = (p: string) => posix.resolve(opts.worktreePath, p);
-  const run = (cmd: string, options?: Parameters<typeof runOnHost>[2]) => {
-    if (opts.review) return reviewExec(opts.host, opts.review, cmd);
-    const root = opts.skillsRoot;
-    if (root && !opts.sandboxRepo) {
-      const profile = `(version 1)(allow default)(deny file-write* (subpath ${JSON.stringify(root)}))`, shell = `/bin/sh -c ${shellQuote(cmd)}`;
-      cmd = `if [ "$(uname -s)" = Darwin ]; then exec /usr/bin/sandbox-exec -p ${shellQuote(profile)} ${shell}; else exec bwrap --bind / / --dev-bind /dev /dev --ro-bind ${shellQuote(root)} ${shellQuote(root)} ${shell}; fi`;
-    }
-    return runOnHost(opts.host, opts.sandboxRepo ? `set -eu; wt=${shellQuote(opts.worktreePath)}; common=$(cd ${resolveRemotePathExpr(opts.sandboxRepo)}/.git && pwd -P); admin=$(git -C "$wt" rev-parse --absolute-git-dir)
-test "$(dirname "$admin")" = "$common/worktrees" && test "$(cat "$admin/gitdir")" = "$wt/.git" || exit 126; export FLEET_WORKER_SANDBOX=1
-if [ "$(uname -s)" = Linux ]; then
-  set -- bwrap --die-with-parent --ro-bind / / --proc /proc --dev /dev --tmpfs /dev/shm --tmpfs /tmp --bind "$wt" "$wt"
-  for p in "$admin" "$common/objects" "$common/refs/heads" "$common/logs/refs/heads" "$HOME/.cache" "$HOME/.bun"; do [ ! -d "$p" ] || set -- "$@" --bind "$p" "$p"; done
-  for p in ${resolveRemotePathExpr(opts.host.fleetHome)}/secrets "$HOME/.ssh" "$HOME/.aws" "$HOME/.gnupg" "$HOME/.fleet-secrets"; do [ ! -d "$p" ] || set -- "$@" --tmpfs "$p"; done
-  exec "$@" --chdir ${shellQuote(options?.cwd ?? opts.worktreePath)} /bin/sh -c ${shellQuote(cmd)}
-fi
-profile='(version 1)(allow default)(deny file-write*)'
-for p in "$wt" "$admin" "$common/objects" "$common/refs/heads" "$common/logs/refs/heads" "$(getconf DARWIN_USER_TEMP_DIR)"; do profile="$profile(allow file-write* (subpath \\"$p\\"))"; done
-for p in ${resolveRemotePathExpr(opts.host.fleetHome)}/secrets "$HOME/.ssh" "$HOME/.aws" "$HOME/.gnupg" "$HOME/.fleet-secrets"; do profile="$profile(deny file-read* (subpath \\"$p\\"))"; done
-exec sandbox-exec -p "$profile" /bin/sh -c ${shellQuote(cmd)}` : cmd, options);
-  };
+export const remoteSkillsRoot = (worktreePath: string) => posix.join(posix.dirname(worktreePath), ".fleet-skills", posix.basename(worktreePath));
+
+export async function provisionSkills(host: HostConfig, worktreePath: string, skills: readonly Skill[]): Promise<Skill[]> {
+  if (!host.sshTarget || !skills.length) return [...skills];
+  const root = remoteSkillsRoot(worktreePath);
+  const tar = Bun.spawn(["tar", "-cf", "-", ...skills.flatMap((s) => ["-C", join(s.dir, ".."), posix.basename(s.dir)])], { stdout: "pipe", stderr: "pipe" });
+  const ssh = Bun.spawn(["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -c ${shellQuote(`set -eu; rm -rf ${shellQuote(root)}; mkdir -p ${shellQuote(root)}; tar -xf - -C ${shellQuote(root)}`)}`], { stdin: tar.stdout, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  const [c1, c2] = await Promise.all([tar.exited, ssh.exited]);
+  if (c1 !== 0 || c2 !== 0) return [...skills];
+  return skills.map((s) => ({ ...s, dir: posix.join(root, s.name) }));
+}
+
+export function createLocalWorkerExecutionEnv(opts: { readonly worktreePath: string; readonly shimsDir: string; readonly extraEnv?: Record<string, string> }): ExecutionEnv {
+  return new NodeExecutionEnv({
+    cwd: opts.worktreePath,
+    shellEnv: { ...process.env, PATH: `${roleShimsDir(opts.shimsDir, "worker")}:${process.env["PATH"] ?? ""}`, ...opts.extraEnv },
+  });
+}
+
+export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig; readonly worktreePath: string; readonly extraEnv?: Record<string, string> }): ExecutionEnv {
+  const shimsDirExpr = `${resolveRemotePathExpr(opts.host.fleetHome)}/shims/worker`;
+  const resolveRemote = (p: string) => (posix.isAbsolute(p) ? posix.normalize(p) : posix.resolve(opts.worktreePath, p));
+  const run = (cmd: string, options?: Parameters<typeof runOnHost>[2]) => runOnHost(opts.host, cmd, options);
   const remoteFileInfo = async (p: string): Promise<Result<FileInfo, FileError>> => {
     const abs = resolveRemote(p), q = shellQuote(abs);
     const res = await run(`if [ ! -e ${q} ] && [ ! -L ${q} ]; then echo "NF"; exit 0; fi; K=other; [ -L ${q} ] && K=symlink || { [ -d ${q} ] && K=directory || { [ -f ${q} ] && K=file; }; }; S=$(wc -c < ${q} 2>/dev/null || echo 0); M=$(stat -c %Y ${q} 2>/dev/null || stat -f %m ${q} 2>/dev/null || echo 0); echo "$K|$S|$M"`, { timeoutMs: 15_000 });
@@ -285,7 +272,7 @@ exec sandbox-exec -p "$profile" /bin/sh -c ${shellQuote(cmd)}` : cmd, options);
     id: `ssh:${opts.host.id}`, cwd: opts.worktreePath,
     exec: async (command: string | readonly string[], options: ShellExecOptions | undefined, context: Context): Promise<Result<ShellExecResult, ExecutionError>> => {
       const cmdText = typeof command === "string" ? command : command.map(shellQuote).join(" ");
-      const res = await run(opts.review ? cmdText : `export PATH=${shimsDirExpr}:"$PATH"; ${cmdText}`, { cwd: options?.cwd ?? opts.worktreePath, env: { FLEET_BASE_BRANCH: opts.baseBranch, ...opts.extraEnv, ...options?.env }, timeoutMs: options?.timeout ?? 120_000 });
+      const res = await run(`export PATH=${shimsDirExpr}:"$PATH"; ${cmdText}`, { cwd: options?.cwd ?? opts.worktreePath, env: { ...opts.extraEnv, ...options?.env }, timeoutMs: options?.timeout ?? 120_000 });
       if (res.stdout) options?.onOutput?.(res.stdout, context, { stream: "stdout" });
       if (res.stderr) options?.onOutput?.(res.stderr, context, { stream: "stderr" });
       return { ok: true, value: { exitCode: res.exitCode } };
@@ -305,10 +292,9 @@ exec sandbox-exec -p "$profile" /bin/sh -c ${shellQuote(cmd)}` : cmd, options);
     },
     writeFile: async (p, content) => {
       const abs = resolveRemote(p);
-      if (opts.review) return err(new FileError("unknown", "Review is read-only", abs));
       const res = await run(`mkdir -p ${shellQuote(posix.dirname(abs))} && printf %s ${shellQuote(Buffer.from(content).toString("base64"))} | base64 -d > ${shellQuote(abs)}`, { timeoutMs: 30_000 });
       return res.ok ? ok(undefined) : err(new FileError("unknown", res.stderr || "Remote write failed", abs));
     },
   };
-  return new Proxy(new NodeExecutionEnv({ cwd: process.cwd() }), { get: (target, prop, receiver) => (Object.hasOwn(overrides, prop) ? overrides[prop as keyof ExecutionEnv] : opts.review || opts.sandboxRepo ? undefined : Reflect.get(target, prop, receiver)) });
+  return new Proxy(new NodeExecutionEnv({ cwd: process.cwd() }), { get: (target, prop, receiver) => (Object.hasOwn(overrides, prop) ? overrides[prop as keyof ExecutionEnv] : Reflect.get(target, prop, receiver)) });
 }

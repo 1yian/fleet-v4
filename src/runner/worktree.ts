@@ -1,153 +1,208 @@
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Card } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
-import { parseKeyValues, probeHost, resolveRemotePathExpr, runOnHost, runOnHostSync, shellQuote } from "./hosts.ts";
+import { probeHost, runOnHost, shellQuote } from "./hosts.ts";
 
-export interface ManagedCloneResult { readonly ok: boolean; readonly managedPath: string; readonly cloneOrigin: string; readonly baseBranch: string; readonly freshlyCloned: boolean; readonly error?: string; }
-export interface ProvisionedWorktree { readonly worktreePath: string; readonly branchName: string; readonly repoPath: string; readonly baseBranch: string; readonly cowCloned: readonly string[]; readonly startupLog: string; readonly startupOk: boolean; readonly startupDurationMs: number; }
-export interface StartupScriptResult { readonly ok: boolean; readonly exitCode: number; readonly durationMs: number; readonly scrubbedOutput: string; readonly redactionCount: number; }
+export interface ProvisionResult { readonly worktreePath: string; readonly branchName: string; readonly cowCloned: readonly string[]; readonly startupOk: boolean; readonly startupLog: string; readonly startupDurationMs: number; }
+export type HostRepo = { readonly host: HostConfig; readonly path: string };
 
-const isGitRemoteUrl = (raw: string) => /^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(raw.trim());
-const exec = promisify(execFile), gitExec = async (cwd: string, ...args: string[]) => (await exec("git", ["-C", expandHome(cwd), ...args], { timeout: 120_000 })).stdout.trim();
-export const privateStore = (worktree: string): string => join(dirname(worktree), ".git-stores", basename(worktree));
+const gitLocal = (cwd: string, args: readonly string[]) => {
+  const proc = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, stdout: "pipe", stderr: "pipe" });
+  return { ok: proc.exitCode === 0, stdout: new TextDecoder().decode(proc.stdout).trim(), stderr: new TextDecoder().decode(proc.stderr).trim() };
+};
+const gitHost = (host: HostConfig, cwd: string, args: readonly string[], timeoutMs = 120_000) =>
+  runOnHost(host, `GIT_TERMINAL_PROMPT=0 git ${args.map(shellQuote).join(" ")}`, { cwd, timeoutMs });
+const slug = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9._-]/gu, "-");
+const cloneSource = (source: string, host: HostConfig) => (!host.sshTarget && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(source) ? expandHome(source) : source);
+const hasOrigin = (host: HostConfig, path: string) => runOnHost(host, `git -C ${shellQuote(path)} remote get-url origin >/dev/null 2>&1`, { timeoutMs: 10_000 });
 
-export async function createPrivateWorktree(repo: string, worktree: string, branch: string, start: string, parent?: string): Promise<void> {
-  const store = privateStore(worktree);
-  if (existsSync(store)) await gitExec(store, "worktree", "prune", "--expire=now");
-  else {
-    mkdirSync(dirname(store), { recursive: true });
-    const temp = mkdtempSync(`${store}.`);
-    try {
-      await gitExec(repo, "clone", "-q", "--mirror", "--shared", "--ref-format=reftable", "--", ".", temp);
-      await gitExec(temp, "config", "--unset", "remote.origin.mirror");
-      await gitExec(temp, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
-      await gitExec(temp, "remote", "set-url", "origin", await gitExec(repo, "remote", "get-url", "origin").catch(() => repo));
-      renameSync(temp, store);
-    } finally { rmSync(temp, { recursive: true, force: true }); }
+export async function fetchOriginBase(repo: RepoConfig, host: HostConfig): Promise<{ ok: boolean; reason?: string }> {
+  const path = host.sshTarget ? repo.path : expandHome(repo.path);
+  if (!(await hasOrigin(host, path)).ok) return { ok: true };
+  const branch = repo.baseBranch || "main";
+  const fetched = await gitHost(host, path, ["fetch", "--prune", "origin", branch], 120_000);
+  if (!fetched.ok) return { ok: false, reason: fetched.stderr.trim() || "git fetch failed" };
+  const cur = await gitHost(host, path, ["rev-parse", "--abbrev-ref", "HEAD"], 10_000);
+  if (cur.ok && cur.stdout.trim() === branch) {
+    const ff = await gitHost(host, path, ["merge", "--ff-only", `refs/remotes/origin/${branch}`], 30_000);
+    if (!ff.ok) return { ok: false, reason: `Base branch '${branch}' diverged from origin/${branch}.` };
   }
-  if (parent && existsSync(privateStore(parent))) { await gitExec(store, "fetch", "--no-tags", privateStore(parent), `refs/heads/${start}`); start = "FETCH_HEAD"; }
-  if (await gitExec(store, "show-ref", "--verify", `refs/heads/${branch}`).then(() => true, () => false)) await gitExec(store, "worktree", "add", "-q", worktree, branch);
-  else await gitExec(store, "worktree", "add", "-q", "-b", branch, worktree, start);
+  return { ok: true };
 }
 
-export async function publishPrivateBranch(repo: string, worktree: string, branch: string, head: string): Promise<void> {
-  const store = privateStore(worktree);
-  if (!existsSync(store)) return;
-  if (branch !== `fleet/${basename(worktree)}` || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head)) throw Error("Invalid private branch publication.");
-  const ref = `refs/heads/${branch}`;
-  if (await gitExec(store, "rev-parse", "--verify", ref) !== head) throw Error(`Private branch ${branch} changed since verification.`);
-  const old = await gitExec(repo, "rev-parse", "--verify", "--quiet", ref).catch(() => "");
-  await gitExec(repo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", store, head);
-  await gitExec(repo, "update-ref", "--no-deref", ref, head, old);
+export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: string, dstRef = srcRef): Promise<void> {
+  const dstPath = to.host.sshTarget ? to.path : expandHome(to.path), srcPath = from.host.sshTarget ? from.path : expandHome(from.path);
+  if (from.host.id === to.host.id) {
+    if (srcPath === dstPath && srcRef === dstRef) return;
+    const res = await gitHost(to.host, dstPath, ["fetch", srcPath, `+refs/heads/${srcRef}:refs/heads/${dstRef}`]);
+    if (!res.ok) throw new Error(`Local branch transfer failed: ${res.stderr}`);
+    return;
+  }
+  const id = crypto.randomUUID(), srcBundle = `/tmp/fleet-xfer-src-${id}.bundle`, dstBundle = `/tmp/fleet-xfer-dst-${id}.bundle`;
+  try {
+    const mk = await gitHost(from.host, srcPath, ["bundle", "create", srcBundle, `refs/heads/${srcRef}`]);
+    if (!mk.ok) throw new Error(`Bundle creation failed on ${from.host.id}: ${mk.stderr}`);
+    const sshOpts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "--"];
+    const pull = from.host.sshTarget
+      ? Bun.spawn(["ssh", ...sshOpts, from.host.sshTarget, `cat ${shellQuote(srcBundle)}`], { env: process.env, stdout: "pipe", stderr: "pipe" })
+      : null;
+    const push = to.host.sshTarget
+      ? Bun.spawn(["ssh", ...sshOpts, to.host.sshTarget, `cat > ${shellQuote(dstBundle)}`], { env: process.env, stdin: pull ? pull.stdout : Bun.file(srcBundle), stdout: "pipe", stderr: "pipe" })
+      : null;
+    if (push) {
+      const [pCode, sCode] = await Promise.all([pull ? pull.exited : Promise.resolve(0), push.exited]);
+      if (pCode !== 0 || sCode !== 0) throw new Error(`SSH bundle stream failed (${pCode}/${sCode})`);
+    } else if (pull) {
+      await Bun.write(dstBundle, pull.stdout);
+      if ((await pull.exited) !== 0) throw new Error("SSH bundle read failed");
+    }
+    const un = await gitHost(to.host, dstPath, ["fetch", push || pull ? dstBundle : srcBundle, `+refs/heads/${srcRef}:refs/heads/${dstRef}`]);
+    if (!un.ok) throw new Error(`Bundle unpack failed on ${to.host.id}: ${un.stderr}`);
+  } finally {
+    await runOnHost(from.host, `rm -f ${shellQuote(srcBundle)}`, { timeoutMs: 10_000 }).catch(() => {});
+    await runOnHost(to.host, `rm -f ${shellQuote(dstBundle)}`, { timeoutMs: 10_000 }).catch(() => {});
+  }
 }
 
-type Location = { host: HostConfig; path: string };
-
-export async function transferBranch(from: Location, to: Location, branch: string, destination = branch) {
-  const url = (l: Location) => (l.host.sshTarget ? `${l.host.sshTarget}:${l.path.replace(/^~\//u, "")}` : l.path), src = `refs/heads/${branch}`, dst = `refs/heads/${destination}`;
-  const git = async (cmd: string) => { const r = await runOnHost(undefined, `GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -oBatchMode=yes -oConnectTimeout=8' git ${cmd}`, { timeoutMs: 180_000 }); if (!r.ok) throw Error(`Managed branch transfer failed (${branch}): ${r.stderr.trim()}`); };
-  if (!to.host.sshTarget) return git(`-C ${resolveRemotePathExpr(to.path)} fetch --no-tags ${shellQuote(url(from))} ${shellQuote(`+${src}:${dst}`)}`);
-  if (!from.host.sshTarget) return git(`-C ${resolveRemotePathExpr(from.path)} push ${shellQuote(url(to))} ${shellQuote(`+${src}:${dst}`)}`);
-  const relay = mkdtempSync(join(tmpdir(), "fleet-ref-"));
-  try { await git(`init -q --bare ${shellQuote(relay)}`); await git(`-C ${shellQuote(relay)} fetch --no-tags ${shellQuote(url(from))} ${shellQuote(`${src}:${dst}`)}`); await git(`-C ${shellQuote(relay)} push ${shellQuote(url(to))} ${shellQuote(`+${dst}:${dst}`)}`); }
-  finally { rmSync(relay, { recursive: true, force: true }); }
+export async function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
+  const dstPath = to.host.sshTarget ? to.path : expandHome(to.path);
+  if ((await runOnHost(to.host, `test -d ${shellQuote(dstPath)}/.git`, { timeoutMs: 10_000 })).ok) return;
+  const r = await runOnHost(to.host, `mkdir -p ${shellQuote(dirname(dstPath))} && git init ${shellQuote(dstPath)}`, { timeoutMs: 30_000 });
+  if (!r.ok) throw new Error(`Replica init failed on ${to.host.id}: ${r.stderr}`);
+  const origin = await runOnHost(from.host, `git -C ${shellQuote(from.host.sshTarget ? from.path : expandHome(from.path))} remote get-url origin 2>/dev/null || true`, { timeoutMs: 10_000 });
+  const url = origin.stdout.trim();
+  if (url) await gitHost(to.host, dstPath, ["remote", "add", "origin", url], 15_000).catch(() => {});
 }
 
-export async function initializeReplica(to: Location, origin: Location) {
-  const source = `${origin.host.sshTarget || origin.host.id}:${origin.path.replace(/^~\//u, "")}`;
-  const r = await runOnHost(to.host, `set -e; p=${resolveRemotePathExpr(to.path)}; test -d "$p/.git" || git init -q -b fleet-cache "$p"; git -C "$p" remote get-url origin >/dev/null 2>&1 || git -C "$p" remote add origin ${shellQuote(source)}`);
-  if (!r.ok) throw Error(`Cannot initialize managed clone on ${to.host.id}: ${r.stderr}`);
-}
-
-export async function choosePlacement(card: Card, repo: RepoConfig, hosts: HostConfig[], reservations: () => Card[], decisions: DecisionLayer) {
-  const probes = await Promise.all(hosts.filter((h) => h.enabled).map(async (host) => ({ host, probe: await probeHost(host) }))), cards = reservations().filter((c) => c.id !== card.id);
-  const machines = probes.map(({ host, probe }) => ({ id: host.id, online: probe.reachable, platform: probe.platform, cpus: probe.cpus, load: probe.load ?? null, freeMemoryGb: probe.freeMemoryGb ?? null, sandbox: probe.tools.sandboxTool, tags: host.tags, maxWorkers: host.maxConcurrentWorkers, active: cards.filter((c) => c.host === host.id && c.state === "running").map((c) => ({ id: c.id, project: c.project })), queued: cards.filter((c) => c.host === host.id && c.state === "queued").length }));
-  const text = `${card.title}\n${card.body}`, needs = { browser: /browser|chrom(?:e|ium)|playwright|screenshot/iu.test(text), macSandbox: /seatbelt|sandbox-exec/iu.test(text), linuxSandbox: /bwrap|bubblewrap/iu.test(text), cleoStack: repo.id === "cleo" && /local stack|database|postgres|redis/iu.test(text) };
+export async function choosePlacement(card: Card, repo: RepoConfig, hosts: readonly HostConfig[], activeCards: () => readonly Card[], decisions: DecisionLayer): Promise<{ readonly host: string; readonly reason: string } | null> {
+  const enabled = hosts.filter((h) => h.enabled);
+  const probes = await Promise.all(enabled.map(async (host) => ({ host, probe: await probeHost(host) })));
+  const cards = activeCards();
+  const machines = probes.map(({ host, probe }) => ({
+    id: host.id, online: probe.reachable, platform: probe.platform, cpus: probe.cpus, load: probe.loadAvg1m ?? null, freeMemoryGb: probe.freeMemoryGb ?? null,
+    tags: host.tags, maxWorkers: host.maxConcurrentWorkers,
+    active: cards.filter((c) => c.host === host.id && c.state === "running").map((c) => ({ id: c.id, project: c.project })),
+    queued: cards.filter((c) => c.host === host.id && c.state === "queued").length,
+  }));
   const occ = (m: (typeof machines)[number]) => (m.active.length + m.queued) / m.maxWorkers;
-  const eligible = machines.filter((m) => m.online && m.active.length < m.maxWorkers && (!repo.sandbox || m.sandbox) && (needs.macSandbox === needs.linuxSandbox || m.platform === (needs.macSandbox ? "darwin" : "linux"))).sort((a, b) => occ(a) - occ(b) || (a.load ?? 0) / a.cpus - (b.load ?? 0) / b.cpus || Number(b.id === repo.hostId) - Number(a.id === repo.hostId) || a.id.localeCompare(b.id));
-  const original = eligible.find((m) => m.id === card.host);
-  if (original) return { host: original.id, reason: card.worktreePath ? "Resuming the existing worktree." : "Dispatch reservation is still eligible." };
+  const eligible = machines.filter((m) => m.online && m.active.length < m.maxWorkers)
+    .sort((a, b) => occ(a) - occ(b) || (a.load ?? 0) / a.cpus - (b.load ?? 0) / b.cpus || Number(b.id === repo.hostId) - Number(a.id === repo.hostId) || a.id.localeCompare(b.id));
   if (!eligible.length) return null;
-  const choice = await decisions.decide<string>({ id: "worker-placement", instructions: "Choose the eligible machine best suited to the card's needs, including browser, sandbox proof and local stack. Balance resource use. Preference is a tie breaker.", criteria: Object.fromEntries(eligible.map((m) => [m.id, `Run on ${m.id}`])), abstain: "", state: { machines, needs, card: { title: card.title, body: card.body, project: repo.id, rigor: card.rigor ?? repo.rigor, preference: repo.hostId } } });
-  const selected = choice.outcome === "answered" && eligible.find((m) => m.id === choice.value), m = selected || eligible[0]!;
-  return { host: m.id, reason: `${selected ? `Selected by ${choice.source}` : "Least-loaded eligible machine (fallback)"}: ${m.platform}, ${m.active.length}/${m.maxWorkers} workers.` };
+  if (eligible.length === 1) return { host: eligible[0]!.id, reason: "only eligible online machine" };
+  const choice = await decisions.decide<string>({
+    id: "worker-placement",
+    instructions: "Choose the eligible machine best suited to the card's needs, including platform, browser/local stack requirements, and balanced resource use. Preference is a tie breaker.",
+    criteria: Object.fromEntries(eligible.map((m) => [m.id, `Run on ${m.id}`])),
+    abstain: "",
+    state: { machines, card: { title: card.title, body: card.body, project: repo.id, preference: repo.hostId } },
+  });
+  const chosen = eligible.find((m) => m.id === choice.value);
+  return chosen ? { host: chosen.id, reason: `${choice.source} (${Math.round((choice.confidence ?? 0) * 100)}%)` } : { host: eligible[0]!.id, reason: "least loaded eligible machine" };
 }
 
-export async function ensureManagedClone(opts: { readonly repo: RepoConfig; readonly host?: HostConfig; readonly managedPath: string }): Promise<ManagedCloneResult> {
-  const source = (opts.repo.source || opts.repo.path).trim(), baseBranch = opts.repo.baseBranch || "main", sourceIsUrl = isGitRemoteUrl(source);
-  const res = await runOnHost(opts.host, [
-    `TARGET=${resolveRemotePathExpr(opts.managedPath)}; SRC=${sourceIsUrl ? shellQuote(source) : resolveRemotePathExpr(source)}; mkdir -p "$(dirname "$TARGET")"; ORIGIN="$SRC"; FRESH=0`,
-    sourceIsUrl ? ":" : 'if [ -d "$SRC/.git" ]; then FOUND_REM=$(git -C "$SRC" remote get-url origin 2>/dev/null || true); [ -n "$FOUND_REM" ] && ORIGIN="$FOUND_REM"; fi',
-    'if [ ! -d "$TARGET/.git" ]; then rm -rf "$TARGET"; if ! git clone "$ORIGIN" "$TARGET" >/dev/null 2>&1; then if [ "$ORIGIN" != "$SRC" ] && [ -d "$SRC/.git" ]; then git clone "$SRC" "$TARGET" && ORIGIN="$SRC"; else echo "Clone failed for $ORIGIN" >&2; exit 1; fi; fi; FRESH=1; fi',
-    `BASE=$(git -C "$TARGET" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed "s@^refs/remotes/origin/@@" || true); [ -z "$BASE" ] && BASE=${shellQuote(baseBranch)}`,
-    'echo "MANAGED_PATH=$(cd "$TARGET" && pwd)"; echo "CLONE_ORIGIN=$ORIGIN"; echo "BASE_BRANCH=$BASE"; echo "FRESH=$FRESH"',
-  ].join("\n"), { timeoutMs: 180_000 });
-  if (!res.ok) return { ok: false, managedPath: opts.managedPath, cloneOrigin: source, baseBranch, freshlyCloned: false, error: (res.stderr || res.stdout || "Clone failed").trim().slice(0, 400) };
-  const kv = parseKeyValues(res.stdout);
-  return { ok: true, managedPath: kv["MANAGED_PATH"] || opts.managedPath, cloneOrigin: kv["CLONE_ORIGIN"] || source, baseBranch: kv["BASE_BRANCH"] || baseBranch, freshlyCloned: kv["FRESH"] === "1" };
+export async function ensureManagedClone(opts: { readonly repo: RepoConfig; readonly host: HostConfig; readonly managedPath: string }): Promise<{ readonly ok: boolean; readonly managedPath: string; readonly freshlyCloned: boolean; readonly cloneOrigin: string; readonly baseBranch: string; readonly error?: string }> {
+  const { repo, host, managedPath } = opts, source = cloneSource(repo.source || repo.path, host);
+  const exists = host.sshTarget ? (await runOnHost(host, `test -d ${shellQuote(managedPath)}/.git`, { timeoutMs: 10_000 })).ok : existsSync(join(managedPath, ".git"));
+  if (!exists) {
+    const res = await runOnHost(host, `mkdir -p ${shellQuote(dirname(managedPath))} && GIT_TERMINAL_PROMPT=0 git clone ${shellQuote(source)} ${shellQuote(managedPath)}`, { timeoutMs: 180_000 });
+    if (!res.ok) return { ok: false, managedPath, freshlyCloned: false, cloneOrigin: source, baseBranch: repo.baseBranch, error: res.stderr.trim() || res.stdout.trim() };
+  }
+  const branchRes = await gitHost(host, managedPath, ["symbolic-ref", "--short", "HEAD"], 10_000);
+  const baseBranch = branchRes.ok && branchRes.stdout.trim() ? branchRes.stdout.trim() : repo.baseBranch || "main";
+  return { ok: true, managedPath, freshlyCloned: !exists, cloneOrigin: source, baseBranch };
 }
 
-export async function runStartupScript(worktreePath: string, repo: RepoConfig, secretStore: SecretStore, scrubber: SecretScrubber, timeoutMs = 90_000, host?: HostConfig): Promise<StartupScriptResult> {
+export async function runStartupScript(worktreePath: string, repo: RepoConfig, secretStore: SecretStore, scrubber: SecretScrubber, timeoutMs = 120_000, host?: HostConfig): Promise<{ readonly ok: boolean; readonly exitCode: number; readonly durationMs: number; readonly scrubbedOutput: string; readonly redactionCount: number }> {
   const script = repo.startupScript.trim();
   if (!script) return { ok: true, exitCode: 0, durationMs: 0, scrubbedOutput: "", redactionCount: 0 };
-  const res = await runOnHost(host, script, { cwd: worktreePath, env: { ...secretStore.getEnvForRepo(repo.id), FLEET_REPO_ID: repo.id, FLEET_WORKTREE: worktreePath }, timeoutMs });
-  const scrubbed = scrubber.scrub([res.stdout, res.stderr].filter(Boolean).join("\n").trim());
-  return { ok: res.ok, exitCode: res.exitCode, durationMs: res.durationMs, scrubbedOutput: scrubbed.text.slice(-8000), redactionCount: scrubbed.redacted };
+  const startedAt = Date.now(), secretEnv = secretStore.getEnvForRepo(repo.id);
+  const res = host?.sshTarget
+    ? await runOnHost(host, script, { cwd: worktreePath, env: secretEnv, timeoutMs })
+    : await (async () => {
+        const proc = Bun.spawn(["sh", "-c", script], { cwd: worktreePath, env: { ...process.env, ...secretEnv }, stdout: "pipe", stderr: "pipe" });
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; try { proc.kill("SIGKILL"); } catch {} }, timeoutMs);
+        try {
+          const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+          return { ok: !timedOut && exitCode === 0, exitCode: timedOut ? 124 : exitCode, stdout, stderr: timedOut ? `${stderr}\nStartup script timed out after ${timeoutMs}ms` : stderr };
+        } finally { clearTimeout(timer); }
+      })();
+  const combined = `${res.stdout}${res.stderr ? `\n${res.stderr}` : ""}`.trim(), before = scrubber.getStats().totalRedactions;
+  const scrubbedOutput = scrubber.scrubText(combined), redactionCount = scrubber.getStats().totalRedactions - before;
+  return { ok: res.ok, exitCode: res.exitCode, durationMs: Date.now() - startedAt, scrubbedOutput, redactionCount };
 }
 
-export function seedCowPathsScript(repo: RepoConfig, destinationExpr: string, worktree?: string, useRegisteredSource = true): string {
-  const paths = repo.cowPaths.map((p) => p.replace(/^\/+/u, "")).filter((p) => p && !p.split("/").includes(".."));
-  if (!paths.length) return "";
-  const sources = [worktree, repo.path, useRegisteredSource && repo.source && !isGitRemoteUrl(repo.source) && repo.source].filter((p): p is string => !!p);
-  return `(CACHE_DEST=${destinationExpr}; CACHE_OS=$(uname -s); for rel in ${paths.map(shellQuote).join(" ")}; do dest="$CACHE_DEST/$rel"; [ -e "$dest" ] || [ -L "$dest" ] && continue; src=; for root in ${sources.map(resolveRemotePathExpr).join(" ")}; do [ -e "$root/$rel" ] && { src="$root/$rel"; break; }; done; [ -n "$src" ] || continue; mkdir -p "$(dirname "$dest")"; if [ "$CACHE_OS" = Darwin ]; then cp -cR "$src" "$dest"; else cp --reflink=auto -a "$src" "$dest"; fi; printf 'COW=%s\\n' "$rel"; done)`;
-}
+export async function provisionWorktree(opts: {
+  readonly workspacesDir: string; readonly cardId: string; readonly repo: RepoConfig; readonly host: HostConfig;
+  readonly warmCache?: boolean; readonly resumeRef?: string | null; readonly branchFromRef?: string | null; readonly branchFromWorktree?: string | null;
+  readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
+}): Promise<ProvisionResult> {
+  const { cardId, repo, host } = opts, branchName = `fleet/${slug(cardId)}`;
+  const repoPath = host.sshTarget ? repo.path : expandHome(repo.path);
+  const rootDir = host.sshTarget ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/workspaces/${slug(repo.id)}` : join(opts.workspacesDir, slug(repo.id));
+  const worktreePath = `${rootDir}/${slug(cardId)}`;
+  const startRef = opts.resumeRef || opts.branchFromRef || repo.baseBranch || "main";
+  const cowCloned: string[] = [];
 
-export async function provisionWorktree(opts: { readonly workspacesDir: string; readonly cardId: string; readonly repo: RepoConfig; readonly host?: HostConfig; readonly warmCache?: boolean; readonly resumeRef?: string | null; readonly branchFromRef?: string | null; readonly branchFromWorktree?: string | null; readonly secretStore: SecretStore; readonly scrubber: SecretScrubber }): Promise<ProvisionedWorktree> {
-  const branchName = `fleet/${opts.cardId}`, startRef = opts.resumeRef || opts.branchFromRef || `refs/heads/${opts.repo.baseBranch}`;
-  const wsRootExpr = opts.host?.sshTarget ? `${resolveRemotePathExpr(opts.host.fleetHome || "~/.fleet-v4")}/workspaces` : resolveRemotePathExpr(opts.workspacesDir);
-  const privateRefs = !opts.host?.sshTarget && process.platform === "linux" && opts.repo.sandbox && !!Bun.which("bwrap");
-  if (privateRefs && !existsSync(join(opts.workspacesDir, opts.cardId))) await createPrivateWorktree(expandHome(opts.repo.path), join(opts.workspacesDir, opts.cardId), branchName, startRef, opts.branchFromWorktree ?? undefined);
-  const res = await runOnHost(opts.host, [
-    `REPO=${resolveRemotePathExpr(opts.repo.path)}; [ ! -d "$REPO" ] && { echo "Repo path does not exist: $REPO" >&2; exit 2; }`,
-    `set -e; WS_ROOT=${wsRootExpr}; mkdir -p "$WS_ROOT"; WT="$WS_ROOT/${opts.cardId}"`,
-    ...(privateRefs ? ['test -d "$WT"'] : [`if [ ! -d "$WT" ]; then git -C "$REPO" worktree prune; if git -C "$REPO" show-ref --verify --quiet ${shellQuote(`refs/heads/${branchName}`)}; then git -C "$REPO" worktree add -q "$WT" ${shellQuote(branchName)}; else git -C "$REPO" worktree add -q -b ${shellQuote(branchName)} "$WT" ${shellQuote(startRef)}; fi; fi`]),
-    ...(opts.resumeRef ? [`test "$(git -C "$WT" symbolic-ref --short HEAD)" = ${shellQuote(branchName)} && git -C "$WT" merge --ff-only ${shellQuote(opts.resumeRef)} && test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$WT" rev-parse ${shellQuote(opts.resumeRef)})" || exit 1`] : []),
-    seedCowPathsScript(opts.repo, '"$WT"'), 'echo "WORKTREE_PATH=$(cd "$WT" && pwd)"; echo "REPO_PATH=$(cd "$REPO" && pwd)"',
-  ].join("\n"), { timeoutMs: 60_000 });
-  if (!res.ok) throw new Error(`Worktree provision failed: ${(res.stderr || res.stdout).trim()}`);
-  const kv = parseKeyValues(res.stdout), worktreePath = kv["WORKTREE_PATH"] || "";
-  if (!worktreePath) throw new Error("Worktree path was not returned.");
-  const startup = await runStartupScript(worktreePath, opts.repo, opts.secretStore, opts.scrubber, 90_000, opts.host);
-  if (opts.warmCache && startup.ok) {
-    const paths = opts.repo.cowPaths.filter((p) => p && !p.startsWith("/") && !p.split("/").includes(".."));
-    if (paths.length) await runOnHost(opts.host, `repo=${resolveRemotePathExpr(opts.repo.path)}; for p in ${paths.map(shellQuote).join(" ")}; do [ -d "$p" ] && [ ! -e "$repo/$p" ] || continue; mkdir -p "$(dirname "$repo/$p")" && mkdir "$repo/$p.fleet-lock" 2>/dev/null || continue; temp=$(mktemp -d "$repo/.warm.XXXXXXXX") || exit 1; if [ "$(uname -s)" = Darwin ]; then cp -cR "$p" "$temp/cache"; else cp --reflink=auto -a "$p" "$temp/cache"; fi && mv "$temp/cache" "$repo/$p"; rm -rf "$temp"; rmdir "$repo/$p.fleet-lock"; done`, { cwd: worktreePath });
+  const localSource = repo.source && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(repo.source) ? expandHome(repo.source) : null;
+  if (host.sshTarget) {
+    const mk = await runOnHost(host, `set -e; mkdir -p ${shellQuote(rootDir)}; git -C ${shellQuote(repoPath)} worktree prune >/dev/null 2>&1 || true; if [ -d ${shellQuote(worktreePath)} ]; then git -C ${shellQuote(repoPath)} worktree remove --force ${shellQuote(worktreePath)} >/dev/null 2>&1 || rm -rf ${shellQuote(worktreePath)}; fi; if git -C ${shellQuote(repoPath)} show-ref --verify --quiet ${shellQuote(`refs/heads/${branchName}`)}; then git -C ${shellQuote(repoPath)} worktree add ${shellQuote(worktreePath)} ${shellQuote(branchName)}; else git -C ${shellQuote(repoPath)} worktree add -b ${shellQuote(branchName)} ${shellQuote(worktreePath)} ${shellQuote(startRef)}; fi`, { timeoutMs: 60_000 });
+    if (!mk.ok) throw new Error(`Remote worktree creation failed on ${host.id}: ${mk.stderr}`);
+    const cowRoots = [opts.branchFromWorktree, repoPath, localSource].filter((p): p is string => Boolean(p));
+    for (const rel of repo.cowPaths) {
+      const copy = await runOnHost(host, `dst=${shellQuote(`${worktreePath}/${rel}`)}; if [ ! -e "$dst" ]; then for root in ${cowRoots.map(shellQuote).join(" ")}; do src="$root/${rel}"; if [ -e "$src" ]; then mkdir -p "$(dirname "$dst")"; (cp -cR "$src" "$dst" 2>/dev/null || cp -a --reflink=auto "$src" "$dst" 2>/dev/null || cp -a "$src" "$dst") && echo OK && break; fi; done; fi`, { timeoutMs: 60_000 });
+      if (copy.ok && copy.stdout.includes("OK")) cowCloned.push(rel);
+    }
+  } else {
+    mkdirSync(rootDir, { recursive: true });
+    gitLocal(repoPath, ["worktree", "prune"]);
+    if (existsSync(worktreePath)) { gitLocal(repoPath, ["worktree", "remove", "--force", worktreePath]); rmSync(worktreePath, { recursive: true, force: true }); }
+    const branchExists = gitLocal(repoPath, ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`]).ok;
+    const add = branchExists ? gitLocal(repoPath, ["worktree", "add", worktreePath, branchName]) : gitLocal(repoPath, ["worktree", "add", "-b", branchName, worktreePath, startRef]);
+    if (!add.ok) throw new Error(`Worktree creation failed: ${add.stderr}`);
+    if (opts.resumeRef) gitLocal(worktreePath, ["merge", "--ff-only", opts.resumeRef]);
+    const cowRoots = [opts.branchFromWorktree, repoPath, localSource].filter((p): p is string => Boolean(p));
+    for (const rel of repo.cowPaths) {
+      const dst = join(worktreePath, rel);
+      if (existsSync(dst)) continue;
+      const src = cowRoots.map((r) => join(r, rel)).find((p) => existsSync(p));
+      if (!src) continue;
+      mkdirSync(dirname(dst), { recursive: true });
+      const cp = process.platform === "darwin" ? Bun.spawnSync(["cp", "-cR", src, dst]) : Bun.spawnSync(["cp", "-a", "--reflink=auto", src, dst]);
+      if (cp.exitCode === 0) cowCloned.push(rel);
+    }
   }
-  return { worktreePath, branchName, repoPath: kv["REPO_PATH"] || opts.repo.path, baseBranch: opts.repo.baseBranch, cowCloned: res.stdout.split("\n").filter((l) => l.startsWith("COW=")).map((l) => l.slice(4)), startupLog: startup.scrubbedOutput, startupOk: startup.ok, startupDurationMs: startup.durationMs };
+  const startup = await runStartupScript(worktreePath, repo, opts.secretStore, opts.scrubber, 120_000, host);
+  return { worktreePath, branchName, cowCloned, startupOk: startup.ok, startupLog: startup.scrubbedOutput, startupDurationMs: startup.durationMs };
 }
 
 export function cleanupWorktree(repoPath: string, worktreePath: string, host?: HostConfig): void {
-  const store = !host?.sshTarget && process.platform === "linux" ? privateStore(worktreePath) : null;
-  if (store && existsSync(store)) {
-    const removed = runOnHostSync(host, `git -C ${shellQuote(store)} worktree remove --force ${shellQuote(worktreePath)}`);
-    if (!removed.ok && existsSync(worktreePath)) throw Error(`Cannot remove private worktree: ${removed.stderr.trim()}`);
-    const registry = join(store, "worktrees");
-    if (!existsSync(registry) || !readdirSync(registry).length) rmSync(store, { recursive: true, force: true });
+  if (host?.sshTarget) {
+    void runOnHost(host, `git -C ${shellQuote(repoPath)} worktree remove --force ${shellQuote(worktreePath)} >/dev/null 2>&1 || rm -rf ${shellQuote(worktreePath)}; git -C ${shellQuote(repoPath)} worktree prune >/dev/null 2>&1 || true`, { timeoutMs: 20_000 }).catch(() => {});
     return;
   }
-  runOnHostSync(host, `REPO=${resolveRemotePathExpr(repoPath)}; WT=${shellQuote(worktreePath)}; if [ -d "$REPO" ] && [ -d "$WT" ]; then git -C "$REPO" worktree remove --force "$WT" || true; git -C "$REPO" worktree prune || true; fi; rm -rf "$WT"`);
+  const expanded = expandHome(repoPath);
+  if (existsSync(expanded)) gitLocal(expanded, ["worktree", "remove", "--force", worktreePath]);
+  if (existsSync(worktreePath)) rmSync(worktreePath, { recursive: true, force: true });
+  if (existsSync(expanded)) gitLocal(expanded, ["worktree", "prune"]);
 }
 
-export async function getWorktreeDiff(worktreePath: string, baseBranch = "main", host?: HostConfig) {
-  if (!host?.sshTarget && !existsSync(worktreePath)) return { stat: "", diff: "", files: [] as readonly string[], dirty: false };
-  const git = (args: string) => runOnHost(host, `git -C ${shellQuote(worktreePath)} ${args}`), base = await git(`merge-base HEAD ${shellQuote(baseBranch)}`), ref = shellQuote((base.ok && base.stdout.trim()) || "HEAD");
-  const [status, patch, stat, names] = await Promise.all([git("status --porcelain"), git(`diff ${ref}`), git(`diff --stat ${ref}`), git(`diff --name-only ${ref}`)]);
-  return { stat: stat.stdout.trim(), diff: (host?.sshTarget ? patch.stdout : patch.stdout.trim()).slice(0, 60_000), files: names.stdout.split("\n").map((s) => s.trim()).filter(Boolean), dirty: status.stdout.trim().length > 0 };
+export async function getWorktreeDiff(worktreePath: string, baseBranch: string, host?: HostConfig): Promise<{ readonly stat: string; readonly diff: string; readonly files: readonly string[]; readonly dirty: boolean } | null> {
+  if (host?.sshTarget) {
+    const res = await runOnHost(host, `test -d ${shellQuote(worktreePath)} || exit 1; stat=$(git diff --stat ${shellQuote(baseBranch)} 2>/dev/null || true); diff=$(git diff ${shellQuote(baseBranch)} 2>/dev/null | head -c 120000 || true); files=$(git diff --name-only ${shellQuote(baseBranch)} 2>/dev/null || true); dirty=$(git status --porcelain 2>/dev/null | head -n 1); printf "%s\\n---FLEET-FILES---\\n%s\\n---FLEET-DIRTY---\\n%s\\n---FLEET-DIFF---\\n%s" "$stat" "$files" "$([ -n "$dirty" ] && echo 1 || echo 0)" "$diff"`, { cwd: worktreePath, timeoutMs: 15_000 });
+    if (!res.ok) return null;
+    const [stat = "", rest1 = ""] = res.stdout.split("\n---FLEET-FILES---\n"), [filesRaw = "", rest2 = ""] = rest1.split("\n---FLEET-DIRTY---\n"), [dirtyRaw = "0", diff = ""] = rest2.split("\n---FLEET-DIFF---\n");
+    return { stat: stat.trim(), diff, files: filesRaw.split("\n").map((s) => s.trim()).filter(Boolean), dirty: dirtyRaw.trim() === "1" };
+  }
+  if (!existsSync(worktreePath)) return null;
+  const stat = gitLocal(worktreePath, ["diff", "--stat", baseBranch]).stdout;
+  const diff = gitLocal(worktreePath, ["diff", baseBranch]).stdout.slice(0, 120_000);
+  const files = gitLocal(worktreePath, ["diff", "--name-only", baseBranch]).stdout.split("\n").filter(Boolean);
+  const dirty = gitLocal(worktreePath, ["status", "--porcelain"]).stdout.length > 0;
+  return { stat, diff, files, dirty };
 }
