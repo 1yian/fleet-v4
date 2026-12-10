@@ -140,7 +140,7 @@ export class ModelRouter {
     this.piTiersSig = piTiersSignature(this.piTiersPath);
     const loaded = readPiTiers(this.piTiersPath);
     for (const [alias, ids] of Object.entries(loaded.accounts)) { this.accountAliases.set(alias, ids); this.piAccountAliases.set(alias, ids); }
-    const piOwned = new Set(Object.values(TIERS).flatMap((t) => (t.storage === "pi" && t.pi ? [t.pi] : [])));
+    const piOwned = new Set<string>(Object.values(TIERS).flatMap((t) => (t.storage === "pi" && t.pi ? [t.pi] : [])));
     for (const [name, chain] of Object.entries(loaded.tiers)) if (!piOwned.has(name)) this.piTiers[name] = chain;
     this.loadPiTierChains(loaded.tiers);
     this.applyTiers(config.tiers);
