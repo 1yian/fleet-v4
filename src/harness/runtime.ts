@@ -525,6 +525,10 @@ export class FleetRuntime {
     try { this.optchat.append(mateId, role === "user" ? "user" : role === "assistant" ? "talk" : wake ? "notification" : "system", text); }
     catch (e) { this.bus.publish("chat.archive_error", { mateId, reason: this.scrub(String(e)) }); }
   }
+  private nextChatTs(mateId: string) {
+    const max = this.getChatHistory(mateId).reduce((m, r) => (r.ts > m ? r.ts : m), 0);
+    return Math.max(Date.now(), max + 1);
+  }
   private updateDelivery(mateId: string, id: string, delivery?: ChatMessage["delivery"]) {
     const msg = this.getChatHistory(mateId).find((m) => m.id === id);
     if (msg?.delivery === "steer" || msg?.delivery === "followUp") {
@@ -532,13 +536,23 @@ export class FleetRuntime {
       if (!delivery) this.archiveChat(mateId, "user", msg.text);
     }
   }
+  private deliverChatMessage(mateId: string, id: string) {
+    const list = this.getChatHistory(mateId), idx = list.findIndex((m) => m.id === id), msg = idx < 0 ? undefined : list[idx];
+    if (msg?.delivery !== "steer" && msg?.delivery !== "followUp") return;
+    const updated: ChatMessage = { ...msg, delivery: undefined, ts: this.nextChatTs(mateId) };
+    list.splice(idx, 1);
+    list.push(updated);
+    this.saveChat(mateId, list);
+    this.bus.publish("chat.message", { mateId, message: updated });
+    this.archiveChat(mateId, "user", updated.text);
+  }
 
   async sendChatMessage(mateId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[]): Promise<ChatMessage> {
     if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
     const text = attachedText(rawText, attachments ?? []); if (!text) throw new Error("Empty message.");
     if (text === "/compact") return this.compactMate(mateId); if (text === "/dream") return this.dreamMate(mateId);
     const inbox = this.captainInboxes.get(mateId), id = `captain-${crypto.randomUUID()}`;
-    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, ts: Date.now(), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
+    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, ts: this.nextChatTs(mateId), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
     if (!inbox) { this.archiveChat(mateId, "user", text); return this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg)); }
     try { await inbox.submit(id, text, whenBusy); } catch (e) { if (this.stopped) return msg; this.updateDelivery(mateId, id, "failed"); throw e; }
     return msg;
@@ -573,25 +587,78 @@ export class FleetRuntime {
     const { conv, selectionLabel, tier } = await this.ensureMateConversation(mateId), prevCtx = this.mateContext.get(mateId);
     if (prevCtx && prevCtx.tokens >= this.coldCompactMinTokens && Date.now() - prevCtx.lastTurnAt >= this.cacheColdMs) await this.performMateCompaction(mateId, "cache_cold", conv);
     const convKey = String(conv.id), liveTools = new Map<string, ChatToolTrace>();
-    let detachActivity: (() => void) | undefined;
+    let detachActivity: (() => void) | undefined, hideStream = wake, hideCardText = Boolean(cardReply);
+    let activeRunFirst: EntryId | undefined, segmentFirstEntry: EntryId | undefined, pendingRunFirst: EntryId | undefined;
+    const deferredDeliveries: string[] = [];
     this.activeTurnTools.set(convKey, liveTools);
-    if (!wake) this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel });
+    if (!hideStream) this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     const watch = await conv.watch(BACKGROUND_CONTEXT);
     let stream = new ChatTurnStream(watch.value), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.scrub);
-    this.visualSink.set(convKey, (spec) => { activity.observe(watch.value.entries); activity.visual(spec); if (!wake && !cardReply) this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks([...liveTools.values()]) }); });
+    const entryStartedAt = (entries: readonly (typeof watch.value.entries)[number][], first?: EntryId) =>
+      first === undefined ? undefined : entries.find((e) => e.id >= first && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
+    this.visualSink.set(convKey, (spec) => { activity.observe(watch.value.entries); activity.visual(spec); if (!hideStream && !hideCardText) this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks([...liveTools.values()]) }); });
     watch.start(async (call) => {
-      if (call.kind !== "value") return;
+      if (call.kind !== "value" || deferredDeliveries.length > 0) return;
       activity.observe(call.value.entries);
-      const firstEntry = (call.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
-      const startedAt = firstEntry === undefined ? undefined : call.value.entries.find(e => e.id >= firstEntry && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
+      const firstEntry = segmentFirstEntry ?? (call.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
+      const startedAt = entryStartedAt(call.value.entries, firstEntry);
       const { partialText, partialThinking, thinkingActive } = stream.update(call.value);
-      if (!wake) this.setLiveStream({ mateId, busy: true, partialText: cardReply ? "" : this.scrub(partialText), turnContent: cardReply ? undefined : activity.blocks([...liveTools.values()]), partialThinking: this.scrub(partialThinking), thinkingActive, activeTools: [...liveTools.values()], model: selectionLabel, startedAt });
+      if (!hideStream) this.setLiveStream({ mateId, busy: true, partialText: hideCardText ? "" : this.scrub(partialText), turnContent: hideCardText ? undefined : activity.blocks([...liveTools.values()]), partialThinking: this.scrub(partialThinking), thinkingActive, activeTools: [...liveTools.values()], model: selectionLabel, startedAt });
     });
     try {
-      detachActivity = (await this.harness.observeConversation(conv.id, {
-        advance: (c) => { if (c.kind !== "value") return; activity.observe(c.value.entries); for (const e of c.value.entries) if (e.kind === "fleet.captain" && typeof e.data === "string" && inbox.placed(e.data)) this.updateDelivery(mateId, e.data); },
+      const obs = await this.harness.observeConversation(conv.id, {
+        advance: (c) => {
+          if (c.kind !== "value") return;
+          const runFirst = (c.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
+          const prevRunFirst = activeRunFirst;
+          for (const e of c.value.entries) {
+            if (e.kind !== "fleet.captain" || typeof e.data !== "string" || !inbox.placed(e.data)) continue;
+            if (prevRunFirst !== undefined && runFirst === prevRunFirst) {
+              const preEntries = c.value.entries.filter((x) => x.id < e.id);
+              const upToSteer = c.value.entries.filter((x) => x.id <= e.id);
+              activity.observe(preEntries);
+              stream.update({ ...c.value, entries: preEntries });
+              const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
+              const thinking = this.scrub(stream.finish()) || undefined;
+              const turnContent = activity.blocks(toolsList);
+              if (toolsList.length || thinking || turnContent?.length) {
+                const preTs = this.nextChatTs(mateId);
+                const preStartedAt = entryStartedAt(c.value.entries, segmentFirstEntry ?? prevRunFirst);
+                const preTrace = { startedAt: preStartedAt, durationMs: preStartedAt === undefined ? undefined : Math.max(1, preTs - preStartedAt), thinking, tools: toolsList.length ? toolsList : undefined };
+                if (hideStream) {
+                  const row = this.getChatHistory(mateId).find((m) => m.id === requestId);
+                  if (row) this.appendChatMessage(mateId, { ...row, ...preTrace, fleetWake: { status: "delivered" } });
+                } else {
+                  this.appendChatMessage(mateId, { id: `m-${convKey}-steer-${e.id}-a`, mateId, role: "assistant", text: turnContent ? turnTranscript(turnContent) : "", turnContent, ts: preTs, model: selectionLabel, ...preTrace });
+                }
+              }
+              hideStream = false;
+              hideCardText = false;
+              this.deliverChatMessage(mateId, e.data);
+              liveTools.clear();
+              stream = new ChatTurnStream({ ...c.value, entries: upToSteer });
+              activity = new ChatTurnActivity(e.id, this.scrub);
+              segmentFirstEntry = e.id;
+              this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt: e.model?.[0]?.timestamp ?? Date.now() });
+            } else if (prevRunFirst !== undefined) {
+              deferredDeliveries.push(e.data);
+              pendingRunFirst = runFirst;
+            } else {
+              hideStream = false;
+              hideCardText = false;
+              this.deliverChatMessage(mateId, e.data);
+              activeRunFirst = runFirst;
+              segmentFirstEntry = runFirst;
+              this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt: e.model?.[0]?.timestamp ?? Date.now() });
+            }
+          }
+          if (pendingRunFirst === undefined) activity.observe(c.value.entries);
+          if (activeRunFirst === undefined && pendingRunFirst === undefined && runFirst !== undefined) activeRunFirst = runFirst;
+        },
         end: () => {},
-      }, BACKGROUND_CONTEXT)).detach;
+      }, BACKGROUND_CONTEXT);
+      detachActivity = obs.detach;
+      activeRunFirst = (obs.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
       const primary = await conv.submit({ type: "input", content: prompt, requestId: input.awaitingReply ?? requestId, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
       inbox.open(conv);
       let first = await waitForMateInput(primary);
@@ -608,6 +675,18 @@ export class FleetRuntime {
         return { answerId, answer, modelMessage, text: this.scrub(extractBlocks(modelMessage?.content, "text")) };
       };
       let pendingCompactReason: "tokens" | "cache_cold" | undefined;
+      const deliverDeferred = () => {
+        const queued = deferredDeliveries.splice(0);
+        for (const id of queued) this.deliverChatMessage(mateId, id);
+        activeRunFirst = pendingRunFirst;
+        segmentFirstEntry = pendingRunFirst;
+        pendingRunFirst = undefined;
+        if (queued.length) { hideStream = false; hideCardText = false; }
+        if (activeRunFirst !== undefined && !hideStream) {
+          const startedAt = entryStartedAt(watch.value.entries, activeRunFirst);
+          this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt });
+        }
+      };
       const finish = async (settled: typeof first, wakeRequest?: string, acknowledgeCard = false) => {
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
         const fixedId = wakeRequest || acknowledgeCard ? `${wakeRequest ?? requestId}-a` : undefined;
@@ -639,11 +718,12 @@ export class FleetRuntime {
           const row = wakeRequest && this.getChatHistory(mateId).find((m) => m.id === wakeRequest);
           if (row) this.appendChatMessage(mateId, { ...row, ...trace, fleetWake: { status: wakeStatus } });
         };
-        if (existing) { recordWake(); if (answerId !== undefined) seen.add(answerId); return existing; }
-        const startedAt = watch.value.entries.find(e => e.id === settled.entry)?.model?.[0]?.timestamp;
-        const durationMs = startedAt === undefined ? undefined : Math.max(1, Date.now() - startedAt);
+        if (existing) { recordWake(); if (answerId !== undefined) seen.add(answerId); deliverDeferred(); return existing; }
+        const startedAt = watch.value.entries.find((e) => e.id === (segmentFirstEntry ?? settled.entry))?.model?.[0]?.timestamp;
+        const ts = this.nextChatTs(mateId);
+        const durationMs = startedAt === undefined ? undefined : Math.max(1, ts - startedAt);
         const trace = { startedAt, durationMs, thinking: this.scrub(stream.finish(answer)) || undefined, tools: toolsList.length ? toolsList : undefined };
-        const response: ChatMessage = { id, mateId, role, text: silentWake ? "" : transcript, turnContent: silentWake ? undefined : turnContent, ts: Date.now(), model: selectionLabel, ...trace };
+        const response: ChatMessage = { id, mateId, role, text: silentWake ? "" : transcript, turnContent: silentWake ? undefined : turnContent, ts, model: selectionLabel, ...trace };
         const msg = silentWake ? response : this.appendChatMessage(mateId, response);
         recordWake(silentWake ? trace : undefined);
         if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, transcript, Boolean(wakeRequest));
@@ -656,7 +736,11 @@ export class FleetRuntime {
         }
         try { this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, modelMessage); } catch (e) { this.bus.publish("chat.accounting_error", { mateId, reason: this.scrub(String(e)) }); }
         try { if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId); } catch (e) { this.reportDreamError(e); }
-        stream = new ChatTurnStream(watch.value); activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.scrub); liveTools.clear();
+        const nextBoundary = pendingRunFirst;
+        stream = new ChatTurnStream(nextBoundary === undefined ? watch.value : { ...watch.value, entries: watch.value.entries.filter((x) => x.id <= nextBoundary) });
+        activity = new ChatTurnActivity(nextBoundary ?? watch.value.entries.at(-1)?.id, this.scrub);
+        liveTools.clear();
+        deliverDeferred();
         return msg;
       };
       const result = await finish(first, wake ? requestId : undefined, Boolean(cardReply));

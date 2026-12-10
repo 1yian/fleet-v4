@@ -111,7 +111,11 @@ export function App() {
         if (parsed.type === "chat.stream") { const s = parsed.data["stream"] as LiveStreamState | undefined; if (s) publishStream(s, parsed.ts); return; }
         if (parsed.type === "chat.message") {
           const msg = parsed.data["message"] as ChatMessage;
-          setChatHistory((prev) => { const t = prev[msg.mateId], rows = t?.messages ?? []; return { ...prev, [msg.mateId]: { captainDecisions: t?.captainDecisions ?? [], messages: rows.some((r) => r.id === msg.id) ? rows.map((r) => (r.id === msg.id ? msg : r)) : [...rows, msg] } }; });
+          setChatHistory((prev) => {
+            const t = prev[msg.mateId], rows = t?.messages ?? [], idx = rows.findIndex((r) => r.id === msg.id);
+            const messages = idx < 0 ? [...rows, msg] : msg.ts > rows[idx]!.ts ? [...rows.slice(0, idx), ...rows.slice(idx + 1), msg] : rows.map((r) => (r.id === msg.id ? msg : r));
+            return { ...prev, [msg.mateId]: { captainDecisions: t?.captainDecisions ?? [], messages } };
+          });
           return;
         }
         if (parsed.type === "chat.ui_state") { void loadMateChat(String(parsed.data["mateId"] ?? "firstmate")); return; }
