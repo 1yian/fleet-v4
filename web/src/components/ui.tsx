@@ -6,7 +6,7 @@ export const SidebarOpenButton = ({ show, onClick }: { show?: boolean; onClick?:
 );
 
 export const Chevron = ({ open, className = "", size }: { open: boolean; className?: string; size?: number }) => (
-  <ChevronRight size={size} aria-hidden className={`${size ? "" : "h-3.5 w-3.5"} transition-transform duration-200 ease-[var(--ease-enter)] ${open ? "rotate-90" : ""} ${className}`} />
+  <ChevronRight size={size} aria-hidden className={`${size ? "" : "h-3.5 w-3.5"} shrink-0 transition-transform duration-200 ease-[var(--ease-enter)] ${open ? "rotate-90" : ""} ${className}`} />
 );
 
 export function usePresence(open: boolean, exitMs = 180): { mounted: boolean; state: "entering" | "open" | "exiting" } {
@@ -32,7 +32,7 @@ export const Collapsible = ({ open, children, className = "" }: { open: boolean;
 );
 
 export const ShimmerText = ({ active = true, className = "", children }: { active?: boolean; className?: string; children: ReactNode }) => (
-  <span className={`${active ? "fleet-shimmer" : ""} ${className}`}>{children}</span>
+  <span className={[active && "fleet-shimmer", className].filter(Boolean).join(" ")}>{children}</span>
 );
 
 export function SegmentedControl<T extends string>({ options, value, onChange, size = "sm", ariaLabel }: { options: Array<{ value: T; label: ReactNode }>; value: T; onChange: (value: T) => void; size?: "xs" | "sm"; ariaLabel?: string }) {
