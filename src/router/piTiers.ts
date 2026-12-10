@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -74,20 +74,10 @@ export function readPiTiers(path: string): {
   }
 }
 
-export function toPiTierSpec(
-  spec: string,
-  accounts: Readonly<Record<string, readonly string[]>>,
-  accountBase: (id: string) => string | undefined,
-): string {
+export function toPiTierSpec(spec: string): string {
   const { provider, pin, model, effort, hasEffort } = parseTierSpec(spec);
   if (!provider || !model) throw new PiTiersError(`Invalid model spec '${spec}'`);
-  let piProvider = pin || provider;
-  if (!pin && !Object.hasOwn(accounts, provider)) {
-    const matchingAliases = Object.entries(accounts)
-      .filter(([, members]) => members.length > 0 && members.every((m) => accountBase(m) === provider))
-      .map(([alias]) => alias);
-    if (matchingAliases.length === 1) piProvider = matchingAliases[0]!;
-  }
+  const piProvider = pin || provider;
   if (piProvider.includes("@") || piProvider.includes("/")) throw new PiTiersError(`Invalid provider '${piProvider}'`);
   return hasEffort ? `${piProvider}/${model}:${effort}` : `${piProvider}/${model}`;
 }
@@ -123,7 +113,6 @@ export function writePiTierChain(
   chain: readonly string[],
   opts: {
     readonly defaultDescription: string;
-    readonly accountBase: (id: string) => string | undefined;
     readonly createIfMissing?: boolean;
   },
 ): readonly string[] {
@@ -133,6 +122,7 @@ export function writePiTierChain(
   let originalRaw: string | null = null;
   let root: Record<string, unknown> = {};
   let mode = 0o644;
+  let target = path;
 
   let lstat: ReturnType<typeof lstatSync> | null = null;
   try { lstat = lstatSync(path); } catch (err) {
@@ -143,7 +133,15 @@ export function writePiTierChain(
     if (lstat.isSymbolicLink() && !existsSync(path)) throw new PiTiersError(`Cannot update ${path}: broken symlink`);
     const st = statSync(path);
     if (st.isDirectory()) throw new PiTiersError(`Cannot update ${path}: path is a directory`);
-    mode = lstat.isSymbolicLink() ? 0o644 : (st.mode & 0o777) | 0o600;
+    mode = (st.mode & 0o777) | 0o600;
+    if (lstat.isSymbolicLink()) {
+      const real = realpathSync(path);
+      try {
+        accessSync(real, constants.W_OK);
+        accessSync(dirname(real), constants.W_OK);
+        target = real;
+      } catch {}
+    }
     originalRaw = readFileSync(path, "utf8");
     let parsed: unknown;
     try { parsed = JSON.parse(originalRaw); } catch (err) {
@@ -164,12 +162,11 @@ export function writePiTierChain(
     throw new PiTiersError(`Cannot update ${path}: 'tiers.${tierName}' must be a JSON object`);
   }
   const existingTier: Record<string, unknown> = isPlainObject(existingTierRaw) ? existingTierRaw : {};
-  const accounts = extractAccounts(root["accounts"]);
-  const piChain = chain.map((spec) => toPiTierSpec(spec, accounts, opts.accountBase));
+  const piChain = chain.map(toPiTierSpec);
 
   const nextTier: Record<string, unknown> = {
     ...existingTier,
-    ...(typeof existingTier["description"] === "string" && existingTier["description"].length > 0 ? {} : { description: opts.defaultDescription }),
+    ...(existingTierRaw === undefined ? { description: opts.defaultDescription } : {}),
     chain: piChain,
   };
   const nextDoc: Record<string, unknown> = {
@@ -179,8 +176,8 @@ export function writePiTierChain(
   const nextRaw = `${JSON.stringify(nextDoc, null, 2)}\n`;
   if (originalRaw === nextRaw) return piChain;
 
-  mkdirSync(dirname(path), { recursive: true });
-  if (originalRaw !== null) atomicWriteFile(`${path}.bak`, originalRaw, mode);
-  atomicWriteFile(path, nextRaw, mode);
+  mkdirSync(dirname(target), { recursive: true });
+  if (originalRaw !== null) atomicWriteFile(`${target}.bak`, originalRaw, mode);
+  atomicWriteFile(target, nextRaw, mode);
   return piChain;
 }

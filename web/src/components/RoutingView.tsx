@@ -286,16 +286,19 @@ function TierEditor({
   const handleRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const addRef = useRef<HTMLButtonElement>(null);
 
+  const piTier = tier.storage === "pi";
   const accountNames = useMemo(() => new Map(data.accounts.map((a) => [a.id, a.name])), [data.accounts]);
   const initialNames = useMemo(() => new Map(tier.entries.map((e) => [`${e.provider}/${e.model}`, e.name])), [tier.entries]);
 
   const candidatesFor = useCallback(
     (provider: string, modelId: string) => {
-      const members = data.groups[provider] ?? [provider];
+      const members = (piTier ? data.piGroups : data.groups)[provider] ?? [provider];
       return data.models.filter((m) => m.id === modelId && members.includes(m.account));
     },
-    [data.groups, data.models],
+    [piTier, data.groups, data.piGroups, data.models],
   );
+
+  const pickerModels = useMemo(() => (piTier ? data.models.map((m) => ({ ...m, provider: m.piProvider })) : data.models), [piTier, data.models]);
 
   const resolveModelInfo = useCallback(
     (provider: string, pin: string, modelId: string) => {
@@ -476,7 +479,7 @@ function TierEditor({
       </div>
 
       {pickerOpen && !atLimit ? (
-        <ModelPicker models={data.models} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={() => closePicker()} />
+        <ModelPicker models={pickerModels} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={() => closePicker()} />
       ) : (
         <Button ref={addRef} variant="secondary" size="sm" disabled={atLimit} title={atLimit ? `Chains are limited to ${maxChain} models` : undefined} onClick={() => setPickerOpen(true)}>
           <Plus className="h-3.5 w-3.5" /> Add model
