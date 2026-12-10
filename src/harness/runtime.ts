@@ -416,7 +416,7 @@ export class FleetRuntime {
     };
   }
 
-  async stopAtQuietPoint(timeoutMs = 600_000): Promise<void> { this.draining = true; let timer: ReturnType<typeof setTimeout> | undefined; try { await Promise.race([this.mateTurns.drain(), new Promise<void>((r) => { timer = setTimeout(r, timeoutMs); })]); } finally { clearTimeout(timer); } await this.stop(); }
+  async stopAtQuietPoint(timeoutMs = 600_000): Promise<void> { this.draining = true; let timer: ReturnType<typeof setTimeout> | undefined; try { if (timeoutMs === Infinity) await this.mateTurns.drain(); else await Promise.race([this.mateTurns.drain(), new Promise<void>((r) => { timer = setTimeout(r, timeoutMs); })]); } finally { clearTimeout(timer); } await this.stop(); }
 
   async stop(): Promise<void> {
     if (this.stopped) return;

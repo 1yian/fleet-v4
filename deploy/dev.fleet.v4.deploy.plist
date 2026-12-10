@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.fleet.v4.deploy</string>
+  <key>ProgramArguments</key><array><string>/Users/yian/.bun/bin/bun</string><string>/Users/yian/.fleet-v4/bin/watch.ts</string></array>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>1</integer>
+</dict></plist>
