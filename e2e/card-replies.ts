@@ -561,6 +561,36 @@ try {
   await fixture.close();
   fixture = undefined;
   assert.equal(routedDecisionPrompts, 0, "Routing through the dependent does not also submit a First Mate decision turn");
+
+  const retentionChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  const exportAckId = retentionChat.find((m) => m.role === "assistant" && m.text === exportAck)?.id;
+  assert(exportAckId, "The original export acknowledgement is saved before the retention scenario");
+  const laterMessages: ChatMessage[] = Array.from({ length: 300 }, (_, i) => ({
+    id: `retention-${i}`, mateId: "firstmate", role: "user", text: `Later chat message ${i + 1}`, ts: Date.now() + i,
+  }));
+  writeFileSync(chatFile, JSON.stringify([
+    ...retentionChat.map((m) => m.id === exportBubble.id ? { ...m, awaitingReply: m.id } : m), ...laterMessages,
+  ]));
+  mkdirSync(chatTempPath);
+  try { fixture = await start(); }
+  finally { rmdirSync(chatTempPath); }
+  assert.equal(fixture.runtime.getChatHistory("firstmate").find((m) => m.id === exportBubble.id)?.awaitingReply, exportBubble.id, "The startup outage leaves acknowledgement cleanup pending");
+  const retentionCard = fixture.runtime.cards.create({ mate: "firstmate", title: dependencyTitle, body: "Record one more decision.", state: "held", holder: "captain" });
+  fixture.runtime.cards.create({ mate: "ops", title: dependentTitle, body: "Wait for the decision.", needs: [retentionCard.id] });
+  assert.equal((await resolveCard(retentionCard.id, { actionId: "approve" })).status, 200);
+  const afterChurn = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  assert.equal(afterChurn.at(-1)?.cardReply?.id, retentionCard.id, "Resolving a routed decision appends a new chat row");
+  assert.equal(afterChurn.filter((m) => m.id.startsWith("retention-")).length, 299, "The append applies the normal retention limit");
+  assert.equal(afterChurn.find((m) => m.id === exportBubble.id)?.awaitingReply, exportBubble.id);
+  assert.deepEqual(afterChurn.filter((m) => m.text === exportAck).map((m) => m.id), [exportAckId], "Retention keeps the original acknowledgement while cleanup is pending");
+  await fixture.close();
+  fixture = undefined;
+  fixture = await start();
+  const reopenedChat = await (await fetch(`${fixture.url}/api/chats/firstmate?limit=0`)).json() as { messages: ChatMessage[] };
+  assert(reopenedChat.messages.some((m) => m.id === exportBubble.id && !m.awaitingReply), "Restart clears the pending marker using the retained acknowledgement");
+  assert.deepEqual(reopenedChat.messages.filter((m) => m.text === exportAck).map((m) => m.id), [exportAckId], "Restart serves the same acknowledgement exactly once");
+  assert(!reopenedChat.messages.some((m) => m.id === `${exportBubble.id}-resume`), "The acknowledged decision gets no restart notice");
+  assert(!fixture.runtime.bus.recent().some((event) => event.type === "chat.message" && (event.data["message"] as ChatMessage | undefined)?.id === exportAckId), "Startup does not republish the acknowledgement");
   console.log("PASS: Card captions, dependent routing, visual feedback, archive recovery, and restart acknowledgements.");
 } finally {
   gate.stop(true);

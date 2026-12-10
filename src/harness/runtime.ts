@@ -101,6 +101,7 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
 }
 
 const MATE_COMPACT_TOKENS = 240_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000, STALE_CARD_SWEEP_MS = 45 * 60_000, SILENT_WAKE_MARKER = "FLEET_SILENT";
+const fixedReplyId = (requestId: string) => `${requestId}-a`;
 const GENERIC_DECISION_LABELS = new Set(["approve", "confirm", "decline", "cancel", "reject"]);
 const isSilentWakeReply = (text: string) => { const t = text.trim().replace(/^`+|`+$/gu, "").trim(); return !t || t.toUpperCase() === SILENT_WAKE_MARKER; };
 
@@ -187,7 +188,14 @@ export class FleetRuntime {
   private saveConvMap = () => writeFileSync(this.convMapPath, JSON.stringify(Object.fromEntries([...this.mateConversations].map(([k, v]) => [k, Number(v)])), null, 2), "utf8");
   private chatFilePath = (mateId: string) => join(this.chatLogDir, `${mateId.replaceAll(/[^A-Za-z0-9_-]/gu, "_")}.json`);
   getChatHistory(mateId: string): ChatMessage[] { let msgs = this.chatMessages.get(mateId); if (!msgs) { msgs = []; const p = this.chatFilePath(mateId); if (existsSync(p)) try { msgs = JSON.parse(readFileSync(p, "utf8")) as ChatMessage[]; } catch {} this.chatMessages.set(mateId, msgs); } return msgs; }
-  private saveChat(mateId: string, list: ChatMessage[]) { const path = this.chatFilePath(mateId); writeFileSync(`${path}.tmp`, JSON.stringify(list.filter((m, i) => m.awaitingReply || (m.cardReply?.kind && m.archived === false) || i >= list.length - 300)), "utf8"); renameSync(`${path}.tmp`, path); this.chatMessages.set(mateId, list); }
+  private saveChat(mateId: string, list: ChatMessage[]) {
+    const path = this.chatFilePath(mateId);
+    const pendingAckIds = new Set(list.filter((m) => m.awaitingReply && m.cardReply).map((m) => fixedReplyId(m.id)));
+    const retained = list.filter((m, i) => m.awaitingReply || pendingAckIds.has(m.id) || (m.cardReply?.kind && m.archived === false) || i >= list.length - 300);
+    writeFileSync(`${path}.tmp`, JSON.stringify(retained), "utf8");
+    renameSync(`${path}.tmp`, path);
+    this.chatMessages.set(mateId, list);
+  }
   private appendChatMessage(mateId: string, msg: ChatMessage): ChatMessage { const list = [...this.getChatHistory(mateId)], i = list.findIndex((m) => m.id === msg.id); if (i < 0) list.push(msg); else list[i] = msg; this.saveChat(mateId, list); this.bus.publish("chat.message", { mateId, message: msg }); return msg; }
   updateChatMessageUiState(mateId: string, messageId: string, patch: Record<string, unknown>): ChatMessage | null { const list = [...this.getChatHistory(mateId)], idx = list.findIndex((m) => m.id === messageId); if (idx < 0) return null; const cur = list[idx]!, updated: ChatMessage = { ...cur, ui: { ...cur.ui, uiState: { ...cur.ui?.uiState, ...patch } } }; list[idx] = updated; this.saveChat(mateId, list); this.bus.publish("chat.ui_state", { mateId, messageId, uiState: updated.ui?.uiState }); return updated; }
   private async workerConversation(cardId: string) { const card = this.cards.get(cardId); if (!card?.conversationId) throw new Error("No worker conversation for this card."); const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT); if (!conv) throw new Error("Worker transcript unavailable."); return { conv, owner: { cardId, conversationId: card.conversationId, mateId: card.mate } }; }
@@ -613,7 +621,7 @@ export class FleetRuntime {
     return kind ? { ...row, cardReply: { ...reply, kind } } : row;
   }
   private hasCardAcknowledgement(row: ChatMessage, history: readonly ChatMessage[]) {
-    return history.some((message) => message.id === `${row.id}-a`);
+    return history.some((message) => message.id === fixedReplyId(row.id));
   }
   private saveRestartNotice(input: ChatMessage, text: string) {
     const notice: ChatMessage = { id: `${input.id}-resume`, mateId: input.mateId, role: "system", text, ts: Date.now() };
@@ -852,7 +860,7 @@ export class FleetRuntime {
       };
       const finish = async (settled: typeof first, wakeRequest?: string, acknowledgeCard = false) => {
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
-        const fixedId = wakeRequest || acknowledgeCard ? `${wakeRequest ?? requestId}-a` : undefined;
+        const fixedId = wakeRequest || acknowledgeCard ? fixedReplyId(wakeRequest ?? requestId) : undefined;
         let reply = await readAnswer(settled);
         const needsAck = settled.status === "done" ? isSilentWakeReply(reply.text)
           : Boolean(resumeNote && isDecision && settled.entry !== undefined && settled.reason !== "aborted");
