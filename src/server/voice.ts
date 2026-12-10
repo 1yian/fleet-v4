@@ -83,6 +83,9 @@ export function voiceService(runtime: FleetRuntime) {
     const info = snap.provider === "local" ? await run(host, `uname -s; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; ${runtimeWant}; if ${runtimeReady}; then echo current; elif test -e "$root/env/bin/python" || test -f "$root/env/.voice-setup"; then echo stale; else echo none; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1; echo MARK; if ! test -d "$root"; then echo -; echo -; elif command -v perl >/dev/null; then perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my ($b, $n) = @ARGV; exec "/bin/sh", "-c", (flock(F, LOCK_SH | LOCK_NB) ? $n : $b) or die "exec: $!"' "$root/lock" ${shellQuote(busyScript)} ${shellQuote(inventory)}; else echo 'Install perl on this machine first.' >&2; exit 1; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
     const [hardware, rest = ""] = info.split("MARK\n"), restLines = rest.split("\n"), busy = restLines[0]?.trim() === "BUSY", files = busy ? "" : rest, tracked = busy ? (restLines[1] ?? "").trim() : "", [os, backend, runtimeState, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const setup = runtimeState === "stale" ? "stale" : runtimeState === "current" ? "current" : "none", vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
+    const jobReady = !!job?.error && !!os && !busy && (job.model ? files.split("\n")[ids.indexOf(job.model)]?.trim() === "ready" : setup === "current");
+    if (jobReady && host) downloads.delete(host.id);
+    const shown = jobReady ? undefined : job;
     const recommended = !os ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
     return {
       route: snap.route, provider: snap.provider, observed: !!os, setup, busy, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
@@ -91,8 +94,8 @@ export function voiceService(runtime: FleetRuntime) {
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
       models: ids.map((id, index) => {
         const file = busy ? (job?.model === id ? tracked : undefined) : files.split("\n")[index]?.trim();
-        return { id, name: models[id].name, bytes: models[id].bytes, known: !!os && !busy, downloaded: file === "ready", partial: /^\d+$/u.test(file ?? ""), progress: Math.min(99, Math.floor(Number(file) / models[id].bytes * 100)) || 0, downloading: job?.model === id && !job.error };
-      }), error: error ?? job?.error,
+        return { id, name: models[id].name, bytes: models[id].bytes, known: !!os && !busy, downloaded: file === "ready", partial: /^\d+$/u.test(file ?? ""), progress: Math.min(99, Math.floor(Number(file) / models[id].bytes * 100)) || 0, downloading: shown?.model === id && !shown.error };
+      }), error: error ?? shown?.error,
     };
   }
   async function change(body: unknown) {

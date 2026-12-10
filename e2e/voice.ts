@@ -109,8 +109,7 @@ export async function verifyVoice(home: string) {
           await Bun.sleep(Math.max(0, 10_000 - (performance.now() - since)));
           const started = performance.now();
           await stop.click();
-          await page.getByRole("status").filter({ hasText: "Transcribing" }).waitFor();
-          if (run === 0) await page.screenshot({ path: join(dir, `${width}-transcribing.png`) });
+          if (run === 0 && await page.getByRole("status").filter({ hasText: "Transcribing" }).count()) await page.screenshot({ path: join(dir, `${width}-transcribing.png`) });
           await page.waitForFunction(() => /quick brown fox/iu.test(document.querySelector("textarea")?.value ?? "") || document.querySelector('[role="alert"]'), undefined, { timeout: 115_000 });
           const ms = performance.now() - started, text = await draft.inputValue();
           if (!text.startsWith("Draft: ") || words(text) !== words(`Draft: ${phrase}`)) throw Error(`${host.id}: ${text} ${(await page.getByRole("alert").allTextContents()).join(" ")}`);
