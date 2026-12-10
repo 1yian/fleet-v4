@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 64" fill="none">
+  <defs>
+    <linearGradient id="ne-a-l" x1="59" y1="5" x2="26" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#4f46e5" />
+    </linearGradient>
+    <linearGradient id="ne-b-l" x1="59" y1="5" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4338ca" />
+      <stop offset="100%" stop-color="#1e1b4b" />
+    </linearGradient>
+    <linearGradient id="sw-a-l" x1="29" y1="26" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#18181b" />
+      <stop offset="100%" stop-color="#09090b" />
+    </linearGradient>
+    <linearGradient id="sw-b-l" x1="38" y1="35" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#71717a" />
+      <stop offset="100%" stop-color="#27272a" />
+    </linearGradient>
+    <linearGradient id="fn-a-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#18181b" />
+      <stop offset="100%" stop-color="#09090b" />
+    </linearGradient>
+    <linearGradient id="fn-b-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#52525b" />
+      <stop offset="100%" stop-color="#27272a" />
+    </linearGradient>
+    <linearGradient id="ne-a-d" x1="59" y1="5" x2="26" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c7d2fe" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+    <linearGradient id="ne-b-d" x1="59" y1="5" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#312e81" />
+    </linearGradient>
+    <linearGradient id="sw-a-d" x1="29" y1="26" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#cbd5e1" />
+    </linearGradient>
+    <linearGradient id="sw-b-d" x1="38" y1="35" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94a3b8" />
+      <stop offset="100%" stop-color="#334155" />
+    </linearGradient>
+    <linearGradient id="fn-a-d" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f4f4f5" />
+      <stop offset="100%" stop-color="#a1a1aa" />
+    </linearGradient>
+    <linearGradient id="fn-b-d" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#71717a" />
+      <stop offset="100%" stop-color="#3f3f46" />
+    </linearGradient>
+  </defs>
+  <style>
+    .ne-a { fill: url(#ne-a-l); }
+    .ne-b { fill: url(#ne-b-l); }
+    .sw-a { fill: url(#sw-a-l); }
+    .sw-b { fill: url(#sw-b-l); }
+    .fn-a { fill: url(#fn-a-l); }
+    .fn-b { fill: url(#fn-b-l); }
+    .wordmark { fill: #0d0d0d; }
+    @media (prefers-color-scheme: dark) {
+      .ne-a { fill: url(#ne-a-d); }
+      .ne-b { fill: url(#ne-b-d); }
+      .sw-a { fill: url(#sw-a-d); }
+      .sw-b { fill: url(#sw-b-d); }
+      .fn-a { fill: url(#fn-a-d); }
+      .fn-b { fill: url(#fn-b-d); }
+      .wordmark { fill: #ededed; }
+    }
+  </style>
+  <polygon class="ne-a" points="59,5 26,18 34.5,29.5" />
+  <polygon class="ne-b" points="59,5 46,38 34.5,29.5" />
+  <polygon class="sw-a" points="5,59 18,26 29.5,34.5" />
+  <polygon class="sw-b" points="5,59 38,46 29.5,34.5" />
+  <polygon class="fn-a" points="6,6 24.5,13 18.5,18.5" />
+  <polygon class="fn-b" points="6,6 13,24.5 18.5,18.5" />
+  <polygon class="fn-a" points="58,58 51,39.5 45.5,45.5" />
+  <polygon class="fn-b" points="58,58 39.5,51 45.5,45.5" />
+  <path class="wordmark" d="M76 51.33V12.04H102.42V18.08H82.96V28.81H101.02V34.72H82.96V51.33Z M111.07 12.04V51.33H104.43V12.04Z M127.54 51.96Q123.37 51.96 120.31 50.09Q117.25 48.22 115.6 44.93Q113.96 41.65 113.96 37.43Q113.96 33.19 115.66 29.9Q117.36 26.62 120.36 24.74Q123.37 22.85 127.27 22.85Q131.28 22.85 134.29 24.7Q137.29 26.54 138.95 29.8Q140.61 33.05 140.61 37.33V39.15H120.47Q120.6 42.55 122.47 44.63Q124.35 46.71 127.69 46.71Q130.2 46.71 131.83 45.62Q133.47 44.52 134.05 42.73H140.27Q139.74 45.45 137.96 47.53Q136.18 49.61 133.49 50.79Q130.81 51.96 127.54 51.96ZM120.52 34.56H134.23Q133.92 31.58 132.08 29.85Q130.25 28.12 127.38 28.12Q124.48 28.12 122.67 29.85Q120.86 31.58 120.52 34.56Z M155.63 51.96Q151.46 51.96 148.4 50.09Q145.34 48.22 143.7 44.93Q142.05 41.65 142.05 37.43Q142.05 33.19 143.75 29.9Q145.45 26.62 148.46 24.74Q151.46 22.85 155.36 22.85Q159.37 22.85 162.38 24.7Q165.38 26.54 167.04 29.8Q168.71 33.05 168.71 37.33V39.15H148.56Q148.69 42.55 150.57 44.63Q152.44 46.71 155.79 46.71Q158.29 46.71 159.93 45.62Q161.56 44.52 162.14 42.73H168.36Q167.84 45.45 166.06 47.53Q164.28 49.61 161.59 50.79Q158.9 51.96 155.63 51.96ZM148.61 34.56H162.33Q162.01 31.58 160.18 29.85Q158.34 28.12 155.47 28.12Q152.57 28.12 150.76 29.85Q148.96 31.58 148.61 34.56Z M185.96 23.48V28.84H180.29V43.34Q180.29 44.84 180.89 45.41Q181.5 45.97 183.11 45.97H185.96V51.33H181.95Q177.7 51.33 175.66 49.61Q173.62 47.9 173.62 44.31V28.84H168.77V23.48H173.62V15.89H180.29V23.48Z" />
+</svg>

@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ne-a-l" x1="59" y1="5" x2="26" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#4f46e5" />
+    </linearGradient>
+    <linearGradient id="ne-b-l" x1="59" y1="5" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4338ca" />
+      <stop offset="100%" stop-color="#1e1b4b" />
+    </linearGradient>
+    <linearGradient id="sw-a-l" x1="29" y1="26" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#18181b" />
+      <stop offset="100%" stop-color="#09090b" />
+    </linearGradient>
+    <linearGradient id="sw-b-l" x1="38" y1="35" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#71717a" />
+      <stop offset="100%" stop-color="#27272a" />
+    </linearGradient>
+    <linearGradient id="fn-a-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#18181b" />
+      <stop offset="100%" stop-color="#09090b" />
+    </linearGradient>
+    <linearGradient id="fn-b-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#52525b" />
+      <stop offset="100%" stop-color="#27272a" />
+    </linearGradient>
+    <linearGradient id="ne-a-d" x1="59" y1="5" x2="26" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c7d2fe" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+    <linearGradient id="ne-b-d" x1="59" y1="5" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#312e81" />
+    </linearGradient>
+    <linearGradient id="sw-a-d" x1="29" y1="26" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#cbd5e1" />
+    </linearGradient>
+    <linearGradient id="sw-b-d" x1="38" y1="35" x2="5" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94a3b8" />
+      <stop offset="100%" stop-color="#334155" />
+    </linearGradient>
+    <linearGradient id="fn-a-d" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f4f4f5" />
+      <stop offset="100%" stop-color="#a1a1aa" />
+    </linearGradient>
+    <linearGradient id="fn-b-d" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#71717a" />
+      <stop offset="100%" stop-color="#3f3f46" />
+    </linearGradient>
+  </defs>
+  <style>
+    .ne-a { fill: url(#ne-a-l); }
+    .ne-b { fill: url(#ne-b-l); }
+    .sw-a { fill: url(#sw-a-l); }
+    .sw-b { fill: url(#sw-b-l); }
+    .fn-a { fill: url(#fn-a-l); }
+    .fn-b { fill: url(#fn-b-l); }
+    @media (prefers-color-scheme: dark) {
+      .ne-a { fill: url(#ne-a-d); }
+      .ne-b { fill: url(#ne-b-d); }
+      .sw-a { fill: url(#sw-a-d); }
+      .sw-b { fill: url(#sw-b-d); }
+      .fn-a { fill: url(#fn-a-d); }
+      .fn-b { fill: url(#fn-b-d); }
+    }
+  </style>
+  <polygon class="ne-a" points="62,2 25,16 35.5,28.5" />
+  <polygon class="ne-b" points="62,2 48,39 35.5,28.5" />
+  <polygon class="sw-a" points="2,62 16,25 28.5,35.5" />
+  <polygon class="sw-b" points="2,62 39,48 28.5,35.5" />
+  <polygon class="fn-a" points="3,3 22.5,9.5 17,17" />
+  <polygon class="fn-b" points="3,3 9.5,22.5 17,17" />
+  <polygon class="fn-a" points="61,61 54.5,41.5 47,47" />
+  <polygon class="fn-b" points="61,61 41.5,54.5 47,47" />
+</svg>
