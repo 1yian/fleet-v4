@@ -152,6 +152,7 @@ const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
   ? (m.id.endsWith("-card") && !!m.cardId && m.text.startsWith(`Dispatched ${m.cardId}: `)) || m.text.startsWith("Background board update for ")
   : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
 const isBackgroundMessage = (m: ChatMessage) => !!m.fleetWake || (m.role === "assistant" && !msgCopyText(m).trim() && !m.ui?.spec && !m.ui?.html && !m.turnContent?.some((b) => b.type === "visual"));
+const isPendingDelivery = (m: ChatMessage) => m.delivery === "steer" || m.delivery === "followUp";
 const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState }: { msg: ChatMessage; mateName: string; animate: boolean; last: boolean } & FleetNav & Partial<Pick<ChatProps, "onChatUiState">>) {
   const enter = animate ? "fleet-msg-enter" : "";
   if (msg.fleetWake) return <FleetWakeRow msg={msg} wake={msg.fleetWake} mateName={mateName} enter={enter} />;
@@ -257,22 +258,24 @@ class PreservePageAnchor extends Component<AnchorProps> {
 }
 
 export function ChatView(p: ChatProps) {
-  const busy = useMateStream(p.mateId, (s) => !!s?.busy), loadingEarlier = useRef(false), [scrolled, setScrolled] = useState(false), [showScrollBottom, setShowScrollBottom] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null), contentRef = useRef<HTMLDivElement>(null), chatRef = useRef<HTMLDivElement>(null), pinned = useRef(true), initialTail = useRef<string | undefined>(undefined);
-  const latest = new Map(p.captainDecisions.map(({ card, seq }) => [card.id, seq])), cards = new Map(p.cards.map((c) => [c.id, c])), since = p.messages[0]?.ts ?? Infinity;
+  const busy = useMateStream(p.mateId, (s) => !!s?.busy), streamStartedAt = useMateStream(p.mateId, (s) => (s?.busy ? s.startedAt : undefined)), loadingEarlier = useRef(false), [scrolled, setScrolled] = useState(false), [showScrollBottom, setShowScrollBottom] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null), contentRef = useRef<HTMLDivElement>(null), chatRef = useRef<HTMLDivElement>(null), pinned = useRef(true), lastScrollTop = useRef(0), initialTail = useRef<string | undefined>(undefined);
+  const delivered: ChatMessage[] = [], pending: ChatMessage[] = [];
+  for (const msg of p.messages) (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
+  const latest = new Map(p.captainDecisions.map(({ card, seq }) => [card.id, seq])), cards = new Map(p.cards.map((c) => [c.id, c])), since = delivered[0]?.ts ?? p.messages[0]?.ts ?? Infinity;
   const decisions: DecisionRow[] = p.captainDecisions.flatMap(({ seq, ts, card }) => {
     if (p.mateId !== "firstmate" && card.mate !== p.mateId) return [];
-    const current = cards.get(card.id), pending = latest.get(card.id) === seq && current?.state === "held" && current.holder === "captain" && current.cardUi?.promptId === card.cardUi?.promptId;
-    return !pending && ts < since ? [] : [{ ts, element: <DecisionCardSurface key={`decision-${seq}`} card={pending ? current : card} resolved={!pending} onResolve={p.onResolveCard} onSnooze={p.onSnoozeCard} onUnsnooze={p.onUnsnoozeCard} onUiStateChange={p.onCardUiState} onOpenCard={p.onOpenCard} /> }];
+    const current = cards.get(card.id), pendingDecision = latest.get(card.id) === seq && current?.state === "held" && current.holder === "captain" && current.cardUi?.promptId === card.cardUi?.promptId;
+    return !pendingDecision && ts < since ? [] : [{ ts, element: <DecisionCardSurface key={`decision-${seq}`} card={pendingDecision ? current : card} resolved={!pendingDecision} onResolve={p.onResolveCard} onSnooze={p.onSnoozeCard} onUnsnooze={p.onUnsnoozeCard} onUiStateChange={p.onCardUiState} onOpenCard={p.onOpenCard} /> }];
   });
   const isEmpty = p.messages.length === 0 && !busy && decisions.length === 0;
-  initialTail.current ??= p.messages.at(-1)?.id;
-  const scrollToBottom = useCallback(() => { pinned.current = true; setShowScrollBottom(false); if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, []);
+  initialTail.current ??= delivered.at(-1)?.id;
+  const scrollToBottom = useCallback(() => { pinned.current = true; setShowScrollBottom(false); const vp = scrollRef.current; if (vp) { vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; } }, []);
   useLayoutEffect(() => {
     pinned.current = true; setShowScrollBottom(false);
     const vp = scrollRef.current, content = contentRef.current;
     if (!vp || !content) { setScrolled(false); return; }
-    const follow = () => { if (pinned.current) vp.scrollTop = vp.scrollHeight; };
+    const follow = () => { if (!pinned.current) return; vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; };
     follow(); const ro = new ResizeObserver(follow); ro.observe(vp); ro.observe(content); return () => ro.disconnect();
   }, [isEmpty]);
   const stopChat = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
@@ -302,14 +305,18 @@ export function ChatView(p: ChatProps) {
     ) : <>
       <div ref={scrollRef} onScroll={() => {
         const el = scrollRef.current; if (!el) return;
-        setScrolled(el.scrollTop > 4); const dist = el.scrollHeight - el.scrollTop - el.clientHeight; pinned.current = dist <= 1;
+        setScrolled(el.scrollTop > 4); const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (dist <= 1) pinned.current = true;
+        else if (el.scrollTop < lastScrollTop.current) pinned.current = false;
+        lastScrollTop.current = el.scrollTop;
         if (el.scrollTop < 240 && dist > 96 && p.hasEarlier && !loadingEarlier.current) { loadingEarlier.current = true; void p.onEarlier(p.mateId).catch(() => {}).finally(() => { loadingEarlier.current = false; }); }
         setShowScrollBottom(!pinned.current);
       }} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           <ActivityTranscript key={p.mateId}>
-            <PreservePageAnchor first={p.messages[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={p.messages} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} /></PreservePageAnchor>
+            <PreservePageAnchor first={delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} /></PreservePageAnchor>
             <MateReply mateId={p.mateId} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
+            {pending.map((msg) => <MessageRow key={msg.id} msg={msg} mateName={p.mateName} animate last={false} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />)}
           </ActivityTranscript>
           <div className="h-1" />
         </div>
