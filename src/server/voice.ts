@@ -139,8 +139,10 @@ export function voiceService(runtime: FleetRuntime) {
           downloads.delete(slot);
           bump();
           current();
-          const latest = cfg(), active = { ...latest.active };
-          if (active[host.id] === id) delete active[host.id];
+          const latest = cfg();
+          if (latest.active[host.id] !== id) return;
+          const active = { ...latest.active };
+          delete active[host.id];
           try { runtime.configStore.update({ voice: { ...latest, active } }); } catch (e) { throw Error(`The model was deleted, but Fleet could not save the active model selection: ${(e as Error).message}`); }
         }
       });

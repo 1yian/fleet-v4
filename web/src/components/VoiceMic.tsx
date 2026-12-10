@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Mic, Square, X } from "lucide-react";
 
-export const microphoneHelp = "Microphone access requires HTTPS or localhost. Open Fleet using its Tailscale HTTPS address.";
+export const microphoneHelp = "Microphone access requires HTTPS or localhost. Open Fleet using its HTTPS address, for example a Tailscale HTTPS address.";
 
 export function VoiceMic({ onText, label = "Dictate message", route: bound }: { onText: (text: string, latency: number) => void; label?: string; route?: string }) {
   const [state, setState] = useState<"idle" | "opening" | "recording" | "transcribing">("idle"), [error, setError] = useState(""), [level, setLevel] = useState(0);
