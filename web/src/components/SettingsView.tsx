@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Brain, Cpu, FolderGit2, KeyRound, Layers, Loader2, Mic, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
 import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, RepoConfig, SecretMeta } from "../types.ts";
@@ -21,25 +21,12 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }>
 const Notice = ({ text }: { text: string | null }) => text ? <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] text-[var(--text-secondary)]">{text}</div> : null;
 
 export function SettingsView({ data, initialTab = "general", projectId, theme, onToggleTheme, charterRevision, onOpenLane, onRefresh, onAskFirstMate }: Props) {
-  const [tab, setTab] = useState<SettingsTab>(initialTab), nav = useRef<HTMLElement>(null);
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   useEffect(() => setTab(initialTab), [initialTab]);
-  useEffect(() => {
-    const reveal = () => {
-      const list = nav.current, active = list?.querySelector('[aria-current="true"]');
-      if (!list || !active || list.scrollWidth <= list.clientWidth) return;
-      const strip = list.getBoundingClientRect(), button = active.getBoundingClientRect();
-      if (button.left < strip.left) list.scrollLeft += button.left - strip.left;
-      else if (button.right > strip.right) list.scrollLeft += button.right - strip.right;
-    };
-    reveal();
-    const observer = new ResizeObserver(reveal);
-    if (nav.current) observer.observe(nav.current);
-    return () => observer.disconnect();
-  }, [tab]);
   return <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
     <header className="h-14 shrink-0 px-4 sm:px-7 border-b border-[var(--border-hairline)] flex items-center gap-2"><SidebarOpenButton /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1></header>
     <div className="flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-4 sm:px-7 py-5 sm:py-7 flex flex-col md:flex-row gap-5 md:gap-10">
-      <nav ref={nav} aria-label="Settings sections" className="md:w-[220px] shrink-0 flex flex-wrap md:flex-col md:flex-nowrap gap-1.5 md:gap-1">
+      <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 flex flex-wrap md:flex-col md:flex-nowrap gap-1.5 md:gap-1">
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-2 md:gap-3 rounded-xl px-3 py-2 md:px-3.5 md:py-2.5 text-[13px] md:text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium ring-1 ring-inset ring-[var(--border-subtle)] md:ring-0" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className={`h-4 w-4 md:h-4.5 md:w-4.5 shrink-0 ${tab === id ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} /><span>{label}</span></button>)}
       </nav>
       <div key={tab} className="fleet-view-enter flex-1 min-w-0 space-y-6 pb-10">

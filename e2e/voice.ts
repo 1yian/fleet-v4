@@ -9,6 +9,13 @@ import { findChromeBinary } from "./cdp.ts";
 import { screenshot } from "./screenshot.ts";
 
 const phrase = "Fleet is ready. Please review the settings and record a short message. The quick brown fox jumps over the lazy dog.";
+const names = { full: "Transcribe 2", nano: "Transcribe 2 Nano" };
+const fixtures: Record<string, keyof typeof names> = { p620: "full", maverick: "nano" };
+const expectedModel = (envName: string, alias: string) => {
+  const id = process.env[envName] ?? Object.entries(fixtures).find(([key]) => alias.toLowerCase().startsWith(key))?.[1];
+  if (id !== "full" && id !== "nano") throw Error(`Set ${envName} to full or nano for the known hardware of ${alias}.`);
+  return names[id];
+};
 const words = (text: string) => text.toLowerCase().match(/[a-z]+/gu)?.join(" ");
 
 export async function verifyVoice(home: string) {
@@ -48,7 +55,7 @@ export async function verifyVoice(home: string) {
         await openVoice();
         const select = page.getByLabel("Voice machine");
         if (await select.inputValue() !== host.id) await select.selectOption(host.id);
-        const name = host.id.toLowerCase().startsWith("p620") ? "Transcribe 2" : "Transcribe 2 Nano";
+        const name = index ? expectedModel("FLEET_VOICE_REMOTE_MODEL", host.id) : expectedModel("FLEET_VOICE_LOCAL_MODEL", host.id);
         const row = page.getByText(name, { exact: true }).locator("../..");
         await row.getByText("Recommended", { exact: true }).waitFor();
         await row.getByRole("button", { name: `Download ${name}`, exact: true }).click();
@@ -62,6 +69,11 @@ export async function verifyVoice(home: string) {
         if (await downloadError.count()) throw Error(`${host.id}: ${(await downloadError.allTextContents()).join(" ")}`);
         await row.getByRole("button", { name: "Make active" }).click();
         await row.getByText("Active", { exact: true }).waitFor();
+        const stale = await page.evaluate(async () => {
+          const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "content-type": "audio/wav", "x-voice-route": "groq" }, body: new Blob([new Uint8Array(64)]) });
+          return { status: res.status, error: (await res.json()).error as string };
+        });
+        if (stale.status !== 422 || !/Voice settings changed/u.test(stale.error)) throw Error(`${host.id}: stale recording was not rejected: ${JSON.stringify(stale)}`);
         const width = index ? "phone" : "desktop";
         if (index) await page.setViewportSize({ width: 390, height: 844 });
         await page.screenshot({ path: join(dir, `${width}-settings.png`) });

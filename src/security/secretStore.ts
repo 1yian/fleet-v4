@@ -47,9 +47,11 @@ export class SecretStore {
 
   getEnvForRepo(repoId: string): Record<string, string> {
     const env: Record<string, string> = {};
-    for (const bucket of [this.vault["global"], this.vault[repoId]]) for (const [name, e] of Object.entries(bucket ?? {})) env[name] = e.value;
+    for (const bucket of [this.vault["global"], repoId.startsWith("fleet:") ? undefined : this.vault[repoId]]) for (const [name, e] of Object.entries(bucket ?? {})) env[name] = e.value;
     return env;
   }
+
+  getSecret = (scope: string, name: string): string | undefined => this.vault[scope]?.[name]?.value;
 
   getAllRegisteredPairs = () => Object.values(this.vault)
     .flatMap((b) => Object.entries(b).filter(([, e]) => e.value.length >= 4).map(([name, e]) => ({ name, value: e.value })))

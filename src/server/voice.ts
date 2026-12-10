@@ -27,7 +27,12 @@ with t.Model(sys.argv[1], backend=sys.argv[2]) as model, model.session() as sess
 type Download = { model: Model; error?: string };
 
 export function voiceService(runtime: FleetRuntime) {
-  const downloads = new Map<string, Download>();
+  const downloads = new Map<string, Download>(), locks = new Map<string, Promise<unknown>>();
+  const exclusive = <T>(host: string, task: () => Promise<T>) => {
+    const result = (locks.get(host) ?? Promise.resolve()).then(task);
+    locks.set(host, result.catch(() => {}));
+    return result;
+  };
   const cfg = () => runtime.configStore.get().voice;
   const machine = (id: string) => {
     const host = id ? runtime.configStore.get().hosts.find(v => v.id === id && v.enabled) : runtime.configStore.getLocalHost();
@@ -40,6 +45,10 @@ export function voiceService(runtime: FleetRuntime) {
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
     return result.stdout.trim();
   };
+  const route = () => {
+    const settings = cfg(), host = settings.host || runtime.configStore.getLocalHost().id;
+    return settings.provider === "groq" ? "groq" : encodeURIComponent(`local:${host}:${settings.active[host] ?? ""}`);
+  };
   async function status() {
     const settings = cfg(), host = settings.host || runtime.configStore.getLocalHost().id;
     const job = downloads.get(host);
@@ -50,7 +59,7 @@ export function voiceService(runtime: FleetRuntime) {
     const recommended = !os ? undefined : vram >= 8192 ? "full" : "nano";
     return {
       provider: settings.provider, host, active: settings.active[host],
-      keyConfigured: runtime.secretStore.listMeta(scope).some(entry => entry.name === keyName),
+      keyConfigured: !!runtime.secretStore.getSecret(scope, keyName),
       hardware: os ? `${os === "Darwin" ? "macOS" : os} · ${chip} · ${Math.round(Number(ram) / 2 ** 30)} GB RAM${gpuName ? ` · ${gpuName} · ${Math.round(vram / 1024)} GB VRAM` : ""}` : undefined,
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
       models: ids.map((id, index) => {
@@ -72,25 +81,28 @@ export function voiceService(runtime: FleetRuntime) {
       return;
     }
     const host = machine(b.host).id, id = b.model;
-    if (downloads.has(host) && !downloads.get(host)?.error) throw Error("Wait for the model download to finish.");
-    if (b.action === "download") {
-      const m = models[id], url = `https://huggingface.co/handy-computer/${m.slug}-gguf/resolve/main/${m.slug}-Q8_0.gguf`;
-      const job: Download = { model: id };
-      downloads.set(host, job);
-      void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => downloads.delete(host), e => { job.error = String(e.message ?? e); });
-    } else if (b.action === "activate") {
-      await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
-      const latest = cfg();
-      runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host]: id } } });
-    } else {
-      await run(host, `rm -f "$root/${id}.gguf" "$root/${id}.part"`);
-      const latest = cfg(), active = { ...latest.active };
-      if (active[host] === id) delete active[host];
-      runtime.configStore.update({ voice: { ...latest, active } });
-      downloads.delete(host);
-    }
+    await exclusive(host, async () => {
+      if (downloads.has(host) && !downloads.get(host)?.error) throw Error("Wait for the model download to finish.");
+      if (b.action === "download") {
+        const m = models[id], url = `https://huggingface.co/handy-computer/${m.slug}-gguf/resolve/main/${m.slug}-Q8_0.gguf`;
+        const job: Download = { model: id };
+        downloads.set(host, job);
+        void run(host, `mkdir -p "$root"; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`, undefined, 1_800_000).then(() => downloads.delete(host), e => { job.error = String(e.message ?? e); });
+      } else if (b.action === "activate") {
+        await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
+        const latest = cfg();
+        runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host]: id } } });
+      } else {
+        await run(host, `rm -f "$root/${id}.gguf" "$root/${id}.part"`);
+        const latest = cfg(), active = { ...latest.active };
+        if (active[host] === id) delete active[host];
+        runtime.configStore.update({ voice: { ...latest, active } });
+        downloads.delete(host);
+      }
+    });
   }
   async function transcribe(req: Request) {
+    if (req.headers.get("x-voice-route") !== route()) throw Error("Voice settings changed. Record again.");
     const type = req.headers.get("content-type")?.split(";")[0] ?? "";
     const extension = audioExtensions[type as keyof typeof audioExtensions];
     if (!Object.hasOwn(audioExtensions, type)) throw Error("Unsupported recording format. Try a different browser.");
@@ -100,7 +112,7 @@ export function voiceService(runtime: FleetRuntime) {
     const settings = cfg();
     let text: string;
     if (settings.provider === "groq") {
-      const key = runtime.secretStore.getEnvForRepo(scope)[keyName];
+      const key = runtime.secretStore.getSecret(scope, keyName);
       if (!key) throw Error("Add a Groq API key in Settings > Voice.");
       const data = new FormData();
       data.set("model", "whisper-large-v3-turbo");
@@ -110,13 +122,16 @@ export function voiceService(runtime: FleetRuntime) {
       if (!response.ok) throw Error(response.status === 401 ? "Groq rejected the API key. Update it in Settings > Voice." : `Groq transcription failed (${response.status}). Try again.`);
       text = z.object({ text: z.string() }).parse(await response.json()).text;
     } else {
-      const host = machine(settings.host).id, id = settings.active[host];
-      if (!id) throw Error("Download and activate a local model in Settings > Voice.");
-      text = await run(host, `cd "$root"; backend=auto; if ${cudaAvailable}; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${id}.gguf "$backend"`, audio, 110_000);
+      const host = machine(settings.host).id;
+      text = await exclusive(host, async () => {
+        const id = cfg().active[host];
+        if (!id) throw Error("Download and activate a local model in Settings > Voice.");
+        return run(host, `cd "$root"; backend=auto; if ${cudaAvailable}; then backend=cuda; fi; exec env/bin/python -c ${shellQuote(decode)} ${id}.gguf "$backend"`, audio, 110_000);
+      });
     }
     if (!text.trim()) throw Error("No speech detected. Try recording again.");
     return { text: text.trim() };
   }
-  return { status, change, transcribe };
+  return { status, route, change, transcribe };
 }
 export type VoiceStatus = Awaited<ReturnType<ReturnType<typeof voiceService>["status"]>>;

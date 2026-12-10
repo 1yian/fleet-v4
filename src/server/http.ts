@@ -79,6 +79,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return new Response(res.stdout, { status: res.exitCode === 0 ? 200 : res.exitCode === 2 ? 400 : 422, headers: { "Content-Type": "text/plain; charset=utf-8", ...CORS } });
     }],
     ["GET", /^\/api\/voice$/u, async () => json(await voice.status())],
+    ["GET", /^\/api\/voice\/route$/u, () => json({ route: voice.route() })],
     ["POST", /^\/api\/voice$/u, async ({ req }) => { await voice.change(await req.json()); return json({ ok: true }); }],
     ["POST", /^\/api\/voice\/transcribe$/u, async ({ req }) => json(await voice.transcribe(req))],
     ["GET", /^\/api\/models$/u, async () => json(await runtime.routingStatus())],

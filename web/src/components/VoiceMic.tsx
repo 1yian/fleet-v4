@@ -14,9 +14,13 @@ export function VoiceMic({ onText, label = "Dictate message" }: { onText: (text:
     if (!window.isSecureContext) { setError(microphoneHelp); return; }
     const control = new AbortController(); session.current = control; setState("opening");
     let release = () => {};
+    let route = "";
     const fail = (e: unknown) => { if (!control.signal.aborted) { setError(e instanceof Error ? e.message : String(e)); cancel(); } };
     try {
       if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw Error("This browser does not support microphone recording.");
+      const routed = await fetch("/api/voice/route", { signal: control.signal });
+      if (!routed.ok) throw Error("Could not read voice settings.");
+      route = (await routed.json()).route;
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       release = () => stream.getTracks().forEach(t => t.stop());
       if (control.signal.aborted) { release(); return; }
@@ -34,7 +38,7 @@ export function VoiceMic({ onText, label = "Dictate message" }: { onText: (text:
         const started = performance.now();
         setState("transcribing");
         try {
-          const res = await fetch("/api/voice/transcribe", { method: "POST", body: new Blob(chunks, { type: rec.mimeType }), signal: control.signal });
+          const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "x-voice-route": route }, body: new Blob(chunks, { type: rec.mimeType }), signal: control.signal });
           const data = await res.json(); if (!res.ok) throw Error(data.error || "Transcription failed.");
           if (!control.signal.aborted) { onText(data.text, performance.now()-started); session.current = null; setState("idle"); }
         } catch (e) { fail(e); }

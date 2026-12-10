@@ -9,18 +9,29 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [status, setStatus] = useState<VoiceStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [stale, setStale] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const [loadError, setLoadError] = useState("");
   const [key, setKey] = useState("");
   const [test, setTest] = useState<{ text: string; ms: number }>();
   const downloading = status?.models.some(model => model.downloading);
+  const locked = busy || stale;
+  const shownError = error || loadError;
 
   useEffect(() => {
-    if (busy || (status && !downloading)) return;
+    if (busy || !(stale || downloading)) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void api.voice().then(next => { if (!cancelled) setStatus(next); }, err => { if (!cancelled) setError(err.message); });
-    }, status ? 700 : 0);
+      void api.voice().then(next => {
+        if (cancelled) return;
+        setStatus(next); setStale(false); setAttempt(0); setLoadError("");
+      }, err => {
+        if (cancelled) return;
+        setLoadError(err instanceof Error ? err.message : String(err)); setAttempt(n => n + 1);
+      });
+    }, attempt || !stale ? 700 : 0);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [busy, status, downloading]);
+  }, [busy, stale, downloading, status, attempt]);
 
   async function change(body: VoiceChange) {
     setBusy(true);
@@ -29,7 +40,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
       await api.setVoice(body);
       if (body.action === "key") setKey("");
       if (body.action === "configure") setTest(undefined);
-      setStatus(await api.voice());
+      setStale(true);
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   }
@@ -41,24 +52,24 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const secure = window.isSecureContext;
   return <div className="space-y-7">
     <SettingSection title="Voice" description="Turn spoken English into an editable draft. Fleet never sends the message for you.">
-      {!status ? <SettingRow label={error || "Loading voice settings…"}>{error && <Button onClick={async () => { setError(""); try { setStatus(await api.voice()); } catch (err) { setError(String(err)); } }}>Retry</Button>}</SettingRow> : <>
+      {!status ? <SettingRow label={loadError || "Loading voice settings…"}>{null}</SettingRow> : <>
         <SettingRow label="Transcription provider" description={status.provider === "groq" ? "Recordings are sent to Groq for transcription." : "Recordings are processed on the selected Fleet machine."}>
-          <Select aria-label="Transcription provider" disabled={busy} value={status.provider} onChange={e => void change({ action: "configure", provider: e.target.value === "groq" ? "groq" : "local" })}><option value="local">Local</option><option value="groq">Groq</option></Select>
+          <Select aria-label="Transcription provider" disabled={locked} value={status.provider} onChange={e => void change({ action: "configure", provider: e.target.value === "groq" ? "groq" : "local" })}><option value="local">Local</option><option value="groq">Groq</option></Select>
         </SettingRow>
         {status.provider === "local" ? <SettingRow label="Machine" description={status.hardware}>
-          <Select aria-label="Voice machine" className="max-w-full" disabled={busy} value={status.host} onChange={e => void change({ action: "configure", host: e.target.value })}>
+          <Select aria-label="Voice machine" className="max-w-full" disabled={locked} value={status.host} onChange={e => void change({ action: "configure", host: e.target.value })}>
             {!selectedHost && <option value={status.host} disabled>Machine unavailable</option>}
             {hosts.map(host => <option key={host.id} value={host.id}>{host.label}</option>)}
           </Select>
         </SettingRow> : <SettingRow label="Groq API key" description={status.keyConfigured ? "A key is saved in Fleet’s secret store." : "Add a key to use Whisper Large V3 Turbo."} vertical>
           <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); if (key.trim()) void change({ action: "key", key }); }}>
             <Input className="min-w-36 flex-1" type="password" aria-label="Groq API key" autoComplete="off" placeholder={status.keyConfigured ? "Enter a replacement key" : "Enter API key"} value={key} onChange={e => setKey(e.target.value)} />
-            <Button type="submit" disabled={busy || !key.trim()}>Save key</Button>
-            {status.keyConfigured && <Button variant="ghost" disabled={busy} onClick={() => void change({ action: "key", key: "" })}>Remove key</Button>}
+            <Button type="submit" disabled={locked || !key.trim()}>Save key</Button>
+            {status.keyConfigured && <Button variant="ghost" disabled={locked} onClick={() => void change({ action: "key", key: "" })}>Remove key</Button>}
           </form>
         </SettingRow>}
       </>}
-      {status && error && <p role="alert" className="px-5 py-3 text-[13px] text-[var(--danger)]">{error}</p>}
+      {status && shownError && <p role="alert" className="px-5 py-3 text-[13px] text-[var(--danger)]">{shownError}</p>}
     </SettingSection>
     {status?.provider === "local" && <SettingSection title="Local models" description="Download a model to this machine, then make it active for dictation.">
       {status.models.map(model => <SettingRow key={model.id} label={model.name} description={`${model.bytes < 1e9 ? `${Math.round(model.bytes / 1e6)} MB` : `${(model.bytes / 1e9).toFixed(2)} GB`} · Q8_0 · ${model.downloading ? model.progress ? `Downloading ${model.progress}%` : "Preparing download…" : model.downloaded ? "Downloaded" : "Not downloaded"}`} vertical>
@@ -66,9 +77,9 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
           {status.recommended === model.id && <Badge tone="info">Recommended</Badge>}
           {model.downloaded && model.id === status.active && <Badge tone="ok">Active</Badge>}
           {model.downloading ? <progress className="h-2 w-full accent-[var(--brand)]" aria-label={`Download ${model.name}`} max={100} value={model.progress || undefined} /> : model.downloaded ? <>
-            {status.active !== model.id && <Button size="xs" disabled={busy || downloading} onClick={() => void change({ action: "activate", model: model.id, host: status.host })}>Make active</Button>}
-            <Button size="xs" variant="ghost" disabled={busy || downloading} aria-label={`Delete ${model.name}`} onClick={() => void change({ action: "delete", model: model.id, host: status.host })}>Delete</Button>
-          </> : <Button size="xs" disabled={busy || downloading || !selectedHost || !status.hardware} aria-label={`Download ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host })}>Download</Button>}
+            {status.active !== model.id && <Button size="xs" disabled={locked || downloading} onClick={() => void change({ action: "activate", model: model.id, host: status.host })}>Make active</Button>}
+            <Button size="xs" variant="ghost" disabled={locked || downloading} aria-label={`Delete ${model.name}`} onClick={() => void change({ action: "delete", model: model.id, host: status.host })}>Delete</Button>
+          </> : <Button size="xs" disabled={locked || downloading || !selectedHost || !status.hardware} aria-label={`Download ${model.name}`} onClick={() => void change({ action: "download", model: model.id, host: status.host })}>Download</Button>}
         </div>
         {status.recommended === model.id && <p className="mt-2 text-[13px] text-[var(--text-muted)]">{status.reason}</p>}
       </SettingRow>)}

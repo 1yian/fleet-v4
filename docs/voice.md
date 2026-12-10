@@ -40,4 +40,4 @@ bun run build:web
 bun e2e/run-e2e.ts --voice-only
 ```
 
-The opt-in check uses fresh Fleet homes, downloads and activates both models, tests the microphone and Settings transcript, checks insecure-origin guidance, proves cancellation and model deletion, and captures screens and timings. It defaults to SSH host `maverick` when run on `p620`, and SSH host `p620` otherwise; override the SSH target with `FLEET_VOICE_REMOTE`.
+The opt-in check uses fresh Fleet homes, downloads and activates both models, tests the microphone and Settings transcript, checks insecure-origin guidance, proves cancellation and model deletion, and captures screens and timings. It defaults to SSH host `maverick` when run on `p620`, and SSH host `p620` otherwise; override the SSH target with `FLEET_VOICE_REMOTE`. The expected recommendation comes from the known hardware, not the host alias: p620 expects Transcribe 2 and maverick expects Transcribe 2 Nano. For any other machine set `FLEET_VOICE_REMOTE_MODEL` (SSH target) or `FLEET_VOICE_LOCAL_MODEL` (Fleet server) to `full` for a GPU with at least 8 GB VRAM, or `nano` otherwise.
