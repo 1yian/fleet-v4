@@ -50,69 +50,93 @@ try {
   const card = cards.create({ mate: "firstmate", title: delivered, body: "Verify the release checks", state: "running", holder: "worker:release" });
   cards.hold(card.id, "firstmate", { by: "worker:release", reason: "All checks passed. Ready for First Mate review." });
   await page.waitForText(replies);
+  const group = "[data-fleet-activity]", wake = "[data-fleet-wake]", activity = `${wake} + div button[aria-expanded]`;
+  const quietAgain = "Routine housekeeping: verified the build cache";
+  const published = "Release artifacts published", deployment = "Routine housekeeping: checked deployment status";
+  const waitForWake = (note: string, withTrace = false) => page!.waitFor(
+    `${rows}.some(el => el.textContent.includes(${JSON.stringify(note)}) && ${withTrace ? "el.nextElementSibling?.textContent.includes('$ printf')" : "el.textContent.includes('Skipped')"})`,
+    note,
+  );
   cards.enqueueSystemWake("firstmate", "routine.progress", skipped, {}, { terminal: false });
-  await page.waitForText("Skipped");
+  await waitForWake(skipped);
   cards.enqueueSystemWake("firstmate", "project.refresh", quiet, {}, { terminal: true });
+  await waitForWake(quiet, true);
+  cards.enqueueSystemWake("firstmate", "project.refresh", quietAgain, {}, { terminal: true });
+  await waitForWake(quietAgain, true);
+  cards.enqueueSystemWake("firstmate", "release.ready", published, {}, { terminal: true });
+  await page.waitFor(`document.querySelector('main').innerText.split(${JSON.stringify(replies)}).length === 3`, "second wake reply");
+  cards.enqueueSystemWake("firstmate", "project.refresh", deployment, {}, { terminal: true });
+  await waitForWake(deployment, true);
 
-  const activityButton = '[data-fleet-wake] + div > button';
   const verifyCollapsed = async () => {
-    await page!.waitForSelector(`${activityButton}[aria-expanded="false"]`);
-    const activity = await page!.eval<string>(`${rows}.at(-1).nextElementSibling.querySelector('button').textContent`);
-    assert.match(activity, /^Thought for \S+ · \$ printf/u);
-    assert.deepEqual(await page!.eval(`${rows}.map(el => [el.querySelector('summary span:nth-of-type(2)').innerText, el.open])`), [
-      ["Delivered to First Mate", false], ["Skipped", false], ["Delivered to First Mate", false],
-    ]);
+    await page!.waitForSelector(`${group}:not([open])`);
+    assert.deepEqual(await page!.eval(`Array.from(document.querySelectorAll('${group} > summary')).map(el => el.querySelector('span').innerText)`), ["4 Fleet wakes · 1 skipped"]);
+    const time = await page!.eval<string>(`document.querySelector('${group} > summary span:last-child').innerText`);
+    assert.match(time, /\d{1,2}:\d{2}/u);
     const lines = await page!.eval<string>("document.querySelector('main').innerText");
     let last = -1;
-    for (const line of [captain, delivered, replies, skipped, quiet]) {
-      const next = lines.indexOf(line);
+    for (const line of [captain, delivered, replies, "4 Fleet wakes · 1 skipped", replies, deployment]) {
+      const next = lines.indexOf(line, last + 1);
       assert(next > last, `Expected ${line} in chronological order`);
       last = next;
     }
-    assert(!lines.includes("FLEET_SILENT") && !lines.includes(skipReason));
-    assert.equal(lines.split(replies).length, 2, "Only the delivered wake has a visible reply");
-  };
-  const verifyActivity = async () => {
-    await page!.clickText(activityButton, "$ " + quietCommand);
-    await page!.waitForText(quietThinking);
-    await page!.clickText('[data-fleet-wake] + div > div button', "$ " + quietCommand);
-    await page!.waitFor(`Array.from(document.querySelectorAll('main pre')).some(el => !el.closest('[inert]') && el.innerText.trim() === 'Project index is current')`, "quiet command output");
-    await page!.clickText(activityButton, "Thought for");
-  };
-  const expandSkip = async () => {
-    await page!.clickText("[data-fleet-wake] summary", "Skipped");
-    await page!.waitForText(skipReason);
-    await page!.waitForText(skipped);
+    for (const hidden of [skipped, quiet, quietAgain, published, skipReason, "FLEET_SILENT"]) assert(!lines.includes(hidden), hidden);
+    assert(!await page!.eval(`document.querySelector('${group}').innerText.includes('$ printf')`), "Grouped quiet activity is hidden");
+    assert.equal(lines.split(replies).length, 3, "Both wake replies remain visible");
   };
 
+  const expandGroup = async () => {
+    await page!.clickSelector(`${group} > summary`);
+    const wakes = await page!.eval<string[][]>(`${rows}.filter(el => el.closest('${group}')).map(el => [el.querySelector('summary span:nth-of-type(2)').innerText, el.querySelector('summary span:last-child').innerText, el.nextElementSibling?.querySelector('button')?.innerText ?? ''])`);
+    assert.deepEqual(wakes.map(([status, note]) => [status, note]), [
+      ["Skipped", skipped], ["Delivered to First Mate", quiet], ["Delivered to First Mate", quietAgain], ["Delivered to First Mate", published],
+    ]);
+    assert.equal(wakes[0]![2], "");
+    for (const wake of wakes.slice(1, 3)) assert.match(wake[2]!, /^Thought for \S+ · \$ printf/u);
+    assert.equal(wakes[3]![2], "");
+    await page!.clickText(`${group} ${wake} summary`, "Skipped");
+    await page!.waitForText(skipReason);
+    await page!.clickText(`${group} ${activity}`, "$ " + quietCommand);
+    await page!.waitForText(quietThinking);
+    await page!.clickText(`${group} ${wake} + div button:not([aria-expanded])`, "$ " + quietCommand);
+    await page!.waitFor(`Array.from(document.querySelectorAll('main pre')).some(el => !el.closest('[inert]') && el.innerText.trim() === 'Project index is current')`, "quiet command output");
+  };
+  const collapseGroup = () => page!.clickSelector(`${group}[open] > summary`);
+
   await verifyCollapsed();
-  await expandSkip();
-  await page.clickText("[data-fleet-wake] summary", "Skipped");
-  await verifyActivity();
+  await expandGroup();
+  await collapseGroup();
+  await page.clickSelector(`${group}:not([open]) > summary`);
+  await page.waitForText(skipReason);
+  await page.waitForText(quietThinking);
   await page.reload();
-  await page.waitFor(`document.querySelectorAll('[data-fleet-wake]:not([open])').length === 3`, "collapsed wakes after reload");
   await verifyCollapsed();
-  await verifyActivity();
+  await expandGroup();
   await fixture.close();
   fixture = undefined;
   fixture = await start();
   await page.goto(fixture.url);
   await verifyCollapsed();
-  await verifyActivity();
-  if (shots) await screenshot(fixture.url, join(shots, "fleet-wakes-desktop.png"), activityButton);
-  await page.setViewport(390, 844, shots ? 2 : 1);
-  await verifyCollapsed();
-  await expandSkip();
-  assert.equal(await page.eval("innerWidth === 390 && document.documentElement.scrollWidth === innerWidth"), true, "Phone chat fits viewport");
+  if (shots) await screenshot(fixture.url, join(shots, "after-desktop-collapsed.png"), group);
+  await expandGroup();
   if (shots) {
-    await page.clickText(activityButton, "Thought for");
-    await page.waitForText(quietThinking);
-    await page.eval(`${rows}.at(-1).scrollIntoView({ block: 'center' })`);
-    await page.waitFor(`getComputedStyle(document.querySelector('button[aria-label="Jump to latest"]')).opacity === '0'`, "phone chat scrolled to latest");
-    await page.screenshot(join(shots, "fleet-wakes-phone.png"));
+    await page.eval(`document.querySelector('${group}').scrollIntoView({ block: 'start' })`);
+    await page.screenshot(join(shots, "after-desktop-expanded.png"));
+  }
+  await page.setViewport(390, 844, shots ? 2 : 1);
+  await page.reload();
+  await verifyCollapsed();
+  assert.equal(await page.eval("innerWidth === 390 && document.documentElement.scrollWidth === innerWidth"), true, "Phone chat fits viewport");
+  const alignment = `document.querySelector('${group}').getBoundingClientRect().left === document.querySelector('${wake}').getBoundingClientRect().left`;
+  assert.equal(await page.eval(alignment), true, "Group and standalone wake share the chat column");
+  if (shots) await page.screenshot(join(shots, "after-phone-collapsed.png"));
+  await expandGroup();
+  if (shots) {
+    await page.eval(`document.querySelector('${group}').scrollIntoView({ block: 'start' })`);
+    await page.screenshot(join(shots, "after-phone-expanded.png"));
   }
   assert.deepEqual(page.errors, []);
-  console.log("PASS: Chrome shows delivered and skipped wakes and a quiet turn's expandable activity after reload and server restart.");
+  console.log("PASS: Chrome groups quiet and skipped wakes in order and keeps replies visible after reload and server restart.");
 } finally {
   await page?.close();
   await fixture?.close();
