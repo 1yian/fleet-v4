@@ -311,18 +311,18 @@ export function GenerativeUI({
             {feedbackSent && <div className="text-[12px] text-[var(--ok)]">{feedbackSent}</div>}
             <div className="flex flex-col gap-2">
               {onSendAnnotations && (pins.length > 0 || generalReply.trim()) && (
-                <button type="button" disabled={busy} onClick={() => void runSubmit("decision")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-bg)] px-3 py-2 text-[12.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40 cursor-pointer whitespace-nowrap">
-                  <Send className="h-3.5 w-3.5" /> {pins.length > 0 ? `Send ${pins.length} annotation${pins.length === 1 ? "" : "s"}` : "Send decision"}
+                <button type="button" disabled={busy} onClick={() => void runSubmit("decision")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40 cursor-pointer">
+                  <Send className="h-3.5 w-3.5 shrink-0" /> <span>{pins.length > 0 ? `Send ${pins.length} annotation${pins.length === 1 ? "" : "s"}` : "Send decision"}</span>
                 </button>
               )}
               {onIterate && (
-                <button type="button" disabled={busy || (!pins.length && !generalReply.trim())} onClick={() => void runSubmit("iterate")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer whitespace-nowrap">
-                  <RefreshCw className="h-3.5 w-3.5" /> {onSendAnnotations ? "Revise in place" : `Send to ${targetMateLabel}`}
+                <button type="button" disabled={busy || (!pins.length && !generalReply.trim())} onClick={() => void runSubmit("iterate")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer">
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" /> <span>{onSendAnnotations ? "Revise in place" : `Send to ${targetMateLabel}`}</span>
                 </button>
               )}
               {onApproveAction && (
-                <div className="flex items-center gap-2">
-                  {(actions?.length ? actions : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }]).slice(0, 2).map((act) => {
+                <div className="flex flex-wrap items-stretch gap-2">
+                  {(actions?.length ? actions : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }]).map((act) => {
                     const isPrimary = pins.length === 0 && (act.isDefault || act.style === "primary");
                     return (
                       <button
@@ -338,10 +338,10 @@ export function GenerativeUI({
                             setExpanded(false);
                           } finally { setBusy(false); }
                         }}
-                        className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap ${isPrimary ? "bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : act.style === "danger" || act.declines ? "border border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
+                        className={`flex-auto min-w-0 max-w-full inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-center text-[12.5px] leading-snug font-medium [overflow-wrap:anywhere] disabled:opacity-40 cursor-pointer ${isPrimary ? "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : act.style === "danger" || act.declines ? "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
                       >
-                        <span>{act.label}</span>
-                        {pins.length > 0 && <span className="rounded-full bg-[var(--brand-soft)] px-1.5 text-[10.5px] font-semibold text-[var(--brand)] tabular-nums">+{pins.length}</span>}
+                        <span className="min-w-0">{act.label}</span>
+                        {pins.length > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[10.5px] leading-none font-semibold text-[var(--brand)] tabular-nums">+{pins.length}</span>}
                       </button>
                     );
                   })}
