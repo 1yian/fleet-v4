@@ -575,9 +575,10 @@ function ClassifierCard({
   onToggle: (next: boolean) => void;
   busy: boolean;
 }) {
-  const tone = !classifier.enabled ? "neutral" : classifier.active ? "ok" : "warn";
-  const statusText = !classifier.enabled ? "Off" : classifier.active ? "Active" : "Unavailable";
   const { stats } = classifier;
+  const healthy = !!classifier.active && stats.jevStatus !== "degraded" && stats.jevStatus !== "key-rejected";
+  const tone = !classifier.enabled ? "neutral" : healthy ? "ok" : "warn";
+  const statusText = !classifier.enabled ? "Off" : !classifier.active ? "Unavailable" : healthy ? "Active" : "Degraded";
   const totalCalls = stats.answered + stats.abstained + stats.fallbackCalls;
 
   return (
@@ -673,7 +674,8 @@ export function RoutingView() {
 
       {data?.migration && (
         <div role="status" className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-[13px] text-[var(--text-secondary)]">
-          Migrated previous {data.migration.from.join(", ")} overrides from <code className="fleet-inline-code">fleet.yaml</code> into the Background tier.
+          {data.migration.from.length > 0 && <>Migrated previous {data.migration.from.join(", ")} overrides from <code className="fleet-inline-code">fleet.yaml</code> into the Background tier. </>}
+          {data.migration.lanes.length > 0 && <>Moved {data.migration.lanes.length === 1 ? "lane" : "lanes"} {data.migration.lanes.join(", ")} onto the Background tier.</>}
         </div>
       )}
 

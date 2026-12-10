@@ -266,13 +266,13 @@ export class ModelRouter {
       });
       const resolvedModel = resolved ? this.models.getModel(resolved.provider, resolved.modelId) : undefined;
       const live = resolved ? { index: liveIndex, provider: resolved.provider, accountName: accountById.get(resolved.provider)?.name ?? resolved.provider, model: resolved.modelId, name: resolvedModel ? named(resolvedModel) : modelName(resolved.modelId), effort: resolved.thinkingLevel } : null;
-      return { id, group, label, description, chain, entries, overridden, source: overridden ? "fleet.yaml" : this.inheritedChain(pi) ? `Pi tiers.json${pi === id ? "" : ` · ${pi}`}` : "Built-in", live, failover: !!live && live.index !== 0, connected: entries.some((e) => e.state === "live" || e.state === "ready" || e.state === "Cooling down"), usage: this.recent.get(id) ?? null };
+      return { id, group, label, description, chain, entries, overridden, source: overridden ? "fleet.yaml" : this.inheritedChain(pi) ? `Pi tiers.json${pi === id ? "" : ` · ${pi}`}` : "Built-in", live, failover: !!live && live.index !== 0, usage: this.recent.get(id) ?? null };
     });
     const keys = new Set(["claude", ...this.accountAliases.keys(), ...catalog.map((m) => m.provider), ...catalog.map((m) => accountBase(m.provider) ?? m.provider)]);
     return {
       tiers, classifier: { enabled: this.useTypeSafe, active: activeClassifier }, accounts,
       groups: Object.fromEntries([...keys].map((k) => [k, this.expandEntry(`${k}/_`, true).map((c) => c.provider)])),
-      models: catalog.map((m) => ({ account: m.provider, accountName: accountById.get(m.provider)?.name ?? m.provider, provider: accountBase(m.provider) ?? m.provider, id: m.id, name: named(m), efforts: getSupportedThinkingLevels(m) })),
+      models: catalog.map((m) => ({ account: m.provider, provider: accountBase(m.provider) ?? m.provider, id: m.id, name: named(m), efforts: getSupportedThinkingLevels(m) })),
     };
   }
 

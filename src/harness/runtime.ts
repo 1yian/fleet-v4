@@ -301,7 +301,7 @@ export class FleetRuntime {
   }
 
   getRegisteredTools = (role: "mate" | "worker" | "dreamer" = "mate"): readonly string[] => this.roleToolNames[role];
-  routingStatus = async () => { const c = await this.decisions.activeClassifier(), status = await this.router.routingStatus(c ? `${c.provider}/${c.id}` : null); return { ...status, classifier: { ...status.classifier, stats: this.decisions.getStats() }, migration: this.configStore.migratedTiers }; };
+  routingStatus = async () => { const c = await this.decisions.activeClassifier(), status = await this.router.routingStatus(c ? `${c.provider}/${c.id}` : null); return { ...status, classifier: { ...status.classifier, stats: (({ jevStatus, answered, abstained, failed, fallbackCalls }) => ({ jevStatus, answered, abstained, failed, fallbackCalls }))(this.decisions.getStats()) }, migration: this.configStore.migratedTiers }; };
   getOperatorToken = () => this.operatorToken;
 
   mintAxiToken(principal: AxiPrincipal): string {

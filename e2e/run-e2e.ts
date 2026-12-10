@@ -600,6 +600,7 @@ async function run() {
       const longLabel = "Overnight-batch-crew-work-with-a-very-long-account-label".padEnd(64, "-");
       const codexName = (await runtime.router.getAccountStatuses()).find((acc) => acc.id === "openai-codex")?.name ?? "openai-codex";
       runtime.router.accounts.patch("openai-codex", { name: longLabel });
+      runtime.bus.publish("account.renamed", { id: "openai-codex" });
       await page.setViewport(390, 844, SHOTS ? 2 : 1);
       await page.clickText(`${quickCard} button`, "Edit");
       await page.selectOption(`${quickCard} select[aria-label="Account 1"]`, "openai-codex");
@@ -611,6 +612,13 @@ async function run() {
         return { pageOverflow: document.documentElement.scrollWidth > window.innerWidth, chipOutside: chip.getBoundingClientRect().right > row.getBoundingClientRect().right + 0.5, chipTruncated: chip.scrollWidth > chip.clientWidth, nameWidth: name.getBoundingClientRect().width };
       })()`);
       assert(!phoneFit.pageOverflow && !phoneFit.chipOutside && phoneFit.chipTruncated && phoneFit.nameWidth >= 80, `Long account label must truncate on a 390px phone: ${JSON.stringify(phoneFit)}`);
+      const accountRowLabel = `[...document.querySelectorAll('section h2')].find((h) => h.textContent === 'Connected model accounts').closest('section').querySelector('div[title*=${JSON.stringify(longLabel)}]')`;
+      await page.waitFor(`Boolean(${accountRowLabel})`, "Long account label listed under Connected model accounts");
+      const accountFit = await page.eval<{ labelTruncated: boolean; labelInside: boolean }>(`(() => {
+        const label = ${accountRowLabel}, box = label.closest('section > div:last-child');
+        return { labelTruncated: label.scrollWidth > label.clientWidth, labelInside: label.getBoundingClientRect().right <= box.getBoundingClientRect().right + 0.5 };
+      })()`);
+      assert(accountFit.labelTruncated && accountFit.labelInside, `Connected account label must truncate inside its section on a 390px phone: ${JSON.stringify(accountFit)}`);
       await page.clickText(`${quickCard} button`, "Edit");
       await page.clickText(`${quickCard} button`, "Reset to default");
       await page.waitFor(`!document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick pin reset to default");
@@ -711,13 +719,14 @@ async function run() {
       }
       const migrateHome = join(E2E_ROOT, "migrate-tiers-home");
       mkdirSync(migrateHome, { recursive: true });
-      writeFileSync(join(migrateHome, "fleet.yaml"), "tiers:\n  compact:\n    chain:\n      - anthropic/claude-haiku-4-5:low\n  dreaming:\n    chain:\n      - openai-codex/gpt-6.2-sol:medium\n      - anthropic/claude-haiku-4-5:low\n  decisions:\n    useTypeSafe: false\n");
+      writeFileSync(join(migrateHome, "fleet.yaml"), "tiers:\n  compact:\n    chain:\n      - anthropic/claude-haiku-4-5:low\n  dreaming:\n    chain:\n      - openai-codex/gpt-6.2-sol:medium\n      - anthropic/claude-haiku-4-5:low\n  decisions:\n    useTypeSafe: false\nlanes:\n  - id: memory-lane\n    name: Memory lane\n    tier: dreaming\n");
       const migratedRt = await createFleetInstance({ fleetHome: migrateHome, peerDiscovery: () => [], startScheduler: false });
       try {
         const migCfg = migratedRt.configStore.get().tiers;
         const migStatus = await migratedRt.routingStatus();
         assert(!migCfg["compact"] && !migCfg["dreaming"] && !migCfg["decisions"], `Legacy tier keys must be removed after migration: ${JSON.stringify(migCfg)}`);
         assert(JSON.stringify(migCfg["background"]?.chain) === JSON.stringify(["anthropic/claude-haiku-4-5:low", "openai-codex/gpt-6.2-sol:medium"]) && migCfg["background"]?.useTypeSafe === false, `Unexpected migrated background tier: ${JSON.stringify(migCfg["background"])}`);
+        assert(migratedRt.configStore.get().lanes.find((l) => l.id === "memory-lane")?.tier === "background" && migStatus.migration?.lanes.includes("memory-lane"), `Lane on a retired tier must move to background: ${JSON.stringify(migratedRt.configStore.get().lanes)}`);
         assert(migStatus.migration?.from.includes("compact") && migStatus.migration.from.includes("dreaming") && migStatus.classifier.enabled === false, `Expected migration notice and disabled classifier: ${JSON.stringify(migStatus.migration)}`);
       } finally { await migratedRt.stop(); migratedRt.cards.close(); }
       const chatBeforeWakes = autoRt.getChatHistory("firstmate").length, autoMateToken = autoRt.mintAxiToken({ role: "mate", mateId: "firstmate" });
