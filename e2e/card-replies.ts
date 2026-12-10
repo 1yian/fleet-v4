@@ -12,14 +12,16 @@ import { installFauxE2eProviders } from "./fauxModels.ts";
 import { screenshot } from "./screenshot.ts";
 
 const shots = process.argv[2], home = mkdtempSync(join(tmpdir(), "fleet-card-replies-"));
-new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
-const exportTitle = "Choose a format for the release export", choice = "Continue";
+const config = new ConfigStore(home), firstMateCharter = "Coordinate the release export with the captain.";
+config.update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
+config.saveCharter("firstmate", firstMateCharter);
+const exportTitle = "Choose a format for the release export", choice = "Continue with CSV for the sample export";
 const rolloutTitle = "Choose a rollout plan", direction = "Start with the pilot group and show me their feedback.";
 const confirmTitle = "Confirm worker restart policy", confirmLabel = "Confirm";
 const defaultApproveTitle = "Approve default action card", defaultApproveAck = "Approved via the default card button.";
 const exportAck = "CSV selected. I’ll bring the sample export back for review.";
 const retentionFollowUp = "When will the sample export be ready?", retentionFollowUpReply = "The sample export will be ready this afternoon.";
-let exportChoiceDeliveries = 0;
+const modelRequests: { text: string; firstMate: boolean }[] = [];
 const rolloutAck = "I’ll start with the pilot group and bring their feedback back here.";
 const confirmAck = "Confirmed. Workers will stay pinned to their machine across restarts.";
 const midTurnTitle = "Pick the Fleet logo (6 options)", midTurnChoice = "6 Meridian";
@@ -58,16 +60,16 @@ const start = async () => {
     fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
       scenario: (text, round, { messages, systemText }) => {
+        modelRequests.push({ text, firstMate: systemText.includes(firstMateCharter) });
         if (systemText.includes("Memory Extraction (Phase 1)")) {
           extractionPrompts.push(text);
           return fauxAssistantMessage('{"items":[]}');
         }
         if (text.startsWith("Captain message from card ") && text.includes(exportTitle) && text.endsWith(choice)) {
-          exportChoiceDeliveries++;
           owesExportAck = true;
           return fauxAssistantMessage("`FLEET_SILENT`");
         }
-        if (owesExportAck && text.includes("visible acknowledgement")) {
+        if (owesExportAck && text.includes("card reply needs a visible acknowledgement")) {
           owesExportAck = false;
           return fauxAssistantMessage(exportAck);
         }
@@ -566,7 +568,8 @@ try {
   fixture = undefined;
   assert.equal(routedDecisionPrompts, 0, "Routing through the dependent does not also submit a First Mate decision turn");
 
-  assert.equal(exportChoiceDeliveries, 1, "First Mate received the original export choice once before retention");
+  assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.includes(choice)).length, 1, "First Mate received the original export choice once before retention");
+  const retentionRequestStart = modelRequests.length;
   const retentionChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
   const exportAckId = retentionChat.find((m) => m.role === "assistant" && m.text === exportAck)?.id;
   assert(exportAckId, "The original export acknowledgement is saved before the retention scenario");
@@ -595,13 +598,19 @@ try {
   assert(reopenedChat.messages.some((m) => m.id === exportBubble.id && !m.awaitingReply), "Restart clears the pending marker using the retained acknowledgement");
   assert.deepEqual(reopenedChat.messages.filter((m) => m.text === exportAck).map((m) => m.id), [exportAckId], "Restart serves the same acknowledgement exactly once");
   assert(!reopenedChat.messages.some((m) => m.id === `${exportBubble.id}-resume`), "The acknowledged decision gets no restart notice");
-  assert(!fixture.runtime.bus.recent().some((event) => event.type === "chat.message" && (event.data["message"] as ChatMessage | undefined)?.id === exportAckId), "Startup does not republish the acknowledgement");
   const followUp = await fetch(`${fixture.url}/api/chats/firstmate/messages`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: retentionFollowUp, whenBusy: "followUp" }),
   });
   assert.equal(followUp.status, 200, await followUp.text());
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text === retentionFollowUpReply), "First Mate follow-up after the retention restart");
-  assert.equal(exportChoiceDeliveries, 1, "The retention restart did not redeliver the export choice to First Mate");
+  const retentionRequests = modelRequests.slice(retentionRequestStart).filter(({ firstMate }) => firstMate).map(({ text }) => text);
+  assert.equal(retentionRequests.filter((text) => text === retentionFollowUp).length, 1, "The provider observed the follow-up turn");
+  assert.equal(retentionRequests.filter((text) => text.includes(choice)).length, 0, "Neither retention restart redelivers the export choice");
+  assert.equal(retentionRequests.filter((text) => text.includes("visible acknowledgement")).length, 0, "Neither retention restart requests another acknowledgement");
+  const afterFollowUp = await (await fetch(`${fixture.url}/api/chats/firstmate?limit=0`)).json() as { messages: ChatMessage[] };
+  const savedIds = new Set(afterChurn.map((m) => m.id));
+  assert.deepEqual(afterFollowUp.messages.filter((m) => m.role === "assistant" && !savedIds.has(m.id)).map((m) => m.text), [retentionFollowUpReply], "Only the follow-up adds an assistant row");
+  assert(!fixture.runtime.bus.recent().some((event) => event.type === "chat.message" && (event.data["message"] as ChatMessage | undefined)?.id === exportAckId), "Recovery does not republish the original acknowledgement");
   console.log("PASS: Card captions, dependent routing, visual feedback, archive recovery, and restart acknowledgements.");
 } finally {
   gate.stop(true);
