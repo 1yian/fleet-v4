@@ -172,9 +172,8 @@ export class ModelRouter {
     for (const [name, entry] of Object.entries(tiers)) if (entry.chain) this.tierChains.set(name, entry.chain);
   }
 
-  savePiTier(tier: TierId, chain: readonly string[] | null) {
-    const meta = TIERS[tier];
-    if (meta.storage !== "pi" || !meta.pi) throw new Error(`Tier '${tier}' is not backed by Pi tiers.json`);
+  saveReviewerTier(chain: readonly string[] | null) {
+    const meta = TIERS.reviewer;
     writePiReviewerChain(this.piTiersPath, chain ?? meta.chain, {
       defaultDescription: meta.description,
       createIfMissing: chain !== null,

@@ -87,7 +87,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       if (chain && chain.length > Math.max(64, runtime.router.getEditableTierChain(tierId).length)) return json({ error: "Invalid routing chain" }, 400);
       if (TIERS[tierId].storage === "pi") {
         try {
-          runtime.router.savePiTier(tierId, chain!);
+          runtime.router.saveReviewerTier(chain!);
           return json({ ok: true });
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : "Failed to save Pi tiers.json" }, err instanceof PiTiersError ? 422 : 500);

@@ -464,7 +464,7 @@ function TierEditor({
                     onChange={(e) => {
                       const nextPin = e.target.value;
                       const next = resolveModelInfo(provider, nextPin, modelId);
-                      updateAt(i, buildSpec(provider, nextPin, modelId, specEffort && next.connected && !next.efforts.includes(specEffort) ? defaultEffortFor(next.efforts) : specEffort));
+                      updateAt(i, buildSpec(provider, nextPin, modelId, next.connected && !next.efforts.includes(effort) ? defaultEffortFor(next.efforts) : specEffort));
                     }}
                     className="w-full min-w-0 text-[13px]"
                   >
