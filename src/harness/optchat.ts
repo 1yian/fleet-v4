@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -96,6 +96,7 @@ export class OptChatMemory {
   private readonly failed = new Set<number>();
   private readonly chat: SawtoothView;
   private readonly compaction: SawtoothView;
+  private logEnd = 0;
   private scheduled = false;
   private stopped = false;
 
@@ -118,10 +119,14 @@ export class OptChatMemory {
 
   private loadDisk() {
     if (existsSync(this.logPath)) {
-      for (const line of readFileSync(this.logPath, "utf8").split("\n").filter(Boolean)) {
+      const log = readFileSync(this.logPath);
+      for (let start = 0, end: number; (end = log.indexOf(10, start)) !== -1; start = end + 1) {
         try {
-          const e = JSON.parse(line) as OptChatEntry;
-          if (Number.isSafeInteger(e.i) && e.i === this.entries.length && typeof e.text === "string") this.entries.push(e);
+          const e = JSON.parse(log.toString("utf8", start, end)) as OptChatEntry;
+          if (Number.isSafeInteger(e.i) && e.i === this.entries.length && typeof e.text === "string") {
+            this.entries.push(e);
+            this.logEnd = end + 1;
+          }
         } catch {}
       }
     }
@@ -197,7 +202,15 @@ export class OptChatMemory {
   append(kind: OptChatKind, rawText: string, date = new Date().toISOString()): OptChatEntry {
     const text = this.scrub(rawText);
     const entry: OptChatEntry = { i: this.entries.length, kind, text, date };
-    appendFileSync(this.logPath, `${JSON.stringify(entry)}\n`, "utf8");
+    const line = `${JSON.stringify(entry)}\n`;
+    const fd = openSync(this.logPath, "a");
+    try {
+      const { size } = fstatSync(fd);
+      if (size < this.logEnd) throw new Error("OptChat log is shorter than its loaded history");
+      if (size > this.logEnd) ftruncateSync(fd, this.logEnd);
+      appendFileSync(fd, line, "utf8");
+    } finally { closeSync(fd); }
+    this.logEnd += byteLen(line);
     this.entries.push(entry);
     this.pushPart(entry.i);
     if (this.fit()) this.saveView();

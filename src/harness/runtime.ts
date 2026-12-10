@@ -300,15 +300,13 @@ export class FleetRuntime {
     for (const file of readdirSync(this.chatLogDir).filter((f) => f.endsWith(".json"))) {
       const history = this.getChatHistory(file.slice(0, -5));
       for (const msg of history.filter((m) => m.awaitingReply || (m.cardReply?.kind && m.archived === false))) {
-        const savedResume = history.find((m) => m.id === `${msg.id}-resume`);
-        const decisionNotice = msg.cardReply?.kind ? this.restartNotice(msg, Boolean(savedResume?.text.includes("incomplete"))) : undefined;
         if (msg.cardReply?.kind && (!msg.awaitingReply || history.some((m) => m.id === `${msg.id}-a`))) {
-          if (savedResume && decisionNotice) this.appendChatMessage(msg.mateId, { ...savedResume, text: decisionNotice });
           const archived = this.reconcileCardArchive(msg);
           if (msg.awaitingReply || archived !== msg) this.appendChatMessage(msg.mateId, { ...archived, awaitingReply: undefined, delivery: undefined });
           continue;
         }
-        const note = decisionNotice ?? savedResume?.text ?? this.restartNotice(msg, false);
+        const savedResume = history.find((m) => m.id === `${msg.id}-resume`);
+        const note = savedResume?.text ?? this.restartNotice(msg);
         this.appendChatMessage(msg.mateId, { id: `${msg.id}-resume`, mateId: msg.mateId, role: "system", text: note, ts: Date.now() });
         void this.mateTurns.run(msg.mateId, () => this.runMateTurn(msg.mateId, msg, note)).catch((e) => this.bus.publish("chat.resume_error", { mateId: msg.mateId, reason: this.scrub(String(e)) }));
       }
@@ -592,13 +590,11 @@ export class FleetRuntime {
 
   async stopChat(mateId: string) { await this.captainInboxes.get(mateId)?.stop(); }
   async withdrawChat(mateId: string, id: string) { const ok = (await this.captainInboxes.get(mateId)?.withdraw(id)) === "aborted"; if (ok) this.updateDelivery(mateId, id, "withdrawn"); return ok; }
-  private restartNotice(msg: ChatMessage, incompleteTools: boolean | readonly string[]) {
+  private restartNotice(msg: ChatMessage, incompleteTools: readonly string[] = []) {
     if (msg.cardReply?.kind) {
-      const hasTools = Array.isArray(incompleteTools) ? incompleteTools.length > 0 : Boolean(incompleteTools);
-      return `Fleet restarted before acknowledging card ${msg.cardReply.id} (${msg.cardReply.title}).${hasTools ? " Some tool work may be incomplete." : ""} Continuing.`;
+      return `Fleet restarted before acknowledging card ${msg.cardReply.id} (${msg.cardReply.title}).${incompleteTools.length ? " Some tool work may be incomplete." : ""} Continuing.`;
     }
-    const list = Array.isArray(incompleteTools) ? incompleteTools : [];
-    return `Fleet restarted before replying.${list.length ? ` Tool work may be incomplete: ${list.join(", ")}.` : ""} Continuing: ${msg.text}`;
+    return `Fleet restarted before replying.${incompleteTools.length ? ` Tool work may be incomplete: ${incompleteTools.join(", ")}.` : ""} Continuing: ${msg.text}`;
   }
   private archiveChat(mateId: string, role: ChatMessage["role"], text: string, wake = false, date?: string) {
     try { this.optchat.append(mateId, role === "user" ? "user" : role === "assistant" ? "talk" : wake ? "notification" : "system", text, date); }
