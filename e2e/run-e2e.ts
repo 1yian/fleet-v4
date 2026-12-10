@@ -4,6 +4,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { skillsFor } from "../src/axi/skills.ts";
 import { readReport, type Entry } from "../src/board/types.ts";
 import { createFleetInstance } from "../src/cli.ts";
+import { ConfigStore } from "../src/config/store.ts";
 import { MateTurns } from "../src/harness/turnState.ts";
 import { shellQuote } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
@@ -371,6 +372,11 @@ async function run() {
   const [build] = await Promise.all([runCmd(["bun", "run", "build:web"], REPO_ROOT), setupDemoRepo()]);
   assert(build.exitCode === 0, `Web build failed (${build.exitCode}):\n${build.stdout}${build.stderr}`);
 
+  if (!LIVE) {
+    const piTiersPath = join(E2E_ROOT, "pi-tiers.json");
+    writeFileSync(piTiersPath, JSON.stringify({ tiers: { compact: { chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] } } }));
+    new ConfigStore(E2E_HOME).update({ piTiersPath });
+  }
   let multiplyWorkerPrompt = "";
   const skillDir = skillsFor("worker").find((s) => s.name === "principles")!.dir;
   const runtime = await createFleetInstance({
@@ -574,7 +580,7 @@ async function run() {
       await page.clickText(`${firstMateCard} button`, "Add model");
       await page.fill(`${firstMateCard} input[aria-label="Search models"]`, "Astra");
       await page.clickText(`${firstMateCard} [aria-label="Available models"] button`, "GPT 6.2 Astra");
-      await page.waitFor(`document.activeElement?.textContent?.includes('Add model')`, "Focus returns to Add model after picking");
+      await page.waitFor(`document.activeElement?.matches('${firstMateCard} button') && document.activeElement.textContent.trim() === 'Add model'`, "Focus returns to Add model after picking");
       await page.eval(`document.querySelector('${firstMateCard} button[aria-label^="Reorder GPT 6.2 Astra"]').focus()`);
       await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
       await page.clickText(`${firstMateCard} button`, "Save chain");

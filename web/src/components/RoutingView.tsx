@@ -9,10 +9,11 @@ interface RoutingSnapshot {
   readonly data: RoutingStatus | null;
   readonly writing: string;
   readonly stale: boolean;
-  readonly commits: number;
+  readonly editing: string;
+  readonly pendingClose: string;
 }
 
-let snapshot: RoutingSnapshot = { data: null, writing: "", stale: false, commits: 0 };
+let snapshot: RoutingSnapshot = { data: null, writing: "", stale: false, editing: "", pendingClose: "" };
 let epoch = 0;
 const listeners = new Set<() => void>();
 const publish = (patch: Partial<RoutingSnapshot>) => {
@@ -35,7 +36,7 @@ async function refreshRouting() {
     throw e;
   }
   if (mine !== epoch) return false;
-  publish({ data: next, stale: false, commits: snapshot.stale ? snapshot.commits + 1 : snapshot.commits });
+  publish({ data: next, stale: false, pendingClose: "", editing: snapshot.editing === snapshot.pendingClose ? "" : snapshot.editing });
   return true;
 }
 
@@ -53,7 +54,7 @@ async function writeRoute(owner: string, tier: string, route: Parameters<typeof 
     publish({ writing: "" });
     throw e;
   }
-  publish({ stale: true });
+  publish({ stale: true, pendingClose: owner === "classifier" ? "" : owner });
   try {
     if (!(await refreshRouting())) throw new Error("superseded");
   } catch (e) {
@@ -264,14 +265,12 @@ function TierEditor({
   data,
   busy,
   saving,
-  onDone,
   onCancel,
 }: {
   tier: Tier;
   data: RoutingStatus;
   busy: boolean;
   saving: boolean;
-  onDone: () => void;
   onCancel: () => void;
 }) {
   const nextUid = useRef(1);
@@ -340,7 +339,11 @@ function TierEditor({
     setAnnouncement(`Removed ${name}`);
   };
 
+  const maxChain = Math.max(64, tier.chain.length);
+  const atLimit = draft.length >= maxChain;
+
   const addModel = (provider: string, modelId: string, effort: string) => {
+    if (atLimit) return;
     setDraft((prev) => [...prev, { uid: nextUid.current++, spec: buildSpec(provider, "", modelId, effort) }]);
     closePicker();
     setAnnouncement(`Added ${resolveModelInfo(provider, "", modelId).name}`);
@@ -350,7 +353,6 @@ function TierEditor({
     setError("");
     try {
       await writeRoute(tier.id, tier.id, reset ? { chain: null } : { chain: draft.map((d) => d.spec) });
-      onDone();
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -469,10 +471,10 @@ function TierEditor({
         })}
       </div>
 
-      {pickerOpen ? (
+      {pickerOpen && !atLimit ? (
         <ModelPicker models={data.models} existingSpecs={draft.map((d) => d.spec)} onPick={addModel} onClose={closePicker} />
       ) : (
-        <Button ref={addRef} variant="secondary" size="sm" onClick={() => setPickerOpen(true)}>
+        <Button ref={addRef} variant="secondary" size="sm" disabled={atLimit} title={atLimit ? `Chains are limited to ${maxChain} models` : undefined} onClick={() => setPickerOpen(true)}>
           <Plus className="h-3.5 w-3.5" /> Add model
         </Button>
       )}
@@ -506,20 +508,16 @@ function TierCard({
   tier,
   data,
   editing,
-  commits,
   saving,
   locked,
   onToggleEdit,
-  onSaved,
 }: {
   tier: Tier;
   data: RoutingStatus;
   editing: boolean;
-  commits: number;
   saving: boolean;
   locked: boolean;
   onToggleEdit: () => void;
-  onSaved: () => void;
 }) {
   const accountNames = useMemo(() => new Map(data.accounts.map((a) => [a.id, a.name])), [data.accounts]);
 
@@ -560,7 +558,7 @@ function TierCard({
       </header>
 
       {editing ? (
-        <TierEditor key={commits} tier={tier} data={data} busy={locked} saving={saving} onDone={onSaved} onCancel={onToggleEdit} />
+        <TierEditor tier={tier} data={data} busy={locked} saving={saving} onCancel={onToggleEdit} />
       ) : (
         <div className="px-4 sm:px-5 pb-4 space-y-2">
           <ol className="space-y-1.5" aria-label={`${tier.label} model chain`}>
@@ -702,9 +700,8 @@ function ClassifierCard({
 }
 
 export function RoutingView() {
-  const { data, writing, stale, commits } = useSyncExternalStore(subscribe, () => snapshot);
+  const { data, writing, stale, editing: editingTier } = useSyncExternalStore(subscribe, () => snapshot);
   const [error, setError] = useState("");
-  const [editingTier, setEditingTier] = useState("");
 
   const poll = useCallback(() => {
     pollRouting().then((applied) => { if (applied) setError(""); }, (e: unknown) => setError(errorMessage(e)));
@@ -783,11 +780,9 @@ export function RoutingView() {
                   tier={tier}
                   data={data}
                   editing={editingTier === tier.id}
-                  onToggleEdit={() => setEditingTier(editingTier === tier.id ? "" : tier.id)}
-                  commits={commits}
+                  onToggleEdit={() => publish({ editing: editingTier === tier.id ? "" : tier.id })}
                   saving={writing === tier.id}
                   locked={writing !== "" || stale}
-                  onSaved={() => setEditingTier("")}
                 />
               ))}
             </div>
