@@ -1,9 +1,60 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Pencil, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { api, type RoutingStatus } from "../api.ts";
 import { Badge, Button, Select, StatusDot } from "./ui.tsx";
 
 type Tier = RoutingStatus["tiers"][number];
+
+interface RoutingSnapshot {
+  readonly data: RoutingStatus | null;
+  readonly writing: string;
+  readonly stale: boolean;
+}
+
+let snapshot: RoutingSnapshot = { data: null, writing: "", stale: false };
+let epoch = 0;
+const listeners = new Set<() => void>();
+const publish = (patch: Partial<RoutingSnapshot>) => {
+  snapshot = { ...snapshot, ...patch };
+  listeners.forEach((listener) => listener());
+};
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+async function refreshRouting() {
+  const mine = ++epoch;
+  const next = await api.routing();
+  if (mine !== epoch) return false;
+  publish({ data: next, stale: false });
+  return true;
+}
+
+async function pollRouting() {
+  if (!snapshot.writing) await refreshRouting();
+}
+
+async function writeRoute(owner: string, tier: string, route: Parameters<typeof api.saveRoute>[1]) {
+  if (snapshot.writing || snapshot.stale) throw new Error("Wait for the current model change to finish loading");
+  epoch++;
+  publish({ writing: owner });
+  try {
+    await api.saveRoute(tier, route);
+  } catch (e) {
+    publish({ writing: "" });
+    throw e;
+  }
+  publish({ stale: true });
+  try {
+    if (!(await refreshRouting())) throw new Error("superseded");
+  } catch (e) {
+    throw new Error(`Saved, but reloading model routing failed: ${errorMessage(e)}`);
+  } finally {
+    publish({ writing: "" });
+  }
+}
 type CatalogModel = RoutingStatus["models"][number];
 
 const ALL_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -57,7 +108,6 @@ function buildSpec(provider: string, pin: string, modelId: string, effort: strin
 }
 
 function defaultEffortFor(efforts: readonly string[]) {
-  if (efforts.includes("medium")) return "medium";
   if (efforts.includes("low")) return "low";
   return efforts[0] ?? "low";
 }
@@ -206,15 +256,15 @@ function TierEditor({
   tier,
   data,
   busy,
-  onBusy,
+  saving,
   onDone,
   onCancel,
 }: {
   tier: Tier;
   data: RoutingStatus;
   busy: boolean;
-  onBusy: (busy: boolean) => void;
-  onDone: () => Promise<void>;
+  saving: boolean;
+  onDone: () => void;
   onCancel: () => void;
 }) {
   const nextUid = useRef(1);
@@ -290,15 +340,12 @@ function TierEditor({
   };
 
   async function save(reset: boolean) {
-    onBusy(true);
     setError("");
     try {
-      await api.saveRoute(tier.id, reset ? { chain: null } : { chain: draft.map((d) => d.spec) });
-      await onDone();
+      await writeRoute(tier.id, tier.id, reset ? { chain: null } : { chain: draft.map((d) => d.spec) });
+      onDone();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      onBusy(false);
+      setError(errorMessage(e));
     }
   }
 
@@ -433,9 +480,9 @@ function TierEditor({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-t border-[var(--border-hairline)] pt-3">
         <div className="flex items-center gap-2">
           <Button size="sm" variant="primary" className="flex-1 sm:flex-initial" disabled={busy} onClick={() => void save(false)}>
-            {busy ? "Saving..." : "Save chain"}
+            {saving ? "Saving..." : "Save chain"}
           </Button>
-          <Button size="sm" variant="secondary" className="flex-1 sm:flex-initial" disabled={busy} onClick={onCancel}>
+          <Button size="sm" variant="secondary" className="flex-1 sm:flex-initial" disabled={saving} onClick={onCancel}>
             Cancel
           </Button>
         </div>
@@ -454,7 +501,6 @@ function TierCard({
   editing,
   saving,
   locked,
-  onSavingChange,
   onToggleEdit,
   onSaved,
 }: {
@@ -463,9 +509,8 @@ function TierCard({
   editing: boolean;
   saving: boolean;
   locked: boolean;
-  onSavingChange: (saving: boolean) => void;
   onToggleEdit: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: () => void;
 }) {
   const accountNames = useMemo(() => new Map(data.accounts.map((a) => [a.id, a.name])), [data.accounts]);
 
@@ -495,7 +540,7 @@ function TierCard({
             <span className="hidden sm:inline-flex">
               <Badge tone={tier.overridden ? "info" : "neutral"}>{tier.source}</Badge>
             </span>
-            <Button size="xs" variant="secondary" aria-expanded={editing} disabled={locked} onClick={onToggleEdit}>
+            <Button size="xs" variant="secondary" aria-expanded={editing} disabled={saving || (locked && !editing)} onClick={onToggleEdit}>
               {editing ? "Close" : <><Pencil className="h-3 w-3" /> Edit</>}
             </Button>
           </div>
@@ -506,7 +551,7 @@ function TierCard({
       </header>
 
       {editing ? (
-        <TierEditor tier={tier} data={data} busy={saving} onBusy={onSavingChange} onDone={onSaved} onCancel={onToggleEdit} />
+        <TierEditor tier={tier} data={data} busy={locked} saving={saving} onDone={onSaved} onCancel={onToggleEdit} />
       ) : (
         <div className="px-4 sm:px-5 pb-4 space-y-2">
           <ol className="space-y-1.5" aria-label={`${tier.label} model chain`}>
@@ -648,47 +693,26 @@ function ClassifierCard({
 }
 
 export function RoutingView() {
-  const [data, setData] = useState<RoutingStatus | null>(null);
+  const { data, writing, stale } = useSyncExternalStore(subscribe, () => snapshot);
   const [error, setError] = useState("");
   const [editingTier, setEditingTier] = useState("");
-  const [savingTier, setSavingTier] = useState("");
-  const [classifierBusy, setClassifierBusy] = useState(false);
-  const [stale, setStale] = useState(false);
-  const loadSeq = useRef(0);
-  const writing = useRef(false);
-  writing.current = savingTier !== "" || classifierBusy;
 
-  const load = useCallback(async () => {
-    const seq = ++loadSeq.current;
-    try {
-      const next = await api.routing();
-      if (seq !== loadSeq.current) return false;
-      setData(next);
-      setStale(false);
-      setError("");
-      return true;
-    } catch (e) {
-      if (seq === loadSeq.current) setError(e instanceof Error ? e.message : String(e));
-      return false;
-    }
+  const poll = useCallback(() => {
+    pollRouting().then(() => setError(""), (e: unknown) => setError(errorMessage(e)));
   }, []);
 
   useEffect(() => {
-    void load();
-    const id = setInterval(() => { if (!writing.current) void load(); }, 15_000);
+    poll();
+    const id = setInterval(poll, 15_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [poll]);
 
   const toggleClassifier = async (next: boolean) => {
-    setClassifierBusy(true);
     setError("");
     try {
-      await api.saveRoute("background", { useTypeSafe: next });
-      if (!(await load())) setStale(true);
+      await writeRoute("classifier", "background", { useTypeSafe: next });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setClassifierBusy(false);
+      setError(errorMessage(e));
     }
   };
 
@@ -699,6 +723,13 @@ export function RoutingView() {
       {error && (
         <div role="alert" className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-3 text-[13px] text-[var(--danger)]">
           {error}
+        </div>
+      )}
+
+      {stale && writing === "" && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--warn)]/30 bg-[var(--warn-soft)] px-4 py-3 text-[13px] text-[var(--warn)]">
+          <span>Model routing is locked until the latest saved state loads.</span>
+          <Button size="xs" variant="secondary" onClick={poll}>Reload</Button>
         </div>
       )}
 
@@ -735,7 +766,7 @@ export function RoutingView() {
             </div>
             <div className="space-y-3">
               {group.id === "background" && (
-                <ClassifierCard classifier={data.classifier} onToggle={(next) => void toggleClassifier(next)} busy={classifierBusy || stale} />
+                <ClassifierCard classifier={data.classifier} onToggle={(next) => void toggleClassifier(next)} busy={writing !== "" || stale} />
               )}
               {groupTiers.map((tier) => (
                 <TierCard
@@ -744,10 +775,9 @@ export function RoutingView() {
                   data={data}
                   editing={editingTier === tier.id}
                   onToggleEdit={() => setEditingTier(editingTier === tier.id ? "" : tier.id)}
-                  saving={savingTier === tier.id}
-                  locked={savingTier !== "" || stale}
-                  onSavingChange={(saving) => setSavingTier(saving ? tier.id : "")}
-                  onSaved={async () => { const fresh = await load(); setEditingTier(""); if (!fresh) setStale(true); }}
+                  saving={writing === tier.id}
+                  locked={writing !== "" || stale}
+                  onSaved={() => setEditingTier("")}
                 />
               ))}
             </div>

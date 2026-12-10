@@ -574,6 +574,7 @@ async function run() {
       await page.clickText(`${firstMateCard} button`, "Add model");
       await page.fill(`${firstMateCard} input[aria-label="Search models"]`, "Astra");
       await page.clickText(`${firstMateCard} [aria-label="Available models"] button`, "GPT 6.2 Astra");
+      await page.waitFor(`document.activeElement?.textContent?.includes('Add model')`, "Focus returns to Add model after picking");
       await page.eval(`document.querySelector('${firstMateCard} button[aria-label^="Reorder GPT 6.2 Astra"]').focus()`);
       await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
       await page.clickText(`${firstMateCard} button`, "Save chain");
@@ -728,6 +729,7 @@ async function run() {
         assert(!migCfg["compact"] && !migCfg["dreaming"] && !migCfg["decisions"], `Legacy tier keys must be removed after migration: ${JSON.stringify(migCfg)}`);
         assert(JSON.stringify(migCfg["background"]?.chain) === JSON.stringify(["anthropic/claude-haiku-4-5:low", "openai-codex/gpt-6.2-sol:medium"]) && migCfg["background"]?.useTypeSafe === false, `Unexpected migrated background tier: ${JSON.stringify(migCfg["background"])}`);
         assert(migratedRt.configStore.get().lanes.find((l) => l.id === "memory-lane")?.tier === "background" && migStatus.migration?.lanes === 1, `Lane on a retired tier must move to background: ${JSON.stringify(migratedRt.configStore.get().lanes)}`);
+        assert(migratedRt.configStore.upsertLane({ id: "late-lane", name: "Late lane", parentMateId: "firstmate", description: "", allowedRepos: [], tier: "titles" }).tier === "background" && migratedRt.configStore.get().lanes.find((l) => l.id === "late-lane")?.tier === "background", "Lane writes on a retired tier must persist as background");
         assert(migStatus.migration?.from.includes("compact") && migStatus.migration.from.includes("dreaming") && migStatus.classifier.enabled === false, `Expected migration notice and disabled classifier: ${JSON.stringify(migStatus.migration)}`);
       } finally { await migratedRt.stop(); migratedRt.cards.close(); }
       const chatBeforeWakes = autoRt.getChatHistory("firstmate").length, autoMateToken = autoRt.mintAxiToken({ role: "mate", mateId: "firstmate" });
@@ -774,7 +776,7 @@ async function run() {
         const quick = afterRestart.tiers.find((t) => t.id === "quick");
         const visual = afterRestart.tiers.find((t) => t.id === "visual");
         const bg = afterRestart.tiers.find((t) => t.id === "background");
-        assert(orch?.overridden && orch.chain.includes("openai-codex/gpt-6.2-astra:medium") && orch.chain.indexOf("openai-codex/gpt-6.2-astra:medium") === orch.chain.length - 2, `First Mate add+keyboard reorder must persist across restart: ${JSON.stringify(orch?.chain)}`);
+        assert(orch?.overridden && orch.chain.includes("openai-codex/gpt-6.2-astra:low") && orch.chain.indexOf("openai-codex/gpt-6.2-astra:low") === orch.chain.length - 2, `First Mate add+keyboard reorder must persist across restart: ${JSON.stringify(orch?.chain)}`);
         assert(visual?.overridden && visual.chain[0] === "google-vertex/gemini-4-neon:medium", "Visual edit must persist across Fleet restart");
         assert(quick && !quick.overridden, "Quick reset must persist across Fleet restart");
         assert(bg?.overridden && bg.chain[0] === "openai-codex/gpt-5.6-terra:low", `Background reorder must persist across restart: ${JSON.stringify(bg?.chain)}`);
