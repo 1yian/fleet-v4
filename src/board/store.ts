@@ -507,7 +507,7 @@ export class CardStore {
       const updated = this.get(id)!;
       if (input.status === "failed") this.emit("card.failed", id, { card: updated });
       if (effect === "done") {
-        this.emit("card.done", id, { card: updated, result: summary, status: input.status });
+        this.emit("card.done", id, { card: updated, result: summary });
         unlocked = this.unlockDependents(id);
       } else if (effect === "hold") {
         this.emit("card.held", id, { card: updated, holder: updated.holder });

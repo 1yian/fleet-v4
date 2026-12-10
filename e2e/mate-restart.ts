@@ -9,7 +9,7 @@ import { installFauxE2eProviders } from "./fauxModels.ts";
 if (import.meta.main) {
   const home = process.env.FLEET_HOME!;
   new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
-  await serveFleet(home, "127.0.0.1", Number(process.env.PROOF_PORT ?? 0), {
+  await serveFleet(home, "127.0.0.1", 0, {
     restartGraceMs: Number(process.env.PROOF_GRACE),
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
       scenario(text, round) {
