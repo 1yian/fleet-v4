@@ -384,7 +384,7 @@ export class OptChatManager {
     return mem;
   }
 
-  append(mateId: string, kind: OptChatKind, text: string): OptChatEntry { return this.memory(mateId).append(kind, text); }
+  append(mateId: string, kind: OptChatKind, text: string, date?: string): OptChatEntry { return this.memory(mateId).append(kind, text, date); }
   latestId(mateId: string): number { return this.memory(mateId).latestId; }
   renderView(mateId: string): string { return this.memory(mateId).renderView(); }
   zoom(mateId: string, id?: number, n = 1, offset?: number, limit?: number): string { return this.memory(mateId).zoom(id, n, offset, limit); }

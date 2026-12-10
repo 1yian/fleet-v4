@@ -58,7 +58,7 @@ export class ConfigStore {
   getRepo = (repoId: string) => this.get().repos.find((r) => r.id === repoId);
 
   upsertLane(lane: LaneConfig, charterText?: string): LaneConfig {
-    if (lane.id === "firstmate") throw new Error("First Mate is not a lane");
+    if (lane.id === "firstmate" || lane.id === "dreamer") throw new Error(`${lane.id} is not a lane`);
     const lanes = upsertById(this.current.lanes, lane), seen = new Set([lane.id]);
     for (let parent = lane.parentMateId; parent && parent !== "firstmate"; ) {
       if (seen.has(parent)) throw new Error("Lane hierarchy cannot contain a cycle");

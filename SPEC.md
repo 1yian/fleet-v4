@@ -12,10 +12,11 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 
 ## Components
 
-### 1. Mates & Real OptChat Memory
-- First Mate and Lane Mates have persistent conversations backed by **OptChat** (`src/harness/optchat.ts`): an append-only authoritative message log + LLM-folded binary summary tree (`<chat>` sawtooth view) with `zoom(id, n)` and `date(id)`.
-- Workers and Lane Mates have an unbounded read-only **`captain_zoom(id?, n?)`** and **`captain_date(id)`** tool pointing to First Mate's OptChat history.
+### 1. Mates, Dreamer & Real OptChat Memory
+- First Mate, Lane Mates, and the Proactive Dreamer have persistent histories backed by **OptChat** (`src/harness/optchat.ts`): an append-only authoritative message log + LLM-folded binary summary tree (`<chat>` sawtooth view) with `zoom(id, n)` and `date(id)`.
+- Workers, Lane Mates, and Dreamer have an unbounded read-only **`captain_zoom(id?, n?)`** and **`captain_date(id)`** tool pointing to First Mate's OptChat history.
 - Every dispatch and mate/captain reply automatically stamps the current First Mate OptChat message ID (`captainMsgId` / `[Captain chat anchor: #N]`) so workers can inspect the captain's exact words on demand without automatic excerpt injection.
+- Dreamer has its own custom instructions charter (`charters/dreamer.md`, editable in Settings -> Lanes & Memory) applied to both proactive runs and memory synthesis, plus its own `"dreamer"` OptChat scope recording checkpoints and alerts across runs.
 
 ### 2. Workers & Worker-Owned Delivery
 - Workers run in isolated git worktrees (local or over SSH on remote machines) with CoW dependency caches, project startup scripts, and write-only project/global secrets scrubbed from all outputs.

@@ -104,13 +104,33 @@ async function verifyJarvisCore() {
   fixture.init(repoSrc); commit(repoSrc, "app.txt", "init");
 
   const events: Array<{ type: string; data: Record<string, unknown> }> = [];
-  let capturedCaptainZoomText = "";
+  let capturedCaptainZoomText = "", dreamerRun = 0, dreamerSawCharter = false, dreamerCaptainZoom = "", dreamerSelfZoom = "", dreamerHistoryInSys = false, synthesisSawCharter = false;
+  let captainIdForDreamer = 0;
+  const dreamerCharterText = "Monitor Core Repo nightly; never track personal medical notes.";
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000, wakeCoalesceMs: 5, minWakeGapMs: 5, optchatBudget: 350, staleCardThresholdMs: 600_000,
     beforeStart: (inst) => {
       installFauxE2eProviders(inst.router.models, {
         workerCommit,
         scenario: (user, tools, ctx) => {
+          if (ctx.systemText.includes("Memory Extraction (Phase 1)")) {
+            if (user.includes(dreamerCharterText)) synthesisSawCharter = true;
+            return undefined;
+          }
+          if (ctx.systemText.includes("Proactive Dreamer")) {
+            if (ctx.systemText.includes(dreamerCharterText)) dreamerSawCharter = true;
+            if (dreamerRun === 1) {
+              if (tools === 0) return fauxAssistantMessage([fauxToolCall("captain_zoom", { id: captainIdForDreamer, n: 1 })], { stopReason: "toolUse" });
+              dreamerCaptainZoom = ctx.lastToolResult;
+              return fauxAssistantMessage("# Heartbeat | Run 1\n\n## Findings\n- Verified trail alpha-99 from captain chat.");
+            }
+            if (dreamerRun === 2) {
+              if (ctx.systemText.includes("OptChat dreamer run history")) dreamerHistoryInSys = true;
+              if (tools === 0) return fauxAssistantMessage([fauxToolCall("zoom", { id: 0, n: 1 })], { stopReason: "toolUse" });
+              dreamerSelfZoom = ctx.lastToolResult;
+              return fauxAssistantMessage("# Heartbeat | Run 2\n\n## Summary\n- Confirmed prior run trail via zoom.");
+            }
+          }
           if (user.includes("Verify captain_zoom and merge lock")) {
             if (tools === 0) {
               const anchorMatch = /Captain chat anchor:\s*#(\d+)/u.exec(user);
@@ -130,6 +150,7 @@ async function verifyJarvisCore() {
     },
   });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+  const jarvisUrl = `http://127.0.0.1:${server.port}`;
   try {
     await runtime.start();
     const { repo } = await runtime.addOrCloneRepo({ id: "core-repo", name: "Core Repo", source: repoSrc });
@@ -137,6 +158,7 @@ async function verifyJarvisCore() {
     for (let i = 0; i < 6; i++) runtime.optchat.append("firstmate", i % 2 === 0 ? "user" : "talk", `Message ${i}: ${"context ".repeat(20)} secret-anchor-${i}`);
     const exactCaptainPhrase = "Ship the Jarvis refactor using exact verbatim captain intent #42!";
     const captainId = runtime.optchat.append("firstmate", "user", exactCaptainPhrase).i;
+    captainIdForDreamer = captainId;
     const folded = await runtime.optchat.fold("firstmate");
     assert(folded.totalRecords >= 7 && folded.foldedCount > 0, `Expected OptChat folding, got ${JSON.stringify(folded)}`);
     const view = runtime.optchat.renderView("firstmate");
@@ -184,7 +206,25 @@ async function verifyJarvisCore() {
     const chipRes = await runtime.executeAxi(opTok, ["dispatch", "--title", "Chip proof", "--body", "Verify structured action"]);
     assert(chipRes.exitCode === 0 && chipRes.action?.kind === "dispatch" && Boolean(chipRes.action.cardId), `Expected structured action chip: ${JSON.stringify(chipRes.action)}`);
 
-    console.log("PASS: Real OptChat folding/zoom, captain_zoom + auto-stamped anchors, worker merge lock + in-review/merged, Jev wake/stale screening & structured action chips.");
+    const badCharter = await fetch(`${jarvisUrl}/api/charters/nonexistent`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: "nope" }) });
+    assert(badCharter.status === 404, `Expected 404 for unknown charter PUT, got ${badCharter.status}`);
+    const putDreamer = await fetch(`${jarvisUrl}/api/charters/dreamer`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: dreamerCharterText }) });
+    assert(putDreamer.status === 200, `Failed to save dreamer charter: ${putDreamer.status}`);
+    const getDreamer = (await (await fetch(`${jarvisUrl}/api/charters/dreamer`)).json()) as { charter: string };
+    assert(getDreamer.charter === dreamerCharterText, `Unexpected dreamer charter: ${getDreamer.charter}`);
+    dreamerRun = 1;
+    await runtime.runProactiveDreamer("heartbeat");
+    assert(dreamerSawCharter, "Dreamer must receive custom charter in system prompt");
+    assert(dreamerCaptainZoom.includes(exactCaptainPhrase), `Dreamer captain_zoom did not receive verbatim captain text: ${dreamerCaptainZoom}`);
+    assert(runtime.optchat.latestId("dreamer") >= 0, "Dreamer run must append checkpoint to dreamer OptChat");
+    dreamerRun = 2;
+    await runtime.runProactiveDreamer("heartbeat");
+    assert(dreamerHistoryInSys, "Dreamer must receive its folded OptChat <history> on subsequent runs");
+    assert(dreamerSelfZoom.includes("alpha-99"), `Dreamer zoom(0, 1) did not return Run 1 checkpoint verbatim: ${dreamerSelfZoom}`);
+    await runtime.dreamMate("firstmate");
+    assert(synthesisSawCharter, "Memory synthesis must receive Dreamer custom instructions");
+
+    console.log("PASS: Real OptChat folding/zoom, captain_zoom + auto-stamped anchors, Dreamer zoom/captain_zoom/charter, worker merge lock + in-review/merged, Jev wake/stale screening & structured action chips.");
   } finally { server.stop(true); await runtime.stop(); runtime.cards.close(); }
 }
 
@@ -339,7 +379,7 @@ async function run() {
     const axiAndDreamerPromise = (async () => {
       assert(JSON.stringify([...runtime.getRegisteredTools("mate")].sort()) === JSON.stringify(["bash", "codemode", "date", "edit", "read", "web_fetch", "write", "zoom"]), `Unexpected Mate tools: ${runtime.getRegisteredTools("mate")}`);
       assert(JSON.stringify([...runtime.getRegisteredTools("worker")].sort()) === JSON.stringify(["bash", "captain_date", "captain_zoom", "codemode", "edit", "read", "web_fetch", "write"]), `Unexpected Worker tools: ${runtime.getRegisteredTools("worker")}`);
-      assert(JSON.stringify([...runtime.getRegisteredTools("dreamer")].sort()) === JSON.stringify(["bash", "codemode", "read", "web_fetch"]), `Unexpected Dreamer tools: ${runtime.getRegisteredTools("dreamer")}`);
+      assert(JSON.stringify([...runtime.getRegisteredTools("dreamer")].sort()) === JSON.stringify(["bash", "captain_date", "captain_zoom", "codemode", "date", "read", "web_fetch", "zoom"]), `Unexpected Dreamer tools: ${runtime.getRegisteredTools("dreamer")}`);
       const runShim = (role: "mate" | "worker" | "dreamer", bin: string, args: string[], token: string) => runCmd([join(runtime.configStore.shimsDir, role, bin), ...args], undefined, { ...process.env, FLEET_API_URL: baseUrl, FLEET_AXI_TOKEN: token, FLEET_HOME: E2E_HOME });
       const opTok = runtime.getOperatorToken(), axiWorkerCard = runtime.cards.create({ mate: "firstmate", title: "AXI worker scope check", body: "Verify worker AXI token isolation.", state: "running", holder: "worker", createdBy: "firstmate" });
       const workerTok = runtime.mintAxiToken({ role: "worker", cardId: axiWorkerCard.id, mateId: "firstmate", convId: "axi-test-conv", epoch: axiWorkerCard.epoch }), dreamerTok = runtime.mintAxiToken({ role: "dreamer", convId: "axi-dreamer-conv" });
@@ -407,7 +447,13 @@ async function run() {
     await page.clickText("button", "Save changes"); await page.waitForText("Project updated.");
     await screenshotWithFixturePaths(page, "05-settings-projects.png");
     await page.clickText("nav button", "Machines"); await page.waitForText("Connected machines"); await page.screenshot(join(SHOTS_DIR, "06-settings-machines.png"));
-    if (SHOTS) { await page.clickText("nav button", "Lanes & Memory"); await page.waitForText("New lane name"); await page.screenshot(join(SHOTS_DIR, "06b-settings-lanes.png")); }
+    await page.clickText("nav button", "Lanes & Memory"); await page.waitForText("New lane name"); await page.waitForText("Dreamer instructions");
+    await page.clickText("main button", "Edit instructions");
+    await page.fill('textarea[aria-label="Dreamer instructions"]', "Focus on Demo App PRs and CI; never track personal finances.");
+    await page.clickText("main button", "Save instructions");
+    await page.waitForText("Instructions saved.");
+    await page.waitForText("Focus on Demo App PRs and CI");
+    if (SHOTS) await page.screenshot(join(SHOTS_DIR, "06b-settings-lanes.png"));
     await page.clickText("nav button", "Models"); await page.waitForText("Connected model accounts"); await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
 
     const history = (project: string) => Array.from({ length: 11 }, (_, i) => runtime.cards.create({ mate: "firstmate", project, title: `${project} closed ${i}`, body: "Sidebar history fixture", state: i % 2 ? "canceled" : "done" }));
