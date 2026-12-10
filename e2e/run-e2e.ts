@@ -596,6 +596,26 @@ async function run() {
       await page.clickSelector(`${backgroundCard} button[aria-label="Move step 2 earlier"]`);
       await page.clickText(`${backgroundCard} button`, "Save chain");
       await page.waitFor(`document.querySelector('${backgroundCard}')?.textContent?.includes('fleet.yaml')`, "Background reorder saved");
+
+      const longLabel = "Overnight-batch-crew-work-with-a-very-long-account-label".padEnd(64, "-");
+      const codexName = (await runtime.router.getAccountStatuses()).find((acc) => acc.id === "openai-codex")?.name ?? "openai-codex";
+      runtime.router.accounts.patch("openai-codex", { name: longLabel });
+      await page.setViewport(390, 844, SHOTS ? 2 : 1);
+      await page.clickText(`${quickCard} button`, "Edit");
+      await page.selectOption(`${quickCard} select[aria-label="Account 1"]`, "openai-codex");
+      await page.clickText(`${quickCard} button`, "Save chain");
+      await page.waitFor(`[...document.querySelectorAll('${quickCard} li span[title]')].some((el) => el.title.includes(${JSON.stringify(longLabel)}))`, "Pinned account label shown on phone");
+      if (SHOTS) await page.screenshot(join(SHOTS_DIR, "07b-settings-models-phone.png"));
+      const phoneFit = await page.eval<{ pageOverflow: boolean; chipOutside: boolean; chipTruncated: boolean; nameWidth: number }>(`(() => {
+        const row = document.querySelector('${quickCard} li'), chip = row.querySelector('span[title]'), name = row.querySelector('span.truncate');
+        return { pageOverflow: document.documentElement.scrollWidth > window.innerWidth, chipOutside: chip.getBoundingClientRect().right > row.getBoundingClientRect().right + 0.5, chipTruncated: chip.scrollWidth > chip.clientWidth, nameWidth: name.getBoundingClientRect().width };
+      })()`);
+      assert(!phoneFit.pageOverflow && !phoneFit.chipOutside && phoneFit.chipTruncated && phoneFit.nameWidth >= 80, `Long account label must truncate on a 390px phone: ${JSON.stringify(phoneFit)}`);
+      await page.clickText(`${quickCard} button`, "Edit");
+      await page.clickText(`${quickCard} button`, "Reset to default");
+      await page.waitFor(`!document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick pin reset to default");
+      runtime.router.accounts.patch("openai-codex", { name: codexName });
+      await page.setViewport(1440, 900, SHOTS ? 2 : 1);
     }
 
     const history = (project: string) => Array.from({ length: 11 }, (_, i) => runtime.cards.create({ mate: "firstmate", project, title: `${project} closed ${i}`, body: "Sidebar history fixture", state: i % 2 ? "canceled" : "done" }));
@@ -669,11 +689,12 @@ async function run() {
     await runtime.stop();
 
     if (!LIVE) {
-      const autoEvents: Array<{ type: string; data: Record<string, unknown> }> = [];
+      const autoEvents: Array<{ type: string; data: Record<string, unknown> }> = [], modelRequests: Array<{ system: string; provider: string }> = [];
       const autoRt = await createFleetInstance({
         fleetHome: join(E2E_ROOT, "auto-compact-dream-home"), peerDiscovery: () => [], startScheduler: false, wakeCoalesceMs: 5, minWakeGapMs: 5, cacheColdMs: 25, coldCompactMinTokens: 24_000, dreamEveryNTurns: 2, dreamEveryNCards: 2,
-        beforeStart: (inst) => { installFauxE2eProviders(inst.router.models, { workerCommit }); inst.bus.subscribe((e) => { autoEvents.push({ type: e.type, data: e.data }); }); },
+        beforeStart: (inst) => { installFauxE2eProviders(inst.router.models, { workerCommit, scenario: (_user, _results, ctx) => { modelRequests.push({ system: ctx.systemText, provider: ctx.provider }); return undefined; } }); inst.bus.subscribe((e) => { autoEvents.push({ type: e.type, data: e.data }); }); },
       });
+      autoRt.router.applyTiers({ background: { chain: ["google-vertex/gemini-4-neon:low"] } });
       await autoRt.start();
       await autoRt.sendChatMessage("firstmate", "Trigger high-context compaction");
       assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "tokens") && autoRt.optchat.latestId("firstmate") >= 0, "240K+ compaction failed");
@@ -684,8 +705,10 @@ async function run() {
       const dl = Date.now() + 3_000;
       while (Date.now() < dl && !autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests")) await Bun.sleep(20);
       assert(autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests") && autoRt.dreaming.readScope("global").handbook.includes("Prefer E2E tests"), "Continuous dreaming failed");
-      const bgTier = (await autoRt.routingStatus()).tiers.find((t) => t.id === "background");
-      assert(bgTier && (bgTier.usage?.requests ?? 0) >= 1, `Expected compaction/dreaming to route through background tier, got ${JSON.stringify(bgTier?.usage)}`);
+      for (const [operation, marker] of [["compaction", "You write OptChat's memory"], ["dreaming", "Memory Extraction (Phase 1)"]] as const) {
+        const seen = modelRequests.filter((r) => r.system.includes(marker));
+        assert(seen.length >= 1 && seen.every((r) => r.provider === "google-vertex"), `Expected ${operation} to reach the configured Background model: ${JSON.stringify(seen.map((r) => r.provider))}`);
+      }
       const migrateHome = join(E2E_ROOT, "migrate-tiers-home");
       mkdirSync(migrateHome, { recursive: true });
       writeFileSync(join(migrateHome, "fleet.yaml"), "tiers:\n  compact:\n    chain:\n      - anthropic/claude-haiku-4-5:low\n  dreaming:\n    chain:\n      - openai-codex/gpt-6.2-sol:medium\n      - anthropic/claude-haiku-4-5:low\n  decisions:\n    useTypeSafe: false\n");

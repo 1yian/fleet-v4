@@ -44,12 +44,6 @@ const GROUPS: ReadonlyArray<{ readonly id: Tier["group"]; readonly title: string
 const providerLabel = (id: string) =>
   PROVIDER_LABELS[id] ?? id.split(/[-_]/u).filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(" ");
 
-const modelDisplayName = (id: string) =>
-  id.split(/[-_]/u).reduce<string[]>(
-    (words, part) => (/^\d+$/u.test(part) && /\d$/u.test(words.at(-1) ?? "") ? [...words.slice(0, -1), `${words.at(-1)}.${part}`] : [...words, /^gpt$/iu.test(part) ? "GPT" : part.charAt(0).toUpperCase() + part.slice(1)]),
-    [],
-  ).join(" ");
-
 function parseSpec(spec: string) {
   const [left = "", effort = "low"] = spec.split(":");
   const slash = left.indexOf("/");
@@ -245,12 +239,12 @@ function TierEditor({
   const resolveModelInfo = useCallback(
     (provider: string, modelId: string) => {
       const matches = candidatesFor(provider, modelId);
-      const anyMatch = matches[0] ?? data.models.find((m) => m.id === modelId);
-      const name = anyMatch?.name ?? initialNames.get(`${provider}/${modelId}`) ?? modelDisplayName(modelId);
-      const efforts = anyMatch?.efforts.length ? anyMatch.efforts : ALL_EFFORTS;
+      const match = matches[0];
+      const name = match?.name ?? initialNames.get(`${provider}/${modelId}`) ?? modelId;
+      const efforts = match?.efforts.length ? match.efforts : ALL_EFFORTS;
       return { name, matches, efforts };
     },
-    [candidatesFor, data.models, initialNames],
+    [candidatesFor, initialNames],
   );
 
   const draftConnected = draft.some((item) => {
@@ -259,7 +253,7 @@ function TierEditor({
   });
 
   const move = (from: number, to: number, focusHandle = false) => {
-    if (to < 0 || to >= draft.length || from === to) return;
+    if (from < 0 || from >= draft.length || to < 0 || to >= draft.length || from === to) return;
     const moved = draft[from]!;
     const next = [...draft];
     next.splice(to, 0, next.splice(from, 1)[0]!);
@@ -323,15 +317,16 @@ function TierEditor({
                 e.dataTransfer.setData("text/plain", String(i));
               }}
               onDragOver={(e) => {
+                if (dragIndex === null) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = "move";
                 if (dropIndex !== i) setDropIndex(i);
               }}
               onDragLeave={() => { if (dropIndex === i) setDropIndex(null); }}
               onDrop={(e) => {
+                if (dragIndex === null) return;
                 e.preventDefault();
-                const from = dragIndex ?? Number(e.dataTransfer.getData("text/plain"));
-                if (Number.isInteger(from)) move(from, i);
+                move(dragIndex, i);
                 setDragIndex(null);
                 setDropIndex(null);
               }}
@@ -375,26 +370,26 @@ function TierEditor({
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:pl-9">
-                <label className="grid gap-1 text-[12px] text-[var(--text-secondary)]">
+                <label className="grid min-w-0 gap-1 text-[12px] text-[var(--text-secondary)]">
                   Reasoning effort
                   <Select
                     aria-label={`Reasoning effort ${i + 1}`}
                     value={effort}
                     onChange={(e) => updateAt(i, buildSpec(provider, pin, modelId, e.target.value))}
-                    className="w-full text-[13px]"
+                    className="w-full min-w-0 text-[13px]"
                   >
                     {effortOptions.map((lvl) => (
                       <option key={lvl} value={lvl}>{EFFORT_LABELS[lvl] ?? lvl}</option>
                     ))}
                   </Select>
                 </label>
-                <label className="grid gap-1 text-[12px] text-[var(--text-secondary)]">
+                <label className="grid min-w-0 gap-1 text-[12px] text-[var(--text-secondary)]">
                   Account
                   <Select
                     aria-label={`Account ${i + 1}`}
                     value={pin}
                     onChange={(e) => updateAt(i, buildSpec(provider, e.target.value, modelId, effort))}
-                    className="w-full text-[13px]"
+                    className="w-full min-w-0 text-[13px]"
                   >
                     <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>
                     {accountIds.map((accId) => {
@@ -529,7 +524,7 @@ function TierCard({
                       </span>
                       <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">{entry.name}</span>
                     </div>
-                    <span className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
+                    <span title={providerChip} className="block min-w-0 max-w-[50%] truncate rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] text-[var(--text-secondary)]">
                       {providerChip}
                     </span>
                   </div>
@@ -581,7 +576,7 @@ function ClassifierCard({
   busy: boolean;
 }) {
   const tone = !classifier.enabled ? "neutral" : classifier.active ? "ok" : "warn";
-  const statusText = !classifier.enabled ? "Off · using Background" : classifier.active ? "Active" : "Unavailable · using Background";
+  const statusText = !classifier.enabled ? "Off" : classifier.active ? "Active" : "Unavailable";
   const { stats } = classifier;
   const totalCalls = stats.answered + stats.abstained + stats.fallbackCalls;
 
@@ -596,7 +591,7 @@ function ClassifierCard({
           </Badge>
         </div>
         <p className="text-[13px] text-[var(--text-muted)]">
-          Runs before the Background chain for quick task routing, wake screening, and grouping.
+          Answers quick decisions such as crew tier choice, wake screening, and grouping before any fallback.
         </p>
         {totalCalls > 0 && (
           <p className="text-[12px] text-[var(--text-muted)] tabular-nums">

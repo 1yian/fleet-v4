@@ -244,11 +244,9 @@ export class ModelRouter {
     const healthy = new Set(accounts.filter((a) => a.healthy).map((a) => a.id)), preferred = new Set(accounts.filter((a) => a.preferred).map((a) => a.id));
     const active = catalog.filter((m) => healthy.has(m.provider)), named = (m: Pick<Model<Api>, "id" | "name">) => (m.name && m.name !== m.id ? m.name : modelName(m.id));
     const allKnown = this.models.getProviders().flatMap((p) => p.getAllModels?.() ?? p.getModels());
-    const findKnown = (expanded: ReadonlyArray<{ provider: string; modelId: string }>, modelId: string) =>
+    const findKnown = (expanded: ReadonlyArray<{ provider: string; modelId: string }>) =>
       catalog.find((m) => expanded.some((c) => c.provider === m.provider && c.modelId === m.id))
-      ?? allKnown.find((m) => expanded.some((c) => c.provider === m.provider && c.modelId === m.id))
-      ?? catalog.find((m) => m.id === modelId)
-      ?? allKnown.find((m) => m.id === modelId);
+      ?? allKnown.find((m) => expanded.some((c) => c.provider === m.provider && c.modelId === m.id));
     const entryState = (expanded: ReadonlyArray<{ provider: string; modelId: string }>) => {
       const listed = expanded.filter((c) => catalog.some((m) => m.provider === c.provider && m.id === c.modelId)), usable = listed.filter((c) => healthy.has(c.provider));
       if (!listed.length) {
@@ -263,7 +261,7 @@ export class ModelRouter {
       const liveIndex = resolved ? chain.findIndex((spec) => this.expandEntry(spec, true).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId)) : -1;
       const entries = chain.map((spec, i) => {
         const [left = "", effort = "low"] = spec.split(":"), slash = left.indexOf("/"), [provider = "", account = null] = left.slice(0, slash).split("@"), model = left.slice(slash + 1);
-        const expanded = this.expandEntry(spec, true), known = findKnown(expanded, model);
+        const expanded = this.expandEntry(spec, true), known = findKnown(expanded);
         return { spec, provider, account, model, effort, name: known ? named(known) : modelName(model), state: i === liveIndex ? "live" : entryState(expanded) };
       });
       const resolvedModel = resolved ? this.models.getModel(resolved.provider, resolved.modelId) : undefined;

@@ -9,11 +9,7 @@ export const resolveFleetHome = (explicitHome?: string) => expandHome(explicitHo
 const upsertById = <T extends { readonly id: string }>(items: readonly T[], item: T) => items.some((x) => x.id === item.id) ? items.map((x) => (x.id === item.id ? item : x)) : [...items, item];
 const LEGACY_BACKGROUND_TIERS = ["compact", "dreaming", "decisions", "initiatives", "titles"] as const;
 
-export interface TierMigrationNotice {
-  readonly from: readonly string[];
-  readonly chain: readonly string[];
-  readonly useTypeSafe?: boolean;
-}
+export interface TierMigrationNotice { readonly from: readonly string[] }
 
 function foldLegacyBackgroundTiers(tiers: FleetConfig["tiers"]) {
   const legacy = LEGACY_BACKGROUND_TIERS.filter((t) => tiers[t]);
@@ -21,7 +17,7 @@ function foldLegacyBackgroundTiers(tiers: FleetConfig["tiers"]) {
   const rest = Object.fromEntries(Object.entries(tiers).filter(([t]) => t !== "background" && !legacy.some((l) => l === t)));
   const chain = [...new Set([tiers["background"], ...legacy.map((t) => tiers[t])].flatMap((e) => e?.chain ?? []))], useTypeSafe = tiers["background"]?.useTypeSafe ?? tiers["decisions"]?.useTypeSafe;
   const background = { ...(chain.length ? { chain } : {}), ...(useTypeSafe === undefined ? {} : { useTypeSafe }) };
-  return { legacy, chain, useTypeSafe, tiers: Object.keys(background).length ? { ...rest, background } : rest };
+  return { legacy, tiers: Object.keys(background).length ? { ...rest, background } : rest };
 }
 
 export class ConfigStore {
@@ -40,21 +36,21 @@ export class ConfigStore {
 
   private defaultLocalHost(): HostConfig { const id = hostname().split(".")[0] || "local"; return { id, label: `${id} (local)`, sshTarget: null, fleetHome: this.fleetHome, enabled: true, tags: ["local", "primary"], maxConcurrentWorkers: 8, heavyCommandSlots: 2 }; }
 
-  private parseDisk(): FleetConfig {
+  private parseDisk(startup = false): FleetConfig {
     const parsed = FleetConfigSchema.parse(parseYaml(readFileSync(this.configPath, "utf8")) ?? {}), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
     if (cfg.repos.some((r) => r.cloneHostId === undefined)) { cfg.repos = cfg.repos.map((r) => (r.cloneHostId !== undefined ? r : { ...r, cloneHostId: r.hostId, hostId: ["fleet-v4", "cleo"].includes(r.id) ? "" : r.hostId })); this.writeConfig(cfg); }
-    const folded = foldLegacyBackgroundTiers(cfg.tiers);
+    const folded = startup ? foldLegacyBackgroundTiers(cfg.tiers) : null;
     if (folded) {
       cfg.tiers = folded.tiers;
-      this.migratedTiers = { from: folded.legacy, chain: folded.chain, ...(folded.useTypeSafe === undefined ? {} : { useTypeSafe: folded.useTypeSafe }) };
+      this.migratedTiers = { from: folded.legacy };
       this.writeConfig(cfg);
-      console.info(`Fleet moved model tier overrides ${folded.legacy.join(", ")} into the Background tier${folded.chain.length ? `: ${folded.chain.join(" > ")}` : ""}`);
+      console.info(`Fleet moved model tier overrides ${folded.legacy.join(", ")} into the Background tier`);
     }
     return cfg;
   }
 
   private loadOrInit(): FleetConfig {
-    if (existsSync(this.configPath)) { try { this.lastMtimeMs = statSync(this.configPath).mtimeMs; } catch {} return this.parseDisk(); }
+    if (existsSync(this.configPath)) { try { this.lastMtimeMs = statSync(this.configPath).mtimeMs; } catch {} return this.parseDisk(true); }
     const initial = FleetConfigSchema.parse({ dataDir: this.fleetHome, hosts: [this.defaultLocalHost()], lanes: [], repos: [] });
     this.writeConfig(initial);
     this.ensureCharter("firstmate", "# First Mate Charter\n\nYou are First Mate, the captain's top-level orchestrator across engineering, infrastructure, and personal operations.\n- Keep Fleet healthy: proactively notice unconfigured repos, broken credentials, or unreachable machines, and offer or apply fixes.\n- Handle quick reads, diagnostics, configuration, and small bounded edits inline.\n- Dispatch parallel isolated Workers across local and remote SSH machines for repo changes and heavy verification.\n- Interrupt the captain only for real decisions, irreversible external actions, or milestone proof.\n");

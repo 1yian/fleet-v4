@@ -3,8 +3,8 @@
 Open **Settings -> Models**. Model chains are grouped into three sections:
 
 - **First Mate**: orchestrator chain used by First Mate and lanes (a lane with its own tier continues to use that tier).
-- **Crew**: worker tiers (`quick`, `default` / Standard, `deep`, and `visual`). Jev chooses a worker tier directly using each tier's description shown in Settings, falling back to `default` (Standard) when abstaining or unsure, and trying the Background fallback when Jev is unavailable or errors.
-- **Background**: consolidated chain used for compaction, dreaming and memory, initiative grouping, thread titles, and fallback decisions. The **Fast classifier (Jev)** toggle sits alongside Background and runs before that chain when enabled and available.
+- **Crew**: worker tiers (`quick`, `default` / Standard, `deep`, and `visual`). Jev chooses a worker tier directly using each tier's description shown in Settings, falling back to `default` (Standard) when abstaining or unsure. When Jev is unavailable, off, or errors, the existing fallback order applies.
+- **Background**: consolidated chain used for compaction, dreaming and memory, initiative grouping, thread titles, and fallback decisions. The **Fast classifier (Jev)** toggle sits alongside Background and answers decisions first when enabled and available.
 
 Choose **Edit** on any tier card to change its chain. Use **Add model** to search connected models or filter by provider, adjust reasoning effort and account pinning with the controls on each step, and reorder models by dragging or using the keyboard arrow keys on the handle (or the move buttons). Automatic account selection respects grouped accounts, preferences and availability; pinning selects only the named account for that entry. If a chain with a pin has no eligible entry, Fleet does not silently substitute an arbitrary model. Unpinned chains retain Fleet's emergency fallback to an available model.
 

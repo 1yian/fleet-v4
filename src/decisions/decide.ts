@@ -53,7 +53,7 @@ export class DecisionLayer {
 
   private async tryClassify<T extends string>(model: ClassifierModel<ClassifierApi>, question: DecisionQuestion<T>, timeoutMs: number, started: number): Promise<DecisionAnswer<T> | "retry_fallback" | null> {
     const res = await this.router.models.classify(model, { state: question.state, questions: { choice: { type: "choice", instructions: question.instructions, criteria: question.criteria } } }, { signal: AbortSignal.timeout(timeoutMs) });
-    this.router.recordUsage(model.provider, { inputTokens: res.usage?.input, outputTokens: res.usage?.output, costUsd: res.usage?.cost?.total }, "background");
+    this.router.recordUsage(model.provider, { inputTokens: res.usage?.input, outputTokens: res.usage?.output, costUsd: res.usage?.cost?.total });
     const ans = res.answers?.["choice"];
     if (res.stopReason === "stop" && ans?.type === "choice" && Object.hasOwn(question.criteria, ans.choice)) {
       const src = model.provider === "typesafe" ? `jev/${model.id}` : `${model.provider}/${model.id}`;
