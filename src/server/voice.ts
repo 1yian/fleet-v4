@@ -14,14 +14,14 @@ const changeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("machine"), host: z.string().min(1) }),
   z.object({ action: z.enum(["download", "delete", "activate", "discard"]), host: z.string(), destination: z.string(), model: z.enum(ids) }),
   z.object({ action: z.literal("repair"), host: z.string(), destination: z.string() }),
-  z.object({ action: z.literal("key"), key: z.string().trim().max(512) }),
+  z.object({ action: z.literal("key"), key: z.string() }),
 ]);
 export type VoiceChange = z.infer<typeof changeSchema>;
 const keyName = "GROQ_API_KEY";
 const cudaWheel = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe_cpp_native_cu12-0.6.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl";
 const maxAudioBytes = 25_000_000;
 const audioExtensions = { "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/wav": "wav" };
-const gpuFn = 'fleet_gpu() { command -v nvidia-smi >/dev/null 2>&1 || return 0; if [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && [ -z "$CUDA_VISIBLE_DEVICES" ]; then return 0; fi; rows="$(nvidia-smi --query-gpu=index,uuid,name,memory.total --format=csv,noheader,nounits 2>/dev/null || true)"; [ -n "$rows" ] || return 0; first="${CUDA_VISIBLE_DEVICES-}"; first="${first%%,*}"; echo "$rows" | { count=0; picked=0; bestname=""; bestmem=""; while IFS= read -r l; do rest="${l#*, }"; uuid="${rest%%, *}"; rest="${rest#*, }"; mem="${rest##*, }"; name="${rest%, *}"; case "$mem" in ""|*[!0-9]*) continue ;; esac; count=$((count+1)); pick=1; case "$first" in ""|*[!0-9]*) if [ -n "$first" ]; then case "$uuid" in "$first"*) ;; *) pick=0 ;; esac; fi ;; esac; if [ "$pick" = 1 ]; then picked=$((picked+1)); if [ -z "$bestmem" ] || [ "$mem" -lt "$bestmem" ]; then bestname="$name"; bestmem="$mem"; fi; fi; done; case "$first" in ""|*[!0-9]*) ;; *) [ "$first" -lt "$count" ] || picked=0 ;; esac; if [ "$picked" -eq 1 ]; then echo "$bestname, $bestmem"; elif [ "$picked" -gt 1 ]; then echo "Smallest of $picked GPUs, $bestmem"; fi; }; return 0; }';
+const gpuFn = 'fleet_gpu() { command -v nvidia-smi >/dev/null 2>&1 || return 0; if [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && [ -z "$CUDA_VISIBLE_DEVICES" ]; then return 0; fi; rows="$(nvidia-smi --query-gpu=index,uuid,name,memory.total --format=csv,noheader,nounits 2>/dev/null || true)"; [ -n "$rows" ] || return 0; first="${CUDA_VISIBLE_DEVICES-}"; first="${first%%,*}"; echo "$rows" | { count=0; picked=0; bestname=""; bestmem=""; while IFS= read -r l; do rest="${l#*, }"; uuid="${rest%%, *}"; rest="${rest#*, }"; mem="${rest##*, }"; name="${rest%, *}"; case "$mem" in ""|*[!0-9]*) continue ;; esac; count=$((count+1)); pick=1; case "$first" in ""|*[!0-9]*) if [ -n "$first" ]; then [ "$uuid" = "$first" ] || pick=0; fi ;; esac; if [ "$pick" = 1 ]; then picked=$((picked+1)); if [ -z "$bestmem" ] || [ "$mem" -lt "$bestmem" ]; then bestname="$name"; bestmem="$mem"; fi; fi; done; case "$first" in ""|*[!0-9]*) ;; *) [ "$first" -lt "$count" ] || picked=0 ;; esac; if [ "$picked" -eq 1 ]; then echo "$bestname, $bestmem"; elif [ "$picked" -gt 1 ]; then echo "Smallest of $picked GPUs, $bestmem"; fi; }; return 0; }';
 const cudaAvailable = 'test "$(uname -s):$(uname -m)" = Linux:x86_64 && test "$(nvidia-smi 2>/dev/null | sed -n "s/.*CUDA Version: *\\([0-9]*\\).*/\\1/p" | head -1)" -ge 12 2>/dev/null && test -n "$(fleet_gpu)"';
 const decode = `import array, subprocess, sys, transcribe_cpp as t
 pcm = subprocess.run(['ffmpeg','-v','error','-protocol_whitelist','pipe','-i','pipe:0','-t','120','-ar','16000','-ac','1','-f','f32le','pipe:1'], stdout=subprocess.PIPE, check=True).stdout
@@ -101,7 +101,7 @@ export function voiceService(runtime: FleetRuntime) {
   }
   async function change(body: unknown) {
     const b = changeSchema.parse(body), saved = cfg();
-    if (b.action === "key") { runtime.secretStore.setService(keyName, b.key); bump(); }
+    if (b.action === "key") { runtime.secretStore.setService(keyName, b.key === "" ? undefined : b.key.trim()); bump(); }
     else if (b.action === "provider") { runtime.configStore.update({ voice: { ...saved, provider: b.provider } }); bump(); }
     else if (b.action === "machine") { runtime.configStore.update({ voice: { ...saved, host: machine(b.host).id } }); bump(); }
     else {
@@ -139,15 +139,22 @@ export function voiceService(runtime: FleetRuntime) {
           runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host.id]: id } } });
           bump();
         } else {
-          await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, under('"$root/use.lock"', "EX", 3, "A recording is using this model. Try deleting again.", `rm -f "$root/${id}.gguf" "$root/${id}.part"`))}`);
-          downloads.delete(slot);
-          bump();
-          current();
           const latest = cfg();
-          if (latest.active[host.id] !== id) return;
-          const active = { ...latest.active };
-          delete active[host.id];
-          try { runtime.configStore.update({ voice: { ...latest, active } }); } catch (e) { throw Error(`The model was deleted, but Fleet could not save the active model selection: ${(e as Error).message}`); }
+          const wasActive = latest.active[host.id] === id;
+          if (wasActive) {
+            const active = { ...latest.active };
+            delete active[host.id];
+            runtime.configStore.update({ voice: { ...latest, active } });
+          }
+          try {
+            await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, under('"$root/use.lock"', "EX", 3, "A recording is using this model. Try deleting again.", `rm -f "$root/${id}.gguf" "$root/${id}.part"`))}`);
+            downloads.delete(slot);
+          } catch (e) {
+            if (wasActive) throw Error(`Fleet cleared the active model selection, but could not finish deleting the model: ${(e as Error).message}`);
+            throw e;
+          } finally {
+            bump();
+          }
         }
       });
     }

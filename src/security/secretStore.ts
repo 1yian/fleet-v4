@@ -4,6 +4,7 @@ import { join } from "node:path";
 export interface SecretMeta { readonly scope: string; readonly name: string; readonly masked: string; readonly updatedAt: number; }
 type SecretVault = Record<string, Record<string, { readonly value: string; readonly updatedAt: number }>>;
 const maskSecret = (v: string) => (v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
+const isServiceToken = (value: unknown): value is string => typeof value === "string" && value.length <= 512 && /^[A-Za-z0-9._~+/-]+=*$/u.test(value);
 
 export class SecretStore {
   readonly secretsDir: string;
@@ -24,7 +25,12 @@ export class SecretStore {
       try { const parsed = JSON.parse(readFileSync(this.vaultPath, "utf8")) as SecretVault; if (parsed && typeof parsed === "object") this.vault = parsed; } catch {}
     }
     if (existsSync(this.servicesPath)) {
-      try { const parsed = JSON.parse(readFileSync(this.servicesPath, "utf8")) as Record<string, string>; if (parsed && typeof parsed === "object") this.services = parsed; } catch {}
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(this.servicesPath, "utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          this.services = Object.fromEntries(Object.entries(parsed).filter(([, value]) => isServiceToken(value)));
+        }
+      } catch {}
     }
   }
 
@@ -34,9 +40,10 @@ export class SecretStore {
   }
 
   setService(name: string, value: string | undefined) {
+    if (value !== undefined && !isServiceToken(value)) throw Error("Enter a valid API key with no spaces or line breaks.");
     const next = { ...this.services };
-    if (value) next[name] = value;
-    else delete next[name];
+    if (value === undefined) delete next[name];
+    else next[name] = value;
     const staged = `${this.servicesPath}.${process.pid}.tmp`;
     try {
       writeFileSync(staged, JSON.stringify(next, null, 2), { mode: 0o600 });
@@ -50,7 +57,7 @@ export class SecretStore {
     this.revision++;
   }
 
-  getService = (name: string): string | undefined => this.services[name];
+  getService = (name: string): string | undefined => Object.hasOwn(this.services, name) ? this.services[name] : undefined;
 
   getServiceRevision = () => `${this.epoch}:${this.revision}`;
 
