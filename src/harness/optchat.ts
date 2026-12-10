@@ -125,11 +125,15 @@ export class OptChatMemory {
         const newline = log.indexOf(10, start), end = newline === -1 ? log.length : newline;
         try {
           const e = JSON.parse(log.toString("utf8", start, end)) as OptChatEntry;
-          if (!e || e.i !== this.entries.length || typeof e.text !== "string") break;
-          this.entries.push(e);
-          this.logNeedsNewline = newline === -1;
-          this.logEnd = this.logNeedsNewline ? end : end + 1;
-        } catch { break; }
+          if (e && Number.isSafeInteger(e.i) && typeof e.text === "string") {
+            if (e.i !== this.entries.length) break;
+            this.entries.push(e);
+            this.logNeedsNewline = newline === -1;
+            this.logEnd = this.logNeedsNewline ? end : end + 1;
+          }
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+        }
         start = end + 1;
       }
     }

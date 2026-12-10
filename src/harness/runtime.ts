@@ -650,7 +650,7 @@ export class FleetRuntime {
     const kind: "picked" | "decided" | undefined = entry.kind === "decision" ? (entry.meta?.decisionKind === "picked" ? "picked" : "decided") : undefined;
     const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title), ...(kind ? { kind } : {}) };
     const msg = this.appendChatMessage(mateId, {
-      id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind ? { archived: false } : {}), ts: kind ? this.nextChatTs(mateId) : entry.createdAt, awaitingReply: id,
+      id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: id,
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     });
     if (!kind) this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, msg.text));

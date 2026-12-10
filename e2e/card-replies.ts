@@ -195,6 +195,8 @@ try {
   const confirmBubble = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === confirmCard.id);
   assert.equal(confirmBubble?.cardReply?.kind, "decided");
   assert.equal(confirmBubble?.text, confirmLabel);
+  const confirmEntry = fixture.runtime.cards.listEntries(confirmCard.id).find((entry) => entry.kind === "decision")!;
+  assert.equal(confirmBubble?.ts, confirmEntry.createdAt, "Decision bubbles keep the board entry timestamp");
   const confirmArchive = `user: From card ${confirmCard.id} · ${confirmTitle}\n${confirmLabel}`;
   assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "firstmate"), optchatBeforeConfirm, "Unwritten records are not exposed in OptChat");
   await fixture.close();
@@ -212,9 +214,15 @@ try {
   await fixture.close();
   fixture = undefined;
   renameSync(`${optchatLog}.bak`, optchatLog);
-  appendFileSync(optchatLog, '{"text":"torn\n');
+  const legacyText = "Saved after a malformed archive line";
+  const legacyId = optchatBeforeConfirm.length;
+  const legacyLine = `${legacyId}+1|user: ${legacyText}`;
+  const readableLegacySuffix = `{"text":"malformed\nnull\n${legacyRecord(legacyId, legacyText)}\n`;
+  appendFileSync(optchatLog, `${readableLegacySuffix}{"text":"torn\n`);
   fixture = await start();
-  assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.endsWith(confirmArchive)).length, 1, "Restart recovers the unwritten decision");
+  assert.equal(fixture.runtime.optchat.zoom("firstmate", legacyId, 1), legacyLine, "A sequential record after a malformed line remains readable at its saved ID");
+  assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.endsWith(confirmArchive)).length, 1, "Restart recovers the unwritten decision after the readable suffix");
+  assert(readFileSync(optchatLog, "utf8").startsWith(sequentialLog + readableLegacySuffix), "Append preserves the legacy bytes before the torn tail");
   assert.equal(fixture.runtime.getChatHistory("firstmate").filter((m) => m.role === "assistant" && m.text === confirmAck).length, 1, "Archive recovery preserves the original acknowledgement");
   assert.equal(confirmDeliveries, 1, "Archive recovery does not redeliver the decision");
   await page.goto(fixture.url);
@@ -245,7 +253,7 @@ try {
   fixture = await start();
   const recoveredEntries = optchatVerbatimEntries(fixture.runtime, "firstmate");
   assert.deepEqual(recoveredEntries, entriesBeforeMissingNewline, "A complete record without its final newline keeps its history ID");
-  assert.deepEqual(recoveredEntries.slice(0, optchatBeforeConfirm.length), optchatBeforeConfirm, "Tail repair preserves every prior OptChat entry");
+  assert.deepEqual(recoveredEntries.slice(0, legacyId + 1), [...optchatBeforeConfirm, legacyLine], "The readable legacy suffix and earlier history survive later appends and reopening");
   assert.equal(recoveredEntries.filter((e) => e.endsWith(confirmArchive)).length, 1, "The recovered decision survives reopening OptChat");
   assert.equal(recoveredEntries.filter((e) => e.endsWith(`user: From card ${defaultApproveCard.id} · ${defaultApproveTitle}\nApprove`)).length, 1, "An append after a torn write in the running process survives reopening OptChat");
 
@@ -269,6 +277,9 @@ try {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: laneReplyText }),
   });
   assert.equal(laneReplyRes.status, 200);
+  const { entry: commentEntry } = (await laneReplyRes.json()) as { entry: { id: string; createdAt: number } };
+  const commentBubble = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === `captain-${commentEntry.id}`);
+  assert.equal(commentBubble?.ts, commentEntry.createdAt, "Comment bubbles keep the board entry timestamp");
   const commentArchive = `user: From card ${laneHeld.id} · ${laneReplyTitle}\n${laneReplyText}`;
   assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.endsWith(commentArchive)).length, 1, "An accepted comment is already in OptChat while First Mate is busy");
   release.resolve();
