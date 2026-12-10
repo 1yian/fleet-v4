@@ -127,10 +127,25 @@ export async function verifyVoice(home: string) {
         if (sent.length) throw Error(`Cancelling dictation sent a chat message: ${sent.join(" ")}`);
         await page.screenshot({ path: join(dir, `${width}-idle.png`) });
         if (!index) {
+          const microphone = await page.evaluateHandle(() => {
+            const media = navigator.mediaDevices;
+            const getUserMedia = media.getUserMedia;
+            const capture: { track?: MediaStreamTrack } = {};
+            media.getUserMedia = async (...args) => {
+              media.getUserMedia = getUserMedia;
+              const stream = await getUserMedia.apply(media, args);
+              capture.track = stream.getAudioTracks()[0];
+              return stream;
+            };
+            return capture;
+          });
           await page.getByRole("button", { name: "Dictate message" }).click();
           await page.getByRole("button", { name: "Stop recording" }).waitFor();
+          if (await microphone.evaluate(({ track }) => track?.readyState) !== "live") throw Error("Dictation did not start a live microphone track.");
           await page.getByRole("button", { name: "Settings", exact: true }).first().click();
           await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+          await page.waitForFunction(({ track }) => track?.readyState === "ended", microphone, { timeout: 5_000 });
+          await microphone.dispose();
           await page.getByRole("button", { name: "Home", exact: true }).click();
           await page.getByRole("button", { name: "Dictate message" }).waitFor();
           if (await draft.inputValue() !== "Draft:" || uploads.length !== baseline) throw Error("Leaving chat did not discard the recording without changing the draft.");
