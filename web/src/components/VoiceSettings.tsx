@@ -10,36 +10,36 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(true);
+  const [wanted, setWanted] = useState(0);
+  const [loaded, setLoaded] = useState(-1);
   const [attempt, setAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [key, setKey] = useState("");
   const [test, setTest] = useState<{ text: string; ms: number }>();
   const downloading = status?.models.some(model => model.downloading);
   const probeFailed = status?.provider === "local" && !status.hardware;
+  const dirty = loaded !== wanted;
+  const hostsKey = JSON.stringify(data.config.hosts.map(host => [host.id, host.enabled, host.sshTarget, host.fleetHome]));
   const locked = busy || stale;
   const shownError = error || loadError;
 
   useEffect(() => {
-    if (busy || !(stale || downloading || probeFailed)) return;
+    if (busy || !(stale || dirty || downloading || probeFailed)) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void api.voice().then(next => {
         if (cancelled) return;
-        setStatus(next); setStale(false); setAttempt(0); setLoadError("");
+        setStatus(next); setStale(false); setLoaded(wanted); setAttempt(0); setLoadError("");
       }, err => {
         if (cancelled) return;
         setLoadError(err instanceof Error ? err.message : String(err)); setAttempt(n => n + 1);
       });
-    }, attempt || !stale ? (probeFailed ? 3000 : 700) : 0);
+    }, attempt || (!stale && !dirty) ? (probeFailed ? 3000 : 700) : 0);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [busy, stale, downloading, probeFailed, status, attempt]);
+  }, [busy, stale, dirty, wanted, downloading, probeFailed, status, attempt]);
 
   useEffect(() => setTest(undefined), [status?.route]);
-  useEffect(() => {
-    let cancelled = false;
-    void api.voice().then(next => { if (!cancelled) setStatus(next); }, () => {});
-    return () => { cancelled = true; };
-  }, [data.voiceRevision]);
+  useEffect(() => setWanted(n => n + 1), [data.voiceRevision, hostsKey]);
 
   async function change(body: VoiceChange) {
     setTest(undefined);
