@@ -35,6 +35,7 @@ const transferBusy = "This model is busy on the machine. Wait for the other tran
 type Download = { model: Model; dest: string; error?: string };
 
 export function voiceService(runtime: FleetRuntime) {
+  const frame = `@@fleet-voice-${crypto.randomUUID()}@@`;
   const downloads = new Map<string, Download>(), locks = new Map<string, Promise<unknown>>();
   let revision = Date.now();
   const bump = () => { revision++; runtime.bus.publish("config.updated", { kind: "voice" }); };
@@ -55,9 +56,11 @@ export function voiceService(runtime: FleetRuntime) {
   const run = async (host: HostConfig | undefined, command: string, stdin?: Blob, timeoutMs = 12_000) => {
     if (!host) throw Error(unavailable);
     const root = resolveRemotePathExpr(`${home(host)}/voice/${Buffer.from(host.id).toString("hex")}`);
-    const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; export root; ${command}`, { timeoutMs, stdin });
+    const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; export root; printf '%s\\n' ${shellQuote(frame)}; ${command}`, { timeoutMs, stdin });
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
-    return result.stdout.trim();
+    const at = result.stdout.lastIndexOf(frame);
+    if (at < 0) throw Error(`Voice command on ${host.label} returned no framed output.`);
+    return result.stdout.slice(at + frame.length).trim();
   };
   const snapshot = () => {
     const config = runtime.configStore.get(), saved = config.voice;
@@ -103,7 +106,7 @@ export function voiceService(runtime: FleetRuntime) {
           const job: Download = { model: id, dest: key };
           downloads.set(slot, job);
           bump();
-          const install = `test -x env/bin/python && env/bin/python -c 'import transcribe_cpp' >/dev/null 2>&1 || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; }`;
+          const install = `want="transcribe-cpp==0.6.0 $(if ${cudaAvailable}; then echo cuda; else echo cpu; fi)"; test -x env/bin/python && test "$(cat env/.voice-setup 2>/dev/null)" = "$want" || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; rm -f env/.voice-setup; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; echo "$want" > env/.voice-setup; }`;
           const body = `set -eu; cd "$root"; test ! -f ${id}.gguf || exit 0; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${install}`)}; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
           void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
         } else if (b.action === "activate") {
@@ -113,7 +116,7 @@ export function voiceService(runtime: FleetRuntime) {
           runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host.id]: id } } });
           bump();
         } else {
-          await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, under('"$root/use.lock"', "EX", 30, "A recording is using this model. Try deleting again.", `rm -f "$root/${id}.gguf" "$root/${id}.part"`))}`);
+          await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, under('"$root/use.lock"', "EX", 3, "A recording is using this model. Try deleting again.", `rm -f "$root/${id}.gguf" "$root/${id}.part"`))}`);
           downloads.delete(slot);
           bump();
           current();
