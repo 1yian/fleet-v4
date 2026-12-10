@@ -231,26 +231,26 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
         {isCaptainHeld && (
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-stretch gap-2 flex-wrap min-w-0 max-w-full">
                 {annotations.length > 0 && (
                   <>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleAction(undefined, { mode: "resolve" })}
-                      className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg bg-[var(--accent-bg)] px-3.5 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+                      className="fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3.5 py-2 text-center text-[13.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
                     >
-                      <Send className="h-3.5 w-3.5" />
-                      Send {annotations.length} annotation{annotations.length === 1 ? "" : "s"}
+                      <Send className="h-3.5 w-3.5 shrink-0" />
+                      <span>Send {annotations.length} annotation{annotations.length === 1 ? "" : "s"}</span>
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleAction(undefined, { mode: "iterate" })}
-                      className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                      className="fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-center text-[13px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      Revise in place
+                      <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                      <span>Revise in place</span>
                     </button>
                   </>
                 )}
@@ -262,10 +262,10 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
                       type="button"
                       disabled={busy}
                       onClick={() => void handleAction(action.id)}
-                      className={`fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-[13.5px] font-medium disabled:opacity-50 cursor-pointer ${isPrimary ? "bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : action.style === "danger" || action.declines ? "border border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
+                      className={`fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-center text-[13.5px] leading-snug font-medium [overflow-wrap:anywhere] disabled:opacity-50 cursor-pointer ${isPrimary ? "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : action.style === "danger" || action.declines ? "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
                     >
-                      <span>{action.label}</span>
-                      {annotations.length > 0 && <span className="rounded-full bg-[var(--brand-soft)] px-1.5 text-[11px] font-semibold text-[var(--brand)] tabular-nums">+{annotations.length}</span>}
+                      <span className="min-w-0">{action.label}</span>
+                      {annotations.length > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[11px] leading-none font-semibold text-[var(--brand)] tabular-nums">+{annotations.length}</span>}
                     </button>
                   );
                 })}
@@ -273,7 +273,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
               <div className="flex items-center gap-3 ml-auto">
                 {annotations.length === 0 && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
                 <div className="relative">
-                  <button type="button" disabled={busy} aria-expanded={isSnoozed ? undefined : showSnooze} onClick={() => (isSnoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze((v) => !v))} className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Clock className="h-4 w-4" />{isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
+                  <button type="button" disabled={busy} aria-expanded={isSnoozed ? undefined : showSnooze} onClick={() => (isSnoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze((v) => !v))} className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] leading-snug text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Clock className="h-4 w-4 shrink-0" />{isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
                   {snoozePresence.mounted && (
                     <div data-state={snoozePresence.state} className="fleet-popover absolute right-0 bottom-11 z-30 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5" style={{ boxShadow: "var(--shadow-popover)" }}>
                       <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">Deferral only - keeps card held, wakes no agent</div>
