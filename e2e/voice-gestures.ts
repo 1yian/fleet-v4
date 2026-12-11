@@ -17,7 +17,7 @@ const realFetch = globalThis.fetch;
 let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
 let server: ReturnType<typeof startFleetHttpServer> | undefined;
 let uploads = 0;
-let pending: PromiseWithResolvers<void> | undefined;
+let pending: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 
 try {
   const config = new ConfigStore(home);
