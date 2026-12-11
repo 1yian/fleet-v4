@@ -249,7 +249,7 @@ export async function remoteAttachmentRefs(host: HostConfig, prompt: string) {
   const target = host.sshTarget;
   if (!target || !prompt.includes(`${attachmentRoot}/`)) return prompt;
   return rewriteAttachmentRefs(prompt, async (source, name) => {
-    const proc = Bun.spawn(["ssh", ...SSH_ARGS, "--", target, `/bin/sh -c ${shellQuote(remoteUploadScript(name))}`], { stdin: Bun.file(source), stdout: "pipe", stderr: "ignore", timeout: 120_000 });
+    const proc = Bun.spawn(["ssh", ...SSH_ARGS, "--", target, `/bin/sh -c ${shellQuote(remoteUploadScript(name))}`], { env: process.env, stdin: Bun.file(source), stdout: "pipe", stderr: "ignore", timeout: 120_000 });
     const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
     if (code !== 0 || !out.trim()) throw new Error(`Failed uploading attachment ${name} to ${host.id}`);
     return out.trim();
