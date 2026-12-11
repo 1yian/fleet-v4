@@ -25,12 +25,6 @@ const dec = (m: RegExpExecArray, i = 1) => decodeURIComponent(m[i]!);
 function requestOrigin(req: Request, url: URL): string {
   const proto = req.headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim().toLowerCase();
   if (proto === "https" && url.protocol === "http:") return `https://${url.host}`;
-  if (url.protocol === "http:") {
-    try {
-      const ref = new URL(req.headers.get("referer") ?? "");
-      if (ref.protocol === "https:" && ref.host === url.host) return ref.origin;
-    } catch {}
-  }
   return url.origin;
 }
 
@@ -228,19 +222,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       if (!name || typeof b.contentBase64 !== "string") return json({ error: "name and contentBase64 are required" }, 400);
       if (!runtime.cards.get(id)) return notFound("Card not found");
       const rawMime = typeof b.mimeType === "string" && b.mimeType.trim() ? b.mimeType.trim() : typeof b.mime === "string" && b.mime.trim() ? b.mime.trim() : "";
-      const mimeType = rawMime || MIME[extname(name).toLowerCase()] || Bun.file(name).type.split(";", 1)[0] || "application/octet-stream";
+      const mimeType = rawMime || MIME[extname(name).toLowerCase()] || "application/octet-stream";
       const dir = join(runtime.configStore.attachmentsDir, id);
       mkdirSync(dir, { recursive: true });
       const safe = `${Date.now().toString(36)}-${name.replaceAll(/[^A-Za-z0-9._-]/gu, "_")}`, bytes = Buffer.from(b.contentBase64, "base64");
       writeFileSync(join(dir, safe), bytes);
       const c = runtime.cards.addAttachment(id, { id: `att-${Date.now().toString(36)}`, name, mimeType, url: `/api/attachments/${id}/${safe}`, size: bytes.length, createdAt: Date.now() });
       return c ? json({ card: c }) : notFound("Card not found");
-    }],
-    ["HEAD", /^\/api\/attachments\/([^/]+)\/([^/]+)$/u, ({ m }) => {
-      const full = resolve(runtime.configStore.attachmentsDir, dec(m, 1), dec(m, 2));
-      if (!full.startsWith(runtime.configStore.attachmentsDir) || !existsSync(full)) return new Response("Not found", { status: 404 });
-      const file = Bun.file(full);
-      return new Response(null, { headers: { "Content-Type": file.type, "Content-Length": String(file.size), "Accept-Ranges": "bytes" } });
     }],
     ["GET", /^\/api\/attachments\/([^/]+)\/([^/]+)$/u, ({ m }) => { const full = resolve(runtime.configStore.attachmentsDir, dec(m, 1), dec(m, 2)); return !full.startsWith(runtime.configStore.attachmentsDir) || !existsSync(full) ? new Response("Not found", { status: 404 }) : new Response(Bun.file(full)); }],
     ["GET", /^\/api\/canvas-sdk\/(.+)$/u, async ({ m }) => {
@@ -259,7 +247,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const mode = url.searchParams.get("mode") === "expanded" ? "expanded" : "inline";
       const o = requestOrigin(req, url);
       const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, o, { theme, mode });
-      return html ? new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src ${o} data: blob:; script-src ${o} 'unsafe-inline'; style-src ${o} 'unsafe-inline'; img-src ${o} data: blob: https:; media-src ${o} data: blob:; font-src ${o} data:;`, ...CORS } }) : new Response("Not found", { status: 404 });
+      return html ? new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src ${o} data: blob:; script-src ${o} 'unsafe-inline'; style-src ${o} 'unsafe-inline'; img-src ${o} data: blob: https:; font-src ${o} data:;`, ...CORS } }) : new Response("Not found", { status: 404 });
     }],
     ["GET", /^\/api\/lanes$/u, () => json({ lanes: runtime.configStore.get().lanes.map((l) => ({ ...l, charter: runtime.configStore.getCharter(l.id) })), firstmateCharter: runtime.configStore.getCharter("firstmate") })],
     ["POST", /^\/api\/lanes$/u, async ({ req }) => { const b = await readJson<Record<string, unknown>>(req), lane = runtime.configStore.upsertLane(LaneConfigSchema.parse(b), typeof b["charter"] === "string" ? b["charter"] : undefined); await notifyCfg("lane", lane.id); return json({ lane, charter: runtime.configStore.getCharter(lane.id) }); }],

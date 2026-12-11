@@ -125,7 +125,7 @@ export const FLEET_OPENUI_SCHEMAS = {
   },
   Video: {
     description: "Playable video clip preview with native controls (use real local attachment URLs)",
-    props: z.object({ src: s, caption: s.optional(), poster: s.optional(), muted: bool.optional(), loop: bool.optional() }),
+    props: z.object({ src: s, caption: s.optional() }),
   },
   Svg: {
     description: "Inline SVG illustration or architecture diagram (provide complete <svg viewBox=...> markup)",

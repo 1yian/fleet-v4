@@ -455,12 +455,9 @@ const Video = defineComponent({
     <figure {...bindSource?.()} data-section={props.caption ?? "Video"} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
       <video
         src={props.src}
-        poster={props.poster}
         controls
         playsInline
         preload="metadata"
-        muted={props.muted}
-        loop={props.loop}
         className="block w-full h-auto max-w-full bg-black"
       />
       {props.caption && <figcaption className="px-3 py-1.5 text-[11.5px] text-[var(--text-muted)] border-t border-[var(--border-hairline)]">{props.caption}</figcaption>}

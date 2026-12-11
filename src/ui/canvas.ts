@@ -313,6 +313,9 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
       document.documentElement.classList.toggle("fleet-annotate-mode", annotateMode);
       if (!annotateMode) ring.style.display = "none";
     }
+    if (d.type === "fleet:pause-media" && ev.source === window.parent) {
+      document.querySelectorAll("video, audio").forEach((media) => media.pause());
+    }
     if (d.type === "fleet:pins" && Array.isArray(d.pins)) { pins = d.pins; renderPins(); }
     if (d.type === "fleet:scroll-pin" && d.selector) {
       const el = document.querySelector(d.selector);
