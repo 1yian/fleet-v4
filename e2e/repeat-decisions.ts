@@ -21,8 +21,9 @@ assert(home === process.env.HOME && home.startsWith(join(process.cwd(), ".fleet-
 const { createFleetInstance } = await import("../src/cli.ts");
 const { startFleetHttpServer } = await import("../src/server/http.ts");
 const requests: unknown[] = [];
+let repeatChoice = "prior_1";
 const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, beforeStart: (instance) => {
-  installFauxE2eProviders(instance.router.models, { repeatChoice: (state) => { requests.push(state); return "prior_1"; } });
+  installFauxE2eProviders(instance.router.models, { repeatChoice: (state) => { requests.push(state); return repeatChoice; } });
 } });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const url = `http://127.0.0.1:${server.port}`;
@@ -83,7 +84,11 @@ try {
   assert.match(await cli(...firstEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${first.id}`, "u"));
   await approve(second.id);
   assert.match(await cli(...secondEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${second.id}`, "u"));
-  type Request = { newCard: { cardId: string; prUrl: string; branch: string; visualText: string; visualHash: string | null }; previousDecisions: Array<{ cardId: string; state: string; summary: string | null; visualText: string; visualHash: string | null; prUrl: string | null; branch: string | null }> };
+  type Target = { cardId: string; prUrl: string | null; branch: string | null };
+  type Request = {
+    newCard: Target & { visualText: string; visualHash: string | null; summaryHash: string; blockedTargets: Target[] };
+    previousDecisions: Array<Target & { state: string; summary: string | null; summaryHash: string | null; visualText: string | null; visualHash: string | null; contextKnown: boolean; blockedTargets: Target[] }>;
+  };
   const [canvasRequest, openuiRequest] = requests as Request[];
   assert.equal(requests.length, 2);
   for (const [request, card, pr, state, summary, visible, hidden] of [
@@ -127,6 +132,18 @@ try {
     assert.match(await cli(...emit, checklist("Destructive migration required")), /status: surfaced/u);
   }
 
+  const summaryReview = makeCard("Review the release checklist", 91, "fleet");
+  const summaryEmit = ["emit", "--card", summaryReview.id, "--title", "Review the release checklist", "--actions", actions, "--html", "<p>Confirm release readiness</p>", "--summary"];
+  assert.match(await cli(...summaryEmit, `${checklistPrefix}No migration`), /status: surfaced/u);
+  await approve(summaryReview.id, "held");
+  assert.match(await cli(...summaryEmit, `${checklistPrefix}No migration`), /Bounced by repeat-decision gate/u);
+  const summaryRequest = (requests as Request[]).at(-1)!;
+  assert.match(summaryRequest.newCard.summaryHash, /^[a-f0-9]{64}$/u);
+  assert.equal(summaryRequest.previousDecisions[0]?.summaryHash, summaryRequest.newCard.summaryHash);
+  const beforeChangedSummary = requests.length;
+  assert.match(await cli(...summaryEmit, `${checklistPrefix}Destructive migration required`), /status: surfaced/u);
+  assert.equal(requests.length, beforeChangedSummary, "A changed summary suffix must disqualify the prior decision before classification");
+
   const dependent = runtime.cards.create({ mate, title: "Adopt the team approval workflow", body: "Adopt a policy", initiativeId: initiative.id });
   const policy = ["--title", "Which approval workflow should all teams use?", "--summary", "Choose a shared process for all teams.", "--actions", actions];
   const plan = runtime.cards.create({ mate, title: "Adopt a workflow", body: "Settle a policy", initiativeId: initiative.id, project: "fleet", state: "held", holder: mate });
@@ -134,6 +151,30 @@ try {
   assert.match(await cli("emit", "--card", plan.id, ...policy), /Bounced by repeat-decision gate/u, "A same-card legacy workflow answer remains eligible");
   const legacy = (requests as Request[]).at(-1)!;
   assert.deepEqual(legacy.previousDecisions.map(({ cardId, prUrl, branch, summary }) => ({ cardId, prUrl, branch, summary })), [{ cardId: plan.id, prUrl: null, branch: null, summary: null }]);
+  const legacyVisual = ["emit", "--card", plan.id, ...policy, "--html", "<p>All teams should use the shared workflow.</p>"];
+  assert.match(await cli(...legacyVisual), /Bounced by repeat-decision gate/u, "A specific legacy answer can match a PR-less visual ask");
+  const legacyVisualRequest = (requests as Request[]).at(-1)!;
+  assert.equal(legacyVisualRequest.newCard.visualText, "All teams should use the shared workflow.");
+  assert.deepEqual(legacyVisualRequest.previousDecisions.map(({ contextKnown, visualHash, visualText }) => ({ contextKnown, visualHash, visualText })), [{ contextKnown: false, visualHash: null, visualText: null }]);
+  repeatChoice = "unclear";
+  assert.match(await cli(...legacyVisual), /status: surfaced/u, "Uncertain legacy visual matches must surface");
+  repeatChoice = "prior_1";
+  const firstBlocked = makeCard("Deploy API", 92), secondBlocked = makeCard("Deploy dashboard", 93);
+  const pairAsk = ["--title", "Approve the coordinated release?", "--summary", "Both deployments must ship together.", "--actions", actions, "--html", "<p>Deploy API and dashboard together.</p>"];
+  const pairSource = await cli("emit", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk);
+  assert.match(pairSource, /status: surfaced/u);
+  const pairId = pairSource.match(/^card: (\S+)$/mu)?.[1];
+  assert(pairId, pairSource);
+  runtime.cards.updateExecution(secondBlocked.id, { prUrl: "https://github.com/example/fleet/pull/94" });
+  await approve(pairId);
+  assert.match(await cli("emit", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk), /status: surfaced/u, "Even a second target's replacement PR must surface, including if changed before approval");
+  runtime.cards.updateExecution(secondBlocked.id, { prUrl: secondBlocked.prUrl });
+  assert.match(await cli("emit", "--blocks", secondBlocked.id, "--blocks", firstBlocked.id, ...pairAsk), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${pairId}`, "u"));
+  const pair = (requests as Request[]).at(-1)!;
+  const expectedTargets = [firstBlocked, secondBlocked].map(({ id, prUrl, branchName }) => ({ cardId: id, prUrl, branch: branchName }));
+  assert.deepEqual(pair.newCard.blockedTargets, expectedTargets);
+  assert.deepEqual(pair.previousDecisions.map(({ cardId, state, blockedTargets }) => ({ cardId, state, blockedTargets })), [{ cardId: pairId, state: "done", blockedTargets: expectedTargets }]);
+  assert.match(await cli("emit", "--blocks", firstBlocked.id, ...pairAsk), /status: surfaced/u, "A subset must not reuse the pair’s approval");
   assert.match(await cli("emit", "--card", plan.id, ...policy, "--force-ask"), /status: surfaced/u);
   await approve(plan.id, "held");
   runtime.cards.updateExecution(plan.id, { branchName: "shared-workflow" });
@@ -148,6 +189,9 @@ try {
   const source = sourceOutput.match(/^card: (\S+)$/mu)?.[1];
   assert(source, sourceOutput);
   await approve(source);
+  assert.match(await cli("emit", "--blocks", dependent.id, "--initiative", initiative.id, ...policy), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${source}`, "u"));
+  const linkedRequestCount = requests.length;
+  assert.deepEqual((requests as Request[]).at(-1)!.previousDecisions.map(({ cardId }) => cardId), [source]);
   for (const id of [first.id, second.id, source, dependent.id]) {
     const response = await fetch(`${url}/api/cards/${id}/summary`);
     assert.equal(response.status, 200);
@@ -157,7 +201,7 @@ try {
   }
   runtime.cards.addEntry(dependent.id, { by: "captain", kind: "decision", text: `[Captain chat anchor: #1]\nCaptain answered (${source} - Which approval workflow should all teams use?): Approve as is` });
   assert.match(await cli("emit", "--card", dependent.id, ...policy), /status: surfaced/u, "Forwarded decisions, including legacy copies, do not answer the dependent card’s own ask");
-  assert.equal(requests.length, ownDecisionCount);
+  assert.equal(requests.length, linkedRequestCount);
   console.log("Verified approval identity, repeat bounces, visual context, and public decision history.");
 } finally {
   server.stop(true);

@@ -1,4 +1,4 @@
-import type { RepeatQuestion } from "../decisions/repeat.ts";
+import type { RepeatQuestion, RepeatTarget } from "../decisions/repeat.ts";
 import { TriggerStore } from "./triggers.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -18,7 +18,7 @@ interface CreateCardInput {
   readonly state?: CardState; readonly holder?: string; readonly project?: string | null; readonly host?: string | null;
   readonly needs?: readonly string[]; readonly directResume?: boolean; readonly cardUi?: CardUiPayload | null;
   readonly attachments?: readonly CardAttachment[]; readonly createdBy?: string; readonly kindSource?: Card["kindSource"];
-  readonly captainMsgId?: number | null;
+  readonly captainMsgId?: number | null; readonly repeatTargets?: readonly RepeatTarget[];
 }
 
 const CAPTAIN_DECISION_EVENT = `type IN ('card.created', 'card.held') AND json_extract(payload_json, '$.card.holder') = 'captain' AND json_extract(payload_json, '$.card.state') = 'held' AND json_extract(payload_json, '$.sameDecision') IS NOT 1`;
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY, initiative_id TEXT, initiative_source TEXT NOT NULL DEFAULT 'auto', branch_from TEXT, mate TEXT NOT NULL, title TEXT NOT NULL,
   search_description TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, holder TEXT NOT NULL, project TEXT, host TEXT,
   needs_json TEXT NOT NULL DEFAULT '[]', conversation_id TEXT, worktree_path TEXT, branch_name TEXT, pr_url TEXT, direct_resume INTEGER NOT NULL DEFAULT 1,
-  card_ui_json TEXT, attachments_json TEXT NOT NULL DEFAULT '[]', worker_status TEXT, captain_msg_id INTEGER,
+  card_ui_json TEXT, attachments_json TEXT NOT NULL DEFAULT '[]', worker_status TEXT, captain_msg_id INTEGER, repeat_targets_json TEXT,
   snooze_until INTEGER, epoch INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0, claim_by TEXT, lease_until INTEGER,
   running_since INTEGER, result TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT 'firstmate', kind_source TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -89,6 +89,7 @@ export class CardStore {
     addCol("cards", "watch_json", "TEXT");
     addCol("cards", "merge_approval", "INTEGER");
     addCol("cards", "captain_msg_id", "INTEGER");
+    addCol("cards", "repeat_targets_json", "TEXT");
     addCol("entries", "repeat_question_json", "TEXT");
     addCol("mate_inbox", "quiet", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "terminal", "INTEGER NOT NULL DEFAULT 0");
@@ -290,8 +291,8 @@ export class CardStore {
       const by = input.createdBy ?? input.mate;
       if (state === "held" && holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may emit to the captain; escalate it one level at a time.");
       const title = input.title.trim() || "Untitled card", searchDescription = (input.searchDescription ?? input.body.slice(0, 140)).trim().slice(0, 140);
-      this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, worker_status, captain_msg_id, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`)
-        .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.directResume === false ? 0 : 1, input.cardUi ? uiJson(input.cardUi) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, by, input.kindSource ?? null, now, now);
+      this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
+        .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.directResume === false ? 0 : 1, input.cardUi ? uiJson(input.cardUi) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
       const card = this.get(id)!;
       this.emit("card.created", card.id, { card, holder: card.holder }, state === "held" && holder !== "captain" && by !== holder ? { mate: holder, note: `${card.id} ${card.title} - needs your attention (${by}).`, terminal: true } : undefined);
       return card;
@@ -399,17 +400,32 @@ export class CardStore {
 
   listEntries = (cardId: string, includeInternal = true): Entry[] => (this.db.query(`SELECT * FROM entries WHERE card_id = ?${includeInternal ? "" : " AND internal = 0"} ORDER BY created_at ASC, rowid ASC`).all(cardId) as Row[]).map((r) => ({ id: r.id as string, cardId: r.card_id as string, by: r.by as string, kind: r.kind as EntryKind, text: r.text as string, internal: Boolean(r.internal), meta: parseJson<Record<string, unknown> | null>(r.meta_json, null), createdAt: r.created_at as number }));
 
-  listPriorCaptainDecisions(cardId: string) {
-    return (this.db.query(`SELECT c.state, e.text, e.repeat_question_json
+  repeatTargets(cardId: string) {
+    const row = this.db.query("SELECT repeat_targets_json FROM cards WHERE id = ?").get(cardId) as Row | null;
+    return parseJson<readonly RepeatTarget[] | undefined>(row?.repeat_targets_json, undefined);
+  }
+
+  listPriorCaptainDecisions(target: RepeatTarget, blockedTargets?: readonly RepeatTarget[]) {
+    const candidates: { cardId: string; state: CardState; decision: string; question: RepeatQuestion | null }[] = [];
+    const directCardId = !blockedTargets || blockedTargets.length === 1 ? target.cardId : null;
+    const rows = this.db.query(`SELECT e.card_id, c.state, e.text, e.repeat_question_json
       FROM entries e JOIN cards c ON c.id = e.card_id
-      WHERE e.card_id = ? AND e.by = 'captain' AND e.kind IN ('decision', 'answer')
+      WHERE e.by = 'captain' AND e.kind IN ('decision', 'answer')
+        AND ((e.card_id = ? AND json_extract(e.repeat_question_json, '$.blockedTargets') IS NULL)
+          OR json_extract(e.repeat_question_json, '$.blockedTargets[0].cardId') = ?)
         AND (json_extract(e.repeat_question_json, '$.cardId') = e.card_id
           OR (e.repeat_question_json IS NULL AND e.text NOT LIKE 'Captain answered (% - %'
             AND e.text NOT LIKE '[Captain chat anchor: #%]' || char(10) || 'Captain answered (% - %'))
-      ORDER BY e.created_at DESC, e.rowid DESC LIMIT 15`).all(cardId) as Row[]).map((row) => ({
-      cardId, state: row.state as CardState, decision: row.text as string,
-      question: parseJson<RepeatQuestion | null>(row.repeat_question_json, null),
-    }));
+      ORDER BY e.created_at DESC, e.rowid DESC`).iterate(directCardId, blockedTargets?.[0]?.cardId ?? null) as Iterable<Row>;
+    for (const row of rows) {
+      const question = parseJson<RepeatQuestion | null>(row.repeat_question_json, null), priorTargets = question?.blockedTargets;
+      if (priorTargets
+        ? !blockedTargets || priorTargets.length !== blockedTargets.length || !priorTargets.every(({ cardId, prUrl }, i) => cardId === blockedTargets[i]?.cardId && prUrl === blockedTargets[i]?.prUrl)
+        : (question?.prUrl ?? null) !== target.prUrl) continue;
+      candidates.push({ cardId: row.card_id as string, state: row.state as CardState, decision: row.text as string, question });
+      if (candidates.length === 15) break;
+    }
+    return candidates;
   }
 
   claimNextQueued(allowedHosts?: readonly string[] | null, leaseMs = WORKER_ACTIVE_LEASE_MS, excludeIds?: readonly string[]): Card | null {
@@ -467,7 +483,7 @@ export class CardStore {
       if (existing.state !== "held" && holder !== existing.mate) throw new Error("Hold with the card's mate first.");
       if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") this.addEntry(id, { by, kind: "status", text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}` });
       const clearApproval = this.mergeApproval(id) === 1;
-      this.patchCard(id, { state: "held", holder, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, ...(clearApproval ? { merge_approval: -1 } : {}), card_ui_json: opts?.cardUi ? uiJson(opts.cardUi) : existing.cardUi ? JSON.stringify(existing.cardUi) : null, ...(opts?.title !== undefined ? { title: opts.title } : {}), ...(opts?.searchDescription !== undefined ? { search_description: opts.searchDescription.slice(0, 140) } : {}) });
+      this.patchCard(id, { state: "held", holder, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, ...(clearApproval ? { merge_approval: -1 } : {}), card_ui_json: opts?.cardUi ? uiJson(opts.cardUi) : existing.cardUi ? JSON.stringify(existing.cardUi) : null, ...(opts?.cardUi ? { repeat_targets_json: null } : {}), ...(opts?.title !== undefined ? { title: opts.title } : {}), ...(opts?.searchDescription !== undefined ? { search_description: opts.searchDescription.slice(0, 140) } : {}) });
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;
       if (opts?.failed) this.emit("card.failed", id, { card });

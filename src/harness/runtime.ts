@@ -23,7 +23,7 @@ import {
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
 import { validateOpenUi } from "../ui/openuiSpec.ts";
-import { decisionVisual, type RepeatQuestion } from "../decisions/repeat.ts";
+import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -1069,16 +1069,20 @@ export class FleetRuntime {
     return stored ? { kind: stored.revision.kind, source: stored.source } : undefined;
   }
 
-  private repeatQuestion(card: Card, title: string, summary: string, visual: VisualInput): RepeatQuestion {
+  private repeatTarget(card: Card): RepeatTarget {
+    return { cardId: card.id, prUrl: card.prUrl, branch: card.branchName };
+  }
+
+  private repeatQuestion(target: RepeatTarget, title: string, summary: string, visual: VisualInput, blockedTargets?: readonly RepeatTarget[]): RepeatQuestion {
     const { visualText, visualHash } = decisionVisual(visual);
     return {
-      cardId: card.id, prUrl: card.prUrl, branch: card.branchName,
+      ...target, blockedTargets,
       title: this.scrub(title.trim()), summary: this.scrub(summary), visualText: this.scrub(visualText).slice(0, 4000), visualHash,
     };
   }
 
   private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly visual?: VisualInput; readonly forceAsk?: boolean }, mateId: string): Promise<ActionReply> {
-    const targetCardId = args.cardId ?? this.conversationMeta.get(convId)?.cardId, blockIds = [...new Set((args.blocks ?? []).map((id) => id.trim()).filter(Boolean))];
+    const targetCardId = args.cardId ?? this.conversationMeta.get(convId)?.cardId, blockIds = [...new Set((args.blocks ?? []).map((id) => id.trim()).filter(Boolean))].sort();
     if (blockIds.length && targetCardId) return fail("Use either --card or --blocks, not both.");
     const blockedCards: Card[] = [];
     for (const id of blockIds) { const b = this.cards.get(id); if (!b) return fail(`Blocked card ${id} not found.`); if (b.state === "done" || b.state === "canceled") return fail(`Blocked card ${id} is already closed.`); blockedCards.push(b); }
@@ -1087,11 +1091,12 @@ export class FleetRuntime {
     const choices = args.actions ?? (existing?.state === "held" && existing.holder === mateId ? existing.cardUi?.actions : undefined);
     const cleanOpenUi = args.visual?.openui !== undefined ? this.scrub(args.visual.openui) : existing?.cardUi?.openui;
     const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
-    const reviewTarget = existing ?? (blockedCards.length === 1 ? blockedCards[0] : undefined);
+    const blockedTargets = blockedCards.length ? blockedCards.map((card) => this.repeatTarget(card)) : undefined;
+    const reviewTarget = existing ? this.repeatTarget(existing) : blockedTargets?.[0];
     if (!args.forceAsk && reviewTarget) {
-      const question = this.repeatQuestion(reviewTarget, args.title, args.summary, { openui: cleanOpenUi, canvas: cleanCanvas ?? this.cardCanvasSource(existing) });
-      const match = await this.decisions.screenRepeatDecision({ ...question, actions: choices?.map((a) => this.scrub(a.label)) ?? [] }, this.cards.listPriorCaptainDecisions(reviewTarget.id));
-      if (match) { this.bus.publish("decision.repeat_bounced", { cardId: reviewTarget.id, priorCardId: match.cardId }); return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`); }
+      const question = this.repeatQuestion(reviewTarget, args.title, args.summary, { openui: cleanOpenUi, canvas: cleanCanvas ?? this.cardCanvasSource(existing) }, blockedTargets);
+      const match = await this.decisions.screenRepeatDecision({ ...question, actions: choices?.map((a) => this.scrub(a.label)) ?? [] }, this.cards.listPriorCaptainDecisions(reviewTarget, blockedTargets));
+      if (match) { this.bus.publish("decision.repeat_bounced", { cardId: reviewTarget.cardId, priorCardId: match.cardId }); return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`); }
     }
     if (targetCardId && !existing) return fail(`Card ${targetCardId} not found.`);
     if (existing?.state === "done" || existing?.state === "canceled") return fail(`Card ${existing.id} is already closed.`);
@@ -1116,7 +1121,7 @@ export class FleetRuntime {
     } else {
       const latestCaptainId = this.optchat.latestId("firstmate");
       const baseUi: CardUiPayload = { summary: this.scrub(args.summary), recommendation: args.recommendation ? this.scrub(args.recommendation) : undefined, consequences: args.consequences ? this.scrub(args.consequences) : undefined, ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), actions: [...(choices ?? [])], uiState: {} };
-      card = this.cards.create({ mate: mateId, title, searchDescription, body: this.scrub(args.summary), state: "held", holder: "captain", project, initiativeId, cardUi: baseUi, createdBy: mateId, kindSource: "mate:emit", captainMsgId: latestCaptainId >= 0 ? latestCaptainId : null });
+      card = this.cards.create({ mate: mateId, title, searchDescription, body: this.scrub(args.summary), state: "held", holder: "captain", project, initiativeId, cardUi: baseUi, createdBy: mateId, kindSource: "mate:emit", repeatTargets: blockedTargets, captainMsgId: latestCaptainId >= 0 ? latestCaptainId : null });
       if (cleanCanvas) {
         const savedCanvas = this.canvas.save(card.id, cleanCanvas);
         card = this.cards.updateCardUi(card.id, { canvas: savedCanvas }) ?? card;
@@ -1170,7 +1175,7 @@ export class FleetRuntime {
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
     const declining = action?.effect === "decline" || action?.declines;
     const routeToDependents = waitingDeps.length > 0 && !declining;
-    const repeatQuestion = this.repeatQuestion(card, card.title, card.cardUi?.summary ?? card.searchDescription, { openui: card.cardUi?.openui, canvas: this.cardCanvasSource(card) });
+    const repeatQuestion = this.repeatQuestion(this.repeatTarget(card), card.title, card.cardUi?.summary ?? card.searchDescription, { openui: card.cardUi?.openui, canvas: this.cardCanvasSource(card) }, this.cards.repeatTargets(cardId));
     const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, repeatQuestion }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
@@ -1184,7 +1189,7 @@ export class FleetRuntime {
       } else this.cards.hold(cardId, card.mate, { reason: stamped, by: "captain", initiatedBy: card.mate });
     };
     if (declining) { if (standalone) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain"); else resumeOrHold(`Captain declined: ${summary}`); return this.cards.get(cardId); }
-    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: this.stampAnchor(`Captain answered (${cardId} - ${card.title}): ${summary}`), meta: decision, repeatQuestion }, null); };
+    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: this.stampAnchor(`Captain answered (${cardId} - ${card.title}): ${summary}`), meta: decision }, null); };
     if (action?.effect === "approve" && standalone) { propagate(); this.cards.closeCard(cardId, `Approved by captain: ${summary}.`, "captain"); return this.cards.get(cardId); }
     if (standalone && waitingDeps.length > 0) { propagate(); this.cards.closeCard(cardId, `Captain answered: ${summary}`, "captain"); return this.cards.get(cardId); }
     resumeOrHold(`Captain answered: ${summary}`);

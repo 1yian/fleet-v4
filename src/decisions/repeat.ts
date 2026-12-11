@@ -4,10 +4,14 @@ import type { VisualInput } from "../axi/engine.ts";
 import { htmlText, nonDisplayTags, hidesText } from "../ui/htmlText.ts";
 import { openUiText } from "../ui/openuiSpec.ts";
 
-export interface RepeatQuestion {
+export type RepeatTarget = {
   readonly cardId: string;
   readonly prUrl: string | null;
   readonly branch: string | null;
+};
+
+export interface RepeatQuestion extends RepeatTarget {
+  readonly blockedTargets?: readonly RepeatTarget[];
   readonly title: string;
   readonly summary: string;
   readonly visualText: string;
@@ -36,10 +40,12 @@ function tsxText(source: string): string {
   return parts.map((text) => text.replace(/\s+/gu, " ").trim()).filter(Boolean).join("\n");
 }
 
+export const repeatFingerprint = (text: string) => createHash("sha256").update(text).digest("hex");
+
 export function decisionVisual({ openui, canvas }: VisualInput) {
   return {
     visualText: [openui ? openUiText(openui) : "",
       canvas ? (canvas.kind === "html" ? htmlText(canvas.source) : tsxText(canvas.source)) : ""].filter(Boolean).join("\n"),
-    visualHash: openui === undefined && !canvas ? null : createHash("sha256").update(JSON.stringify([openui, canvas?.kind, canvas?.source])).digest("hex"),
+    visualHash: openui === undefined && !canvas ? null : repeatFingerprint(JSON.stringify([openui, canvas?.kind, canvas?.source])),
   };
 }
