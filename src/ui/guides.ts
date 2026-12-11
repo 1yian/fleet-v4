@@ -8,7 +8,7 @@ const INDEX_GUIDE = `# Fleet Visual UI & Canvas Guide
 Make captain-facing cards, plans, proposals, comparisons, and merge reviews **primarily visual**.
 When you attach OpenUI or an Interactive Canvas to a card, **that visual IS the entire card body** - do not write a prose wall in \`--summary\` / \`--recommendation\` / \`--consequences\` and bolt a widget underneath. Put the whole review (screenshots, diagrams, metrics, tradeoffs, risks, recommendation callout, interactive controls) directly in the visual surface.
 
-The entire UI is **annotatable by default** (Lavish-style): the captain can click any block, screenshot, row, or diagram node - or highlight any text - to stack multiple numbered annotations and send them all together as a decision.
+The entire UI supports opt-in annotation via the **Annotate** toggle at the top of the card (off by default): when switched on, the captain can click any block, screenshot, row, or diagram node - or highlight any text - to stack multiple numbered annotations and send them all together as a decision.
 
 1. **OpenUI (\`--openui\`)** - Declarative, reactive native Fleet components.
    Use for: clean visual review cards, screenshot galleries, metrics, comparison tables, charts, diffs, timelines, checklists, and interactive option/scope pickers with \`$variables\`.

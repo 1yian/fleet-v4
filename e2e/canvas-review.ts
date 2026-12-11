@@ -136,13 +136,20 @@ try {
   await page.goto(baseUrl);
   await page.waitForText("Canvas Rollout Plan");
   await page.waitForText("Rollout Metrics");
-  await page.waitForText("Click anything or highlight text to annotate");
 
-  const noPlumbing = await page.eval<boolean>(`(() => {
+  const defaultOffCheck = await page.eval<boolean>(`(() => {
+    const sw = document.querySelector('button[role="switch"]');
     const txt = document.body.innerText;
-    return !txt.includes("INTERACTIVE CANVAS · TSX") && !txt.includes("Click anything to pin");
+    return Boolean(sw && sw.getAttribute("aria-checked") === "false" && sw.textContent?.includes("Annotate")) &&
+      !txt.includes("Click anything or highlight text to annotate") &&
+      !txt.includes("INTERACTIVE CANVAS · TSX") &&
+      !txt.includes("Click anything to pin");
   })()`);
-  assert(noPlumbing, "Old plumbing chrome or manual annotate toggle still rendered");
+  assert(defaultOffCheck, "Visual card Annotate toggle must default OFF without old plumbing chrome");
+
+  await page.clickText("[data-fleet-openui] h3", "Rollout Metrics");
+  const noPinWhenOff = await page.eval<boolean>(`!document.querySelector('[data-fleet-pin-popover]')`);
+  assert(noPinWhenOff, "Clicking visual content with Annotate toggle OFF must not open annotation popover");
 
   visualBrowser = await chromium.launch({ executablePath: findChromeBinary() });
   const visualPage = await visualBrowser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
@@ -162,9 +169,11 @@ try {
   await checkTabs(plan);
   await plan.getByRole("button", { name: "Expand", exact: true }).click();
   const expandedPlan = visualPage.getByRole("dialog", { name: "Canvas: Canvas Rollout Plan" });
+  assert((await expandedPlan.getByRole("switch", { name: /^Annotate/u }).getAttribute("aria-checked")) === "false", "Expanded Annotate toggle must stay OFF");
+  assert((await expandedPlan.locator("aside").count()) === 0, "Expanded annotation panel must stay hidden while Annotate is OFF");
   await checkTabs(expandedPlan);
   await expandedPlan.getByRole("button", { name: "Close", exact: true }).click();
-  console.log("PASS: Managed TSX Canvas tabs switch panels inline and expanded.");
+  console.log("PASS: Managed TSX Canvas tabs switch panels inline and expanded with Annotate OFF.");
 
   await page.clickText("button", "staged");
   await page.waitFor<boolean>(`(async () => {
@@ -174,7 +183,10 @@ try {
   })()`, "OpenUI reactive state persisted", 10_000);
   const noPinOnControl = await page.eval<boolean>(`!document.querySelector('input[aria-label="Annotation comment"]')`);
   assert(noPinOnControl, "Clicking interactive SegmentedControl should not trigger annotation composer");
-  console.log("PASS: Interactive controls work natively while annotation is enabled by default.");
+
+  await page.clickText('button[role="switch"]', "Annotate");
+  await page.waitForText("Click anything or highlight text to annotate");
+  console.log("PASS: Annotate toggle defaults OFF and activates annotation mode when switched ON.");
 
   await page.clickText("[data-fleet-openui] h3", "Rollout Metrics");
   await page.waitForSelector('[data-fleet-pin-popover] input[aria-label="Annotation comment"]');

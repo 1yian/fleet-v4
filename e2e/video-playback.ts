@@ -167,13 +167,23 @@ try {
       return !video.paused;
     });
 
+    const inlineToggle = card.getByRole("switch", { name: /^Annotate/u });
+    assert.equal(await inlineToggle.getAttribute("aria-checked"), "false", "Annotate toggle must default OFF");
+
     await play(inlineOpenui, "Inline OpenUI");
     await expand.click();
     await waitForMedia(inlineOpenui, "pause");
     assert.equal(await requestPlayback(inlineOpenui), false, "OpenUI must not restart playback behind the modal");
+    assert.equal(await dialog.getByRole("switch", { name: /^Annotate/u }).getAttribute("aria-checked"), "false", "Expanded Annotate toggle must stay OFF");
+    assert.equal(await dialog.locator("aside").count(), 0, "Expanded annotations sidebar must stay hidden when Annotate is OFF");
     await play(dialog.locator("video"), "Expanded OpenUI");
     await close.click();
     assert.ok(await inlineOpenui.evaluate((video: HTMLVideoElement) => video.paused));
+    await card.getByText("OpenUI video preview", { exact: true }).click();
+    assert.equal(await pin.count(), 0, "Clicking OpenUI text with Annotate OFF must not open a pin composer");
+
+    await inlineToggle.click();
+    assert.equal(await inlineToggle.getAttribute("aria-checked"), "true");
     await card.getByText("OpenUI video preview", { exact: true }).click();
     await pin.click();
 
