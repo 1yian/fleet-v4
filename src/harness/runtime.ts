@@ -4,12 +4,12 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { AssistantEntry, createRegistry, Harness, type Conversation, type ConversationId, type EntryId, type Extension, type LiveState, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { AssistantEntry, createRegistry, defineExtension, Harness, type Conversation, type ConversationId, type EntryId, type Extension, type LiveState, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { createCodingTools } from "@earendil-works/pi-durable/tools";
+import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { encode as encodeToon } from "@toon-format/toon";
 import { attachedText, type Attachment } from "../attachments.ts";
 import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type VisualInput } from "../axi/engine.ts";
@@ -39,6 +39,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
+import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager } from "./optchat.ts";
 import { ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, turnTranscript, watchWorkerTrace, workerNudge, workerSettlement, type ChatTurnBlock } from "./turnState.ts";
@@ -78,7 +79,13 @@ export interface LiveStreamState {
 
 function summarizeToolCall(name: string, args: Record<string, unknown>): string {
   const s = (k: string) => (typeof args[k] === "string" ? args[k] : "");
-  if (name === "bash") return s("command").trim().split("\n")[0] ? `$ ${s("command").trim().split("\n")[0]!.slice(0, 88)}` : "Run shell command";
+  if (name === "bash") {
+    const cmd = s("command").trim().split("\n")[0];
+    if (cmd) return `$ ${cmd.slice(0, 88)}`;
+    const jobId = s("jobId").trim();
+    if (jobId) return args["kill"] ? `$ kill ${jobId}` : `$ wait ${jobId}`;
+    return "Run shell command";
+  }
   if (name === "read" || name === "write" || name === "edit") return `${name[0]!.toUpperCase()}${name.slice(1)} ${s("path") ? s("path").slice(0, 72) : "file"}`;
   if (name === "zoom") return args["id"] !== undefined ? `Zoom history #${String(args["id"])}` : "Browse history";
   if (name === "captain_zoom") return args["id"] !== undefined ? `Captain zoom #${String(args["id"])}` : "Browse captain chat";
@@ -125,6 +132,8 @@ export class FleetRuntime {
   private readonly pollIntervalMs: number; private readonly compactTokenThreshold: number; private readonly cacheColdMs: number;
   private readonly coldCompactMinTokens: number; private readonly dreamEveryNTurns: number; private readonly dreamEveryNCards: number;
   private readonly staleCardThresholdMs: number;
+  private readonly bashPolicy?: Partial<BashPolicyConfig>; private readonly workerToolLeaseMs: number;
+  private readonly shellJobs = new ShellJobManager();
   private readonly mateContext = new Map<string, { tokens: number; lastTurnAt: number }>();
   private readonly mateDreamInFlight = new Set<string>();
   private stopDreamCardWatch?: () => void; private harness!: Harness; private codemodeSandbox: CodemodeSandbox | null = null;
@@ -155,6 +164,7 @@ export class FleetRuntime {
     readonly peerDiscovery?: PeerDiscovery; readonly pollIntervalMs?: number; readonly wakeCoalesceMs?: number; readonly minWakeGapMs?: number;
     readonly compactTokenThreshold?: number; readonly cacheColdMs?: number; readonly coldCompactMinTokens?: number;
     readonly dreamEveryNTurns?: number; readonly dreamEveryNCards?: number; readonly optchatBudget?: number; readonly staleCardThresholdMs?: number;
+    readonly bashPolicy?: Partial<BashPolicyConfig>; readonly workerToolLeaseMs?: number;
   }) {
     this.configStore = deps.configStore; this.secretStore = deps.secretStore; this.scrubber = deps.scrubber;
     this.bus = deps.bus; this.cards = deps.cards; this.router = deps.router; this.decisions = deps.decisions; this.dreaming = deps.dreaming;
@@ -162,6 +172,7 @@ export class FleetRuntime {
     this.cacheColdMs = deps.cacheColdMs ?? MATE_CACHE_COLD_MS; this.coldCompactMinTokens = deps.coldCompactMinTokens ?? MATE_COLD_MIN_TOKENS;
     this.dreamEveryNTurns = deps.dreamEveryNTurns ?? DREAM_EVERY_N_TURNS; this.dreamEveryNCards = deps.dreamEveryNCards ?? DREAM_EVERY_N_CARDS;
     this.staleCardThresholdMs = deps.staleCardThresholdMs ?? STALE_CARD_SWEEP_MS;
+    this.bashPolicy = deps.bashPolicy; this.workerToolLeaseMs = deps.workerToolLeaseMs ?? WORKER_TOOL_LEASE_MS;
     this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatManager(deps.configStore.fleetHome, deps.router, deps.scrubber, deps.optchatBudget ?? OPTCHAT_DEFAULT_BUDGET);
@@ -234,6 +245,34 @@ export class FleetRuntime {
     return { repo, freshlyCloned: cloned.freshlyCloned, cloneOrigin: cloned.cloneOrigin };
   }
 
+  private resolveConversationBashContext(convKey: string, fallbackCwd?: string): BashExecutionContext {
+    const m = this.conversationMeta.get(convKey), axiToken = this.convAxiToken.get(convKey) ?? "";
+    const baseEnv = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string"));
+    if (m?.role === "worker" && m.worktreePath) {
+      const canonical = m.repoId ? this.configStore.getRepo(m.repoId) : undefined;
+      const card = m.cardId ? this.cards.get(m.cardId) : undefined;
+      const owner = card?.host;
+      const host = this.configStore.get().hosts.find((h) => h.id === owner && h.enabled);
+      if (!host) throw Error(`Worktree owner ${owner} unavailable for ${m.cardId}.`);
+      const extraEnv: Record<string, string> = {
+        ...(canonical && this.secretStore.getEnvForRepo(canonical.id)),
+        FLEET_CARD: m.cardId ?? "",
+        FLEET_WORKTREE: m.worktreePath,
+        FLEET_BRANCH: m.branchName ?? "",
+        FLEET_API_URL: host.sshTarget ? this.diagnostics.getRemoteApiUrl() : this.diagnostics.getLocalApiUrl(),
+        FLEET_AXI_TOKEN: axiToken,
+      };
+      const remainingLeaseMs = card?.leaseUntil !== null && card?.leaseUntil !== undefined ? Math.max(0, card.leaseUntil - Date.now()) : undefined;
+      const onProgress = m.cardId ? () => this.workerLeaseRenewers.get(m.cardId!)?.(this.workerToolLeaseMs) : undefined;
+      if (host.sshTarget) return { cwd: m.worktreePath, env: extraEnv, sshHost: host, remainingLeaseMs, onProgress };
+      return { cwd: m.worktreePath, env: { ...baseEnv, PATH: `${roleShimsDir(this.configStore.shimsDir, "worker")}:${process.env["PATH"] ?? ""}`, ...extraEnv }, remainingLeaseMs, onProgress };
+    }
+    return {
+      cwd: fallbackCwd ?? homedir(),
+      env: { ...baseEnv, PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken },
+    };
+  }
+
   async start(beforeResume?: () => void): Promise<void> {
     ensureRoleShims(this.configStore.shimsDir);
     const secretsDir = join(this.configStore.fleetHome, "secrets"), tokenPath = join(secretsDir, "axi.token");
@@ -262,8 +301,8 @@ export class FleetRuntime {
         onToolStart: (convId, info) => {
           const m = this.conversationMeta.get(convId);
           if (m?.role === "worker" && m.cardId) { let set = this.inFlightWorkerTools.get(m.cardId); if (!set) { set = new Set(); this.inFlightWorkerTools.set(m.cardId, set); } set.add(info.id); }
-          renewIfWorker(convId, WORKER_TOOL_LEASE_MS);
-          updateTools(convId, (map) => { const shell = info.name === "bash" && typeof info.args.command === "string" ? this.scrub(info.args.command) : undefined; map.set(info.id, { id: info.id, name: info.name, parentCallId: info.parentCallId, status: "running", summary: this.scrub(summarizeToolCall(info.name, shell === undefined ? info.args : { command: shell })), input: shell ?? this.scrub(JSON.stringify(info.args, null, 2)).slice(0, 4000), output: "", startedAt: Date.now() }); });
+          renewIfWorker(convId, this.workerToolLeaseMs);
+          updateTools(convId, (map) => { const shell = info.name === "bash" && typeof info.args.command === "string" ? this.scrub(info.args.command) : undefined; map.set(info.id, { id: info.id, name: info.name, parentCallId: info.parentCallId, status: "running", summary: this.scrub(summarizeToolCall(info.name, shell === undefined ? info.args : { ...info.args, command: shell })), input: shell ?? this.scrub(JSON.stringify(info.args, null, 2)).slice(0, 4000), output: "", startedAt: Date.now() }); });
         },
         onToolEnd: (convId, info) => {
           const m = this.conversationMeta.get(convId);
@@ -275,7 +314,9 @@ export class FleetRuntime {
         isDraining: () => this.draining,
       },
     });
-    const codingExt = createCodingTools(images ? { images } : undefined), webExt = createWebFetchExtension(this.scrubber);
+    const bashTool = createFleetBashTool({ jobs: this.shellJobs, resolveContext: (convId, api) => this.resolveConversationBashContext(convId, api.env?.cwd), policy: this.bashPolicy });
+    const codingExt = defineExtension({ name: "coding-tools", tools: [createReadTool(images ? { images } : undefined), createWriteTool(), createEditTool(), bashTool] });
+    const webExt = createWebFetchExtension(this.scrubber);
     const historyExt = createHistoryExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id) });
     const captainZoomExt = createCaptainZoomExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id) });
     this.codemodeSandbox = new CodemodeSandbox();
@@ -543,6 +584,7 @@ export class FleetRuntime {
     this.stopGrouping?.(); this.stopDreamCardWatch?.(); await Promise.allSettled(this.backgroundTicks);
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
+    await this.shellJobs.killAll().catch(() => {});
     await this.harness?.close(BACKGROUND_CONTEXT); await Promise.allSettled(this.activeWorkers.values());
     await this.optchat.close().catch(() => {});
     await this.codemodeSandbox?.close().catch(() => {}); this.codemodeSandbox = null;
@@ -1025,7 +1067,7 @@ export class FleetRuntime {
       const saved = await this.dreaming.saveProactiveCheckpoint(kind, checkpointMd, Boolean(alerts[0]), alerts[0] ?? "", startedAt);
       this.recordDreamerHistory(kind, saved, startedAt);
       return saved;
-    } finally { this.revokeConvAxiToken(convKey); this.dreamerAlerts.delete(convKey); this.conversationMeta.delete(convKey); }
+    } finally { await this.shellJobs.killConversation(convKey).catch(() => {}); this.revokeConvAxiToken(convKey); this.dreamerAlerts.delete(convKey); this.conversationMeta.delete(convKey); }
   }
 
   async runNightlyDreaming(): Promise<void> {
@@ -1605,7 +1647,7 @@ export class FleetRuntime {
       if (!workerConvKey && restored && card.conversationId && !this.stopped) await this.abortWorkerConversation(card.conversationId).catch(() => {});
       const latest = this.cards.get(card.id);
       if (workspace && latest && latest.epoch === workspace.epoch) await this.checkpointWorkerFiles({ ...workspace, state: latest.state }).catch((err) => this.reportCheckpointFailure(card, err));
-      if (workerConvKey) { this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.terminateConvs.delete(workerConvKey); }
+      if (workerConvKey) { await this.shellJobs.killConversation(workerConvKey).catch(() => {}); this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.terminateConvs.delete(workerConvKey); }
       await watch?.stop().catch(() => {});
       this.inFlightWorkerTools.delete(card.id);
       this.workerLeaseRenewers.delete(card.id); this.activeWorkerAborts.delete(card.id); this.workerCheckpoints.delete(card.id);

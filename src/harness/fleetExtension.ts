@@ -140,11 +140,12 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         afterTool: (call, result, api) => {
           const k = String(api.conversationId), parts: string[] = []; let changed = false;
           const nextOutput = (result.output ?? []).map((b) => { if (b.type !== "text") return b; const r = scrubber.scrub(b.text); parts.push(r.text); if (r.redacted > 0) { changed = true; return { ...b, text: r.text }; } return b; });
-          const diag = result.diagnostics?.filter((d) => d.severity === "error").map((d) => `[error] ${scrubber.scrubText(d.message)}`).join("\n"), output = parts.join("\n").slice(0, 8000) || (diag ? `<harness>\n${diag}\n</harness>` : "");
+          const nextDiags = result.diagnostics?.map((d) => { const r = scrubber.scrub(d.message); if (r.redacted > 0) { changed = true; return { ...d, message: r.text }; } return d; });
+          const diag = nextDiags?.map((d) => `[${d.severity}] ${d.message}`).join("\n"), output = parts.join("\n").slice(0, 8000) || (diag ? `<harness>\n${diag}\n</harness>` : "");
           callbacks.onToolEnd?.(k, { id: call.id, name: call.name, output, isError: Boolean(result.isError) });
           const terminate = callbacks.consumeTerminateTurn?.(k) ?? false;
           if (!changed && !terminate) return undefined;
-          return { ...result, ...(changed ? { output: nextOutput } : {}), ...(terminate ? { control: { ...result.control, terminate: true } } : {}) };
+          return { ...result, ...(changed ? { output: nextOutput, ...(nextDiags ? { diagnostics: nextDiags } : {}) } : {}), ...(terminate ? { control: { ...result.control, terminate: true } } : {}) };
         },
       }),
       hook(GenerationTask, {
