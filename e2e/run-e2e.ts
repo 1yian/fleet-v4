@@ -307,9 +307,6 @@ async function verifyJarvisCore() {
             directZoom = ctx.lastToolResult;
             return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Read the release answer"' })], { stopReason: "toolUse" });
           }
-          if (user.includes("Verify return resumes worker")) {
-            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status blocked --summary "Need deploy helper files"' })], { stopReason: "toolUse" });
-          }
           if (user.includes("Blocked worker resume test") && !user.includes("Task:\nVerify return resumes worker")) {
             resumedPrompt = user;
             if (tools === 0) {
@@ -321,6 +318,9 @@ async function verifyJarvisCore() {
               ? `echo v3 > app.txt && ${workerCommit} && fleet-worker report --status merged --summary "Smoke check complete" --commit "$(git rev-parse HEAD)"`
               : 'fleet-worker report --status blocked --summary "Read deploy instructions and need a follow-up"';
             return fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" });
+          }
+          if (user.includes("Verify return resumes worker")) {
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status blocked --summary "Need deploy helper files"' })], { stopReason: "toolUse" });
           }
           if (user.includes("Verify captain_zoom and ready-to-merge")) {
             if (tools === 0) {
@@ -464,10 +464,14 @@ async function verifyJarvisCore() {
     assert(!runtime.getChatHistory("firstmate").some((m) => m.text === queuedReply), "Queued reply should not be projected into First Mate chat");
     assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated request after queued reply failed");
     await until(() => runtime.getChatHistory("firstmate").filter((m) => m.text === unrelatedAck).length === digestAcks + 2, "Unrelated request acknowledgement after queued reply");
-    resumedZoom = "";
+    const missingConvId = String(Number.MAX_SAFE_INTEGER);
+    runtime.cards.updateExecution(blockCard.id, { conversationId: missingConvId });
+    resumedPrompt = resumedZoom = "";
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
-    assert(resumedZoom.includes(`${queuedId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${queuedReply}`), `Queued reply was not the worker's exact zoom target: ${resumedZoom}`);
-    assert(runtime.cards.get(blockCard.id)?.state === "held", "Worker did not park after using the queued reply");
+    const rebuilt = runtime.cards.get(blockCard.id);
+    assert(rebuilt?.state === "held" && rebuilt.conversationId && rebuilt.conversationId !== missingConvId && rebuilt.worktreePath === origWorktree, "Expected a new conversation on the same worktree after using the queued reply");
+    assert(resumedPrompt.includes("Last transcript update: Check the deploy helper again.") && !resumedPrompt.includes(queuedReply), `Rebuilt worker prompt must keep mate guidance without replaying the reply: ${resumedPrompt}`);
+    assert(resumedZoom.includes(`${queuedId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${queuedReply}`), `Queued reply was not the rebuilt worker's exact zoom target: ${resumedZoom}`);
 
     assert((await runtime.executeAxi(opTok, ["return", blockCard.id, "--summary", "Check the final helper."])).exitCode === 0, "Return before claimed reply failed");
     const claimed = runtime.cards.claimCard(blockCard.id)!;

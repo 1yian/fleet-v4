@@ -1749,11 +1749,14 @@ export class FleetRuntime {
           ? " Report blocked with evidence so your mate can investigate or resume the watch."
           : "";
       const buildPrompt = (handoff: readonly Entry[]) => {
+        const notes = missingConversation || restored
+          ? handoff.filter((entry) => entry.by !== "captain" || typeof entry.meta?.answerAnchor !== "number")
+          : handoff;
         if (log) {
-          const last = handoff.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.kind === "answer" || e.meta?.resumeDecision !== undefined);
+          const last = notes.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.kind === "answer" || e.meta?.resumeDecision !== undefined);
           return `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${resumeMessage ?? ""}`;
         }
-        const latestNote = handoff.findLast((e) => e.by === card.mate || (hadConversation && e.by.startsWith("system:"))
+        const latestNote = notes.findLast((e) => e.by === card.mate || (hadConversation && e.by.startsWith("system:"))
           || (e.by === "captain" && (hadConversation || card.watch || e.kind === "decision" || e.meta?.mode === "iterate")));
         return resumeMessage ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
           ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`
