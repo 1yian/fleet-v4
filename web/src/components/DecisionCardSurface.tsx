@@ -41,6 +41,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
   const [expanded, setExpanded] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<number | undefined>(card.cardUi?.canvas?.version);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const selectVisualPin = useRef<(pin: CanvasAnnotation) => void>(null);
   const snoozePresence = usePresence(showSnooze, 150);
 
   useEffect(() => { if (card.cardUi?.canvas?.version) setSelectedVersion(card.cardUi.canvas.version); }, [card.cardUi?.canvas?.version]);
@@ -149,6 +150,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           {showVisual ? (
             <GenerativeUI
               frameless
+              selectPinRef={selectVisualPin}
               openui={card.cardUi?.openui}
               canvas={card.cardUi?.canvas}
               uiState={localUiState}
@@ -215,7 +217,10 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           <AnnotationsTray
             pins={annotations}
             focusedPinId={focusedPinId}
-            onFocusPin={(p) => setFocusedPinId(p.id)}
+            onFocusPin={(p) => {
+              if (selectVisualPin.current) selectVisualPin.current(p);
+              else setFocusedPinId(p.id);
+            }}
             onRemovePin={(id) => setAnnotations((prev) => prev.filter((p) => p.id !== id))}
             onClearAll={() => setAnnotations([])}
           />

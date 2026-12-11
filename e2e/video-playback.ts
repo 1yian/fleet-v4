@@ -205,6 +205,12 @@ try {
       }, start);
       await introPin.waitFor({ state: "hidden" });
       await play(video, label);
+      await (label === "Inline Canvas" ? card : dialog).getByText("Review the intro", { exact: true }).click();
+      await introPin.waitFor({ state: "visible" });
+      assert.ok(await intro.evaluate((node) => {
+        const { top, bottom } = node.getBoundingClientRect();
+        return top >= 0 && bottom <= window.innerHeight;
+      }), `${label}: selecting the tray row must reveal its heading inside the Canvas`);
     };
 
     await playBelowIntro(inlineCanvas, "Inline Canvas");

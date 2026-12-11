@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Expand, RefreshCw, Send, X } from "lucide-react";
 import { Renderer } from "@openuidev/react-lang";
@@ -13,6 +13,7 @@ import {
 } from "./annotationSurface.tsx";
 
 interface Props {
+  selectPinRef?: Ref<(pin: CanvasAnnotation) => void>;
   openui?: string;
   canvas?: CanvasMeta;
   uiState?: Record<string, unknown>;
@@ -40,8 +41,9 @@ const currentTheme = () => (typeof document !== "undefined" && document.document
 
 function CanvasIframe({
   canvas, version, channel, annotateEnabled, pins, uiState, expanded, inactive,
-  onPinRequest, onPinFocus, onStatePatch,
+  onPinRequest, onPinFocus, onStatePatch, revealPinRef,
 }: {
+  revealPinRef: Ref<(selector: string) => void>;
   canvas: CanvasMeta; version: number; channel: string; annotateEnabled: boolean;
   pins: Array<CanvasAnnotation & { num: number }>;
   uiState: Record<string, unknown>; expanded: boolean; inactive: boolean;
@@ -58,6 +60,7 @@ function CanvasIframe({
   latestRef.current = { annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch };
 
   const post = (msg: Record<string, unknown>) => { iframeRef.current?.contentWindow?.postMessage({ ...msg, channel }, "*"); };
+  useImperativeHandle(revealPinRef, () => (selector: string) => post({ type: "fleet:scroll-pin", selector }), [channel]);
 
   useLayoutEffect(() => {
     const onMsg = (ev: MessageEvent) => {
@@ -144,7 +147,7 @@ export function GenerativeUI({
   annotatable = true, frameless = false, expanded: controlledExpanded, onExpandedChange,
   selectedVersion: controlledVersion, onSelectVersion, onPinRequest: externalPinRequest,
   focusedPinId: externalFocusedPinId, onFocusPin: externalFocusPin,
-  targetMateLabel = "First Mate", title, actions, onSendAnnotations, onIterate, onApproveAction,
+  targetMateLabel = "First Mate", title, actions, onSendAnnotations, onIterate, onApproveAction, selectPinRef,
 }: Props) {
   const baseChannel = useId();
   const [localState, setLocalState] = useState<Record<string, unknown>>(uiState);
@@ -160,6 +163,8 @@ export function GenerativeUI({
   const inlineRootRef = useRef<HTMLDivElement>(null);
   const modalRootRef = useRef<HTMLDivElement>(null);
   const inlineVisualsRef = useRef<HTMLDivElement>(null);
+  const inlineRevealPin = useRef<(selector: string) => void>(null);
+  const modalRevealPin = useRef<(selector: string) => void>(null);
 
   useEffect(() => { if (canvas?.version) setLocalVersion(canvas.version); }, [canvas?.version]);
 
@@ -184,9 +189,15 @@ export function GenerativeUI({
   const revisions = canvas?.revisions ?? [];
   const canAnnotate = Boolean(annotatable && (onAnnotationsChange || onIterate || onSendAnnotations || externalPinRequest));
   const numberedCanvasPins = useMemo(
-    () => pins.map((p, i) => ({ ...p, num: i + 1 })).filter((p) => p.source === "canvas"),
-    [pins],
+    () => pins.map((p, i) => ({ ...p, num: i + 1 })).filter((p) => p.source === "canvas" && (p.version === undefined || p.version === activeVersion)),
+    [pins, activeVersion],
   );
+  const selectPin = (pin: CanvasAnnotation) => {
+    setFocusedPinId(pin.id);
+    const target = numberedCanvasPins.find((p) => p.id === pin.id);
+    if (target?.selector) (expanded ? modalRevealPin : inlineRevealPin).current?.(target.selector);
+  };
+  useImperativeHandle(selectPinRef, () => selectPin);
 
   const handlePinRequest = (pin: PendingPin) => {
     if (!expanded && externalPinRequest) {
@@ -278,6 +289,7 @@ export function GenerativeUI({
               inactive={inactive}
               onPinRequest={(p) => (fullscreen ? (setPendingPin(p), setPinDraft("")) : handlePinRequest(p))}
               onPinFocus={setFocusedPinId}
+              revealPinRef={fullscreen ? modalRevealPin : inlineRevealPin}
               onStatePatch={handleStatePatch}
             />
           </div>
@@ -334,7 +346,7 @@ export function GenerativeUI({
             <AnnotationsTray
               pins={pins}
               focusedPinId={focusedPinId}
-              onFocusPin={(p) => setFocusedPinId(p.id)}
+              onFocusPin={selectPin}
               onRemovePin={(id) => setPins(pins.filter((p) => p.id !== id))}
               onClearAll={() => setPins([])}
             />
@@ -456,7 +468,7 @@ export function GenerativeUI({
         <AnnotationsTray
           pins={pins}
           focusedPinId={focusedPinId}
-          onFocusPin={(p) => setFocusedPinId(p.id)}
+          onFocusPin={selectPin}
           onRemovePin={(id) => setPins(pins.filter((p) => p.id !== id))}
           onClearAll={() => setPins([])}
         />
