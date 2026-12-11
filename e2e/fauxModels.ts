@@ -111,7 +111,7 @@ function streamInstant(model: Model<Api>, context: TranscriptContext, workerComm
 const makeChatModels = (provider: string, api: Api, ids: readonly string[]): Model<Api>[] =>
   ids.map((id) => ({ id, name: id, api, provider, baseUrl: "http://127.0.0.1:0", reasoning: true, input: ["text"], cost: ZERO_COST, contextWindow: 200_000, maxTokens: 16_384 }));
 
-export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", wakeChoice = "wake", staleChoice = "dropped", scenario }: { workerCommit?: string; wakeChoice?: "wake" | "ignore" | "unclear"; staleChoice?: "dropped" | "waiting" | "unclear"; scenario?: Scenario } = {}): void {
+export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", wakeChoice = "wake", staleChoice = "dropped", repeatChoice, scenario }: { workerCommit?: string; wakeChoice?: "wake" | "ignore" | "unclear"; staleChoice?: "dropped" | "waiting" | "unclear"; repeatChoice?: (state: unknown) => string; scenario?: Scenario } = {}): void {
   const stream = (model: Model<Api>, context: TranscriptContext) => streamInstant(model, context, workerCommit, scenario);
   models.clearProviders();
   const auth = {
@@ -139,7 +139,7 @@ export function installFauxE2eProviders(models: MutableModels, { workerCommit = 
             else choice = "default";
           } else if (keys.includes("ignore") && keys.includes("wake")) choice = stateStr.includes("Routine noise") ? "ignore" : wakeChoice;
           else if (keys.includes("dropped") && keys.includes("waiting")) choice = staleChoice;
-          else choice = keys.includes("new") ? "new" : (keys[0] ?? "");
+          else choice = keys.includes("new") ? (repeatChoice?.(ctx.state) ?? "new") : (keys[0] ?? "");
           return { api: model.api, provider: model.provider, model: model.id, answers: { choice: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } } }, stopReason: "stop", timestamp: Date.now() };
         },
       },

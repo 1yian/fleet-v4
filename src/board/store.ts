@@ -397,17 +397,32 @@ export class CardStore {
 
   listEntries = (cardId: string, includeInternal = true): Entry[] => (this.db.query(`SELECT * FROM entries WHERE card_id = ?${includeInternal ? "" : " AND internal = 0"} ORDER BY created_at ASC, rowid ASC`).all(cardId) as Row[]).map((r) => ({ id: r.id as string, cardId: r.card_id as string, by: r.by as string, kind: r.kind as EntryKind, text: r.text as string, internal: Boolean(r.internal), meta: parseJson<Record<string, unknown> | null>(r.meta_json, null), createdAt: r.created_at as number }));
 
-  listPriorCaptainDecisions(cardId?: string): Array<{ readonly cardId: string; readonly title: string; readonly decision: string; readonly createdAt: number }> {
+  listPriorCaptainDecisions(cardId: string | undefined, cardApproval: boolean) {
+    if (cardApproval && !cardId) return [];
     const ids = new Set<string>();
     const card = cardId ? this.get(cardId) : null;
     if (card) {
       ids.add(card.id);
-      if (card.initiativeId) for (const c of this.list({ mate: card.mate, initiativeId: card.initiativeId })) ids.add(c.id);
-      if (card.branchFrom) ids.add(card.branchFrom);
-      for (const n of card.needs) ids.add(n);
-    }
+      if (!cardApproval) {
+        if (card.initiativeId) for (const c of this.list({ mate: card.mate, initiativeId: card.initiativeId })) ids.add(c.id);
+        if (card.branchFrom) ids.add(card.branchFrom);
+        for (const n of card.needs) ids.add(n);
+      }
+    } else if (cardId) return [];
+    const origin = "COALESCE(json_extract(e.meta_json, '$.repeatQuestion.cardId'), e.card_id)";
     const scope = ids.size ? `AND e.card_id IN (${[...ids].map(() => "?").join(",")})` : "";
-    return (this.db.query(`SELECT e.card_id, c.title, e.text, e.created_at FROM entries e JOIN cards c ON c.id = e.card_id WHERE e.by = 'captain' AND e.kind IN ('decision', 'answer') ${scope} ORDER BY e.created_at DESC, e.rowid DESC LIMIT 15`).all(...ids) as Row[]).map((r) => ({ cardId: r.card_id as string, title: r.title as string, decision: r.text as string, createdAt: r.created_at as number }));
+    return (this.db.query(`SELECT ${origin} AS question_card_id, c.title, c.state, c.search_description, c.card_ui_json, c.pr_url, c.branch_name, e.text, e.meta_json
+      FROM entries e JOIN cards c ON c.id = ${origin}
+      WHERE e.by = 'captain' AND e.kind IN ('decision', 'answer') ${scope} ${cardApproval ? "AND c.id = e.card_id" : ""}
+      ORDER BY e.created_at DESC, e.rowid DESC LIMIT 15`).all(...ids) as Row[]).map((r) => {
+      const question = parseJson<{ repeatQuestion?: { title: string; summary: string; visualText: string; cardApproval: boolean; prUrl: string | null; branch: string | null } }>(r.meta_json, {}).repeatQuestion;
+      return {
+        cardId: r.question_card_id as string, state: r.state as CardState, title: question?.title ?? r.title as string,
+        summary: question?.summary ?? parseJson<CardUiPayload | null>(r.card_ui_json, null)?.summary ?? r.search_description as string,
+        decision: r.text as string, visualText: question?.visualText ?? "", cardApproval: question?.cardApproval ?? false,
+        prUrl: question ? question.prUrl : r.pr_url as string | null, branch: question ? question.branch : r.branch_name as string | null,
+      };
+    });
   }
 
   claimNextQueued(allowedHosts?: readonly string[] | null, leaseMs = WORKER_ACTIVE_LEASE_MS, excludeIds?: readonly string[]): Card | null {

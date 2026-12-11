@@ -222,6 +222,23 @@ export function validateOpenUi(code: string): string | null {
   return null;
 }
 
+export function openUiText(code: string): string {
+  const parts: string[] = [];
+  let remaining = 4000;
+  const collect = (value: unknown) => {
+    if (remaining <= 0) return;
+    if (typeof value === "string") {
+      const text = value.trim();
+      if (text) { parts.push(text.slice(0, remaining)); remaining -= text.length + 1; }
+    } else if (value && typeof value === "object") {
+      const element = value as { type?: unknown; props?: unknown };
+      for (const child of element.type === "element" ? [element.props] : Object.values(value)) collect(child);
+    }
+  };
+  collect(openUiParser.parse(code).root);
+  return parts.join("\n");
+}
+
 export function generateFleetOpenUiPrompt(): string {
   return serverOpenUiLibrary.prompt({
     bindings: true,

@@ -23,6 +23,7 @@ import {
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
 import { validateOpenUi } from "../ui/openuiSpec.ts";
+import { decisionVisualText, isCardApproval } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -1062,6 +1063,18 @@ export class FleetRuntime {
     return { status: "dispatched", card: card.id, title, host: card.host, captainMsgId: card.captainMsgId, message: `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${title}"${card.host ? `, machine=${card.host}` : ""}${card.captainMsgId !== null ? `, captain_msg=#${card.captainMsgId}` : ""}).` };
   }
 
+  private repeatQuestion(card: Card | null, title: string, summary: string, choices: readonly CardAction[], visual?: VisualInput) {
+    const saved = card?.cardUi?.canvas;
+    const stored = !visual?.canvas && saved ? this.canvas.readSource(saved.scopeId, saved.version) : null;
+    const canvas = visual?.canvas ?? (stored ? { ...stored.revision, source: stored.source } : undefined);
+    const visualText = this.scrub(decisionVisualText(visual?.openui ?? card?.cardUi?.openui, canvas));
+    return {
+      cardId: card?.id ?? null, prUrl: card?.prUrl ?? null, branch: card?.branchName ?? null,
+      title: this.scrub(title), summary: this.scrub(summary), visualText,
+      cardApproval: isCardApproval(title, summary, choices, visualText),
+    };
+  }
+
   private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly visual?: VisualInput; readonly forceAsk?: boolean }, mateId: string): Promise<ActionReply> {
     const targetCardId = args.cardId ?? this.conversationMeta.get(convId)?.cardId, blockIds = [...new Set((args.blocks ?? []).map((id) => id.trim()).filter(Boolean))];
     if (blockIds.length && targetCardId) return fail("Use either --card or --blocks, not both.");
@@ -1071,7 +1084,8 @@ export class FleetRuntime {
     const existing = targetCardId ? this.cards.get(targetCardId) : null;
     const choices = args.actions ?? (existing?.state === "held" && existing.holder === mateId ? existing.cardUi?.actions : undefined);
     if (!args.forceAsk) {
-      const match = await this.decisions.screenRepeatDecision({ title: args.title, summary: args.summary, actions: choices?.map((a) => a.label) ?? [] }, this.cards.listPriorCaptainDecisions(targetCardId));
+      const question = this.repeatQuestion(existing, args.title, args.summary, choices ?? [], args.visual);
+      const match = await this.decisions.screenRepeatDecision({ ...question, actions: choices?.map((a) => this.scrub(a.label)) ?? [] }, this.cards.listPriorCaptainDecisions(targetCardId, question.cardApproval));
       if (match) { this.bus.publish("decision.repeat_bounced", { cardId: targetCardId, priorCardId: match.cardId }); return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`); }
     }
     if (targetCardId && !existing) return fail(`Card ${targetCardId} not found.`);
@@ -1153,7 +1167,8 @@ export class FleetRuntime {
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
     const declining = action?.effect === "decline" || action?.declines;
     const routeToDependents = waitingDeps.length > 0 && !declining;
-    const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
+    const repeatQuestion = this.repeatQuestion(card, card.title, card.cardUi?.summary ?? card.searchDescription, actions);
+    const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, repeatQuestion };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
