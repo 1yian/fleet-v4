@@ -5,7 +5,7 @@ type TreeCard = Pick<Card, "id" | "mate" | "title" | "state" | "holder" | "snooz
 export interface Prerequisite { id: string; title: string; exists: boolean; problem?: "canceled" | "failed"; }
 export interface NavNode {
   key: string; title: string; card?: TreeCard; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
-  inlineProject?: { id: string; hostId?: string };
+  inlineProject?: { key: string; id: string | null; hostId?: string };
   children: NavNode[]; cardCount: number; closedCount: number; status?: CardStatus;
   prerequisites?: Prerequisite[]; rail?: { depth: number; through: readonly number[]; incoming?: "straight" | "branch" | "end"; outgoing: boolean };
 }
@@ -115,9 +115,10 @@ export function navigationTree(
   for (const [mate, groups] of projectsByMate) {
     for (const group of groups.values()) group.children = orderWithHistory(group.children);
     if (mate.lane && groups.size === 1) {
-      const [sole] = groups.values();
-      if (sole!.project && sole!.project.id !== null) mate.inlineProject = { id: sole!.project.id, hostId: sole!.project.hostId };
-      mate.children = mate.children.concat(sole!.children);
+      const sole = groups.values().next().value!;
+      const { id, hostId } = sole.project!;
+      mate.inlineProject = { key: sole.key, id, hostId };
+      mate.children = mate.children.concat(sole.children);
       continue;
     }
     const projects = Array.from(groups.values()).filter((n) => n.project?.id !== null).sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));

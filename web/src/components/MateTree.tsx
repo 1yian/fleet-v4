@@ -76,23 +76,21 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, vie
   showClosed: boolean; view: NavView; onSelect: (v: NavView) => void;
 }) {
   const [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
-  const shownChildren = useCallback((n: NavNode) => {
-    const h = n.children.findIndex((r) => r.card && isClosed(r.card));
-    return h < 0 ? n.children : n.children.slice(0, h + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE));
-  }, [closedLimits]);
   const root = useMemo(() => navigationTree(lanes, cards, repos, showClosed), [lanes, cards, repos, showClosed]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const clockActive = useMemo(() => cards.some((c) => c.state === "running"), [cards]);
   const hostLabel = (id: string) => hostLabels.get(id) ?? (id || "local");
 
   const renderChildren = (n: NavNode, expanded: boolean) => {
-    const children = shownChildren(n);
+    const historyKey = n.inlineProject?.key ?? n.key;
+    const historyStart = n.children.findIndex((r) => r.card && isClosed(r.card));
+    const children = historyStart < 0 ? n.children : n.children.slice(0, historyStart + (closedLimits[historyKey] ?? CLOSED_PAGE_SIZE));
     if (!children.length) return null;
     return (
       <Collapsible open={expanded}>
         <ul inert={!expanded} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
           {children.map(row)}
-          {children.length < n.children.length && <li><button type="button" onClick={() => setClosedLimits((p) => ({ ...p, [n.key]: (p[n.key] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))} className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">Show older…</button></li>}
+          {children.length < n.children.length && <li><button type="button" onClick={() => setClosedLimits((p) => ({ ...p, [historyKey]: (p[historyKey] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))} className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">Show older…</button></li>}
         </ul>
       </Collapsible>
     );
@@ -133,8 +131,8 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, vie
     }
     const target: NavView | null = project ? (project.id === null ? null : { kind: "project", projectId: project.id, mateId: project.mateId }) : lane ? { kind: "chat", mateId: lane.id } : null;
     const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId : lane && view.kind === "chat" && view.mateId === lane.id;
-    const projectHost = project?.id != null ? project : inlineProject;
-    const machine = projectHost ? (projectHost.hostId !== undefined ? (projectHost.hostId ? hostLabel(projectHost.hostId) : "Automatic") : "Not configured") : null;
+    const projectHost = project ?? inlineProject;
+    const machine = projectHost?.id != null ? (projectHost.hostId !== undefined ? (projectHost.hostId ? hostLabel(projectHost.hostId) : "Automatic") : "Not configured") : null;
     return (
       <li key={n.key}>
         <div className={`flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)]"}`}>
