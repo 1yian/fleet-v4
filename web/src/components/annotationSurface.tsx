@@ -407,13 +407,9 @@ export function PinComposer({
 export function AnnotateToggle({
   enabled,
   onChange,
-  pinCount = 0,
-  compact = false,
 }: {
   enabled: boolean;
   onChange: (next: boolean) => void;
-  pinCount?: number;
-  compact?: boolean;
 }) {
   return (
     <button
@@ -421,9 +417,7 @@ export function AnnotateToggle({
       role="switch"
       aria-checked={enabled}
       onClick={() => onChange(!enabled)}
-      className={`fleet-press inline-flex items-center gap-1.5 rounded-lg border font-medium cursor-pointer transition-colors shrink-0 ${
-        compact ? "px-2 py-1 text-[11.5px]" : "px-2 sm:px-2.5 py-1.5 text-[12.5px]"
-      } ${
+      className={`fleet-press inline-flex items-center gap-1.5 rounded-lg border font-medium cursor-pointer transition-colors shrink-0 px-2 sm:px-2.5 py-1.5 text-[12.5px] ${
         enabled
           ? "border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand)]"
           : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -443,11 +437,6 @@ export function AnnotateToggle({
           }`}
         />
       </span>
-      {pinCount > 0 && (
-        <span className="rounded-full bg-[var(--brand)] px-1.5 py-0.5 text-[10.5px] leading-none font-semibold text-white tabular-nums">
-          {pinCount}
-        </span>
-      )}
     </button>
   );
 }

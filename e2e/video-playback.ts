@@ -167,40 +167,32 @@ try {
       return !video.paused;
     });
 
-    const inlineToggle = card.getByRole("switch", { name: /^Annotate/u });
+    const inlineToggle = card.getByRole("switch", { name: "Annotate", exact: true });
     assert.equal(await inlineToggle.getAttribute("aria-checked"), "false", "Annotate toggle must default OFF");
 
     await play(inlineOpenui, "Inline OpenUI");
     await expand.click();
     await waitForMedia(inlineOpenui, "pause");
     assert.equal(await requestPlayback(inlineOpenui), false, "OpenUI must not restart playback behind the modal");
-    assert.equal(await dialog.getByRole("switch", { name: /^Annotate/u }).getAttribute("aria-checked"), "false", "Expanded Annotate toggle must stay OFF");
-    assert.equal(await dialog.locator("aside").count(), 0, "Expanded annotations sidebar must stay hidden when Annotate is OFF");
+    const dialogToggle = dialog.getByRole("switch", { name: "Annotate", exact: true });
+    const overallNote = dialog.getByRole("textbox", { name: "Overall feedback note" });
+    assert.equal(await dialogToggle.getAttribute("aria-checked"), "false", "Expanded Annotate toggle must stay OFF");
+    await overallNote.waitFor({ state: "visible" });
+    assert.equal(await dialog.getByText("Annotations (0)", { exact: true }).count(), 0, "Empty annotation controls must stay hidden when Annotate is OFF");
     await play(dialog.locator("video"), "Expanded OpenUI");
     await close.click();
     assert.ok(await inlineOpenui.evaluate((video: HTMLVideoElement) => video.paused));
     await card.getByText("OpenUI video preview", { exact: true }).click();
     assert.equal(await pin.count(), 0, "Clicking OpenUI text with Annotate OFF must not open a pin composer");
 
-    await inlineToggle.click();
-    assert.equal(await inlineToggle.getAttribute("aria-checked"), "true");
-    await card.getByText("OpenUI video preview", { exact: true }).click();
-    await pin.click();
-
-    const introLabel = inlineCanvas.locator("#intro-label");
-    await introLabel.hover();
-    await introLabel.click({ modifiers: ["Alt"] });
-    await page.getByRole("textbox", { name: "Annotation comment" }).fill("Review the intro");
-    await page.getByRole("button", { name: "Add pin", exact: true }).click();
-
-    const playBelowIntro = async (canvasFrame: typeof inlineCanvas, label: string) => {
+    const playBelowIntro = async (canvasFrame: typeof inlineCanvas, label: string, pinTray?: Locator) => {
       const root = canvasFrame.locator("html.demo-layout");
       assert.equal(await root.getAttribute("data-note"), 'Before > After class="untouched"');
       const video = canvasFrame.locator("video");
       assert.ok(await video.evaluate((node) => node.getBoundingClientRect().top >= window.innerHeight), `${label}: fixture must start with the video below the fold`);
       const intro = canvasFrame.getByRole("heading", { name: "Full-height intro" });
       const introPin = canvasFrame.getByRole("button", { name: "1", exact: true });
-      await introPin.waitFor({ state: "visible" });
+      if (pinTray) await introPin.waitFor({ state: "visible" });
       await intro.focus();
       const start = await video.evaluate(() => window.scrollY);
       await intro.press("PageDown");
@@ -213,9 +205,10 @@ try {
           window.addEventListener("scroll", () => { if (revealed()) resolve(); }, { signal });
         });
       }, start);
-      await introPin.waitFor({ state: "hidden" });
+      if (pinTray) await introPin.waitFor({ state: "hidden" });
       await play(video, label);
-      await (label === "Inline Canvas" ? card : dialog).getByText("Review the intro", { exact: true }).click();
+      if (!pinTray) return;
+      await pinTray.getByText("Review the intro", { exact: true }).click();
       await introPin.waitFor({ state: "visible" });
       await intro.evaluate(async (node, label) => {
         const revealed = () => {
@@ -234,11 +227,31 @@ try {
       }, label);
     };
 
-    await playBelowIntro(inlineCanvas, "Inline Canvas");
+    await playBelowIntro(inlineCanvas, "Inline Canvas with Annotate off");
+    await expand.click();
+    await waitForMedia(inlineCanvasVideo, "pause");
+    assert.equal(await dialogToggle.getAttribute("aria-checked"), "false");
+    await playBelowIntro(expandedCanvas, "Expanded Canvas with Annotate off");
+    await close.click();
+    await inlineCanvasVideo.evaluate(() => window.scrollTo(0, 0));
+
+    await inlineToggle.click();
+    assert.equal(await inlineToggle.getAttribute("aria-checked"), "true");
+    await card.getByText("OpenUI video preview", { exact: true }).click();
+    await pin.click();
+
+    const introLabel = inlineCanvas.locator("#intro-label");
+    await introLabel.hover();
+    await introLabel.click({ modifiers: ["Alt"] });
+    await page.getByRole("textbox", { name: "Annotation comment" }).fill("Review the intro");
+    await page.getByRole("button", { name: "Add pin", exact: true }).click();
+
+    assert.equal(await inlineToggle.getAttribute("aria-checked"), "true", "The switch must still be named Annotate after adding a pin");
+    await playBelowIntro(inlineCanvas, "Inline Canvas with Annotate on", card);
     await expand.click();
     await waitForMedia(inlineCanvasVideo, "pause");
     assert.equal(await requestPlayback(inlineCanvasVideo), false, "A Canvas playlist must not restart playback behind the modal");
-    await playBelowIntro(expandedCanvas, "Expanded Canvas");
+    await playBelowIntro(expandedCanvas, "Expanded Canvas with Annotate on", dialog);
     await waitForMedia(expandedCanvas.locator("audio"), "loadedmetadata");
     await close.click();
     assert.ok(await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.paused));
@@ -349,11 +362,15 @@ try {
     await expand.click();
     await expandedCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
     await page.setViewportSize({ width: 640, height: 320 });
+    await overallNote.fill("The clip played in both layouts.");
+    await dialogToggle.click();
+    assert.equal(await dialogToggle.getAttribute("aria-checked"), "false");
+    assert.equal(await overallNote.inputValue(), "The clip played in both layouts.");
     await dialog.getByRole("button", { name: "Send 1 annotation", exact: true }).click({ trial: true });
     await dialog.getByRole("button", { name: /^Approve\b/u }).click();
     await dialog.waitFor({ state: "hidden" });
-    assert.ok(runtime.cards.listEntries(emittedCard.id).some((entry) => entry.kind === "decision" && entry.meta?.actionId === "approve" && entry.text.includes("Review the intro")),
-      "Approving from the short expanded layout must submit the existing annotation");
+    assert.ok(runtime.cards.listEntries(emittedCard.id).some((entry) => entry.kind === "decision" && entry.meta?.actionId === "approve" && entry.text.includes("Review the intro") && entry.text.includes("The clip played in both layouts.")),
+      "Approving with Annotate off must submit both the queued pin and the overall note");
 
     assert.deepEqual(errors, []);
     console.log("PASS: Native Play, inactive revision playback, bounded sizing, cross-revision markers, and approval from a short expanded dialog.");

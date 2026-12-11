@@ -163,17 +163,19 @@ try {
     await canvas.getByText("Ship OpenUI catalog and sandboxed TSX Canvas runtime.", { exact: false }).waitFor({ state: "visible" });
     const phaseTwo = canvas.getByRole("tab", { name: "Phase 2: Rollout" });
     await phaseTwo.hover();
-    await phaseTwo.click();
+    await phaseTwo.click({ modifiers: ["Alt"] });
     await canvas.getByRole("tabpanel").filter({ hasText: "Roll out live annotation pins and revision diffs across all lanes." }).waitFor({ state: "visible" });
+    assert((await visualPage.getByRole("textbox", { name: "Annotation comment" }).count()) === 0, "Alt-clicking a Canvas tab with Annotate OFF must not open a pin composer");
   };
   await checkTabs(plan);
   await plan.getByRole("button", { name: "Expand", exact: true }).click();
   const expandedPlan = visualPage.getByRole("dialog", { name: "Canvas: Canvas Rollout Plan" });
-  assert((await expandedPlan.getByRole("switch", { name: /^Annotate/u }).getAttribute("aria-checked")) === "false", "Expanded Annotate toggle must stay OFF");
-  assert((await expandedPlan.locator("aside").count()) === 0, "Expanded annotation panel must stay hidden while Annotate is OFF");
+  assert((await expandedPlan.getByRole("switch", { name: "Annotate", exact: true }).getAttribute("aria-checked")) === "false", "Expanded Annotate toggle must stay OFF");
+  await expandedPlan.getByRole("textbox", { name: "Overall feedback note" }).waitFor({ state: "visible" });
+  assert((await expandedPlan.getByText("Annotations (0)", { exact: true }).count()) === 0, "Empty annotation controls must stay hidden while Annotate is OFF");
   await checkTabs(expandedPlan);
   await expandedPlan.getByRole("button", { name: "Close", exact: true }).click();
-  console.log("PASS: Managed TSX Canvas tabs switch panels inline and expanded with Annotate OFF.");
+  console.log("PASS: Alt-click activates TSX Canvas tabs inline and expanded without annotation capture.");
 
   await page.clickText("button", "staged");
   await page.waitFor<boolean>(`(async () => {
@@ -240,6 +242,7 @@ try {
   console.log("PASS: Live canvas revision v2 pushed via AXI and reflected in UI.");
 
   await page.clickText("button", "Close");
+  await page.clickText('button[role="switch"]', "Annotate");
   await page.waitForText("Send 2 annotations");
   await page.clickText("button", "Send 2 annotations");
 

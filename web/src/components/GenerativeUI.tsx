@@ -96,6 +96,7 @@ function CanvasIframe({
         post({ type: "fleet:pins", pins: latestRef.current.pins });
       }
       if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") latestRef.current.onStatePatch(d.patch as Record<string, unknown>);
+      if (!latestRef.current.annotateEnabled) return;
       if (d.type === "fleet:pin-request") {
         const rect = iframeRef.current?.getBoundingClientRect();
         const anchor = rect && typeof d.clientX === "number" && typeof d.clientY === "number"
@@ -195,14 +196,16 @@ export function GenerativeUI({
   const canAnnotate = Boolean(annotatable && (onAnnotationsChange || onIterate || onSendAnnotations || externalPinRequest));
   const annotateMode = controlledAnnotateMode ?? localAnnotateMode;
   const setAnnotateMode = (next: boolean) => {
-    if (!next) {
-      setPendingPin(null);
-      setPinDraft("");
-    }
     if (onAnnotateModeChange) onAnnotateModeChange(next);
     else setLocalAnnotateMode(next);
   };
   const annotateActive = canAnnotate && annotateMode;
+  useLayoutEffect(() => {
+    if (!annotateActive) {
+      setPendingPin(null);
+      setPinDraft("");
+    }
+  }, [annotateActive]);
   const numberedCanvasPins = useMemo(
     () => pins.map((p, i) => ({ ...p, num: i + 1 })).filter((p) => p.source === "canvas"),
     [pins],
@@ -235,7 +238,7 @@ export function GenerativeUI({
     rootRef: modalRootRef,
     enabled: annotateActive && expanded,
     defaultSource: "openui",
-    onPinRequest: (pin) => { setPendingPin(pin); setPinDraft(""); },
+    onPinRequest: handlePinRequest,
   });
 
   const commitPin = () => {
@@ -303,7 +306,7 @@ export function GenerativeUI({
               uiState={mergedState}
               expanded={fullscreen}
               inactive={inactive}
-              onPinRequest={(p) => (fullscreen ? (setPendingPin(p), setPinDraft("")) : handlePinRequest(p))}
+              onPinRequest={handlePinRequest}
               onPinFocus={setFocusedPinId}
               revealPinRef={fullscreen ? modalRevealPin : inlineRevealPin}
               onStatePatch={handleStatePatch}
@@ -336,7 +339,7 @@ export function GenerativeUI({
         <div className="flex items-center gap-2 shrink-0">
           {annotateActive && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
           {canAnnotate && (
-            <AnnotateToggle enabled={annotateMode} onChange={setAnnotateMode} pinCount={pins.length} />
+            <AnnotateToggle enabled={annotateMode} onChange={setAnnotateMode} />
           )}
           <button type="button" onClick={() => setExpanded(false)} className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
             <X className="h-4 w-4" /> Close
@@ -357,32 +360,34 @@ export function GenerativeUI({
             />
           )}
         </div>
-        {annotateActive && (
+        {(canAnnotate || onApproveAction) && (
           <aside className="w-full lg:w-[380px] shrink-0 max-h-[42vh] lg:max-h-none overflow-y-auto border-t lg:border-t-0 lg:border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col min-h-0">
             <div className="shrink-0 px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
-              <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Annotations ({pins.length})</span>
+              <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">{annotateActive || pins.length > 0 ? `Annotations (${pins.length})` : "Feedback"}</span>
               <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand)]">To {targetMateLabel}</span>
             </div>
-            <div className="flex-1 p-4 space-y-3">
-              {pins.length === 0 && (
-                <p className="text-[12.5px] text-[var(--text-muted)] leading-relaxed">
-                  Click any screenshot, block, row, or diagram element - or highlight text - to stack annotations and send them together to {targetMateLabel}.
-                </p>
-              )}
-              <AnnotationsTray
-                pins={pins}
-                focusedPinId={focusedPinId}
-                onFocusPin={selectPin}
-                onRemovePin={(id) => setPins(pins.filter((p) => p.id !== id))}
-                onClearAll={() => setPins([])}
-              />
-              {Object.keys(mergedState).length > 0 && (
-                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
-                  <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1">Interactive state</div>
-                  <pre className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-all">{JSON.stringify(mergedState, null, 2)}</pre>
-                </div>
-              )}
-            </div>
+            {(annotateActive || pins.length > 0 || Object.keys(mergedState).length > 0) && (
+              <div className="flex-1 p-4 space-y-3">
+                {annotateActive && pins.length === 0 && (
+                  <p className="text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+                    Click any screenshot, block, row, or diagram element - or highlight text - to stack annotations and send them together to {targetMateLabel}.
+                  </p>
+                )}
+                <AnnotationsTray
+                  pins={pins}
+                  focusedPinId={focusedPinId}
+                  onFocusPin={selectPin}
+                  onRemovePin={(id) => setPins(pins.filter((p) => p.id !== id))}
+                  onClearAll={() => setPins([])}
+                />
+                {Object.keys(mergedState).length > 0 && (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
+                    <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1">Interactive state</div>
+                    <pre className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-all">{JSON.stringify(mergedState, null, 2)}</pre>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="shrink-0 p-4 border-t border-[var(--border-hairline)] space-y-2.5 bg-[var(--bg-surface)]">
               <textarea
                 rows={2}
@@ -436,30 +441,6 @@ export function GenerativeUI({
           </aside>
         )}
       </div>
-      {!annotateActive && onApproveAction && (
-        <footer className="shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-          {modalActions.map((act) => {
-            const isPrimary = act.isDefault || act.style === "primary";
-            return (
-              <button
-                key={act.id}
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await onApproveAction(act.id, { annotations: [], uiState: mergedState });
-                    setExpanded(false);
-                  } finally { setBusy(false); }
-                }}
-                className={`fleet-press inline-flex min-h-[38px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-center text-[13px] leading-snug font-medium [overflow-wrap:anywhere] disabled:opacity-40 cursor-pointer ${isPrimary ? "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : act.style === "danger" || act.declines ? "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
-              >
-                <span className="min-w-0">{act.label}</span>
-              </button>
-            );
-          })}
-        </footer>
-      )}
     </div>,
     document.body,
   );
@@ -499,7 +480,7 @@ export function GenerativeUI({
           </div>
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">
             {canAnnotate && (
-              <AnnotateToggle compact enabled={annotateMode} onChange={setAnnotateMode} pinCount={pins.length} />
+              <AnnotateToggle enabled={annotateMode} onChange={setAnnotateMode} />
             )}
             <button type="button" onClick={() => setExpanded(true)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer shrink-0">
               <Expand className="h-3.5 w-3.5" /> Expand
@@ -522,7 +503,7 @@ export function GenerativeUI({
 
       {activePinComposer}
 
-      {annotateActive && !expanded && (
+      {canAnnotate && !expanded && (
         <AnnotationsTray
           pins={pins}
           focusedPinId={focusedPinId}
@@ -532,10 +513,10 @@ export function GenerativeUI({
         />
       )}
 
-      {onIterate && ((annotateActive && pins.length > 0) || feedbackSent) && !expanded && (
+      {onIterate && (pins.length > 0 || feedbackSent) && !expanded && (
         <div data-fleet-pin-ui className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-3 py-2">
           <span className="text-[12px] text-[var(--text-secondary)]">{feedbackSent ?? `${pins.length} annotation${pins.length === 1 ? "" : "s"} queued for ${targetMateLabel}`}</span>
-          {annotateActive && pins.length > 0 && (
+          {pins.length > 0 && (
             <button type="button" disabled={busy} onClick={() => void runSubmit("iterate")} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-bg)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer">
               <Send className="h-3.5 w-3.5" /> Send {pins.length} annotation{pins.length === 1 ? "" : "s"} to {targetMateLabel}
             </button>

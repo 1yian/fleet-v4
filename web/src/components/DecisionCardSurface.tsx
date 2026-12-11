@@ -57,7 +57,6 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
   const revisions = card.cardUi?.canvas?.revisions ?? [];
   const activeVersion = selectedVersion ?? card.cardUi?.canvas?.version ?? 1;
   const annotateActive = isCaptainHeld && (!showVisual || annotating);
-  const activeAnnotations = annotateActive ? annotations : [];
   const handleAnnotateChange = (next: boolean) => {
     setAnnotating(next);
     if (!next) {
@@ -95,7 +94,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
     if (busy || (!compact && draft.uploading)) return;
     setBusy(true);
     try {
-      const pins = override?.annotations ?? activeAnnotations;
+      const pins = override?.annotations ?? annotations;
       await onResolve(card.id, {
         promptId: card.cardUi?.promptId,
         actionId,
@@ -144,7 +143,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
             </div>
           )}
           {showVisual && isCaptainHeld && (
-            <AnnotateToggle enabled={annotating} onChange={handleAnnotateChange} pinCount={annotations.length} />
+            <AnnotateToggle enabled={annotating} onChange={handleAnnotateChange} />
           )}
           {showVisual && (
             <button type="button" onClick={() => setExpanded(true)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
@@ -229,7 +228,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           />
         )}
 
-        {annotateActive && !expanded && (
+        {isCaptainHeld && !expanded && (
           <AnnotationsTray
             pins={annotations}
             focusedPinId={focusedPinId}
@@ -246,7 +245,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-stretch gap-2 flex-wrap min-w-0 max-w-full">
-                {activeAnnotations.length > 0 && (
+                {annotations.length > 0 && (
                   <button
                     type="button"
                     disabled={busy}
@@ -254,11 +253,11 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
                     className="fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3.5 py-2 text-center text-[13.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
                   >
                     <Send className="h-3.5 w-3.5 shrink-0" />
-                    <span>Send {activeAnnotations.length} annotation{activeAnnotations.length === 1 ? "" : "s"}</span>
+                    <span>Send {annotations.length} annotation{annotations.length === 1 ? "" : "s"}</span>
                   </button>
                 )}
                 {defaultActions.map((action) => {
-                  const isPrimary = activeAnnotations.length === 0 && (action.isDefault || action.style === "primary");
+                  const isPrimary = annotations.length === 0 && (action.isDefault || action.style === "primary");
                   return (
                     <button
                       key={`${action.id}:${isPrimary ? "primary" : "secondary"}`}
@@ -268,13 +267,13 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
                       className={`fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-center text-[13.5px] leading-snug font-medium [overflow-wrap:anywhere] disabled:opacity-50 cursor-pointer ${isPrimary ? "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : action.style === "danger" || action.declines ? "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
                     >
                       <span className="min-w-0">{action.label}</span>
-                      {activeAnnotations.length > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[11px] leading-none font-semibold text-[var(--brand)] tabular-nums">+{activeAnnotations.length}</span>}
+                      {annotations.length > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[11px] leading-none font-semibold text-[var(--brand)] tabular-nums">+{annotations.length}</span>}
                     </button>
                   );
                 })}
               </div>
               <div className="flex items-center gap-3 ml-auto">
-                {annotateActive && activeAnnotations.length === 0 && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
+                {annotateActive && annotations.length === 0 && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
                 <div className="relative">
                   <button type="button" disabled={busy} aria-expanded={isSnoozed ? undefined : showSnooze} onClick={() => (isSnoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze((v) => !v))} className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] leading-snug text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Clock className="h-4 w-4 shrink-0" />{isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
                   {snoozePresence.mounted && (
@@ -287,9 +286,9 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
               </div>
             </div>
             {!compact && (
-              <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || activeAnnotations.length > 0) void handleAction(); }} className="fleet-field-shell flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors">
-                <ReplyField composer={composer} label="Decision reply" placeholder={activeAnnotations.length > 0 ? `Optional overall note (sent with your ${activeAnnotations.length} annotation${activeAnnotations.length === 1 ? "" : "s"})...` : "Or reply with direction (wakes worker or Mate)..."} />
-                <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && activeAnnotations.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">Send <CornerDownLeft className="h-3.5 w-3.5" /></button>
+              <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || annotations.length > 0) void handleAction(); }} className="fleet-field-shell flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors">
+                <ReplyField composer={composer} label="Decision reply" placeholder={annotations.length > 0 ? `Optional overall note (sent with your ${annotations.length} annotation${annotations.length === 1 ? "" : "s"})...` : "Or reply with direction (wakes worker or Mate)..."} />
+                <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && annotations.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">Send <CornerDownLeft className="h-3.5 w-3.5" /></button>
               </form>
             )}
           </div>
