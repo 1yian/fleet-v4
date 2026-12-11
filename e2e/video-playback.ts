@@ -9,14 +9,14 @@ import { findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 const title = "Media Playback Card";
-const clip = "/api/attachments/media-demo/demo.mp4";
+const clip = "/api/attachments/media-demo/demo.webm";
 const openui = `root = Col([
   Title("Media Review Summary", "md"),
-  Metrics([Metric("Clip length", "2.0 s", "16:10 H.264", "good"), Metric("Audio", "1.0 s WAV", "PCM", "neutral")], 2),
+  Metrics([Metric("Clip length", "2.0 s", "16:10 VP8", "good"), Metric("Audio", "1.0 s WAV", "PCM", "neutral")], 2),
   Video("${clip}", "OpenUI video preview")
 ])`;
 const html = `<!doctype html><html><body>
-  <section style="min-height:100vh"><h2 tabindex="0" style="margin:0">Full-height intro</h2></section>
+  <section style="min-height:100vh"><h2 tabindex="0" style="margin:0"><span id="intro-label">Full-height intro</span></h2></section>
   <section data-section="Canvas Video">
     <h2>Canvas Demo Video</h2>
     <video src="${clip}" controls playsinline preload="metadata" style="display:block;width:480px"></video>
@@ -67,6 +67,7 @@ try {
     const dir = join(runtime.configStore.attachmentsDir, "media-demo");
     mkdirSync(dir, { recursive: true });
     copyFileSync(join(import.meta.dir, "fixtures", "sample-clip.mp4"), join(dir, "demo.mp4"));
+    copyFileSync(join(import.meta.dir, "fixtures", "sample-clip.webm"), join(dir, "demo.webm"));
     writeFileSync(join(dir, "demo.wav"), sampleWav());
 
     const emit = await fetch(`${base}/api/axi`, {
@@ -78,7 +79,7 @@ try {
     const canvas = runtime.cards.list().find((card) => card.title === title)?.cardUi?.canvas;
     assert.ok(canvas);
 
-    const range = await fetch(`${base}${clip}`, { headers: { Range: "bytes=0-1023" } });
+    const range = await fetch(`${base}/api/attachments/media-demo/demo.mp4`, { headers: { Range: "bytes=0-1023" } });
     assert.equal(range.status, 206);
     assert.equal((await range.arrayBuffer()).byteLength, 1024);
     const publicHost = "fleet.example.test";
@@ -133,21 +134,31 @@ try {
     await card.getByText("OpenUI video preview", { exact: true }).click();
     await pin.click();
 
+    const introLabel = inlineCanvas.locator("#intro-label");
+    await introLabel.hover();
+    await introLabel.click({ modifiers: ["Alt"] });
+    await page.getByRole("textbox", { name: "Annotation comment" }).fill("Review the intro");
+    await page.getByRole("button", { name: "Add pin", exact: true }).click();
+
     const playBelowIntro = async (canvasFrame: typeof inlineCanvas, label: string) => {
       const video = canvasFrame.locator("video");
       assert.ok(await video.evaluate((node) => node.getBoundingClientRect().top >= window.innerHeight), `${label}: fixture must start with the video below the fold`);
       const intro = canvasFrame.getByRole("heading", { name: "Full-height intro" });
+      const introPin = canvasFrame.getByRole("button", { name: "1", exact: true });
+      await introPin.waitFor({ state: "visible" });
       await intro.focus();
       const start = await video.evaluate(() => window.scrollY);
       await intro.press("PageDown");
-      await video.evaluate(async (_, start) => {
-        if (window.scrollY > start) return;
+      await video.evaluate(async (node, start) => {
+        const revealed = () => window.scrollY > start && node.getBoundingClientRect().top < window.innerHeight;
+        if (revealed()) return;
         const signal = AbortSignal.timeout(3000);
         await new Promise<void>((resolve, reject) => {
-          signal.addEventListener("abort", () => reject(new Error(`Page Down did not scroll Canvas: start=${start}, scroll=${window.scrollY}, viewport=${innerHeight}, document=${document.scrollingElement?.scrollHeight}, overflow=${getComputedStyle(document.documentElement).overflow}`)), { once: true });
-          window.addEventListener("scroll", () => { if (window.scrollY > start) resolve(); }, { signal });
+          signal.addEventListener("abort", () => reject(new Error(`Page Down did not reveal the Canvas video: start=${start}, scroll=${window.scrollY}, viewport=${innerHeight}, document=${document.scrollingElement?.scrollHeight}`)), { once: true });
+          window.addEventListener("scroll", () => { if (revealed()) resolve(); }, { signal });
         });
       }, start);
+      await introPin.waitFor({ state: "hidden" });
       await play(video, label);
     };
 

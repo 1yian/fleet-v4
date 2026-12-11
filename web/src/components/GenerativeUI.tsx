@@ -48,7 +48,8 @@ function CanvasIframe({
   onPinRequest: (pin: PendingPin) => void; onPinFocus: (id: string) => void; onStatePatch: (patch: Record<string, unknown>) => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(260);
+  const [height, setHeight] = useState<number | null>(260);
+  const lastSize = useRef<{ height: number; viewportHeight: number; viewportWidth: number } | null>(null);
   const [ready, setReady] = useState(false);
   const [initialTheme] = useState(currentTheme);
   const mode = expanded ? "expanded" : "inline";
@@ -56,16 +57,20 @@ function CanvasIframe({
   const latestRef = useRef({ annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch });
   latestRef.current = { annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch };
 
-  useEffect(() => { setReady(false); }, [canvas.scopeId, version, mode]);
-
   const post = (msg: Record<string, unknown>) => { iframeRef.current?.contentWindow?.postMessage({ ...msg, channel }, "*"); };
 
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | undefined;
-      if (!d || d.channel !== channel) return;
-      if (!expanded && d.type === "fleet:resize" && typeof d.height === "number") {
-        setHeight(Math.max(120, Math.ceil(d.height)));
+      if (!d || d.channel !== channel || ev.source !== iframeRef.current?.contentWindow) return;
+      if (!expanded && d.type === "fleet:resize" && typeof d.height === "number" && typeof d.viewportHeight === "number" && typeof d.viewportWidth === "number") {
+        const nextHeight = Math.max(140, Math.ceil(d.height));
+        const previous = lastSize.current;
+        const grewWithViewport = previous && previous.viewportWidth === d.viewportWidth
+          && previous.viewportHeight !== d.viewportHeight && previous.height === d.viewportHeight
+          && nextHeight > d.viewportHeight;
+        lastSize.current = { height: nextHeight, viewportHeight: d.viewportHeight, viewportWidth: d.viewportWidth };
+        setHeight((current) => current === null || grewWithViewport ? null : nextHeight);
         setReady(true);
       }
       if (d.type === "fleet:ready") {
@@ -110,7 +115,6 @@ function CanvasIframe({
     <iframe
       ref={iframeRef}
       data-fleet-canvas-frame
-      key={`${canvas.scopeId}:v${version}`}
       title={`Fleet Canvas ${canvas.scopeId} v${version}`}
       sandbox="allow-scripts"
       allowFullScreen
@@ -119,9 +123,7 @@ function CanvasIframe({
       onLoad={() => setReady(true)}
       className="w-full border-0 bg-[var(--bg-canvas)] block"
       style={{
-        height: expanded ? "100%" : `${height}px`,
-        minHeight: expanded ? "100%" : "140px",
-        maxHeight: expanded ? undefined : "100dvh",
+        height: expanded ? "100%" : height === null ? "100dvh" : `${height}px`,
         backgroundColor: "var(--bg-canvas)",
         opacity: ready ? 1 : 0,
       }}
@@ -252,6 +254,7 @@ export function GenerativeUI({
         {canvas && (
           <div className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden ${fullscreen ? "h-full" : ""}`}>
             <CanvasIframe
+              key={`${canvas.scopeId}:v${activeVersion}`}
               canvas={canvas}
               version={activeVersion}
               channel={`${baseChannel}-${fullscreen ? "full" : "inline"}`}

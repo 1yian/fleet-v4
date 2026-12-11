@@ -294,26 +294,17 @@ try {
     await page.waitForText("Tall Canvas Stability Card");
     const settled = await page.waitFor<boolean>(`(() => {
       const f = document.querySelector('iframe[title*="' + ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)} + '"]');
-      const height = f?.getBoundingClientRect().height;
-      return Boolean(height && height > innerHeight / 2 && height <= innerHeight && getComputedStyle(f).opacity === "1");
+      return Boolean(f && f.getBoundingClientRect().height > 2800 && getComputedStyle(f).opacity === "1");
     })()`, `Tall inline canvas auto-size at ${vpLabel}`, 10_000);
-    assert(settled, `Tall inline canvas did not fit the viewport at ${vpLabel}`);
+    assert(settled, `Tall inline canvas failed to auto-size past 2800px at ${vpLabel}`);
 
     const stability = await page.eval<string>(`(async () => {
       const f = document.querySelector('iframe[title*="' + ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)} + '"]');
       if (!f) return JSON.stringify({ ok: false });
-      const ch = new URL(f.getAttribute('src') || '', location.href).searchParams.get('channel');
-      const resizes = [];
-      const onMsg = (ev) => { if (ev.data && ev.data.type === 'fleet:resize' && ev.data.channel === ch) resizes.push(ev.data.height); };
-      window.addEventListener('message', onMsg);
       const h1 = Math.round(f.getBoundingClientRect().height);
       await new Promise((r) => setTimeout(r, 700));
       const h2 = Math.round(f.getBoundingClientRect().height);
-      window.removeEventListener('message', onMsg);
-      return JSON.stringify({
-        ok: h1 === h2 && h2 <= innerHeight && resizes.length === 0,
-        h1, h2, resizes, viewportHeight: innerHeight,
-      });
+      return JSON.stringify({ ok: h1 === h2 && h2 > 2800, h1, h2 });
     })()`);
     assert(JSON.parse(stability).ok, `Tall inline canvas did not settle at ${vpLabel}: ${stability}`);
   }
@@ -340,7 +331,7 @@ try {
   })()`);
   assert(JSON.parse(modalIframeCheck).ok, `Expanded modal canvas iframe did not fit the viewport: ${modalIframeCheck}`);
   await page.clickText('div[role="dialog"] button', "Close");
-  console.log("PASS: Tall Canvas fits and settles within the viewport on desktop and phone.");
+  console.log("PASS: Tall Canvas auto-sizes inline and fits the expanded viewport on desktop and phone.");
 
   const attRes = await fetch(`${baseUrl}/api/cards/${encodeURIComponent(tallCard!.id)}/attachments`, {
     method: "POST",

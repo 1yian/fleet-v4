@@ -201,25 +201,25 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   const renderPins = () => {
     ensureOverlays();
     pinLayer.innerHTML = "";
+    const { clientWidth: width, clientHeight: height } = document.documentElement;
     pins.forEach((p, idx) => {
       const el = p.selector ? document.querySelector(p.selector) : null;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      if (r.width === 0 && r.height === 0) return;
+      if (!r.width || !r.height || r.right <= 0 || r.bottom <= 0 || r.left >= width || r.top >= height) return;
       const dot = document.createElement("button");
       dot.type = "button";
       dot.className = "fleet-pin-dot";
       dot.textContent = String(typeof p.num === "number" ? p.num : idx + 1);
       dot.title = p.comment || p.targetLabel || "Annotation";
-      dot.style.left = Math.min(window.innerWidth - 14, Math.max(14, r.right - 6)) + "px";
-      dot.style.top = Math.max(14, r.top + 6) + "px";
+      dot.style.left = Math.min(width - 14, Math.max(14, r.right - 6)) + "px";
+      dot.style.top = Math.min(height - 14, Math.max(14, r.top + 6)) + "px";
       dot.addEventListener("click", (ev) => { ev.stopPropagation(); post({ type: "fleet:pin-focus", id: p.id }); });
       pinLayer.appendChild(dot);
     });
   };
 
-  let lastHeight = 0;
-  let lastWidth = window.innerWidth;
+  let lastSize = "";
   const reportHeight = () => {
     if (!isInline) return;
     const rootEl = document.getElementById("fleet-canvas-root");
@@ -228,8 +228,13 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     const bodyH = document.body ? Math.ceil(document.body.getBoundingClientRect().height) : 0;
     const bodyScrollH = document.body ? Math.ceil(document.body.scrollHeight) : 0;
     const rootH = rootEl ? Math.ceil(rootEl.getBoundingClientRect().height + 32) : 0;
-    const h = Math.max(120, htmlH, bodyH, bodyScrollH, rootH);
-    if (h > 0 && h !== lastHeight) { lastHeight = h; post({ type: "fleet:resize", height: h }); }
+    const height = Math.max(120, htmlH, bodyH, bodyScrollH, rootH);
+    const viewportHeight = window.innerHeight;
+    const viewportWidth = window.innerWidth;
+    const size = [height, viewportHeight, viewportWidth].join(":");
+    if (size === lastSize) return;
+    lastSize = size;
+    post({ type: "fleet:resize", height, viewportHeight, viewportWidth });
   };
 
   const isOverlay = (el) => !el || el === ring || el === tag || (pinLayer && pinLayer.contains(el));
@@ -330,13 +335,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   });
 
   window.addEventListener("scroll", renderPins, { passive: true });
-  window.addEventListener("resize", () => {
-    renderPins();
-    if (window.innerWidth !== lastWidth) {
-      lastWidth = window.innerWidth;
-      reportHeight();
-    }
-  });
+  window.addEventListener("resize", () => { renderPins(); reportHeight(); });
   window.addEventListener("load", () => { ensureOverlays(); reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
   document.addEventListener("loadedmetadata", () => { reportHeight(); renderPins(); }, true);
   if (typeof ResizeObserver !== "undefined") {
