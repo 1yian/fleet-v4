@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import ts from "typescript";
 import type { VisualInput } from "../axi/engine.ts";
+import type { CardAction } from "../board/types.ts";
 import { htmlText, nonDisplayTags, hidesText } from "../ui/htmlText.ts";
 import { openUiText } from "../ui/openuiSpec.ts";
 
@@ -14,6 +15,11 @@ export interface RepeatQuestion extends RepeatTarget {
   readonly blockedTargets?: readonly RepeatTarget[];
   readonly title: string;
   readonly summary: string;
+  readonly details?: {
+    readonly recommendation: string | null;
+    readonly consequences: string | null;
+    readonly actions: readonly CardAction[];
+  };
   readonly visualText: string;
   readonly visualHash: string | null;
 }

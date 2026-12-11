@@ -57,8 +57,8 @@ try {
   const replacementPr = "https://github.com/example/fleet/pull/84";
   runtime.cards.updateExecution(first.id, { prUrl: replacementPr });
   assert.match(await cli(...firstEmit), /status: surfaced/u, "A pre-upgrade approval must not inherit a later PR");
-  const approve = async (id: string, state = "done") => {
-    const response = await fetch(`${url}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actionId: "approve" }) });
+  const approve = async (id: string, state = "done", reply?: string) => {
+    const response = await fetch(`${url}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actionId: "approve", reply }) });
     assert.equal(response.status, 200);
     const { card } = await response.json();
     assert.equal(card.state, state);
@@ -85,9 +85,10 @@ try {
   await approve(second.id);
   assert.match(await cli(...secondEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${second.id}`, "u"));
   type Target = { cardId: string; prUrl: string | null; branch: string | null };
+  type Details = { consequences: string | null; recommendation: string | null; actions: Array<{ label: string; effect: string }> };
   type Request = {
-    newCard: Target & { visualText: string; visualHash: string | null; summaryHash: string; blockedTargets: Target[] };
-    previousDecisions: Array<Target & { state: string; summary: string | null; summaryHash: string | null; visualText: string | null; visualHash: string | null; contextKnown: boolean; blockedTargets: Target[] }>;
+    newCard: Target & Details & { visualText: string; visualHash: string | null; summaryHash: string; blockedTargets: Target[] };
+    previousDecisions: Array<Target & Details & { decision: string; state: string; summary: string | null; summaryHash: string | null; visualText: string | null; visualHash: string | null; contextKnown: boolean; blockedTargets: Target[] }>;
   };
   const [canvasRequest, openuiRequest] = requests as Request[];
   assert.equal(requests.length, 2);
@@ -144,6 +145,32 @@ try {
   assert.match(await cli(...summaryEmit, `${checklistPrefix}Destructive migration required`), /status: surfaced/u);
   assert.equal(requests.length, beforeChangedSummary, "A changed summary suffix must disqualify the prior decision before classification");
 
+  const outageReview = makeCard("Schedule database maintenance", 95, "fleet");
+  const maintenance = ["emit", "--card", outageReview.id, "--title", "Schedule database maintenance", "--summary", "Apply the database update on Friday."];
+  const askMaintenance = (consequences: string, recommendation: string, choices: string) => cli(...maintenance, "--consequences", consequences, "--recommendation", recommendation, "--actions", choices);
+  assert.match(await askMaintenance("No downtime", "Deploy Friday", actions), /status: surfaced/u);
+  const approvalCondition = "Do not deploy until backups are verified.";
+  const longApproval = `${"The deployment checklist and rollout owner are confirmed. ".repeat(6)}${approvalCondition}`;
+  await approve(outageReview.id, "held", longApproval);
+  for (const [consequences, recommendation, choices] of [
+    ["Requires a two-hour outage", "Deploy Friday", actions],
+    ["No downtime", "Wait until Monday", actions],
+    ["No downtime", "Deploy Friday", actions.replace("Approve as is", "Approve staging only")],
+    ["No downtime", "Deploy Friday", actions.replace('"effect":"approve"', '"effect":"decline"')],
+  ] as const) {
+    assert.match(await askMaintenance(consequences, recommendation, choices), /status: surfaced/u, "Changing a decision-relevant field must surface a new ask");
+  }
+  const maintenanceBounce = await askMaintenance("No downtime", "Deploy Friday", actions);
+  assert.match(maintenanceBounce, /Bounced by repeat-decision gate/u);
+  assert(maintenanceBounce.includes(`Approve as is: ${longApproval}`), "The bounce must preserve the full captain decision and its condition");
+  const maintenanceRequest = (requests as Request[]).at(-1)!;
+  for (const question of [maintenanceRequest.newCard, maintenanceRequest.previousDecisions[0]!]) {
+    assert.equal(question.consequences, "No downtime");
+    assert.equal(question.recommendation, "Deploy Friday");
+    assert.deepEqual(question.actions.map(({ label, effect }) => ({ label, effect })), [{ label: "Approve as is", effect: "approve" }, { label: "Reject", effect: "reply" }]);
+  }
+  assert(!maintenanceRequest.previousDecisions[0]!.decision.includes(approvalCondition), "The classifier receives only an excerpt of the decision");
+
   const dependent = runtime.cards.create({ mate, title: "Adopt the team approval workflow", body: "Adopt a policy", initiativeId: initiative.id });
   const policy = ["--title", "Which approval workflow should all teams use?", "--summary", "Choose a shared process for all teams.", "--actions", actions];
   const plan = runtime.cards.create({ mate, title: "Adopt a workflow", body: "Settle a policy", initiativeId: initiative.id, project: "fleet", state: "held", holder: mate });
@@ -166,10 +193,13 @@ try {
   const pairId = pairSource.match(/^card: (\S+)$/mu)?.[1];
   assert(pairId, pairSource);
   runtime.cards.updateExecution(secondBlocked.id, { prUrl: "https://github.com/example/fleet/pull/94" });
-  await approve(pairId);
+  await approve(pairId, "done", longApproval);
   assert.match(await cli("emit", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk), /status: surfaced/u, "Even a second target's replacement PR must surface, including if changed before approval");
   runtime.cards.updateExecution(secondBlocked.id, { prUrl: secondBlocked.prUrl });
-  assert.match(await cli("emit", "--blocks", secondBlocked.id, "--blocks", firstBlocked.id, ...pairAsk), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${pairId}`, "u"));
+  assert.match(await cli("emit", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk, "--consequences", "Requires a two-hour outage"), /status: surfaced/u, "A changed consequence must also surface for a linked ask");
+  const pairBounce = await cli("emit", "--blocks", secondBlocked.id, "--blocks", firstBlocked.id, ...pairAsk);
+  assert.match(pairBounce, new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${pairId}`, "u"));
+  assert(pairBounce.includes(`Approve as is: ${longApproval}`), "A linked bounce must also preserve the full captain decision");
   const pair = (requests as Request[]).at(-1)!;
   const expectedTargets = [firstBlocked, secondBlocked].map(({ id, prUrl, branchName }) => ({ cardId: id, prUrl, branch: branchName }));
   assert.deepEqual(pair.newCard.blockedTargets, expectedTargets);
