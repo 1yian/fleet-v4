@@ -139,7 +139,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   if (params.get("theme") === "dark") document.documentElement.classList.add("dark");
   if (isInline) document.documentElement.classList.add("fleet-inline");
   let state = {};
-  let annotateMode = true;
+  let annotateMode = false;
   let mediaInactive = window.__fleetMediaInactive === true;
   delete window.__fleetMediaInactive;
   let pins = [];
@@ -203,6 +203,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   const renderPins = () => {
     ensureOverlays();
     pinLayer.innerHTML = "";
+    if (!annotateMode) return;
     const { clientWidth: width, clientHeight: height } = document.documentElement;
     pins.forEach((p, idx) => {
       const el = p.selector ? document.querySelector(p.selector) : null;
@@ -253,6 +254,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   };
 
   document.addEventListener("pointerdown", (ev) => {
+    if (!annotateMode) return;
     pointerDown = { x: ev.clientX, y: ev.clientY };
   }, true);
 
@@ -290,7 +292,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
 
   document.addEventListener("click", (ev) => {
     if (suppressNextClick) { suppressNextClick = false; return; }
-    if (!annotateMode && !ev.altKey) return;
+    if (!annotateMode) return;
     const el = pickAnnotatable(ev.target);
     if (!el) return;
     if (!ev.altKey && isInteractive(el)) return;
@@ -321,6 +323,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
       annotateMode = Boolean(d.enabled);
       document.documentElement.classList.toggle("fleet-annotate-mode", annotateMode);
       if (!annotateMode) ring.style.display = "none";
+      renderPins();
     }
     if (ev.source === window.parent && d.channel === channel && d.type === "fleet:media-inactive") {
       mediaInactive = d.inactive === true;

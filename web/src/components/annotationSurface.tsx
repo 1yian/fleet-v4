@@ -404,6 +404,43 @@ export function PinComposer({
   return typeof document !== "undefined" ? createPortal(popover, document.body) : popover;
 }
 
+export function AnnotateToggle({
+  enabled,
+  onChange,
+}: {
+  enabled: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={enabled}
+      onClick={() => onChange(!enabled)}
+      className={`fleet-press inline-flex items-center gap-1.5 rounded-lg border font-medium cursor-pointer transition-colors shrink-0 px-2 sm:px-2.5 py-1.5 text-[12.5px] ${
+        enabled
+          ? "border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand)]"
+          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+      }`}
+    >
+      <Pin className="h-3.5 w-3.5 shrink-0" />
+      <span>Annotate</span>
+      <span
+        aria-hidden="true"
+        className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full p-[2px] transition-colors ${
+          enabled ? "bg-[var(--brand)]" : "bg-[var(--border-strong)]"
+        }`}
+      >
+        <span
+          className={`inline-block h-3 w-3 rounded-full bg-white shadow-xs transition-transform duration-150 ${
+            enabled ? "translate-x-3" : "translate-x-0"
+          }`}
+        />
+      </span>
+    </button>
+  );
+}
+
 export function AnnotationsTray({
   pins,
   focusedPinId,
