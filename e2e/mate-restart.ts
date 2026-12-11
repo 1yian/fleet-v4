@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -105,7 +106,11 @@ export async function verifyMateRestart(root: string) {
     assert(before.conversationId && before.worktreePath);
     assert.equal(before.branchName, "feat/drain-tools");
     assert.equal(workerFixture.git(workerRepo, "branch", "--list", "feat/drain-tools"), "feat/drain-tools");
-    assert.equal(workerFixture.git(workerRepo, "branch", "--list", "fleet-managed/*"), "");
+    const managed = new ConfigStore(join(root, "restart-home")).managedRepoPath("drain-repo");
+    const managedBranches = execFileSync("git", ["-C", managed, "branch", "--format=%(refname:short)"], { encoding: "utf8" }).split("\n").filter(Boolean);
+    assert(managedBranches.includes("feat/drain-tools"), `managed clone branches: ${managedBranches}`);
+    assert(!managedBranches.some((n) => n.startsWith("fleet-managed/")), `checkpoint refs must not be branches: ${managedBranches}`);
+    assert(execFileSync("git", ["-C", managed, "for-each-ref", "--format=%(refname)", "refs/fleet-managed"], { encoding: "utf8" }).trim().endsWith(`refs/fleet-managed/${before.id}`));
     if (process.env.BRANCH_SHOT) {
       const page = await CdpPage.launch({ userDataDir: join(root, "branch-browser"), captureShots: true });
       try {
