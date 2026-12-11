@@ -64,10 +64,7 @@ export function loadPiModelProviders(path: string, native: readonly Provider[]):
     const implementations: Partial<Record<Api, ProviderStreams>> = Object.create(null);
     for (const entry of config.models) {
       if (!modelConfig.check(entry)) continue;
-      if (ids.has(entry.id)) {
-        if (base && !providers.has(id)) providers.set(id, base);
-        continue;
-      }
+      if (ids.has(entry.id)) continue;
       const api = entry.api ?? config.api ?? baseline[0]?.api, baseUrl = entry.baseUrl ?? config.baseUrl ?? base?.baseUrl ?? baseline[0]?.baseUrl;
       if (!api || !baseUrl) continue;
       const implementation = baseline.some((m) => m.api === api) ? base : streams.get(api)?.();
