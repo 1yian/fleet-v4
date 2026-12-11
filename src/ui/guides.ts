@@ -29,6 +29,12 @@ The entire UI is **annotatable by default** (Lavish-style): the captain can clic
 - Worker visual attachment:
   \`fleet-worker ui --openui '...' | --tsx '...' | --html '...' | --file <path>\`
 
+## Decision button & density hygiene
+
+- Keep \`--actions\` to 2-3 short buttons (2-4 words each, e.g. \`"Approve plan"\`, \`"Use folders"\`, \`"Decline"\`) and mark the recommended action \`"style": "primary", "isDefault": true\`.
+- Never add a "Revise / Annotate" button to \`--actions\` - Fleet automatically adds **Send N annotations** and **Revise in place** as soon as the captain pins feedback.
+- Keep layouts scannable and tight: use \`Tabs\` or \`Accordion\` (\`@ui-sdk/react/tabs\`, \`@ui-sdk/react/accordion\`) to organize secondary details instead of tall stacked walls.
+
 ## Playbooks (load on demand before authoring)
 
 Run \`fleet ui guide <topic>\` (or \`fleet-worker ui guide <topic>\`):
