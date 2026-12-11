@@ -24,6 +24,7 @@ const plainTodoTitle = "Sign in to Cox dealer portal";
 const blockedSecretTitle = "Save backup webhook secret";
 const staleSecretTitle = "Save rotated signing secret";
 const escalationTitle = "Confirm dealer portal access";
+const emptyActionsTitle = "Sign in with empty actions";
 const helpTitle = "Sign in to the vendor portal";
 const delegatedTitle = "Lane needs a signing token";
 const savedAck = "Got it - E8__VINSOLUTIONS_CALL_TRACKING_SECRET is saved in Cleo secrets and ready for workers.";
@@ -390,6 +391,17 @@ try {
   assert.equal(delegatedSave.status, 201);
   assert.equal(runtime.cards.get(lane.id)?.cardUi?.todo, undefined, "A completed secret request is consumed on a returning card");
   assert.deepEqual(runtime.cards.get(lane.id)?.cardUi?.actions, []);
+  assert.equal(runtime.cards.get(lane.id)?.state, "held", "Saving a delegated secret must return the original card, not close it");
+  assert.equal(runtime.cards.get(lane.id)?.holder, "ops");
+
+  const emptyActionsEmit = await runtime.executeAxi(mateToken, ["emit", "--title", emptyActionsTitle, "--step", "Sign in", "--actions", "[]"]);
+  assert.match(emptyActionsEmit.stdout, /status: surfaced/u, emptyActionsEmit.stdout);
+  const emptyActionsCard = runtime.cards.list().find((c) => c.title === emptyActionsTitle)!;
+  assert.deepEqual(emptyActionsCard.cardUi?.actions.map((x) => x.id), ["done"], "An empty actions array still gets the Done action");
+
+  runtime.secretStore.set("vendor:portal", "COLON_LINK", `http://127.0.0.1:${revealServer.port}/reveal/${linkToken}`);
+  const colonEmit = await runtime.executeAxi(mateToken, ["emit", "--title", "Colon scope link", "--step", "Open it", "--link-secret", "vendor:portal:COLON_LINK"]);
+  assert.match(colonEmit.stdout, /status: surfaced/u, colonEmit.stdout);
 
   for (const protoScope of ["constructor", "__proto__"]) {
     const protoEmit = await runtime.executeAxi(mateToken, ["emit", "--title", `Secret in ${protoScope}`, "--step", "Paste it", "--secret-scope", protoScope, "--secret-name", "PORTAL_TOKEN"]);

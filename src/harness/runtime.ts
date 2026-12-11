@@ -1180,7 +1180,7 @@ export class FleetRuntime {
       consequences: args.consequences ? this.scrub(args.consequences) : undefined,
       openui: suppliedOpenUi ?? existing?.cardUi?.openui,
       ...(cleanTodo ? { todo: cleanTodo } : {}),
-      actions: [...(args.actions ?? (cleanTodo ? defaultTodoActions : (existing?.state === "held" && existing.holder === mateId ? existing.cardUi?.actions : undefined)) ?? [])],
+      actions: [...((cleanTodo && !args.actions?.length ? undefined : args.actions) ?? (cleanTodo ? defaultTodoActions : (existing?.state === "held" && existing.holder === mateId ? existing.cardUi?.actions : undefined)) ?? [])],
       uiState: existing?.cardUi?.uiState ?? {},
     });
     const reviewTarget = targets.existing ? this.repeatTarget(targets.existing) : targets.blockedTargets?.[0];
@@ -1275,7 +1275,7 @@ export class FleetRuntime {
     const { kind: decisionKind, summary } = secretSaved
       ? { kind: "decided" as const, summary: `Saved secret ${secretSaved.name} (scope: ${secretSaved.scope})` }
       : classifyCardDecision(actions, action, input.actionId, feedbackText, defaultLabel);
-    const standalone = card.kindSource === "mate:emit" || (!card.project && !card.conversationId);
+    const standalone = card.kindSource === "mate:emit" || (!todo && !card.project && !card.conversationId);
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
     const declining = !isSecretSaved && (action?.effect === "decline" || action?.declines);
     const incompleteTodoReply = Boolean(todo) && !isSecretSaved && !declining && !(todo?.secretRequest === undefined && action?.effect === "approve");

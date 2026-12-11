@@ -377,7 +377,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     }
     let secretLink: SecretRef | undefined;
     if (rawLinkSecret) {
-      const sep = rawLinkSecret.indexOf(":");
+      const sep = rawLinkSecret.lastIndexOf(":");
       if (sep <= 0 || sep === rawLinkSecret.length - 1) return usageErr("--link-secret must be formatted as scope:name (for example cleo:REVEAL_LINK).", p.help);
       const parsed = SecretRefSchema.safeParse({ scope: rawLinkSecret.slice(0, sep), name: rawLinkSecret.slice(sep + 1) });
       if (!parsed.success) return usageErr(parsed.error.issues.map((i) => i.message).join("; "), p.help);
