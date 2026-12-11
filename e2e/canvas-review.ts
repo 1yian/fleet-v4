@@ -149,7 +149,7 @@ try {
   assert(iframeLoaded, "Canvas iframe did not mount");
 
   const sdkCheck = await page.eval<string>(`(async () => {
-    const res = await fetch('/api/canvas/' + ${JSON.stringify(card!.cardUi!.canvas!.scopeId)} + '/1?theme=dark&channel=test');
+    const res = await fetch('/api/canvas/' + ${JSON.stringify(card!.cardUi!.canvas!.scopeId)} + '/1?theme=dark');
     const html = await res.text();
     const entry = await fetch('/api/canvas/' + ${JSON.stringify(card!.cardUi!.canvas!.scopeId)} + '/1/entry.js');
     const js = await entry.text();

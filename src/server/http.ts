@@ -243,10 +243,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return js ? new Response(js, { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store", ...CORS } }) : new Response("Not found", { status: 404 });
     }],
     ["GET", /^\/api\/canvas\/([^/]+)(?:\/(\d+))?$/u, async ({ req, m, url }) => {
-      const theme = url.searchParams.get("theme") === "dark" ? "dark" : "light";
-      const mode = url.searchParams.get("mode") === "expanded" ? "expanded" : "inline";
       const o = requestOrigin(req, url);
-      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, o, { theme, mode });
+      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, o, Boolean(url.searchParams.get("channel")));
       return html ? new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src ${o} data: blob:; script-src ${o} 'unsafe-inline'; style-src ${o} 'unsafe-inline'; img-src ${o} data: blob: https:; font-src ${o} data:;`, ...CORS } }) : new Response("Not found", { status: 404 });
     }],
     ["GET", /^\/api\/lanes$/u, () => json({ lanes: runtime.configStore.get().lanes.map((l) => ({ ...l, charter: runtime.configStore.getCharter(l.id) })), firstmateCharter: runtime.configStore.getCharter("firstmate") })],

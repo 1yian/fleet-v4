@@ -140,8 +140,8 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   if (isInline) document.documentElement.classList.add("fleet-inline");
   let state = {};
   let annotateMode = true;
-  let mediaInactive = channel && window.parent !== window ? null : false;
-  const startupPlayback = new Set();
+  let mediaInactive = window.__fleetMediaInactive === true;
+  delete window.__fleetMediaInactive;
   let pins = [];
   let pointerDown = null;
   let suppressNextClick = false;
@@ -322,18 +322,9 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
       document.documentElement.classList.toggle("fleet-annotate-mode", annotateMode);
       if (!annotateMode) ring.style.display = "none";
     }
-    if (ev.source === window.parent) {
-      if (d.type === "fleet:media-startup" && mediaInactive === null) {
-        mediaInactive = d.inactive === true;
-        if (!mediaInactive) startupPlayback.forEach((media) => {
-          if (media.isConnected) media.play().catch(() => {});
-        });
-        startupPlayback.clear();
-      }
-      if (d.type === "fleet:media-inactive" && mediaInactive !== null) {
-        mediaInactive = d.inactive === true;
-        if (mediaInactive) document.querySelectorAll("video, audio").forEach((media) => media.pause());
-      }
+    if (ev.source === window.parent && d.channel === channel && d.type === "fleet:media-inactive") {
+      mediaInactive = d.inactive === true;
+      if (mediaInactive) document.querySelectorAll("video, audio").forEach((media) => media.pause());
     }
     if (d.type === "fleet:pins" && Array.isArray(d.pins)) { pins = d.pins; renderPins(); }
     if (d.type === "fleet:scroll-pin" && d.selector) {
@@ -351,11 +342,8 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   document.addEventListener("DOMContentLoaded", () => { reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
   document.addEventListener("play", (ev) => {
     const media = ev.target;
-    if (mediaInactive === false || !(media instanceof HTMLMediaElement) || media.paused) return;
-    if (mediaInactive === null) startupPlayback.add(media);
-    media.pause();
+    if (mediaInactive && media instanceof HTMLMediaElement) media.pause();
   }, true);
-  if (mediaInactive === null) post({ type: "fleet:media-startup" });
   document.addEventListener("loadedmetadata", () => { reportHeight(); renderPins(); }, true);
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => { reportHeight(); renderPins(); });
@@ -375,6 +363,36 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   window.__fleetReportHeight = reportHeight;
 })();
 </script>`;
+
+const htmlTrivia = /(?:\s|<!--[\s\S]*?-->)*/u.source;
+const tagAttributes = /(?:[^"'<>]|"[^"]*"|'[^']*')*/u.source;
+const htmlStart = new RegExp(`^${htmlTrivia}<!doctype\\s+html\\b${tagAttributes}>`, "iu");
+const headStart = new RegExp(`${htmlStart.source}(?:${htmlTrivia}<html(?=[\\s/>])${tagAttributes}>)?(?:${htmlTrivia}<head(?=[\\s/>])${tagAttributes}>)?`, "iu");
+
+function awaitCanvasActivity(html: string): string {
+  const source = JSON.stringify(html).replaceAll("<", "\\u003c");
+  return `<!doctype html><script>
+(() => {
+  const channel = new URLSearchParams(location.search).get("channel");
+  const start = (inactive) => {
+    document.open();
+    window.__fleetMediaInactive = inactive;
+    document.write(${source});
+    document.close();
+  };
+  if (window.parent === window) {
+    addEventListener("DOMContentLoaded", () => start(false), { once: true });
+    return;
+  }
+  addEventListener("message", (event) => {
+    const data = event.data;
+    if (event.source !== window.parent || data?.channel !== channel || data.type !== "fleet:media-startup") return;
+    start(data.inactive === true);
+  });
+  window.parent.postMessage({ type: "fleet:media-startup", channel }, "*");
+})();
+</script>`;
+}
 
 export class CanvasStore {
   readonly rootDir: string;
@@ -435,23 +453,19 @@ export class CanvasStore {
     scopeId: string,
     version?: number,
     origin = "",
-    options?: { readonly theme?: "dark" | "light"; readonly mode?: "inline" | "expanded" },
+    managed = false,
   ): Promise<string | null> {
     const found = this.readSource(scopeId, version);
     if (!found) return null;
     const { importMap } = await ensureCanvasSdk();
     const resolvedImports = Object.fromEntries(Object.entries(importMap).map(([k, v]) => [k, origin ? `${origin}${v}` : v]));
     const importMapTag = `<script type="importmap">${JSON.stringify({ imports: resolvedImports })}</script>`;
-    const htmlClasses = [
-      ...(options?.theme === "dark" ? ["dark"] : []),
-      ...(options?.mode !== "expanded" ? ["fleet-inline"] : []),
-    ];
-    const htmlClassAttr = htmlClasses.length ? ` class="${htmlClasses.join(" ")}"` : "";
+    const render = (html: string) => managed ? awaitCanvasActivity(html) : html;
     const { revision, source } = found;
     if (revision.kind === "tsx") {
       const entryUrl = `${origin}/api/canvas/${encodeURIComponent(this.safeScope(scopeId))}/${revision.version}/entry.js`;
-      return `<!doctype html>
-<html${htmlClassAttr}>
+      return render(`<!doctype html>
+<html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -487,28 +501,11 @@ try {
 }
 </script>
 </body>
-</html>`;
+</html>`);
     }
-    const injectHead = `${FLEET_THEME_CSS}\n${importMapTag}`;
-    const hasDoctype = /^\s*<!doctype\s+html/iu.test(source);
-    let doc = hasDoctype ? source : `<!doctype html>\n<html${htmlClassAttr}><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body>${source}</body></html>`;
-    if (hasDoctype && htmlClasses.length) {
-      doc = doc.replace(/<html\b([^>]*)>/iu, (_m, attrs: string) => {
-        if (/\bclass\s*=\s*"([^"]*)"/iu.test(attrs)) {
-          return `<html${attrs.replace(/\bclass\s*=\s*"([^"]*)"/iu, (_cm, existing: string) => `class="${`${existing} ${htmlClasses.join(" ")}`.trim()}"`)}>`;
-        }
-        if (/\bclass\s*=\s*'([^']*)'/iu.test(attrs)) {
-          return `<html${attrs.replace(/\bclass\s*=\s*'([^']*)'/iu, (_cm, existing: string) => `class='${`${existing} ${htmlClasses.join(" ")}`.trim()}'`)}>`;
-        }
-        return `<html${attrs}${htmlClassAttr}>`;
-      });
-    }
-    const headStart = /^(\s*<!doctype\s+html[^>]*>(?:\s*<html\b[^>]*>)?)(\s*<head\b[^>]*>)?/iu;
-    if (/<\/head>/iu.test(doc)) {
-      doc = doc.replace(/<\/head>/iu, () => `${injectHead}\n</head>`);
-      return doc.replace(headStart, (start) => `${start}\n${FLEET_BRIDGE_JS}`);
-    }
-    return doc.replace(headStart, (start) => `${start}\n${injectHead}\n${FLEET_BRIDGE_JS}`);
+    const doc = htmlStart.test(source) ? source : `<!doctype html>
+<html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body>${source}</body></html>`;
+    return render(doc.replace(headStart, (start) => `${start}\n${FLEET_THEME_CSS}\n${importMapTag}\n${FLEET_BRIDGE_JS}`));
   }
 
   renderEntryModule(scopeId: string, version: number): string | null {

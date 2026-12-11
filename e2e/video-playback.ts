@@ -15,7 +15,7 @@ const openui = `root = Col([
   Metrics([Metric("Clip length", "2.0 s", "16:10 VP8", "good"), Metric("Audio", "1.0 s WAV", "PCM", "neutral")], 2),
   Video("${clip}", "OpenUI video preview")
 ])`;
-const html = `<!doctype html><html><body>
+const html = `<!doctype html><html data-note='Before > After class="untouched"' class=demo-layout><body>
   <style>
     #intro { min-height: 100vh; }
     #intro:has(option[value="fixed"]:checked) { min-height: 3200px; }
@@ -46,17 +46,19 @@ const html = `<!doctype html><html><body>
   </main>
 </body></html>`;
 
-const previewRevision = `<h2>Revised preview</h2>
+const previewRevision = `<!doctype html><html><head data-title="Before > After">
+  <script defer src="/api/attachments/media-demo/delayed.js"></script>
+</head><body><h2>Revised preview</h2>
   <video muted loop src="${clip}" preload="auto"></video>
   <script>
     const preview = document.querySelector('video');
     document.addEventListener('DOMContentLoaded', () => { preview.dataset.domReady = ''; });
-    preview.addEventListener('canplay', () => preview.play().catch(() => {}).finally(() => {
-      preview.dataset.attempted = '';
-    }), { once: true });
     preview.addEventListener('timeupdate', () => { preview.dataset.lastTime = String(preview.currentTime); });
-  </script>
-  <script defer src="/api/attachments/media-demo/delayed.js"></script>`;
+    preview.play().then(
+      () => { preview.dataset.playResult = 'fulfilled'; },
+      (error) => { preview.dataset.playResult = error.name; },
+    );
+  </script></body></html>`;
 
 const sampleWav = () => {
   const rate = 8000, samples = rate;
@@ -182,6 +184,8 @@ try {
     await page.getByRole("button", { name: "Add pin", exact: true }).click();
 
     const playBelowIntro = async (canvasFrame: typeof inlineCanvas, label: string) => {
+      const root = canvasFrame.locator("html.demo-layout");
+      assert.equal(await root.getAttribute("data-note"), 'Before > After class="untouched"');
       const video = canvasFrame.locator("video");
       assert.ok(await video.evaluate((node) => node.getBoundingClientRect().top >= window.innerHeight), `${label}: fixture must start with the video below the fold`);
       const intro = canvasFrame.getByRole("heading", { name: "Full-height intro" });
@@ -258,10 +262,12 @@ try {
     });
     const assertInactivePreview = async () => {
       await waitForMedia(expandedCanvas.locator("video"), "timeupdate");
-      const hiddenPreview = await inlineCanvas.locator("video[data-attempted]").evaluate((video: HTMLVideoElement) => ({
-        domReady: video.hasAttribute("data-dom-ready"), paused: video.paused, time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
+      const hiddenPreview = await inlineCanvas.locator("video[data-play-result]").evaluate((video: HTMLVideoElement) => ({
+        title: document.head.dataset.title, domReady: video.hasAttribute("data-dom-ready"),
+        paused: video.paused, time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
       }));
-      assert.deepEqual(hiddenPreview, { domReady: false, paused: true, time: 0, lastTime: 0 });
+      assert.deepEqual(hiddenPreview, { title: "Before > After", domReady: false, paused: true, time: 0, lastTime: 0 });
+      assert.equal(await expandedCanvas.locator("video[data-play-result]").getAttribute("data-play-result"), "fulfilled");
     };
     const changeActivityDuringNavigation = async (navigate: Locator, transition: Locator) => {
       const inlineRevision = (url: URL) => url.pathname === `/api/canvas/${encodeURIComponent(canvas.scopeId)}/2` && url.searchParams.get("mode") === "inline";
@@ -293,7 +299,8 @@ try {
 
       await dialog.getByRole("button", { name: /^v1\b/u }).click();
       await changeActivityDuringNavigation(dialog.getByRole("button", { name: /^v2\b/u }), close);
-      const activePreview = inlineCanvas.locator("video[data-attempted]");
+      const activePreview = inlineCanvas.locator("video[data-play-result]");
+      assert.equal(await activePreview.getAttribute("data-play-result"), "fulfilled");
       await waitForMedia(activePreview, "timeupdate");
       assert.equal(await activePreview.getAttribute("data-dom-ready"), null);
     } finally {
