@@ -266,8 +266,9 @@ try {
   await visualPage.getByRole("button", { name: "Open command palette" }).click();
   await visualPage.getByRole("combobox", { name: "Search commands" }).fill(card!.id);
   await visualPage.getByRole("option").filter({ hasText: "Canvas Rollout Plan" }).click();
-  await visualPage.getByRole("button", { name: "Cancel", exact: true }).click();
-  await visualPage.getByText("Card canceled", { exact: true }).waitFor({ state: "visible" });
+  await visualPage.getByRole("button", { name: "Card actions", exact: true }).click();
+  await visualPage.getByRole("menuitem", { name: "Cancel card", exact: true }).click();
+  await visualPage.locator("main header").filter({ hasText: "Canceled" }).waitFor({ state: "visible" });
   await visualPage.getByRole("button", { name: "Expand", exact: true }).click();
   await expandedPlan.getByText("Interactive state", { exact: true }).waitFor({ state: "visible" });
   await expandedPlan.getByText('"$rollout": "staged"', { exact: false }).waitFor({ state: "visible" });

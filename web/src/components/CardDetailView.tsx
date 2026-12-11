@@ -1,161 +1,290 @@
-import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
-import { ArrowLeft, CornerDownLeft, FileCode2, GitBranch, Link2, Server, Terminal, XCircle } from "lucide-react";
-import type { CaptainAnswer, Card, ChatMessage, EntryRecord, Initiative } from "../types.ts";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
+import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
+import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
+import type { Attachment } from "../../../src/attachments.ts";
 import { api } from "../api.ts";
-import { AttachmentChips, attachmentEvents, ReplyField } from "./Attachments.tsx";
-import { displayText, type Attachment } from "../../../src/attachments.ts";
-import { useComposerDraft } from "../composerDrafts.ts";
+import { publishStream } from "../liveStream.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
+import { ChatView } from "./ChatView.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
-import { WorkerTrace } from "./WorkerTrace.tsx";
-import { Badge, Button, SegmentedControl, SidebarOpenButton } from "./ui.tsx";
+import { SidebarOpenButton } from "./ui.tsx";
 
 interface Props {
-  cardId: string; initialCard?: Card; initiatives?: Initiative[]; refreshTick: number;
+  cardId: string; initialCard?: Card; refreshTick: number;
   onBack: () => void;
-  onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>; onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
-  onUnsnooze: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
-  onOpenCard: (cardId: string) => void; onOpenFleetSetup: ComponentProps<typeof WorkerTrace>["onOpenFleetSetup"]; onRefresh: () => Promise<void>;
+  onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
+  onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
+  onUnsnooze: (cardId: string) => Promise<void>;
+  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onOpenCard: (cardId: string) => void;
+  onOpenFleetSetup: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
+  onRefresh: () => Promise<void>;
 }
 
-const Box = ({ title, right, children }: { title: ReactNode; right?: ReactNode; children: ReactNode }) => (
-  <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-    <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between text-[12.5px] font-semibold text-[var(--text-primary)]"><span className="inline-flex items-center gap-1.5">{title}</span>{right}</div>
-    {children}
-  </section>
-);
+type WorkerUpdate = {
+  cardId: string; conversationId: string; reset: boolean; earlier: number | null;
+  serverTime?: number; messages: ChatMessage[]; stream: LiveStreamState;
+};
 
-const DepList = ({ title, cards, onOpenCard }: { title: string; cards: Card[]; onOpenCard: (id: string) => void }) => !cards.length ? null : (
-  <div>
-    <div className="px-4 py-2.5 flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]"><Link2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /> {title} ({cards.length})</div>
-    <div className="divide-y divide-[var(--border-hairline)]">
-      {cards.map((dep) => <button key={dep.id} type="button" onClick={() => onOpenCard(dep.id)} className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"><span className="flex items-center gap-2 min-w-0"><span className="font-mono text-[11.5px] text-[var(--text-muted)]">{dep.id}</span><span className="text-[13px] text-[var(--text-primary)] truncate">{dep.title}</span></span><CardStatusLabel card={dep} pill /></button>)}
-    </div>
-  </div>
-);
-
-function CardReply({ card, busy, onReply }: { card: Card; busy: boolean; onReply: (text: string, attachments?: string[]) => void }) {
-  const composer = useComposerDraft(`card:${card.id}`), { draft, setDraft } = composer, trimmed = draft.text.trim();
-  return (
-    <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if ((!trimmed && !draft.files?.length) || draft.uploading || busy || !setDraft("", draft, { files: [], error: undefined })) return; onReply(trimmed, draft.files?.map((f) => f.id)); }} className="fleet-field-shell flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 focus-within:border-[var(--border-strong)]">
-      <ReplyField composer={composer} label={`Reply on ${card.id}`} placeholder={`Reply on ${card.id} (wakes ${card.holder})...`} />
-      <Button type="submit" size="xs" disabled={busy || !!draft.uploading || (!trimmed && !draft.files?.length)}>Reply <CornerDownLeft className="h-3.5 w-3.5" /></Button>
-    </form>
-  );
+function joinToolResults(rows: readonly ChatMessage[], activeTools: readonly ChatToolTrace[]): ChatMessage[] {
+  const results = new Map<string, ChatToolTrace>(), paired = new Set<string>(), nested = new Map<string, ChatToolTrace>(), byParent = new Map<string, ChatToolTrace[]>();
+  for (const row of rows) for (const t of row.tools ?? []) if (t.status !== "running") results.set(t.id, t);
+  for (const t of [...activeTools, ...results.values()]) if (t.parentCallId) nested.set(t.id, t);
+  for (const t of nested.values()) { const ch = byParent.get(t.parentCallId!) ?? []; ch.push(t); byParent.set(t.parentCallId!, ch); }
+  return rows.flatMap((row) => {
+    const tools = row.tools?.flatMap((call) => {
+      if (call.status !== "running") return paired.has(call.id) ? [] : [call];
+      const res = results.get(call.id), children = byParent.get(call.id) ?? [];
+      for (const child of children) paired.add(child.id);
+      if (!res) {
+        const live = activeTools.find((t) => t.id === call.id);
+        return [{ ...call, output: live?.output || call.output }, ...children];
+      }
+      paired.add(call.id);
+      return [{ ...call, status: res.status, output: res.output, patch: res.patch, exitCode: res.exitCode, actions: res.actions ?? call.actions, durationMs: res.durationMs ?? Math.max(0, res.startedAt - call.startedAt) }, ...children];
+    });
+    return row.tools?.length && !tools?.length && !row.text && !row.thinking ? [] : [{ ...row, tools }];
+  });
 }
 
-export function CardDetailView({ cardId, initialCard, initiatives = [], refreshTick, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
-  const [tab, setTab] = useState<"trace" | "summary">(!initialCard?.conversationId || (initialCard.state === "held" && initialCard.holder === "captain") ? "summary" : "trace");
-  const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]), [needsCards, setNeedsCards] = useState<Card[]>([]), [unblocksCards, setUnblocksCards] = useState<Card[]>([]);
-  const [workerLogs, setWorkerLogs] = useState<ChatMessage[]>([]), [diff, setDiff] = useState<{ stat: string; diff: string; files: string[]; dirty: boolean } | null>(null), [diffState, setDiffState] = useState<"idle" | "loading" | "ready" | "error">("idle");
-  const [busy, setBusy] = useState(false), [feedback, setFeedback] = useState<string | null>(null);
+function groupAssistantTurns(rows: readonly ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  let batch: ChatMessage[] = [];
+  const flush = () => {
+    if (!batch.length) return;
+    const first = batch[0]!, last = batch.at(-1)!;
+    const thoughts: string[] = [], tools: ChatToolTrace[] = [], blocks: ChatTurnBlock[] = [], texts: string[] = [];
+    const seenChipCalls = new Set<string>();
+    let thinkingMs = 0;
+    for (const row of batch) {
+      if (row.thinking?.trim()) { thoughts.push(row.thinking.trim()); if (row.durationMs) thinkingMs += row.durationMs; }
+      for (const t of row.tools ?? []) {
+        tools.push(t);
+        if (t.actions?.length) {
+          const anchor = t.parentCallId ?? t.id;
+          if (!seenChipCalls.has(anchor)) { seenChipCalls.add(anchor); blocks.push({ type: "tools", callId: anchor }); }
+        }
+      }
+      if (row.text.trim()) { texts.push(row.text.trim()); blocks.push({ type: "text", partId: row.id, text: row.text }); }
+    }
+    const thinking = thoughts.join("\n\n") || undefined;
+    out.push({
+      id: first.id, mateId: first.mateId, role: "assistant", text: texts.join("\n\n"),
+      ts: last.ts, startedAt: first.ts, thinking, durationMs: thinkingMs || undefined,
+      tools: tools.length ? tools : undefined, turnContent: blocks.length ? blocks : undefined,
+    });
+    batch = [];
+  };
+  for (const row of rows) {
+    if (row.role === "assistant") batch.push(row);
+    else { flush(); out.push(row); }
+  }
+  flush();
+  return out;
+}
 
+function buildWorkerChat(rows: readonly ChatMessage[], rawStream: LiveStreamState | undefined, streamKey: string): { messages: ChatMessage[]; liveStream: LiveStreamState } {
+  const joined = joinToolResults(rows, rawStream?.activeTools ?? []);
+  const grouped = groupAssistantTurns(joined);
+  if (!rawStream?.busy) {
+    return { messages: grouped, liveStream: { mateId: streamKey, busy: false, partialText: "", partialThinking: "", activeTools: [] } };
+  }
+  const tail = grouped.at(-1);
+  if (tail?.role !== "assistant") {
+    return { messages: grouped, liveStream: { ...rawStream, mateId: streamKey } };
+  }
+  const byId = new Map<string, ChatToolTrace>();
+  for (const t of tail.tools ?? []) byId.set(t.id, t);
+  for (const t of rawStream.activeTools) {
+    const prev = byId.get(t.id);
+    byId.set(t.id, prev ? { ...prev, status: t.status, output: t.output || prev.output } : t);
+  }
+  const partialThinking = [tail.thinking, rawStream.partialThinking].filter((s) => s?.trim()).join("\n\n");
+  return {
+    messages: grouped.slice(0, -1),
+    liveStream: {
+      ...rawStream,
+      mateId: streamKey,
+      partialThinking,
+      activeTools: [...byId.values()],
+      turnContent: tail.turnContent,
+      startedAt: tail.startedAt ?? rawStream.startedAt,
+    },
+  };
+}
+
+function entryMessages(card: Card, entries: readonly EntryRecord[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  if (card.body.trim()) out.push({ id: `${card.id}-brief`, mateId: card.mate, role: "user", text: card.body, ts: card.createdAt });
+  for (const e of entries) {
+    if (e.internal || !e.text.trim()) continue;
+    if (e.by === "captain") out.push({ id: e.id, mateId: card.mate, role: "user", text: e.text, ts: e.createdAt, attachments: e.meta?.attachments as Attachment[] | undefined });
+    else if (e.kind === "reply" || e.kind === "report") {
+      const report = e.kind === "report" && e.meta && typeof e.meta.report === "object" && e.meta.report !== null ? e.meta.report as { pr?: unknown } : null;
+      const pr = typeof report?.pr === "string" ? report.pr : null;
+      const text = pr && !e.text.includes(pr) ? `${e.text}\n\n[GitHub PR](${pr})` : e.text;
+      out.push({ id: e.id, mateId: card.mate, role: "assistant", text, ts: e.createdAt });
+    }
+    else out.push({ id: e.id, mateId: card.mate, role: "system", text: e.text, ts: e.createdAt });
+  }
+  return out;
+}
+
+function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => void }) {
+  const [open, setOpen] = useState(false), id = useId(), root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    let active = true;
-    api.getCardDetail(cardId).then((res) => {
-      if (!active) return;
-      setCard(res.card); setEntries(res.entries); setNeedsCards(res.needsCards); setUnblocksCards(res.unblocksCards);
-      void api.getWorkerLogs(cardId).then((l) => { if (active) setWorkerLogs(l.workerLogs); }).catch(() => {});
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [cardId, refreshTick]);
-
-  if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">Loading {cardId}...</div>;
-
-  const hasWorker = Boolean(card.conversationId || (card.project && card.kindSource !== "mate:emit"));
-  const isCaptainHeld = card.state === "held" && card.holder === "captain", isOpen = card.state !== "done" && card.state !== "canceled";
-  const mateInitiatives = initiatives.filter((i) => i.mate === card.mate);
-  const runAction = async (fn: () => Promise<void>) => { setBusy(true); setFeedback(null); try { await fn(); await onRefresh(); } catch (err) { setFeedback(err instanceof Error ? err.message : String(err)); } finally { setBusy(false); } };
-
+    if (!open) return;
+    menu.current?.querySelector("button")?.focus();
+    const dismiss = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [open]);
+  const close = () => { trigger.current?.focus(); setOpen(false); };
   return (
-    <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="flex shrink-0 flex-col gap-2 border-b border-[var(--border-hairline)] px-4 py-2 sm:min-h-14 sm:flex-row sm:items-center sm:justify-between sm:px-7">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <SidebarOpenButton />
-          <button type="button" onClick={onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] place-items-center rounded-lg sm:size-8 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
-          <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
-          <h1 className="min-w-0 flex-1 text-[14px] font-semibold tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">{card.title}</h1>
-          {card.state === "watching" ? <span className="w-full sm:w-auto"><CardStatusLabel card={card} pill /></span> : <CardStatusLabel card={card} pill />}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0 empty:hidden">
-          {isOpen && <Button variant="danger" size="xs" disabled={busy} onClick={() => void runAction(async () => { setCard((await api.cancelCard(card.id, "Canceled by captain")).card); setFeedback("Card canceled"); })}><XCircle className="h-3.5 w-3.5" /> Cancel</Button>}
-        </div>
-      </header>
-
-      {feedback && <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--text-secondary)]">{feedback}</div>}
-      {hasWorker && <nav aria-label="Card views" className="flex items-center gap-3 px-5 sm:px-7 py-2 border-b border-[var(--border-hairline)]"><SegmentedControl ariaLabel="Card views" size="xs" value={tab} onChange={setTab} options={[{ value: "trace", label: "Worker trace" }, { value: "summary", label: `Summary${isCaptainHeld ? " · Decision" : ""}` }]} />{tab === "trace" && <span className="ml-auto text-[12px] text-[var(--text-muted)]">Read only</span>}</nav>}
-
-      {hasWorker && tab === "trace" ? (
-        card.conversationId ? <WorkerTrace key={card.conversationId} cardId={card.id} conversationId={card.conversationId} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} /> : <p className="p-6 text-[14px] text-[var(--text-muted)]">No worker conversation yet. See Summary for card status.</p>
-      ) : (
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
-          <div className="fleet-view-enter mx-auto max-w-[820px] space-y-5">
-            <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
-              {card.project && <Badge tone="neutral">{card.project}</Badge>}
-              {entries.filter((e) => e.by === "system:runner" && typeof e.meta?.tier === "string").slice(-1).map((e) => <Badge key={e.id} tone="neutral">tier: {String(e.meta?.tier)}</Badge>)}
-              {card.host && <Badge tone="neutral"><Server className="h-3 w-3" /> {card.host}</Badge>}
-              {card.branchName && <Badge tone="neutral" className="font-mono"><GitBranch className="h-3 w-3" /> {card.branchName}</Badge>}
-              {card.captainMsgId !== null && <Badge tone="neutral" className="font-mono">anchor #{card.captainMsgId}</Badge>}
-              <span>Owner: {card.mate}</span>
-            </div>
-
-            {isCaptainHeld && <DecisionCardSurface key={card.cardUi?.promptId ?? card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} />}
-            <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">Brief</div>
-              <p className="text-[13.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap m-0">{card.body}</p>
-              {card.result && <div className="mt-3 pt-3 border-t border-[var(--border-hairline)] text-[13px] text-[var(--ok)]">Outcome: {card.result}</div>}
-            </section>
-
-            {!isCaptainHeld && (card.cardUi?.openui || card.cardUi?.canvas) && (
-              <GenerativeUI
-                openui={card.cardUi.openui}
-                canvas={card.cardUi.canvas}
-                uiState={card.cardUi.uiState}
-                onStateChange={(p) => void onUiStateChange(card.id, p)}
-                annotatable={isOpen}
-                targetMateLabel={card.mate === "firstmate" ? "First Mate" : card.mate}
-                title={card.title}
-                onIterate={isOpen ? async ({ annotations, reply, uiState }) => {
-                  const lines = [reply?.trim(), ...annotations.map((a, i) => `${i + 1}. [${a.targetLabel}]${a.quote ? ` ("${a.quote}")` : ""}: ${a.comment}`), Object.keys(uiState).length ? `Interactive state: ${JSON.stringify(uiState)}` : ""].filter(Boolean);
-                  if (!lines.length) return;
-                  await runAction(async () => { const r = await api.replyCard(card.id, lines.join("\n")); setCard(r.card); setEntries((prev) => [...prev, r.entry]); });
-                } : undefined}
-              />
-            )}
-            {card.prUrl && <a href={card.prUrl} target="_blank" rel="noreferrer" className="text-[13px] text-[var(--text-primary)] underline underline-offset-2">GitHub PR</a>}
-
-            {card.worktreePath && (
-              <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
-                <Button size="xs" disabled={diffState === "loading"} onClick={async () => { setDiffState("loading"); try { setDiff((await api.getCardDiff(cardId)).diff); setDiffState("ready"); } catch { setDiffState("error"); } }}>{diffState === "loading" ? "Loading diff..." : diffState === "ready" ? "Refresh diff" : "Load diff"}</Button>
-                {diffState === "ready" && !diff?.diff.trim() && "No tracked changes"}{diffState === "error" && "Could not load diff. Try again."}
-              </div>
-            )}
-            {diff && diff.diff.trim().length > 0 && <Box title={<><FileCode2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /> Diff ({diff.files.length} files)</>}><pre className="p-3.5 font-mono text-[11.5px] leading-relaxed overflow-x-auto max-h-96 bg-[var(--bg-inset)] m-0">{diff.diff.split("\n").map((l, i) => <div key={i} className={l.startsWith("+") ? "text-[var(--ok)]" : l.startsWith("-") ? "text-[var(--danger)]" : l.startsWith("@@") ? "text-[var(--info)]" : "text-[var(--text-secondary)]"}>{l}</div>)}</pre></Box>}
-            {mateInitiatives.length > 0 && (
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
-                <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">Initiative</span>
-                <select aria-label="Card initiative" value={card.initiativeId ?? ""} disabled={busy} onChange={(e) => void runAction(async () => { setCard((await api.assignCardInitiative(card.id, e.target.value || null)).card); })} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[12.5px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)] cursor-pointer"><option value="">Ungrouped</option>{mateInitiatives.map((init) => <option key={init.id} value={init.id}>{init.title}</option>)}</select>
-              </div>
-            )}
-            {(needsCards.length > 0 || unblocksCards.length > 0) && <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden"><DepList title="Needs" cards={needsCards} onOpenCard={onOpenCard} /><DepList title="Unblocks" cards={unblocksCards} onOpenCard={onOpenCard} /></section>}
-            {workerLogs.length > 0 && <Box title={<><Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" /> Worker Activity</>}><div className="divide-y divide-[var(--border-hairline)]">{workerLogs.map((log) => <div key={log.id} className="px-4 py-3 space-y-1.5"><div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]"><span className="font-medium capitalize">{log.role}</span><span>{new Date(log.ts).toLocaleTimeString()}</span></div><div className="text-[12.5px] text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed">{log.text}</div></div>)}</div></Box>}
-            {entries.length > 0 && (
-              <Box title="Timeline">
-                <div className="divide-y divide-[var(--border-hairline)]">
-                  {entries.map((e) => (
-                    <div key={e.id} className="px-4 py-2.5 space-y-1">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]"><span><span className="font-medium text-[var(--text-secondary)]">{e.by}</span> · {e.kind}</span><span>{new Date(e.createdAt).toLocaleTimeString()}</span></div>
-                      <div className="text-[12.5px] text-[var(--text-primary)] whitespace-pre-wrap">{displayText(e.text, (e.meta?.attachments ?? []) as Attachment[])}<AttachmentChips files={e.meta?.attachments as Attachment[] | undefined} /></div>
-                    </div>
-                  ))}
-                </div>
-              </Box>
-            )}
-            {isOpen && !isCaptainHeld && <CardReply card={card} busy={busy} onReply={(text, attachments) => void runAction(async () => { const r = await api.replyCard(card.id, text, attachments); setCard(r.card); setEntries((prev) => [...prev, r.entry]); })} />}
-          </div>
+    <div ref={root} className="relative shrink-0" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
+      <button ref={trigger} type="button" disabled={busy} title="Card actions" aria-label="Card actions" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((v) => !v)} className="fleet-press inline-grid size-[44px] sm:size-8 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"><Ellipsis className="h-4 w-4" aria-hidden="true" /></button>
+      {open && (
+        <div ref={menu} id={id} role="menu" aria-label="Card actions" onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }} className="absolute right-0 top-full z-30 mt-1 min-w-[152px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-popover)]">
+          <button type="button" role="menuitem" disabled={busy} onClick={() => { close(); onCancel(); }} className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] focus:bg-[var(--danger-soft)] disabled:opacity-40">
+            <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Cancel card
+          </button>
         </div>
       )}
     </div>
+  );
+}
+
+export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
+  const streamKey = `card:${cardId}`;
+  const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]);
+  const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamTime, setStreamTime] = useState<number>(), [streamLoaded, setStreamLoaded] = useState(false);
+  const [earlier, setEarlier] = useState<number | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const revision = useRef(0), conversationId = card?.conversationId ?? null;
+
+  useEffect(() => {
+    let active = true;
+    api.getCardDetail(cardId).then((res) => { if (active) { setCard(res.card); setEntries(res.entries); } }).catch(() => {});
+    return () => { active = false; };
+  }, [cardId, refreshTick]);
+
+  useEffect(() => {
+    if (!conversationId) { setRows([]); setRawStream(undefined); setEarlier(null); setStreamLoaded(false); return; }
+    setStreamLoaded(false);
+    const events = new EventSource(`/api/events?cardId=${encodeURIComponent(cardId)}`);
+    events.addEventListener("worker.stream", (event) => {
+      const update = JSON.parse(event.data) as WorkerUpdate;
+      if (update.cardId !== cardId || update.conversationId !== conversationId) return;
+      if (update.reset) { revision.current += 1; setEarlier(update.earlier); setRows(update.messages); }
+      else if (update.messages.length) setRows((prev) => [...prev, ...update.messages]);
+      setRawStream(update.stream);
+      setStreamTime(update.serverTime ?? Date.now());
+      setStreamLoaded(true);
+    });
+    return () => { revision.current += 1; events.close(); };
+  }, [cardId, conversationId]);
+
+  const workerChat = useMemo(() => (conversationId ? buildWorkerChat(rows, rawStream, streamKey) : null), [conversationId, rows, rawStream, streamKey]);
+
+  useEffect(() => {
+    if (workerChat) { publishStream(workerChat.liveStream, streamTime ?? Date.now()); return; }
+    if (!card) return;
+    publishStream({ mateId: streamKey, busy: card.state === "running", partialText: "", partialThinking: "", activeTools: [], startedAt: card.runningSince ?? card.updatedAt }, Date.now());
+  }, [workerChat, streamTime, card, streamKey]);
+
+  useEffect(() => () => { publishStream({ mateId: streamKey, busy: false, partialText: "", partialThinking: "", activeTools: [] }, Date.now()); }, [streamKey]);
+
+  const loadEarlier = useCallback(async () => {
+    if (earlier === null || !conversationId) return;
+    const rev = revision.current;
+    const page = await api.getWorkerTrace(cardId, earlier);
+    if (rev !== revision.current || page.conversationId !== conversationId) return;
+    setEarlier(page.earlier);
+    setRows((prev) => [...page.messages, ...prev]);
+  }, [cardId, conversationId, earlier]);
+
+  const handleSend = useCallback(async (text: string, mode?: "steer", attachments?: string[]) => {
+    setError(null);
+    const res = await api.sendCardMessage(cardId, text, mode, attachments);
+    setCard(res.card);
+    await onRefresh();
+  }, [cardId, onRefresh]);
+
+  const handleStop = useCallback(() => {
+    void api.stopCard(cardId).then(() => onRefresh()).catch(() => {});
+  }, [cardId, onRefresh]);
+
+  const handleCancel = useCallback(async () => {
+    setBusy(true); setError(null);
+    try { setCard((await api.cancelCard(cardId, "Canceled by captain")).card); await onRefresh(); }
+    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    finally { setBusy(false); }
+  }, [cardId, onRefresh]);
+
+  if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">Loading {cardId}...</div>;
+
+  const isCaptainHeld = card.state === "held" && card.holder === "captain", isOpen = card.state !== "done" && card.state !== "canceled";
+  const messages = workerChat ? workerChat.messages : entryMessages(card, entries);
+  const inlineItems: Array<{ ts: number; element: ReactElement }> = [];
+  if (isCaptainHeld) {
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.cardUi?.promptId ?? card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+  } else if (card.cardUi?.openui || card.cardUi?.canvas) {
+    inlineItems.push({
+      ts: Number.MAX_SAFE_INTEGER,
+      element: (
+        <GenerativeUI
+          key={card.cardUi.promptId ?? `${card.id}-ui`}
+          openui={card.cardUi.openui}
+          canvas={card.cardUi.canvas}
+          uiState={card.cardUi.uiState}
+          onStateChange={(p) => void onUiStateChange(card.id, p)}
+          annotatable={isOpen}
+          targetMateLabel={card.id}
+          title={card.title}
+          onIterate={isOpen ? async ({ annotations, reply, uiState }) => {
+            const lines = [reply?.trim(), ...annotations.map((a, i) => `${i + 1}. [${a.targetLabel}]${a.quote ? ` ("${a.quote}")` : ""}: ${a.comment}`), Object.keys(uiState).length ? `Interactive state: ${JSON.stringify(uiState)}` : ""].filter(Boolean);
+            if (lines.length) await handleSend(lines.join("\n"), "steer");
+          } : undefined}
+        />
+      ),
+    });
+  }
+
+  return (
+    <ChatView
+      mateId={card.id}
+      mateName={card.id}
+      streamKey={streamKey}
+      composerKey={`card:${card.id}`}
+      composerLabel={card.id}
+      messages={messages}
+      inlineItems={inlineItems}
+      hasEarlier={Boolean(conversationId && earlier !== null)}
+      onEarlier={loadEarlier}
+      onSend={handleSend}
+      onStop={handleStop}
+      onOpenCard={onOpenCard}
+      onOpenFleetSetup={onOpenFleetSetup}
+      emptyState={conversationId && !streamLoaded ? <div className="text-[13px] text-[var(--text-muted)]">Loading {card.id}...</div> : <div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h2><p className="text-[14.5px] text-[var(--text-muted)]">Send a message to {card.id}.</p></div>}
+      header={(scrolled) => (
+        <>
+          <header className={`min-h-14 sm:h-14 shrink-0 px-4 sm:px-7 py-2 sm:py-0 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <SidebarOpenButton />
+              <button type="button" onClick={onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] sm:size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
+              <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-mono text-[12px] text-[var(--text-muted)] shrink-0">{card.id}</span>
+                  <h1 className="min-w-0 truncate text-[14.5px] sm:text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h1>
+                </div>
+                <div className="mt-0.5 sm:mt-0 shrink-0"><CardStatusLabel card={card} pill /></div>
+              </div>
+            </div>
+            {isOpen && <CardActionsMenu busy={busy} onCancel={() => void handleCancel()} />}
+          </header>
+          {error && <div role="alert" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--danger)]">{error}</div>}
+        </>
+      )}
+    />
   );
 }

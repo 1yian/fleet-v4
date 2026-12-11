@@ -793,12 +793,11 @@ async function run() {
     })();
 
     const [oauthInit, workerCardId] = await Promise.all([dagAndInitiativesPromise, repoAndWorkerPromise, lanesReadyPromise]);
-    await page.clickText("aside button", "Engineering"); await page.waitForText("Lane configuration"); await page.waitForText("Ship clean, verified code"); await page.screenshot(join(SHOTS_DIR, "02c-lane-view.png"));
+    await page.clickText("aside button", "Engineering"); await page.waitFor('document.querySelector("main header h1")?.textContent === "Engineering"', "Engineering lane chat"); await page.waitForSelector('textarea[placeholder="Message Engineering..."]'); await page.screenshot(join(SHOTS_DIR, "02c-lane-view.png"));
     await page.waitForText("OAuth rollout verification");
     await page.clickText("aside button", "OAuth rollout verification");
-    await page.waitForText("Needs (2)");
-    await page.waitForSelector('select[aria-label="Card initiative"]');
-    assert(await page.eval<string>(`document.querySelector('select[aria-label="Card initiative"]')?.value ?? ""`) === oauthInit.id, "Card detail must keep initiative assignment");
+    await page.waitFor('document.querySelector("main header h1")?.textContent === "OAuth rollout verification"', "Card chat view");
+    assert(runtime.cards.list({ mate: "firstmate" }).find((c) => c.title === "OAuth rollout verification")?.initiativeId === oauthInit.id, "Card detail must keep initiative assignment");
     await page.screenshot(join(SHOTS_DIR, "02d-initiatives-and-deps.png"));
     await page.clickText("aside button", "Inbox"); await page.waitForText("Needs you (1)"); await page.waitForText(decisionCard.title); await page.screenshot(join(SHOTS_DIR, "03-inbox.png"));
     for (const label of ["Not now", "In 1 hour"]) await page.clickText("button", label);
@@ -1012,7 +1011,8 @@ async function run() {
     const demoHistoryCount = runtime.cards.list().filter((c) => c.mate === "firstmate" && c.project === "demo-app" && (c.state === "done" || c.state === "canceled")).length;
     for (let shown = 10; shown < demoHistoryCount && !(await page.eval<boolean>(hasTrace)); shown += 10) await showOlder(page, "demo-app");
     await page.clickSelector(traceButton); await page.waitForSelector(`${traceButton}[aria-current="page"]`);
-    await page.waitForSelector('main [aria-label="Worker transcript"] section');
+    await page.waitForSelector('main .fleet-user-message');
+    await page.waitForSelector(`main textarea[placeholder="Message ${workerCardId}..."]`);
     await page.clickSelector(`aside ${demoProject}`); await page.waitForSelector(`aside ${demoProject}[aria-current="page"]`); await page.waitForText("Project configuration");
     const home = 'aside nav[aria-label="Main navigation"] button:first-child', paletteTrigger = 'aside button[aria-label="Open command palette"]', palette = 'dialog[open] input[role="combobox"]', mobileNav = 'button[aria-label="Open navigation"]';
     await page.clickText(home, /^\s*Home/); await page.waitForSelector(`${home}[aria-current="page"]`);

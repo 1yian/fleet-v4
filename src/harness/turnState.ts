@@ -176,7 +176,22 @@ export function monitorWorker(sample: () => Promise<string>, flag: () => void, i
 }
 
 type Owner = { cardId: string; conversationId: string; mateId: string };
-export type WorkerUpdate = Owner & { reset: boolean; earlier: number | null; messages: ChatMessage[]; stream: LiveStreamState };
+export type WorkerUpdate = Owner & { reset: boolean; earlier: number | null; serverTime: number; messages: ChatMessage[]; stream: LiveStreamState };
+
+export function summarizeToolCall(name: string, args: Record<string, unknown>): string {
+  const s = (k: string) => (typeof args[k] === "string" ? args[k] : "");
+  if (name === "bash") {
+    const cmd = s("command").trim().split("\n")[0];
+    if (cmd) return `$ ${cmd.slice(0, 88)}`;
+    const jobId = s("jobId").trim();
+    if (jobId) return args["kill"] ? `$ kill ${jobId}` : `$ wait ${jobId}`;
+    return "Run shell command";
+  }
+  if (name === "read" || name === "write" || name === "edit") return `${name[0]!.toUpperCase()}${name.slice(1)} ${s("path") ? s("path").slice(0, 72) : "file"}`;
+  if (name === "zoom") return args["id"] !== undefined ? `Zoom history #${String(args["id"])}` : "Browse history";
+  if (name === "captain_zoom") return args["id"] !== undefined ? `Captain zoom #${String(args["id"])}` : "Browse captain chat";
+  return name === "codemode" ? "Run codemode script" : name === "web_fetch" ? (s("url") ? `Fetch ${s("url").slice(0, 72)}` : "Fetch web page") : name.replaceAll("_", " ");
+}
 
 function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): ChatMessage[] {
   const msg = entry.model?.[0]; if (!msg || msg.role === "system") return [];
@@ -197,8 +212,10 @@ function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): C
     if (b.type === "text") return [{ ...part, text: clean(b.text) }];
     if (b.type === "thinking") return [{ ...part, thinking: clean(b.thinking), durationMs: msg.durationMs }];
     if (b.type !== "toolCall") return [];
-    const input = b.name === "bash" && typeof b.arguments.command === "string" ? clean(b.arguments.command) : clean(JSON.stringify(b.arguments, (_, v: unknown) => (typeof v === "string" ? clean(v) : v), 2));
-    return [{ ...part, tools: [{ id: b.id, name: clean(b.name), summary: clean(b.name), input, output: "", status: "running", startedAt: msg.timestamp + (msg.durationMs ?? 0) }] }];
+    const shell = b.name === "bash" && typeof b.arguments.command === "string" ? clean(b.arguments.command) : undefined;
+    const input = shell ?? clean(JSON.stringify(b.arguments, (_, v: unknown) => (typeof v === "string" ? clean(v) : v), 2));
+    const summary = clean(summarizeToolCall(b.name, shell === undefined ? b.arguments : { ...b.arguments, command: shell }));
+    return [{ ...part, tools: [{ id: b.id, name: clean(b.name), summary, input, output: "", status: "running", startedAt: msg.timestamp + (msg.durationMs ?? 0) }] }];
   });
 }
 
@@ -214,11 +231,33 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
     const reset = initial || Number(view.before ?? 0) > newest, snap = generationSnapshot(view), live = view.docs["pi.live"] as LiveState | undefined;
     const messages = view.entries.filter((e) => reset || e.id > newest).flatMap((e) => traceRow(e, owner, scrubber));
     newest = view.entries.at(-1)?.id ?? newest;
+    const callMeta = new Map<string, { summary: string; input: string; startedAt: number }>();
+    for (const entry of view.entries) {
+      const msg = entry.model?.[0];
+      if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
+      for (const b of msg.content) {
+        if (b.type !== "toolCall") continue;
+        const shell = b.name === "bash" && typeof b.arguments.command === "string" ? scrubber.scrubText(b.arguments.command) : undefined;
+        callMeta.set(b.id, {
+          summary: scrubber.scrubText(summarizeToolCall(b.name, shell === undefined ? b.arguments : { ...b.arguments, command: shell })),
+          input: shell ?? scrubber.scrubText(JSON.stringify(b.arguments, (_, v: unknown) => (typeof v === "string" ? scrubber.scrubText(v) : v), 2)),
+          startedAt: msg.timestamp + (msg.durationMs ?? 0),
+        });
+      }
+    }
+    const activeTools = (live?.tools ?? []).filter((s) => s.status !== "done").map((s) => {
+      const meta = callMeta.get(s.callId);
+      return { id: s.callId, name: scrubber.scrubText(s.name), summary: meta?.summary ?? scrubber.scrubText(s.name), status: "running" as const, startedAt: meta?.startedAt ?? 0, input: meta?.input ?? "", output: scrubber.scrubText(s.output ?? "") };
+    });
+    const busy = Boolean(live?.run || live?.generation);
+    const runFirst = live?.run?.first;
+    const runStartedAt = runFirst === undefined ? undefined : view.entries.find((e) => e.id >= runFirst && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
+    const startedAt = runStartedAt ?? live?.generation?.message?.timestamp ?? activeTools.find((t) => t.startedAt > 0)?.startedAt;
     publish({
-      ...owner, reset, earlier: view.before ?? null, messages,
+      ...owner, reset, earlier: view.before ?? null, serverTime: Date.now(), messages,
       stream: {
-        mateId: owner.mateId, busy: Boolean(live?.run || live?.generation), partialText: scrubber.scrubText(snap.partialText), partialThinking: scrubber.scrubText(snap.partialThinking), thinkingActive: snap.thinkingActive, startedAt: live?.generation?.message?.timestamp,
-        activeTools: (live?.tools ?? []).filter((s) => s.status !== "done").map((s) => ({ id: s.callId, name: scrubber.scrubText(s.name), summary: scrubber.scrubText(s.name), status: "running" as const, startedAt: 0, input: "", output: scrubber.scrubText(s.output ?? "") })),
+        mateId: `card:${owner.cardId}`, busy, partialText: scrubber.scrubText(snap.partialText), partialThinking: scrubber.scrubText(snap.partialThinking), thinkingActive: snap.thinkingActive, startedAt,
+        activeTools,
       },
     });
   };

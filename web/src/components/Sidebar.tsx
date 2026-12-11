@@ -8,7 +8,7 @@ import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
 
 export type NavView =
-  | { kind: "inbox" } | { kind: "routines" } | { kind: "lane"; laneId: string } | { kind: "project"; projectId: string; mateId: string }
+  | { kind: "inbox" } | { kind: "routines" } | { kind: "project"; projectId: string; mateId: string }
   | { kind: "chat"; mateId: string } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
 
 interface Props {

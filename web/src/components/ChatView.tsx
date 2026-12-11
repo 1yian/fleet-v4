@@ -1,7 +1,7 @@
-import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
 import { api } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
@@ -14,14 +14,19 @@ import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
 
 interface ChatProps {
-  mateId: string; mateName: string; messages: ChatMessage[]; cards: Card[]; captainDecisions: CaptainDecision[]; hasEarlier?: boolean; onEarlier: (mateId: string) => Promise<void>;
-  diagnostics?: DiagnosticsReport; projectCount: number; machineCount: number;
+  mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; captainDecisions?: CaptainDecision[]; hasEarlier?: boolean; onEarlier?: (mateId: string) => Promise<void>;
+  streamKey?: string; composerKey?: `chat:${string}` | `card:${string}`; composerLabel?: string; onStop?: () => void; onBack?: () => void;
+  header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: Array<{ ts: number; element: ReactElement }>;
+  diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
   onSend: (text: string, mode?: "steer", attachments?: string[]) => Promise<void>;
-  onChatUiState: (messageId: string, patch: Record<string, unknown>) => Promise<void>; onResolveCard: (cardId: string, payload: CaptainAnswer) => Promise<void>;
-  onSnoozeCard: (cardId: string, durationMs: number | null, reason: string) => Promise<void>; onUnsnoozeCard: (cardId: string) => Promise<void>;
-  onCardUiState: (cardId: string, patch: Record<string, unknown>) => Promise<void>; onOpenCard: (cardId: string) => void;
-  onOpenSettings: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
-  onOpenFleetSetup: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
+  onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
+  onResolveCard?: (cardId: string, payload: CaptainAnswer) => Promise<void>;
+  onSnoozeCard?: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
+  onUnsnoozeCard?: (cardId: string) => Promise<void>;
+  onCardUiState?: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onOpenCard?: (cardId: string) => void;
+  onOpenSettings?: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
+  onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
 }
 export type FleetNav = Partial<Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">>;
 type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
@@ -274,14 +279,14 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, animateAf
 
 const composerAction = (busy: boolean, text: string, trigger: "button" | "enter" | "escape" = "button") => trigger === "escape" ? (busy ? "stop" : "none") : text.trim() ? "send" : busy && trigger === "button" ? "stop" : "none";
 
-function MateReply({ mateId, ...nav }: { mateId: string } & FleetNav) {
-  const s = useMateStream(mateId, (state) => state);
+function MateReply({ streamKey, ...nav }: { streamKey: string } & FleetNav) {
+  const s = useMateStream(streamKey, (state) => state);
   if (!s?.busy) return null;
   const { fleet, other, hiddenSummaries } = splitTools(s.activeTools);
   return <div className="space-y-2.5 fleet-msg-enter"><ActivityDrawer thinking={s.partialThinking} thinkingActive={s.thinkingActive} tools={other} hiddenSummaries={hiddenSummaries} startedAt={s.startedAt} key={s.startedAt} now={serverNow} live /><TurnContent fleet={fleet} blocks={s.turnContent} nav={nav} text={s.partialText} live /></div>;
 }
 
-function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: Pick<ChatProps, "mateName" | "onSend"> & { busy: boolean }; stopChat: () => void; onSubmit: () => void }) {
+function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: ChatProps["onSend"]; busy: boolean }; stopChat: () => void; onSubmit: () => void }) {
   const { draft, setDraft, restoreCursor } = composer, input = draft.text, [sendFailed, setSendFailed] = useState(false), textarea = useRef<HTMLTextAreaElement>(null);
   const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => { textarea.current = el; restoreCursor(el); }, [restoreCursor]);
   useEffect(() => { const el = textarea.current; if (!el || CSS.supports("field-sizing", "content")) return; el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; }, [input]);
@@ -294,7 +299,7 @@ function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: Return
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
     {sendFailed && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">Chat request failed. Check the conversation before resending.</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
-    <textarea ref={attachTextarea} value={input} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (composerAction(chat.busy, content, "enter") === "send") e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={`Message ${chat.mateName}`} placeholder={`Message ${chat.mateName}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
+    <textarea ref={attachTextarea} value={input} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (composerAction(chat.busy, content, "enter") === "send") e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={`Message ${chat.label}`} placeholder={`Message ${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
       <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} /></div>
@@ -314,16 +319,21 @@ class PreservePageAnchor extends Component<AnchorProps> {
 }
 
 export function ChatView(p: ChatProps) {
-  const busy = useMateStream(p.mateId, (s) => !!s?.busy), streamStartedAt = useMateStream(p.mateId, (s) => (s?.busy ? s.startedAt : undefined)), loadingEarlier = useRef(false), [scrolled, setScrolled] = useState(false), [showScrollBottom, setShowScrollBottom] = useState(false);
+  const streamKey = p.streamKey ?? p.mateId, composerKey = p.composerKey ?? `chat:${p.mateId}`, composerLabel = p.composerLabel ?? p.mateName;
+  const busy = useMateStream(streamKey, (s) => !!s?.busy), streamStartedAt = useMateStream(streamKey, (s) => (s?.busy ? s.startedAt : undefined)), loadingEarlier = useRef(false), [scrolled, setScrolled] = useState(false), [showScrollBottom, setShowScrollBottom] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null), contentRef = useRef<HTMLDivElement>(null), chatRef = useRef<HTMLDivElement>(null), pinned = useRef(true), lastScrollTop = useRef(0), initialTail = useRef<string | undefined>(undefined);
   const delivered: ChatMessage[] = [], pending: ChatMessage[] = [];
   for (const msg of p.messages) (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
-  const latest = new Map(p.captainDecisions.map(({ card, seq }) => [card.id, seq])), cards = new Map(p.cards.map((c) => [c.id, c])), since = delivered[0]?.ts ?? p.messages[0]?.ts ?? Infinity;
-  const decisions: DecisionRow[] = p.captainDecisions.flatMap(({ seq, ts, card }) => {
-    if (p.mateId !== "firstmate" && card.mate !== p.mateId) return [];
-    const current = cards.get(card.id), pendingDecision = latest.get(card.id) === seq && current?.state === "held" && current.holder === "captain" && current.cardUi?.promptId === card.cardUi?.promptId;
-    return !pendingDecision && ts < since ? [] : [{ ts, element: <DecisionCardSurface key={`decision-${seq}`} card={pendingDecision ? current : card} resolved={!pendingDecision} onResolve={p.onResolveCard} onSnooze={p.onSnoozeCard} onUnsnooze={p.onUnsnoozeCard} onUiStateChange={p.onCardUiState} onOpenCard={p.onOpenCard} /> }];
-  });
+  const captainDecisions = p.captainDecisions ?? [], cardList = p.cards ?? [];
+  const latest = new Map(captainDecisions.map(({ card, seq }) => [card.id, seq])), cards = new Map(cardList.map((c) => [c.id, c])), since = delivered[0]?.ts ?? p.messages[0]?.ts ?? Infinity;
+  const decisions: DecisionRow[] = [
+    ...captainDecisions.flatMap(({ seq, ts, card }) => {
+      if (p.mateId !== "firstmate" && card.mate !== p.mateId) return [];
+      const current = cards.get(card.id), pendingDecision = latest.get(card.id) === seq && current?.state === "held" && current.holder === "captain" && current.cardUi?.promptId === card.cardUi?.promptId;
+      return !pendingDecision && ts < since ? [] : [{ ts, element: <DecisionCardSurface key={`decision-${seq}`} card={pendingDecision ? current : card} resolved={!pendingDecision} onResolve={p.onResolveCard!} onSnooze={p.onSnoozeCard!} onUnsnooze={p.onUnsnoozeCard!} onUiStateChange={p.onCardUiState!} onOpenCard={p.onOpenCard} /> }];
+    }),
+    ...(p.inlineItems ?? []),
+  ];
   const isEmpty = p.messages.length === 0 && !busy && decisions.length === 0;
   initialTail.current ??= delivered.at(-1)?.id;
   const scrollToBottom = useCallback(() => { pinned.current = true; setShowScrollBottom(false); const vp = scrollRef.current; if (vp) { vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; } }, []);
@@ -334,40 +344,62 @@ export function ChatView(p: ChatProps) {
     const follow = () => { if (!pinned.current) return; vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; };
     follow(); const ro = new ResizeObserver(follow); ro.observe(vp); ro.observe(content); return () => ro.disconnect();
   }, [isEmpty]);
-  const stopChat = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
+  const defaultStop = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
+  const stopChat = p.onStop ?? defaultStop;
   useEffect(() => {
     if (composerAction(busy, "", "escape") !== "stop") return;
     const onKeyDown = (e: KeyboardEvent) => { if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || (e.target !== document.body && !(e.target instanceof Node && chatRef.current?.contains(e.target)))) return; e.preventDefault(); stopChat(); };
     window.addEventListener("keydown", onKeyDown); return () => window.removeEventListener("keydown", onKeyDown);
   }, [busy, stopChat]);
+  const isFirstMate = p.mateId === "firstmate" && !p.header;
   const issues = (p.diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
-  const prompts = p.projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
-  const projectLabel = `${p.projectCount} ${p.projectCount === 1 ? "project" : "projects"}`, machineLabel = `${p.machineCount} ${p.machineCount === 1 ? "machine" : "machines"}`;
-  const draftComposer = useComposerDraft(`chat:${p.mateId}`), composer = <ChatComposer composer={draftComposer} chat={{ mateName: p.mateName, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
+  const projectCount = p.projectCount ?? 0, machineCount = p.machineCount ?? 0;
+  const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
+  const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
+  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer composer={draftComposer} chat={{ label: composerLabel, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
   return <div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
-    <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
-      <div className="flex items-center gap-2 min-w-0"><SidebarOpenButton /><h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] truncate">{p.mateName}</h1></div>
-      <div className="flex shrink-0 items-center">
-        {issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings("general")} aria-label={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issues.length} {issues.length === 1 ? "issue" : "issues"}</span></button>}
-        <button type="button" onClick={() => p.onOpenSettings("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>
-      </div>
-    </header>
+    {p.header ? p.header(scrolled) : (
+      <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <SidebarOpenButton />
+          {!isFirstMate && p.onBack && <button type="button" onClick={p.onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] place-items-center rounded-lg sm:size-8 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>}
+          <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] truncate">{p.mateName}</h1>
+        </div>
+        {isFirstMate && p.onOpenSettings && (
+          <div className="flex shrink-0 items-center">
+            {issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings!("general")} aria-label={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issues.length} {issues.length === 1 ? "issue" : "issues"}</span></button>}
+            <button type="button" onClick={() => p.onOpenSettings!("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>
+          </div>
+        )}
+      </header>
+    )}
     <div className={`flex min-h-0 flex-1 flex-col ${isEmpty ? "fleet-view-enter items-center justify-center gap-6 overflow-y-auto px-5 pb-14 sm:px-7" : ""}`}>
       {isEmpty ? (
-        <div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[var(--text-primary)]">{p.mateId === "firstmate" ? "What are we working on, captain?" : p.mateName}</h2>{p.projectCount === 0 ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">No projects connected yet. Tell me a repo name or URL to clone one in, or <button type="button" onClick={() => p.onOpenSettings("projects")} className="text-[var(--text-primary)] underline underline-offset-4 hover:text-[var(--brand)] transition-colors cursor-pointer">configure in Settings</button>.</p> : <p className="text-[14.5px] text-[var(--text-muted)]">{p.projectCount} {p.projectCount === 1 ? "project" : "projects"} across {p.machineCount} {p.machineCount === 1 ? "machine" : "machines"}.</p>}</div>
+        p.emptyState !== undefined ? p.emptyState : (
+          <div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center">
+            <h2 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[var(--text-primary)]">{isFirstMate ? "What are we working on, captain?" : p.mateName}</h2>
+            {isFirstMate ? (
+              projectCount === 0
+                ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">No projects connected yet. Tell me a repo name or URL to clone one in, or <button type="button" onClick={() => p.onOpenSettings?.("projects")} className="text-[var(--text-primary)] underline underline-offset-4 hover:text-[var(--brand)] transition-colors cursor-pointer">configure in Settings</button>.</p>
+                : <p className="text-[14.5px] text-[var(--text-muted)]">{projectCount} {projectCount === 1 ? "project" : "projects"} across {machineCount} {machineCount === 1 ? "machine" : "machines"}.</p>
+            ) : (
+              <p className="text-[14.5px] text-[var(--text-muted)]">Start a conversation with {p.mateName}.</p>
+            )}
+          </div>
+        )
       ) : <div ref={scrollRef} onScroll={() => {
         const el = scrollRef.current; if (!el) return;
         setScrolled(el.scrollTop > 4); const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
         if (dist <= 1) pinned.current = true;
         else if (el.scrollTop < lastScrollTop.current) pinned.current = false;
         lastScrollTop.current = el.scrollTop;
-        if (el.scrollTop < 240 && dist > 96 && p.hasEarlier && !loadingEarlier.current) { loadingEarlier.current = true; void p.onEarlier(p.mateId).catch(() => {}).finally(() => { loadingEarlier.current = false; }); }
+        if (el.scrollTop < 240 && (dist > 96 || !pinned.current) && p.hasEarlier && p.onEarlier && !loadingEarlier.current) { loadingEarlier.current = true; void p.onEarlier(p.mateId).catch(() => {}).finally(() => { loadingEarlier.current = false; }); }
         setShowScrollBottom(!pinned.current);
       }} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
-          <ActivityTranscript key={p.mateId}>
+          <ActivityTranscript key={streamKey}>
             <PreservePageAnchor first={delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
-            <MateReply mateId={p.mateId} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
+            <MateReply streamKey={streamKey} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
             {pending.map((msg) => <MessageRow key={msg.id} msg={msg} mateName={p.mateName} animate last={false} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />)}
           </ActivityTranscript>
           <div className="h-1" />
@@ -377,7 +409,7 @@ export function ChatView(p: ChatProps) {
         {!isEmpty && <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} tabIndex={showScrollBottom ? 0 : -1} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-14 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>}
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>
-      {isEmpty && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => void p.onSend(prompt)} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
+      {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => void p.onSend(prompt)} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
   </div>;
 }

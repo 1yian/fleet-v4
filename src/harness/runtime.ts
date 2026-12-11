@@ -43,7 +43,7 @@ import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
-import { ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, turnTranscript, watchWorkerTrace, workerNudge, workerSettlement, type ChatTurnBlock } from "./turnState.ts";
+import { ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, turnTranscript, watchWorkerTrace, workerNudge, workerSettlement, type ChatTurnBlock } from "./turnState.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
 const slugify = (raw: string) => raw.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-").replace(/^-|-$/gu, "");
@@ -79,21 +79,6 @@ export interface LiveStreamState {
   readonly mateId: string; readonly busy: boolean; readonly partialText: string; readonly partialThinking: string;
   readonly thinkingActive?: boolean; readonly activeTools: ChatToolTrace[]; readonly turnContent?: ChatTurnBlock[];
   readonly model?: string; readonly startedAt?: number;
-}
-
-function summarizeToolCall(name: string, args: Record<string, unknown>): string {
-  const s = (k: string) => (typeof args[k] === "string" ? args[k] : "");
-  if (name === "bash") {
-    const cmd = s("command").trim().split("\n")[0];
-    if (cmd) return `$ ${cmd.slice(0, 88)}`;
-    const jobId = s("jobId").trim();
-    if (jobId) return args["kill"] ? `$ kill ${jobId}` : `$ wait ${jobId}`;
-    return "Run shell command";
-  }
-  if (name === "read" || name === "write" || name === "edit") return `${name[0]!.toUpperCase()}${name.slice(1)} ${s("path") ? s("path").slice(0, 72) : "file"}`;
-  if (name === "zoom") return args["id"] !== undefined ? `Zoom history #${String(args["id"])}` : "Browse history";
-  if (name === "captain_zoom") return args["id"] !== undefined ? `Captain zoom #${String(args["id"])}` : "Browse captain chat";
-  return name === "codemode" ? "Run codemode script" : name === "web_fetch" ? (s("url") ? `Fetch ${s("url").slice(0, 72)}` : "Fetch web page") : name.replaceAll("_", " ");
 }
 
 function extractBlocks(content: unknown, kind: "text" | "thinking"): string {
@@ -153,7 +138,7 @@ export class FleetRuntime {
   private readonly liveStreams = new Map<string, LiveStreamState>();
   private readonly activeWorkers = new Map<string, Promise<void>>(); private readonly deferredCleanup = new Set<string>();
   private readonly inFlightWorkerTools = new Map<string, Set<string>>();
-  private readonly workerCheckpoints = new Map<string, () => void>(); private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
+  private readonly workerCheckpoints = new Map<string, () => void>(); private readonly activeWorkerAborts = new Map<string, () => Promise<void>>(); private readonly cardChatAborts = new Map<string, () => Promise<void>>();
   private readonly workerLeaseRenewers = new Map<string, (leaseMs: number, immediate?: boolean) => void>();
   private readonly workerLogByCard = new Map<string, ChatMessage[]>(); private readonly dreamerAlerts = new Map<string, string[]>();
   private readonly placementRetries = new Map<string, number>();
@@ -1568,10 +1553,92 @@ export class FleetRuntime {
     return dispatchCaptainMsgId;
   }
 
-  runWorkerCard = (card: Card, resumeMessage?: string, pendingId?: SubmissionId, restored = false): Promise<void> => {
+  async sendCardMessage(cardId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[]): Promise<{ readonly card: Card; readonly delivered: "steer" | "resumed" | "followUp" | "reply" }> {
+    if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
+    const card = this.cards.get(cardId);
+    if (!card) throw new Error("Card not found");
+    const text = attachedText(rawText, attachments ?? []);
+    if (!text) throw new Error("Empty message.");
+    const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
+    const host = repo ? this.cardHost(card, repo) : undefined;
+    const isWorkerCard = Boolean(card.project && card.kindSource !== "mate:emit");
+
+    if (this.activeWorkers.has(cardId)) {
+      if (card.conversationId) {
+        const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT);
+        if (conv) {
+          const content = host ? await remoteAttachmentRefs(host, text) : text;
+          this.workerLeaseRenewers.get(cardId)?.(WORKER_ACTIVE_LEASE_MS, true);
+          await conv.submit({ type: "input", content, requestId: `captain-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`, whenBusy }, BACKGROUND_CONTEXT);
+          return { card: this.cards.get(cardId) ?? card, delivered: "steer" };
+        }
+      }
+      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: attachments?.length ? { attachments } : null }, null);
+      return { card: this.cards.get(cardId) ?? card, delivered: "reply" };
+    }
+
+    if (isWorkerCard && card.state !== "done" && card.state !== "canceled") {
+      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: attachments?.length ? { attachments } : null }, null);
+      if (card.cardUi?.actions.length) this.cards.updateCardUi(cardId, { actions: [] });
+      this.cards.queue(cardId, { resetAttempts: true, holder: "worker" });
+      const claimed = !this.stopped && !this.activeWorkers.has(cardId) ? this.cards.claimCard(cardId) : null;
+      if (claimed) void this.runWorkerCard(claimed, text, undefined, false, true);
+      return { card: this.cards.get(cardId) ?? card, delivered: "resumed" };
+    }
+
+    if (card.conversationId) {
+      const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT);
+      if (conv) {
+        const worktreeAvailable = Boolean(card.worktreePath && (host?.sshTarget || existsSync(card.worktreePath)));
+        const content = host && worktreeAvailable ? await remoteAttachmentRefs(host, text) : text;
+        if (this.cardChatAborts.has(cardId)) {
+          await conv.submit({ type: "input", content, requestId: `captain-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`, whenBusy }, BACKGROUND_CONTEXT);
+          return { card: this.cards.get(cardId) ?? card, delivered: "steer" };
+        }
+        const sel = await this.router.resolve("default", { stickyKey: `card:${card.id}` });
+        if (!sel) throw new Error("No authenticated model available for worker.");
+        const convKey = String(conv.id);
+        const cwd = worktreeAvailable ? card.worktreePath! : homedir();
+        const skills = skillsFor("worker");
+        if (repo && worktreeAvailable && card.branchName) this.bindWorker(card, convKey, repo, card.worktreePath!, card.branchName, skills);
+        else {
+          this.conversationMeta.set(convKey, { role: "worker", skills, mateId: card.mate, parentId: card.mate, charter: "", memorySummary: "", cardId: card.id, repoId: repo?.id, dispatchCaptainMsgId: card.captainMsgId });
+          this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
+        }
+        await conv.configure({ maxTurns: null, model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd, extensions: this.workerExtensions }, BACKGROUND_CONTEXT);
+        this.activeTurnTools.set(convKey, new Map());
+        this.cardChatAborts.set(cardId, async () => { await conv.abort(BACKGROUND_CONTEXT).catch(() => {}); });
+        const sub = await conv.submit({ type: "input", content, requestId: `captain-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`, whenBusy }, BACKGROUND_CONTEXT);
+        const track: Promise<void> = sub.wait(BACKGROUND_CONTEXT).then(() => {}, () => {}).finally(() => {
+          this.activeTurnTools.delete(convKey);
+          this.cardChatAborts.delete(cardId);
+          this.revokeConvAxiToken(convKey);
+          this.backgroundTicks.delete(track);
+        });
+        this.backgroundTicks.add(track);
+        return { card: this.cards.get(cardId) ?? card, delivered: "followUp" };
+      }
+    }
+
+    this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: attachments?.length ? { attachments } : null });
+    return { card: this.cards.get(cardId) ?? card, delivered: "reply" };
+  }
+
+  async stopCardWorker(cardId: string): Promise<void> {
+    const card = this.cards.get(cardId);
+    if (!card) return;
+    if (card.state === "running" && this.activeWorkers.has(cardId)) {
+      this.cards.recordWorkerReport(cardId, card.epoch, { status: "stopped", summary: "Stopped by captain.", needs: "Send a message to resume." }, { synthetic: true });
+    }
+    const abort = this.activeWorkerAborts.get(cardId) ?? this.cardChatAborts.get(cardId);
+    if (abort) await abort();
+    else if (card.conversationId) await this.abortWorkerConversation(card.conversationId).catch(() => {});
+  }
+
+  runWorkerCard = (card: Card, resumeMessage?: string, pendingId?: SubmissionId, restored = false, directMessage = false): Promise<void> => {
     const active = this.activeWorkers.get(card.id);
     if (active) return active;
-    const promise = this.driveWorker(card, resumeMessage, pendingId, restored).finally(() => {
+    const promise = this.driveWorker(card, resumeMessage, pendingId, restored, directMessage).finally(() => {
       this.activeWorkers.delete(card.id);
       if (this.deferredCleanup.delete(card.id)) { const latest = this.cards.get(card.id); if (latest) this.removeCardWorktree(latest); }
     });
@@ -1658,7 +1725,7 @@ export class FleetRuntime {
     this.placementLock = run.catch(() => {}); return run;
   }
 
-  private async driveWorker(card: Card, resumeMessage: string | undefined, pendingId: SubmissionId | undefined, restored: boolean): Promise<void> {
+  private async driveWorker(card: Card, resumeMessage: string | undefined, pendingId: SubmissionId | undefined, restored: boolean, directMessage = false): Promise<void> {
     let workspace: Card | null = null;
     let lastRenewAt = 0, watch: Awaited<ReturnType<Conversation["watch"]>> | undefined, workerConvKey: string | undefined, stopMonitor: (() => void) | undefined;
     const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < 5_000)) return; lastRenewAt = now; this.cards.renewLease(card.id, leaseMs); };

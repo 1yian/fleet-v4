@@ -129,7 +129,7 @@ try {
 
     await openViaSidebar(async () => {
       await page!.clickSelector('aside button[title="Release Mate"]');
-      await page!.waitFor('document.querySelector("main header")?.textContent?.includes("Lane configuration")', "Lane heading");
+      await page!.waitFor('document.querySelector("main header h1")?.textContent === "Release Mate"', "Lane heading");
     });
     rects.lane = await measureOpenMark();
 
@@ -194,7 +194,7 @@ try {
     await page.clickSelector('aside button[title="Switch to light mode"]');
     await page.waitFor('document.querySelector("aside svg[data-fleet-mark]")?.getAttribute("data-fleet-mark") === "light"', "light theme mark in sidebar");
     await page.clickSelector('aside button[aria-label="Close sidebar"]');
-    await page.waitFor('document.querySelector("main header svg[data-fleet-mark]")?.getAttribute("data-fleet-mark") === "light"', "light theme mark in collapsed header");
+    await page.waitFor('document.querySelector("main header svg[data-fleet-mark]")?.getAttribute("data-fleet-mark") === "light" && document.querySelector("aside")?.closest("[inert]")?.getBoundingClientRect().width === 0', "light theme mark in collapsed header");
     assert.deepEqual(await measureOpenMark(), rects.chat, "Light mode mark keeps identical coordinates");
 
     await page.setViewport(390, 844);

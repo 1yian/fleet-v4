@@ -132,8 +132,8 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, vie
         </li>
       );
     }
-    const target: NavView | null = project ? (project.id === null ? null : { kind: "project", projectId: project.id, mateId: project.mateId }) : lane ? { kind: "lane", laneId: lane.id } : null;
-    const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId : lane && ((view.kind === "chat" && view.mateId === lane.id) || (view.kind === "lane" && view.laneId === lane.id));
+    const target: NavView | null = project ? (project.id === null ? null : { kind: "project", projectId: project.id, mateId: project.mateId }) : lane ? { kind: "chat", mateId: lane.id } : null;
+    const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId : lane && view.kind === "chat" && view.mateId === lane.id;
     const machine = project?.id != null ? (project.hostId !== undefined ? (project.hostId ? hostLabel(project.hostId) : "Automatic") : "Not configured") : null;
     return (
       <li key={n.key}>

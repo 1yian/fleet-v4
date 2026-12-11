@@ -26,16 +26,17 @@ try {
     await page.goto(`http://127.0.0.1:${server.port}`);
     await page.clickText(`aside [data-card-id="${card.id}"] button[title]`, card.title);
     const headerText = 'document.querySelector("main header:has(h1)")?.innerText';
-    const headerActions = 'Array.from(document.querySelectorAll("main header:has(h1) button"), button => button.innerText.trim()).filter(Boolean)';
+    const headerActions = 'Array.from(document.querySelectorAll("main header:has(h1) button"), button => button.getAttribute("aria-label") || button.innerText.trim()).filter(Boolean)';
     await page.waitFor(`${headerText}?.includes("Running") && ${headerText}?.includes(${JSON.stringify(card.title)})`, "Running card detail");
     if (shot) await page.screenshot(shot);
-    assert.deepEqual(await page.eval(headerActions), ["Cancel"], "Running card header actions");
+    assert.deepEqual(await page.eval(headerActions), ["Back to Home", "Card actions"], "Running card header actions");
 
-    await page.clickText("main header:has(h1) button", /^\s*Cancel\s*$/u);
+    await page.clickSelector('main header:has(h1) button[aria-label="Card actions"]');
+    await page.clickText('main header:has(h1) [role="menu"] button', /^\s*Cancel card\s*$/u);
     await page.waitFor(`${headerText}?.includes("Canceled")`, "Canceled card detail");
-    assert.deepEqual(await page.eval(headerActions), [], "Canceled card header actions");
+    assert.deepEqual(await page.eval(headerActions), ["Back to Home"], "Canceled card header actions");
     assert.deepEqual(page.errors, [], "Browser errors");
-    console.log("PASS: Captain opens a Running card with only Cancel in its header, then cancels it.");
+    console.log("PASS: Captain opens a Running card with a minimal top bar and Cancel inside the ... menu, then cancels it.");
   } finally {
     await page?.close();
     server.stop(true);
