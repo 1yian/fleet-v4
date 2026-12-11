@@ -264,7 +264,7 @@ try {
   console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold with all pins + state.");
 
   await visualPage.getByRole("button", { name: "Open command palette" }).click();
-  await visualPage.getByRole("combobox", { name: "Search commands" }).fill(card.id);
+  await visualPage.getByRole("combobox", { name: "Search commands" }).fill(card!.id);
   await visualPage.getByRole("option").filter({ hasText: "Canvas Rollout Plan" }).click();
   await visualPage.getByRole("button", { name: "Cancel", exact: true }).click();
   await visualPage.getByText("Card canceled", { exact: true }).waitFor({ state: "visible" });
