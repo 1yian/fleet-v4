@@ -31,6 +31,8 @@ const INTERACTIVE_SELECTOR = [
   "optgroup",
   "label",
   "summary",
+  "video",
+  "audio",
   "[contenteditable]:not([contenteditable='false'])",
   "[data-fleet-no-annotate]",
   "[data-fleet-pin-ui]",

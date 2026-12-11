@@ -123,6 +123,10 @@ export const FLEET_OPENUI_SCHEMAS = {
     description: "Visual screenshot or image preview (use real local attachment URLs or data URIs)",
     props: z.object({ src: s, alt: s, caption: s.optional(), aspect: z.enum(["auto", "16:9", "4:3", "1:1"]).optional() }),
   },
+  Video: {
+    description: "Playable video clip preview with native controls (use real local attachment URLs)",
+    props: z.object({ src: s, caption: s.optional() }),
+  },
   Svg: {
     description: "Inline SVG illustration or architecture diagram (provide complete <svg viewBox=...> markup)",
     props: z.object({ markup: s, caption: s.optional(), height: num.optional() }),
@@ -167,7 +171,7 @@ export type FleetOpenUiName = keyof typeof FLEET_OPENUI_SCHEMAS;
 export const FLEET_OPENUI_GROUPS = [
   { name: "Layout", components: ["Col", "Row", "Grid", "Card", "Box", "Divider", "Tabs", "TabItem", "Accordion", "AccordionItem"] },
   { name: "Typography & Lists", components: ["Title", "Text", "Caption", "Badge", "Callout", "Markdown", "List", "ListItem"] },
-  { name: "Data & Engineering", components: ["Metrics", "Metric", "Table", "Chart", "Code", "Diff", "Timeline", "TimelineItem", "Image", "Svg"] },
+  { name: "Data & Engineering", components: ["Metrics", "Metric", "Table", "Chart", "Code", "Diff", "Timeline", "TimelineItem", "Image", "Video", "Svg"] },
   { name: "Interactive ($variables)", components: ["OptionGroup", "SegmentedControl", "Checkbox", "Slider", "Select", "TextInput", "Button"] },
 ];
 
@@ -177,7 +181,7 @@ export const FLEET_OPENUI_RULES = [
   "Compose like an editorial review page: arrange visual blocks side by side with Row and Grid, use Badges for quick facts, Callout for recommendations/risks, and short scannable captions instead of paragraphs.",
   "Every block is annotatable by default - give distinct sections clear titles or structure so the captain can click screenshots, rows, callouts, or phrases to stack multiple annotations and send them all together as a decision.",
   "Keep interactive exploration local with $variables (OptionGroup, SegmentedControl, Checkbox, Slider, Select) so the captain can compare options or toggle scope before deciding.",
-  "Never invent external image URLs. Use Image only for real Fleet attachment URLs or screenshots captured in this session.",
+  "Never invent external media URLs. Use Image and Video only for real Fleet attachment URLs or captures from this session.",
   "Wrap every program in `root = Col([...])` (or Card/Grid). Every identifier must be defined on its own line.",
 ];
 
@@ -229,7 +233,7 @@ const displayProps: Record<FleetOpenUiName, readonly string[]> = {
   Title: ["text"], Text: ["text"], Caption: ["text"], Badge: ["label"], Callout: ["title", "body"], Markdown: ["content"],
   List: ["items"], ListItem: ["title", "detail", "badge"], Metrics: ["items"], Metric: ["label", "value", "delta"],
   Table: ["caption", "columns", "rows"], Chart: ["title"], Code: ["title", "language", "code"], Diff: ["filename", "hunks"],
-  Timeline: ["items"], TimelineItem: ["title", "detail", "meta"], Image: ["caption"], Svg: ["caption"],
+  Timeline: ["items"], TimelineItem: ["title", "detail", "meta"], Image: ["caption"], Video: ["caption"], Svg: ["caption"],
   OptionGroup: ["prompt"], SegmentedControl: ["label", "options"], Checkbox: ["label", "description"], Slider: ["label", "unit"],
   Select: ["label", "options"], TextInput: ["label", "placeholder"], Button: ["label"],
 };

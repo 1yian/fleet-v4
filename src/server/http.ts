@@ -22,6 +22,12 @@ const notFound = (what = "Not found") => json({ error: what }, 404);
 const readJson = <T>(req: Request) => req.json() as Promise<T>;
 const dec = (m: RegExpExecArray, i = 1) => decodeURIComponent(m[i]!);
 
+function requestOrigin(req: Request, url: URL): string {
+  const proto = req.headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim().toLowerCase();
+  if (proto === "https" && url.protocol === "http:") return `https://${url.host}`;
+  return url.origin;
+}
+
 async function isFleetPageOrigin(origin: string | null, url: URL, port: number | undefined, route: "private" | "voice"): Promise<boolean> {
   const direct = origin === url.origin && url.protocol === "http:" && Number(url.port || 80) === port;
   if (direct && (url.hostname === "localhost" || url.hostname === "127.0.0.1" || (route === "voice" && url.hostname === "[::1]"))) return true;
@@ -236,11 +242,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const js = runtime.canvas.renderEntryModule(dec(m, 1), Number(m[2]));
       return js ? new Response(js, { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store", ...CORS } }) : new Response("Not found", { status: 404 });
     }],
-    ["GET", /^\/api\/canvas\/([^/]+)(?:\/(\d+))?$/u, async ({ m, url }) => {
-      const theme = url.searchParams.get("theme") === "dark" ? "dark" : "light";
-      const mode = url.searchParams.get("mode") === "expanded" ? "expanded" : "inline";
-      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, url.origin, { theme, mode });
-      const o = url.origin;
+    ["GET", /^\/api\/canvas\/([^/]+)(?:\/(\d+))?$/u, async ({ req, m, url }) => {
+      const o = requestOrigin(req, url);
+      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, o, Boolean(url.searchParams.get("channel")));
       return html ? new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src ${o} data: blob:; script-src ${o} 'unsafe-inline'; style-src ${o} 'unsafe-inline'; img-src ${o} data: blob: https:; font-src ${o} data:;`, ...CORS } }) : new Response("Not found", { status: 404 });
     }],
     ["GET", /^\/api\/lanes$/u, () => json({ lanes: runtime.configStore.get().lanes.map((l) => ({ ...l, charter: runtime.configStore.getCharter(l.id) })), firstmateCharter: runtime.configStore.getCharter("firstmate") })],
