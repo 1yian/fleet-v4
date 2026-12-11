@@ -3,8 +3,27 @@ import { join } from "node:path";
 
 export interface SecretMeta { readonly scope: string; readonly name: string; readonly masked: string; readonly updatedAt: number; }
 type SecretVault = Record<string, Record<string, { readonly value: string; readonly updatedAt: number }>>;
+export const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u;
 const maskSecret = (v: string) => (v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
 const isGroqKey = (value: unknown): value is string => typeof value === "string" && value.length <= 512 && /^gsk_[A-Za-z0-9._~+/-]+=*$/u.test(value);
+
+export function parseSecretHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+const own = <T>(record: Record<string, T>, key: string): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
+const put = <T>(record: Record<string, T>, key: string, value: T) => { Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true }); };
 
 export class SecretStore {
   readonly secretsDir: string;
@@ -58,27 +77,35 @@ export class SecretStore {
 
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
+    if (!SECRET_NAME_RE.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
     const updatedAt = Date.now();
-    (this.vault[cleanScope] ??= {})[cleanName] = { value, updatedAt };
+    const bucket = own(this.vault, cleanScope) ?? {};
+    put(bucket, cleanName, { value, updatedAt });
+    put(this.vault, cleanScope, bucket);
     this.persist();
     return { scope: cleanScope, name: cleanName, masked: maskSecret(value), updatedAt };
   }
 
+  get(scope: string, name: string): string | undefined {
+    const cleanScope = scope.trim() || "global", cleanName = name.trim();
+    return own(own(this.vault, cleanScope) ?? {}, cleanName)?.value;
+  }
+
   delete(scope: string, name: string): boolean {
-    if (!this.vault[scope] || !(name in this.vault[scope])) return false;
-    delete this.vault[scope][name];
+    const bucket = own(this.vault, scope);
+    if (!bucket || !Object.hasOwn(bucket, name)) return false;
+    delete bucket[name];
     this.persist();
     return true;
   }
 
   listMeta = (scope?: string): SecretMeta[] => (scope ? [scope] : Object.keys(this.vault))
-    .flatMap((s) => Object.entries(this.vault[s] ?? {}).map(([name, e]) => ({ scope: s, name, masked: maskSecret(e.value), updatedAt: e.updatedAt })))
+    .flatMap((s) => Object.entries(own(this.vault, s) ?? {}).map(([name, e]) => ({ scope: s, name, masked: maskSecret(e.value), updatedAt: e.updatedAt })))
     .sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name));
 
   getEnvForRepo(repoId: string): Record<string, string> {
     const env: Record<string, string> = {};
-    for (const bucket of [this.vault["global"], this.vault[repoId]]) for (const [name, e] of Object.entries(bucket ?? {})) env[name] = e.value;
+    for (const bucket of [own(this.vault, "global"), own(this.vault, repoId)]) for (const [name, e] of Object.entries(bucket ?? {})) put(env, name, e.value);
     return env;
   }
 
