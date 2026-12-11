@@ -13,7 +13,7 @@
     "build:web": "vite build --config web/vite.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "bunx oxlint src web/src e2e",
-    "e2e": "bun install --frozen-lockfile && bun run build:web && bun e2e/account-sign-in.ts && bun e2e/pi-model-catalog.ts && bun e2e/video-playback.ts && bun e2e/canvas-review.ts && bun e2e/inline-decision-placement.ts && bun e2e/card-header.ts && bun e2e/chat-header.ts && bun e2e/chat-wakes.ts && bun e2e/card-replies.ts && bun e2e/captain-todo-secrets.ts && bun e2e/chat-steer.ts && bun e2e/chat-queue.ts && bun e2e/chat-send-restart.ts && bun e2e/crewmate-lane-chat.ts && bun e2e/sidebar-dependencies.ts && bun e2e/sidebar-scroll.ts && bun e2e/sidebar-toggle.ts && bun e2e/inbox-routines.ts && bun e2e/chat-timer.ts && bun e2e/repeat-decisions.ts && bun e2e/managed-upstream.ts && bun e2e/run-e2e.ts",
+    "e2e": "bun install --frozen-lockfile && bun run build:web && bun e2e/account-sign-in.ts && bun e2e/pi-model-catalog.ts && bun e2e/video-playback.ts && bun e2e/canvas-review.ts && bun e2e/inline-decision-placement.ts && bun e2e/card-header.ts && bun e2e/chat-header.ts && bun e2e/chat-wakes.ts && bun e2e/card-replies.ts && bun e2e/captain-todo-secrets.ts && bun e2e/chat-steer.ts && bun e2e/chat-queue.ts && bun e2e/chat-send-restart.ts && bun e2e/crewmate-lane-chat.ts && bun e2e/sidebar-dependencies.ts && bun e2e/sidebar-lanes.ts && bun e2e/sidebar-scroll.ts && bun e2e/sidebar-toggle.ts && bun e2e/inbox-routines.ts && bun e2e/chat-timer.ts && bun e2e/repeat-decisions.ts && bun e2e/managed-upstream.ts && bun e2e/run-e2e.ts",
     "e2e:shots": "bun run e2e --shots",
     "e2e:live": "bun run e2e --live"
   },

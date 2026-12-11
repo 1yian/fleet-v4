@@ -77,7 +77,6 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, vie
 }) {
   const [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
   const shownChildren = useCallback((n: NavNode) => {
-    if (!n.project) return n.children;
     const h = n.children.findIndex((r) => r.card && isClosed(r.card));
     return h < 0 ? n.children : n.children.slice(0, h + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE));
   }, [closedLimits]);
@@ -103,7 +102,7 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, vie
   );
 
   function row(n: NavNode): ReactNode {
-    const { card, lane, project, rail } = n, expanded = isExpanded(n, prefs);
+    const { card, lane, project, inlineProject, rail } = n, expanded = isExpanded(n, prefs);
     if (card) {
       const active = view.kind === "card" && view.cardId === card.id, status = n.status!, needs = n.prerequisites ?? [];
       const prerequisite = rail?.incoming ? needs[0]! : undefined;
@@ -134,11 +133,12 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, vie
     }
     const target: NavView | null = project ? (project.id === null ? null : { kind: "project", projectId: project.id, mateId: project.mateId }) : lane ? { kind: "chat", mateId: lane.id } : null;
     const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId : lane && view.kind === "chat" && view.mateId === lane.id;
-    const machine = project?.id != null ? (project.hostId !== undefined ? (project.hostId ? hostLabel(project.hostId) : "Automatic") : "Not configured") : null;
+    const projectHost = project?.id != null ? project : inlineProject;
+    const machine = projectHost ? (projectHost.hostId !== undefined ? (projectHost.hostId ? hostLabel(projectHost.hostId) : "Automatic") : "Not configured") : null;
     return (
       <li key={n.key}>
         <div className={`flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)]"}`}>
-          <button type="button" onClick={() => (target ? onSelect(target) : save(n.key, !expanded))} aria-current={active ? "page" : undefined} aria-expanded={target ? undefined : expanded} data-project-id={project?.id ?? undefined} data-mate-id={project?.mateId} title={[n.title, machine].filter(Boolean).join(" · ")} className={`fleet-press flex flex-1 min-w-0 items-center gap-1.5 px-2 text-left text-[13.5px] cursor-pointer ${project ? "py-1" : "py-2"}`}>
+          <button type="button" onClick={() => (target ? onSelect(target) : save(n.key, !expanded))} aria-current={active ? "page" : undefined} aria-expanded={target ? undefined : expanded} data-lane-id={lane?.id} data-project-id={project?.id ?? undefined} data-mate-id={project?.mateId} title={[n.title, machine].filter(Boolean).join(" · ")} className={`fleet-press flex flex-1 min-w-0 items-center gap-1.5 px-2 text-left text-[13.5px] cursor-pointer ${project ? "py-1" : "py-2"}`}>
             <span className={`truncate ${machine ? "shrink-0 max-w-[65%]" : ""}`}>{n.title}</span>
             {machine && <span className="truncate font-normal text-[11px] text-[var(--text-muted)]">{machine}</span>}
             {!target && <span className="ml-auto shrink-0 text-[var(--text-muted)]"><Chevron open={expanded} size={14} /></span>}
