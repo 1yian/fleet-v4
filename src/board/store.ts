@@ -20,6 +20,8 @@ interface CreateCardInput {
   readonly captainMsgId?: number | null;
 }
 
+const normalizeAttachments = (raw: unknown): CardAttachment[] =>
+  Array.isArray(raw) ? raw.map((a: Partial<CardAttachment>) => ({ id: a?.id ?? "", name: a?.name ?? "", mimeType: typeof a?.mimeType === "string" && a.mimeType ? a.mimeType : "application/octet-stream", url: a?.url ?? "", size: typeof a?.size === "number" ? a.size : 0, createdAt: typeof a?.createdAt === "number" ? a.createdAt : 0 })) : [];
 const CAPTAIN_DECISION_EVENT = `type IN ('card.created', 'card.held') AND json_extract(payload_json, '$.card.holder') = 'captain' AND json_extract(payload_json, '$.card.state') = 'held' AND json_extract(payload_json, '$.sameDecision') IS NOT 1`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS initiatives (id TEXT PRIMARY KEY, mate TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -322,8 +324,8 @@ export class CardStore {
     }
     const bySeq = new Map<number, CaptainDecision>();
     for (const r of rows) {
-      const seq = r.seq as number, card = parseJson<{ card?: Card }>(r.payload_json, {}).card;
-      if (card && !bySeq.has(seq)) bySeq.set(seq, { seq, ts: r.created_at as number, card });
+      const seq = r.seq as number, rawCard = parseJson<{ card?: Card }>(r.payload_json, {}).card;
+      if (rawCard && !bySeq.has(seq)) bySeq.set(seq, { seq, ts: r.created_at as number, card: { ...rawCard, attachments: normalizeAttachments(rawCard.attachments) } });
     }
     return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
   }
@@ -688,7 +690,7 @@ export class CardStore {
       body: (r.body as string) ?? "", state: r.state as CardState, holder: r.holder as string, project: (r.project as string | null) ?? null,
       host: (r.host as string | null) ?? null, needs: parseJson<string[]>(r.needs_json, []), conversationId: (r.conversation_id as string | null) ?? null,
       worktreePath: (r.worktree_path as string | null) ?? null, branchName: (r.branch_name as string | null) ?? null, prUrl: (r.pr_url as string | null) ?? null,
-      directResume: Boolean(r.direct_resume), cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), attachments: parseJson<Array<Partial<CardAttachment>>>(r.attachments_json, []).map((a) => ({ id: a.id ?? "", name: a.name ?? "", mimeType: typeof a.mimeType === "string" && a.mimeType ? a.mimeType : "application/octet-stream", url: a.url ?? "", size: typeof a.size === "number" ? a.size : 0, createdAt: typeof a.createdAt === "number" ? a.createdAt : 0 })),
+      directResume: Boolean(r.direct_resume), cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
       watch: parseJson<DeployWatch | null>(r.watch_json, null), workerStatus, captainMsgId: typeof r.captain_msg_id === "number" ? r.captain_msg_id : null,
       snoozeUntil: (r.snooze_until as number | null) ?? null, epoch: r.epoch as number, attempts: r.attempts as number,
       leaseUntil: (r.lease_until as number | null) ?? null, runningSince: (r.running_since as number | null) ?? null,
