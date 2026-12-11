@@ -179,11 +179,16 @@ try {
   await page.clickText("button", "Add pin");
   await page.waitForText("Include mobile viewport screenshot too");
   await page.waitForText("Send 2 annotations");
+  const noInlineRevise = await page.eval<boolean>(`!document.body.innerText.includes("Revise in place")`);
+  assert(noInlineRevise, "Revise in place button must not render inline on decision cards");
 
   await page.clickText("button", "Expand");
   await page.waitForSelector('div[role="dialog"]');
   await page.waitForText("Annotations (2)");
   await page.waitForText("To First Mate");
+  await page.waitForText("Send 2 annotations");
+  const noModalRevise = await page.eval<boolean>(`!document.querySelector('div[role="dialog"]')?.textContent?.includes("Revise in place")`);
+  assert(noModalRevise, "Revise in place button must not render in expanded decision modal");
   await page.clickText('div[role="dialog"] [data-section="Canvas Engine"]', "TSX + UI SDK");
   await page.waitForSelector('[data-fleet-pin-popover] input[aria-label="Annotation comment"]');
   const modalPosCheck = await page.eval<string>(`(() => {
@@ -198,31 +203,13 @@ try {
   if (SHOTS) await page.screenshot(join(SHOTS_DIR, "canvas-02-modal-dark.png"));
   await page.clickText('[data-fleet-pin-popover] button[aria-label="Cancel pin"]', "");
 
-  await page.clickText('div[role="dialog"] button', "Revise in place");
-  await page.waitForText("Sent feedback to First Mate.");
-
-  const afterIterate = runtime.cards.get(card!.id);
-  assert(afterIterate?.state === "held" && afterIterate.holder === "captain", `Iterate must keep card held for captain, got ${afterIterate?.state}/${afterIterate?.holder}`);
-  const entries = runtime.cards.listEntries(card!.id);
-  assert(entries.some((e) => e.text.includes("Tighten Phase 2 and document rollback switch") && e.text.includes("Include mobile viewport screenshot too")), "Batched annotation feedback not recorded in card entries");
-  const wakeBatch = runtime.cards.dequeueWakes("firstmate");
-  assert(wakeBatch && wakeBatch.notes.some((n) => n.includes("Tighten Phase 2") && n.includes("Include mobile viewport screenshot too") && n.includes("staged")), `First Mate wake missing batched annotations or state: ${JSON.stringify(wakeBatch)}`);
-  console.log("PASS: Always-on multi-annotation iterate loop kept card open and woke First Mate with all pins + state.");
-
   const v2Res = await runAxi(["ui", "--card", card!.id, "--tsx", TSX_V2, "--summary", "Tightened Phase 2"]);
   assert(v2Res.status === 200 && v2Res.text.includes("v2"), `Updating canvas to v2 failed: ${v2Res.status} ${v2Res.text}`);
   await page.waitForText("v2");
   console.log("PASS: Live canvas revision v2 pushed via AXI and reflected in UI.");
 
   await page.clickText("button", "Close");
-  await page.clickText("[data-fleet-openui] h3", "Rollout Metrics");
-  await page.waitForSelector('input[aria-label="Annotation comment"]');
-  await page.fill('input[aria-label="Annotation comment"]', "Ship canary first then staged");
-  await page.clickText("button", "Add pin");
-  await page.clickText('[data-section="Canvas Engine"]', "TSX + UI SDK");
-  await page.waitForSelector('input[aria-label="Annotation comment"]');
-  await page.fill('input[aria-label="Annotation comment"]', "Keep @ui-sdk/react tabs bundled locally");
-  await page.clickText("button", "Add pin");
+  await page.waitForText("Send 2 annotations");
   await page.clickText("button", "Send 2 annotations");
 
   await page.waitFor<boolean>(`(async () => {
@@ -232,8 +219,15 @@ try {
   })()`, "Sending batched annotations resolves captain hold as a decision", 10_000);
   const decisionEntries = runtime.cards.listEntries(card!.id);
   const decisionEntry = decisionEntries.find((e) => e.kind === "decision");
-  assert(decisionEntry && decisionEntry.text.includes("Annotations (2)") && decisionEntry.text.includes("Ship canary first then staged") && decisionEntry.text.includes("Keep @ui-sdk/react tabs bundled locally"), `Decision entry missing batched annotations: ${JSON.stringify(decisionEntry)}`);
-  console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold.");
+  assert(
+    decisionEntry &&
+      decisionEntry.text.includes("Annotations (2)") &&
+      decisionEntry.text.includes("Tighten Phase 2 and document rollback switch") &&
+      decisionEntry.text.includes("Include mobile viewport screenshot too") &&
+      decisionEntry.text.includes("staged"),
+    `Decision entry missing batched annotations or state: ${JSON.stringify(decisionEntry)}`,
+  );
+  console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold with all pins + state.");
 
   const workerCard = runtime.cards.create({ mate: "firstmate", title: "Crewmate Visual Plan", body: "Design sidebar layout", project: "demo" });
   const claimed = runtime.cards.claimCard(workerCard.id)!;

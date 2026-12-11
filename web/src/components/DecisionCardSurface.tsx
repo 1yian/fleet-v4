@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowUpRight, Clock, CornerDownLeft, Expand, GitBranch, Paperclip, RefreshCw, Send } from "lucide-react";
+import { ArrowUpRight, Clock, CornerDownLeft, Expand, GitBranch, Paperclip, Send } from "lucide-react";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CanvasAnnotation, CaptainAnswer, Card } from "../types.ts";
@@ -40,7 +40,6 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<number | undefined>(card.cardUi?.canvas?.version);
-  const [iterateNotice, setIterateNotice] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const snoozePresence = usePresence(showSnooze, 150);
 
@@ -59,7 +58,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
     rootRef: bodyRef,
     enabled: isCaptainHeld && !expanded,
     defaultSource: "card",
-    onPinRequest: (pin) => { setPendingPin(pin); setPinDraft(""); setIterateNotice(null); },
+    onPinRequest: (pin) => { setPendingPin(pin); setPinDraft(""); },
   });
 
   const commitPin = () => {
@@ -80,17 +79,15 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
     setFocusedPinId(next.id);
   };
 
-  const handleAction = async (actionId?: string, override?: { annotations?: CanvasAnnotation[]; reply?: string; uiState?: Record<string, unknown>; mode?: "iterate" | "resolve" }) => {
+  const handleAction = async (actionId?: string, override?: { annotations?: CanvasAnnotation[]; reply?: string; uiState?: Record<string, unknown> }) => {
     if (busy || (!compact && draft.uploading)) return;
     setBusy(true);
-    setIterateNotice(null);
     try {
       const pins = override?.annotations ?? annotations;
-      const mode = override?.mode ?? "resolve";
       await onResolve(card.id, {
         promptId: card.cardUi?.promptId,
         actionId,
-        mode,
+        mode: "resolve",
         attachments: compact ? undefined : draft.files?.map((f) => f.id),
         reply: override?.reply ?? (compact ? undefined : reply.trim() || undefined),
         uiState: override?.uiState ?? localUiState,
@@ -100,7 +97,6 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
       setPendingPin(null);
       setPinDraft("");
       if (!compact && !override) setReply("", draft, { files: [] });
-      if (mode === "iterate") setIterateNotice(`Sent feedback to ${targetMateLabel} - waiting for revision.`);
     } finally { setBusy(false); }
   };
   const handleSnoozePick = async (durationMs: number | null, reason: string) => { setShowSnooze(false); setBusy(true); try { await onSnooze(card.id, durationMs, reason); } finally { setBusy(false); } };
@@ -164,15 +160,14 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
               onExpandedChange={setExpanded}
               selectedVersion={activeVersion}
               onSelectVersion={setSelectedVersion}
-              onPinRequest={(pin) => { setPendingPin(pin); setPinDraft(""); setIterateNotice(null); }}
+              onPinRequest={(pin) => { setPendingPin(pin); setPinDraft(""); }}
               focusedPinId={focusedPinId}
               onFocusPin={setFocusedPinId}
               targetMateLabel={targetMateLabel}
               title={card.title}
               actions={actions}
-              onSendAnnotations={isCaptainHeld ? async (payload) => handleAction(undefined, { ...payload, mode: "resolve" }) : undefined}
-              onIterate={isCaptainHeld ? async (payload) => handleAction(undefined, { ...payload, mode: "iterate" }) : undefined}
-              onApproveAction={isCaptainHeld ? async (actionId, payload) => handleAction(actionId, { ...payload, mode: "resolve" }) : undefined}
+              onSendAnnotations={isCaptainHeld ? async (payload) => handleAction(undefined, payload) : undefined}
+              onApproveAction={isCaptainHeld ? async (actionId, payload) => handleAction(actionId, payload) : undefined}
             />
           ) : (
             <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{card.cardUi?.summary || card.body}</p>
@@ -226,33 +221,20 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           />
         )}
 
-        {iterateNotice && <div role="status" className="text-[12.5px] text-[var(--ok)]">{iterateNotice}</div>}
-
         {isCaptainHeld && (
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-stretch gap-2 flex-wrap min-w-0 max-w-full">
                 {annotations.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleAction(undefined, { mode: "resolve" })}
-                      className="fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3.5 py-2 text-center text-[13.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
-                    >
-                      <Send className="h-3.5 w-3.5 shrink-0" />
-                      <span>Send {annotations.length} annotation{annotations.length === 1 ? "" : "s"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleAction(undefined, { mode: "iterate" })}
-                      className="fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-center text-[13px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-                      <span>Revise in place</span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAction()}
+                    className="fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3.5 py-2 text-center text-[13.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send className="h-3.5 w-3.5 shrink-0" />
+                    <span>Send {annotations.length} annotation{annotations.length === 1 ? "" : "s"}</span>
+                  </button>
                 )}
                 {defaultActions.map((action) => {
                   const isPrimary = annotations.length === 0 && (action.isDefault || action.style === "primary");
