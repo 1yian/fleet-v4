@@ -64,8 +64,13 @@ async function verifyFluidPlacement() {
   const uploadRelease = Promise.withResolvers<void>(), workerRelease = Promise.withResolvers<void>();
   let uploading = false, executing = false;
   const handoffGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    if (new URL(req.url).pathname === "/upload") { uploading = true; await uploadRelease.promise; }
-    else { executing = true; await workerRelease.promise; }
+    if (new URL(req.url).pathname === "/upload") {
+      uploading = true;
+      await uploadRelease.promise;
+      return new Response("Obsolete upload failed", { status: 503 });
+    }
+    executing = true;
+    await workerRelease.promise;
     return new Response("ok");
   } });
   const handoffUrl = `http://127.0.0.1:${handoffGate.port}`;
@@ -177,7 +182,7 @@ async function verifyFluidPlacement() {
       assert(lateEntry.text === lateReply && lateEntry.meta?.answerAnchor === undefined && runtime.optchat.latestId("firstmate") === lastArchiveId, "Post-submission reply must stay on the card, not in OptChat");
     } finally { uploadRelease.resolve(); workerRelease.resolve(); await remoteRun; }
     assert(runtime.cards.listEntries(handoffCard.id).some((entry) => readReport(entry)?.status === "done" && entry.text === "Used the staged correction"), "Remote worker could not read the staged correction bytes");
-    console.log("PASS: Reply during SSH upload replaces the handoff, stages the corrected file, and binds exact zoom; a post-submit reply stays on the card.");
+    console.log("PASS: An obsolete SSH upload failure does not prevent staging and zooming the correction; a post-submit reply stays on the card.");
     runtime.configStore.upsertHost({ ...runtime.configStore.getHost("peer"), sshTarget: "offline.test" });
     nextPlacement = "";
     runtime.cards.queue(child.id);
@@ -431,7 +436,7 @@ async function verifyJarvisCore() {
     await runtime.runWorkerCard(resumedClaim);
     const resumedBlock = runtime.cards.get(blockCard.id)!;
     assert(resumedBlock.state === "held" && resumedBlock.holder === "firstmate" && resumedBlock.conversationId === origConvId && resumedBlock.worktreePath === origWorktree && resumedPrompt.includes("Worker suspended by daemon shutdown."), `Worker did not resume in place and park again: state=${resumedBlock.state} conv=${resumedBlock.conversationId}/${origConvId}`);
-    assert(resumedPrompt.includes(`call captain_zoom(${answerId}, 1) before acting`), `Resume did not instruct the worker to read the new captain answer: ${resumedPrompt}`);
+    assert(resumedPrompt.includes(`call captain_zoom(${answerId}, 1) before acting`) && !resumedPrompt.includes(cardAnswer), `Shutdown resume must point to the exact answer without replaying it: ${resumedPrompt}`);
     assert(resumedZoom.includes(`${answerId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${cardAnswer}`), `Resumed worker did not receive the exact captain answer: ${resumedZoom}`);
     console.log(`  Return after unrelated captain message #${unrelatedId}: worker zoom still points to card answer #${answerId}`);
 

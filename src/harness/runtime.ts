@@ -1769,28 +1769,27 @@ export class FleetRuntime {
       });
       const readPrompt = () => {
         const handoff = this.workerHandoff(card.id);
-        let prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff);
+        const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff);
         if (prompt === null) return [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n");
         const archive = this.captainArchive();
-        const answer = this.cardAnswerAnchor(handoff, archive), anchor = answer ?? this.captainAnchorId(archive);
-        if (answer !== null) {
-          const text = archive[answer]!.text;
-          const body = text.slice(text.indexOf("\n") + 1);
-          if (!prompt.includes(body)) prompt += `\n\n${text}`;
-        }
+        const anchor = this.cardAnswerAnchor(handoff, archive) ?? this.captainAnchorId(archive);
         return anchor === null ? prompt : (step ? prompt : this.stampAnchor(prompt, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`;
       };
       while (stillRunning()) {
         const startedAt = Date.now(), pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
         let content = workerNudge;
         if (!pending && (!step || step === restartResumeStep)) {
-          let prepared: string, current = readPrompt();
-          do {
-            prepared = current;
-            content = await remoteAttachmentRefs(host, prepared);
+          let current = readPrompt();
+          while (true) {
+            const prepared = current;
+            const staged = await remoteAttachmentRefs(host, prepared).then((content) => ({ content }), (error: unknown) => ({ error }));
             if (!stillRunning()) return;
             current = readPrompt();
-          } while (current !== prepared);
+            if (current !== prepared) continue;
+            if ("error" in staged) throw staged.error;
+            content = staged.content;
+            break;
+          }
         }
         if (!stillRunning()) return;
         if (!step || step === restartResumeStep) this.cards.markWorkerPromptSubmitted(card);
