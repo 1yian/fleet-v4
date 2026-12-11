@@ -460,13 +460,23 @@ export class FleetRuntime {
         return savedCanvas ? `Interactive Canvas v${savedCanvas.version} (${savedCanvas.kind}) attached to this turn.` : "OpenUI visual attached to this turn.";
       },
       workerReport: async (p, report, ui) => {
+        const current = this.cards.get(p.cardId);
+        if (!current || current.state !== "running" || current.epoch !== p.epoch) return fail(`Card ${p.cardId} is no longer running for this worker.`);
         const opt = (text?: string) => (text === undefined ? undefined : this.scrub(text));
         const clean: WorkerReport = { ...report, summary: opt(report.summary)!, evidence: opt(report.evidence), needs: opt(report.needs), pr: opt(report.pr) === report.pr ? report.pr : undefined, replyTo: opt(report.replyTo) };
         const cleanOpenUi = ui?.visual?.openui !== undefined ? this.scrub(ui.visual.openui) : undefined;
-        const savedCanvas = ui?.visual?.canvas ? this.canvas.save(p.cardId, { kind: ui.visual.canvas.kind, source: this.scrub(ui.visual.canvas.source), title: ui.visual.canvas.title ? this.scrub(ui.visual.canvas.title) : undefined, summary: ui.visual.canvas.summary ? this.scrub(ui.visual.canvas.summary) : undefined }) : undefined;
-        const cardUi = ui && (ui.actions?.length || cleanOpenUi !== undefined || savedCanvas) ? { summary: clean.summary, recommendation: clean.needs, actions: ui.actions?.map((a) => ({ ...a, id: opt(a.id)!, label: opt(a.label)! })) ?? [], ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}), uiState: {} } : undefined;
-        const current = this.cards.get(p.cardId);
-        if (!current || current.state !== "running" || current.epoch !== p.epoch) return fail(`Card ${p.cardId} is no longer running for this worker.`);
+        if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) return fail(err); }
+        const cleanCanvas = ui?.visual?.canvas ? { kind: ui.visual.canvas.kind, source: this.scrub(ui.visual.canvas.source), title: ui.visual.canvas.title ? this.scrub(ui.visual.canvas.title) : undefined, summary: ui.visual.canvas.summary ? this.scrub(ui.visual.canvas.summary) : undefined } : undefined;
+        if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
+        const savedCanvas = cleanCanvas ? this.canvas.save(p.cardId, cleanCanvas) : undefined;
+        const prevUi = current.cardUi;
+        const nextOpenUi = cleanOpenUi ?? prevUi?.openui;
+        const nextCanvas = savedCanvas ?? prevUi?.canvas;
+        const nextActions = ui?.actions?.length ? ui.actions.map((a) => ({ ...a, id: opt(a.id)!, label: opt(a.label)! })) : (prevUi?.actions ?? []);
+        const hasVisual = nextOpenUi !== undefined || Boolean(nextCanvas);
+        const cardUi = ui && (ui.actions?.length || cleanOpenUi !== undefined || savedCanvas || prevUi)
+          ? { ...prevUi, summary: clean.summary, ...(!hasVisual && clean.needs ? { recommendation: clean.needs } : {}), actions: nextActions, ...(nextOpenUi !== undefined ? { openui: nextOpenUi } : {}), ...(nextCanvas ? { canvas: nextCanvas } : {}), uiState: prevUi?.uiState ?? {} }
+          : undefined;
         const repo = current.project ? this.configStore.getRepo(current.project) : undefined;
         let verifiedWatch: { readonly live: string | null; readonly evidence: string } | undefined;
         if ((report.status === "watching" || report.status === "done") && current.watch?.reason === "unhealthy" && current.watch.endsAt !== null) {

@@ -178,7 +178,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
             <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{card.cardUi?.summary || card.body}</p>
           )}
 
-          {(card.cardUi?.recommendation || card.cardUi?.consequences) && (
+          {!showVisual && (card.cardUi?.recommendation || card.cardUi?.consequences) && (
             <dl data-section="Recommendation & Consequences" className="grid grid-cols-1 gap-x-6 gap-y-2.5 border-l-2 border-[var(--border-strong)] pl-3 sm:grid-cols-2">
               {card.cardUi.recommendation && <div><dt className="text-[12px] font-medium text-[var(--text-muted)]">Recommendation</dt><dd className="mt-0.5 text-[13.5px] text-[var(--text-secondary)]">{card.cardUi.recommendation}</dd></div>}
               {card.cardUi.consequences && <div><dt className="text-[12px] font-medium text-[var(--text-muted)]">Consequences</dt><dd className="mt-0.5 text-[13.5px] text-[var(--text-secondary)]">{card.cardUi.consequences}</dd></div>}

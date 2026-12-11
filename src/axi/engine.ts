@@ -146,6 +146,13 @@ function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDeta
       ...(unblocks.length ? { unblocks: unblocks.map((u) => `${u.id} (${u.state})`).join(", ") } : {}),
       ...(initiative ? { initiative: initiative.title } : {}),
       ...(card.snoozeUntil ? { snooze_until: new Date(card.snoozeUntil).toISOString() } : {}),
+      ...(card.cardUi?.openui || card.cardUi?.canvas ? {
+        visual: [
+          card.cardUi.openui ? "openui" : "",
+          card.cardUi.canvas ? `canvas v${card.cardUi.canvas.version} (${card.cardUi.canvas.kind})` : "",
+        ].filter(Boolean).join(" + "),
+      } : {}),
+      ...(card.cardUi?.actions?.length ? { visual_actions: card.cardUi.actions.map((a) => a.label) } : {}),
       ...(card.result ? { result: card.result } : {}),
       entries_count: entries.length,
     },

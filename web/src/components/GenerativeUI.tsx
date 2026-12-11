@@ -57,7 +57,7 @@ function CanvasIframe({
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | undefined;
       if (!d || d.channel !== channel) return;
-      if (d.type === "fleet:resize" && typeof d.height === "number") setHeight(Math.max(120, Math.min(760, d.height + 4)));
+      if (d.type === "fleet:resize" && typeof d.height === "number") setHeight(Math.max(120, Math.min(2800, d.height + 4)));
       if (d.type === "fleet:ready") {
         post({ type: "fleet:theme", theme: currentTheme() });
         post({ type: "fleet:init-state", state: uiState });

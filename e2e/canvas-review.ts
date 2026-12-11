@@ -235,6 +235,31 @@ try {
   assert(decisionEntry && decisionEntry.text.includes("Annotations (2)") && decisionEntry.text.includes("Ship canary first then staged") && decisionEntry.text.includes("Keep @ui-sdk/react tabs bundled locally"), `Decision entry missing batched annotations: ${JSON.stringify(decisionEntry)}`);
   console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold.");
 
+  const workerCard = runtime.cards.create({ mate: "firstmate", title: "Crewmate Visual Plan", body: "Design sidebar layout", project: "demo" });
+  const claimed = runtime.cards.claimCard(workerCard.id)!;
+  const workerTok = runtime.mintAxiToken({ role: "worker", cardId: claimed.id, mateId: "firstmate", epoch: claimed.epoch, convId: "dogfood-conv" });
+  const runWorkerAxi = async (argv: string[]) => {
+    const res = await fetch(`${baseUrl}/api/axi`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${workerTok}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ args: argv }),
+    });
+    return { status: res.status, text: await res.text() };
+  };
+  const attachRes = await runWorkerAxi(["ui", "--tsx", TSX_V2, "--title", "Pre-code visual plan"]);
+  assert(attachRes.status === 200 && attachRes.text.includes("Canvas v1 (tsx)"), `Worker ui attach failed: ${attachRes.status} ${attachRes.text}`);
+  const handoffRes = await runWorkerAxi(["handoff", "--status", "needs-decision", "--summary", "Visual plan ready before coding", "--actions", JSON.stringify([{ id: "approve", label: "Build this", style: "primary", isDefault: true }])]);
+  assert(handoffRes.status === 200, `Worker handoff failed: ${handoffRes.status} ${handoffRes.text}`);
+  const afterHandoff = runtime.cards.get(claimed.id)!;
+  assert(afterHandoff.state === "held" && afterHandoff.holder === "firstmate" && afterHandoff.cardUi?.canvas?.version === 1 && afterHandoff.cardUi.actions.length === 1, `Handoff failed to preserve worker Canvas: ${JSON.stringify(afterHandoff.cardUi)}`);
+  const cardDetail = await runAxi(["card", claimed.id]);
+  assert(cardDetail.status === 200 && cardDetail.text.includes("canvas v1 (tsx)") && cardDetail.text.includes("Build this"), `Mate card detail missing visual metadata: ${cardDetail.text}`);
+  const escRes = await runAxi(["escalate", claimed.id]);
+  assert(escRes.status === 200, `Mate escalate failed: ${escRes.status} ${escRes.text}`);
+  const escalated = runtime.cards.get(claimed.id)!;
+  assert(escalated.state === "held" && escalated.holder === "captain" && escalated.cardUi?.canvas?.version === 1 && escalated.cardUi.actions[0]?.label === "Build this", `Escalation dropped worker Canvas or actions: ${JSON.stringify(escalated.cardUi)}`);
+  console.log("PASS: Worker ui -> handoff merge, Mate card visual visibility, and escalate passthrough verified.");
+
   assert(page.errors.length === 0, `Browser page errors: ${page.errors.join("; ")}`);
   console.log("ALL CANVAS REVIEW E2E CHECKS PASSED (0 page errors)!");
 } finally {
