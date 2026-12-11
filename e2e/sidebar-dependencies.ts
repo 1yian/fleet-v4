@@ -234,6 +234,7 @@ try {
       }))`);
       await page.goto(`http://127.0.0.1:${server.port}`);
       await page.waitForSelector(`aside ${selector(json)}`);
+      await page.waitFor(`!document.querySelector('aside [data-card-id="${root}"]')?.closest("[inert]")`, "stale prefs keep project expanded");
       await assertBoard("aside", "stale collapsed initiative prefs are harmless");
 
       await page.clickSelector('aside button[aria-label="Workspace options"]');

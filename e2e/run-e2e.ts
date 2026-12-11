@@ -492,6 +492,7 @@ async function run() {
       const oauthInit = clusterRes.initiatives.find((i) => i.title === "OAuth rollout") ?? clusterRes.initiatives[0];
       const groupedCount = oauthInit ? runtime.cards.list({ mate: "firstmate" }).filter((c) => c.initiativeId === oauthInit.id).length : 0;
       assert(oauthInit && groupedCount >= 2, "Dreaming must cluster OAuth cards");
+      assert(runtime.cards.assignCardInitiative(joinCard.id, oauthInit.id)?.initiativeId === oauthInit.id, "Verification card must join the OAuth initiative");
       runtime.cards.closeCard(depA.id, "Rotation implemented", "firstmate");
       assert(runtime.cards.get(joinCard.id)?.state === "waiting", "Join card must stay waiting");
       runtime.cards.closeCard(depB.id, "Middleware implemented", "firstmate");
