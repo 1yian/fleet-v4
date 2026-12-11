@@ -142,7 +142,8 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   let annotateMode = false;
   const nativePlay = typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement.prototype.play : null;
   const nativePause = typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement.prototype.pause : null;
-  let mediaState = channel && isInline && window.parent !== window ? "pending" : "active";
+  const shouldGateStartup = Boolean(channel && isInline && params.get("mediaGate") === "1" && window.parent !== window);
+  let mediaState = shouldGateStartup ? "pending" : "active";
   const pendingPlays = [];
   const pendingAutoplays = [];
   let pins = [];
@@ -176,14 +177,9 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     }
   };
 
-  const canPlayMedia = () => {
-    if (mediaState === "pending" && navigator.userActivation?.hasBeenActive) settleMediaStartup(false);
-    return mediaState === "active";
-  };
-
   if (nativePlay && nativePause) {
     HTMLMediaElement.prototype.play = function () {
-      if (canPlayMedia()) return nativePlay.call(this);
+      if (mediaState === "active") return nativePlay.call(this);
       if (mediaState === "inactive") {
         pauseNative(this);
         return Promise.reject(abortPlayError());
@@ -403,7 +399,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     }
   });
 
-  if (mediaState === "pending") post({ type: "fleet:media-startup" });
+  if (shouldGateStartup) post({ type: "fleet:media-startup" });
 
   window.addEventListener("scroll", renderPins, { passive: true });
   window.addEventListener("resize", () => { renderPins(); reportHeight(); });
@@ -411,7 +407,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   document.addEventListener("DOMContentLoaded", () => { reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
   document.addEventListener("play", (ev) => {
     const media = ev.target;
-    if (!(media instanceof HTMLMediaElement) || canPlayMedia()) return;
+    if (!(media instanceof HTMLMediaElement) || mediaState === "active") return;
     pauseNative(media);
     if (mediaState === "pending" && !pendingAutoplays.includes(media)) pendingAutoplays.push(media);
   }, true);
