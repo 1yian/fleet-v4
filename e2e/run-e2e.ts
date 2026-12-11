@@ -185,7 +185,13 @@ async function verifyJarvisCore() {
 
   const events: Array<{ type: string; data: Record<string, unknown> }> = [];
   let capturedCaptainZoomText = "", dreamerRun = 0, dreamerSawCharter = false, dreamerCaptainZoom = "", dreamerSelfZoom = "", dreamerHistoryInSys = false, synthesisSawCharter = false, resumedPrompt = "";
-  let captainIdForDreamer = 0;
+  let captainIdForDreamer = 0, dispatchBrowse = "", resumedZoom = "", directZoom = "";
+  const exactCaptainPhrase = "Ship the Jarvis refactor using exact verbatim captain intent #42!";
+  const dispatchAck = "I have your Jarvis refactor instructions.";
+  const cardAnswer = "Use the deploy helper from the pilot branch.";
+  const answerAck = "I have your pilot branch decision.";
+  const directAnswer = "Use the rollback script from the release branch.";
+  const directAck = "I have your release branch decision.";
   const dreamerCharterText = "Monitor Core Repo nightly; never track personal medical notes.";
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000, wakeCoalesceMs: 5, minWakeGapMs: 5, optchatBudget: 350, staleCardThresholdMs: 600_000,
@@ -211,11 +217,27 @@ async function verifyJarvisCore() {
               return fauxAssistantMessage("# Heartbeat | Run 2\n\n## Summary\n- Confirmed prior run trail via zoom.");
             }
           }
+          if (user === exactCaptainPhrase) return fauxAssistantMessage(dispatchAck);
+          if (user.startsWith("Captain message from card ") && user.endsWith(cardAnswer)) return fauxAssistantMessage(answerAck);
+          if (user.startsWith("Captain message from card ") && user.endsWith(directAnswer)) return fauxAssistantMessage(directAck);
+          if (user.includes(`Captain answered: ${directAnswer}`)) {
+            if (tools === 0) {
+              const id = Number(/call captain_zoom\((\d+), 1\) before acting/u.exec(user)?.[1] ?? 0);
+              return fauxAssistantMessage([fauxToolCall("captain_zoom", { id, n: 1 })], { stopReason: "toolUse" });
+            }
+            directZoom = ctx.lastToolResult;
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Read the release answer"' })], { stopReason: "toolUse" });
+          }
           if (user.includes("Verify return resumes worker")) {
             return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status blocked --summary "Need deploy helper files"' })], { stopReason: "toolUse" });
           }
           if (user.includes("Copied deploy files to /tmp/deploy-helper")) {
             resumedPrompt = user;
+            if (tools === 0) {
+              const id = Number(/call captain_zoom\((\d+), 1\) before acting/u.exec(user)?.[1] ?? 0);
+              return fauxAssistantMessage([fauxToolCall("captain_zoom", { id, n: 1 })], { stopReason: "toolUse" });
+            }
+            resumedZoom = ctx.lastToolResult;
             return fauxAssistantMessage([fauxToolCall("bash", { command: `echo v3 > app.txt && ${workerCommit} && fleet-worker report --status merged --summary "Finished after First Mate reply" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
           }
           if (user.includes("Verify captain_zoom and ready-to-merge")) {
@@ -226,6 +248,10 @@ async function verifyJarvisCore() {
             }
             if (tools === 1) {
               capturedCaptainZoomText = ctx.lastToolResult;
+              return fauxAssistantMessage([fauxToolCall("captain_zoom", {})], { stopReason: "toolUse" });
+            }
+            if (tools === 2) {
+              dispatchBrowse = ctx.lastToolResult;
               return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status in-review --summary "Running no-mistakes validation"' })], { stopReason: "toolUse" });
             }
             return fauxAssistantMessage([fauxToolCall("bash", { command: `echo v2 > app.txt && ${workerCommit} && fleet-worker report --status ready-to-merge --summary "Verified and ready for mate merge" --commit "$(git rev-parse HEAD)" --pr "https://github.com/1yian/fleet-v4/pull/999" --evidence "tests clean"` })], { stopReason: "toolUse" });
@@ -246,13 +272,17 @@ async function verifyJarvisCore() {
     const { repo } = await runtime.addOrCloneRepo({ id: "core-repo", name: "Core Repo", source: repoSrc });
 
     for (let i = 0; i < 6; i++) runtime.optchat.append("firstmate", i % 2 === 0 ? "user" : "talk", `Message ${i}: ${"context ".repeat(20)} secret-anchor-${i}`);
-    const exactCaptainPhrase = "Ship the Jarvis refactor using exact verbatim captain intent #42!";
-    const captainId = runtime.optchat.append("firstmate", "user", exactCaptainPhrase).i;
+    const post = (path: string, body: Record<string, unknown>) => fetch(`${jarvisUrl}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    assert((await post("/api/chats/firstmate/messages", { text: exactCaptainPhrase })).ok, "Captain chat request failed");
+    await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === dispatchAck), "First Mate dispatch acknowledgement");
+    const captainId = runtime.optchat.latestId("firstmate") - 1;
+    const latest = runtime.optchat.zoom("firstmate", captainId + 1, 1);
+    assert(latest === `${captainId + 1}+1|talk: ${dispatchAck}`, `Expected a First Mate reply after the captain message: ${latest}`);
     captainIdForDreamer = captainId;
     const folded = await runtime.optchat.fold("firstmate");
     assert(folded.totalRecords >= 7 && folded.foldedCount > 0, `Expected OptChat folding, got ${JSON.stringify(folded)}`);
     const view = runtime.optchat.renderView("firstmate");
-    assert(view.includes("+") && view.includes(exactCaptainPhrase), `Expected folded sawtooth OptChat view: ${view}`);
+    assert(view.includes("+"), `Expected folded sawtooth OptChat view: ${view}`);
     const zoomed = runtime.optchat.zoom("firstmate", captainId, 1);
     assert(zoomed.includes(exactCaptainPhrase), `Expected verbatim zoom(${captainId}, 1): ${zoomed}`);
     const dated = runtime.optchat.date("firstmate", captainId);
@@ -269,7 +299,9 @@ async function verifyJarvisCore() {
 
     const claimedA = runtime.cards.claimCard(cardA.id)!;
     await runtime.runWorkerCard(claimedA);
-    assert(capturedCaptainZoomText.includes(exactCaptainPhrase), `Worker captain_zoom did not receive verbatim captain text: ${capturedCaptainZoomText}`);
+    assert(capturedCaptainZoomText.includes(`${captainId}+1|user: ${exactCaptainPhrase}`), `Worker captain_zoom did not receive verbatim captain text: ${capturedCaptainZoomText}`);
+    assert(dispatchBrowse.includes(`Dispatch anchor: #${captainId}\n`), `Worker browse did not show the captain dispatch anchor: ${dispatchBrowse}`);
+    console.log(`  Dispatch after First Mate reply #${captainId + 1}: worker zoom and Dispatch anchor both point to captain #${captainId}`);
     const readyA = runtime.cards.get(cardA.id)!;
     assert(readyA.state === "held" && readyA.holder === "firstmate" && readyA.workerStatus === "ready-to-merge" && readyA.prUrl === "https://github.com/1yian/fleet-v4/pull/999", `Expected ready-to-merge hold for firstmate: ${JSON.stringify(readyA)}`);
     assert(runtime.cards.get(depCard.id)?.state === "waiting", "Dependent card must remain waiting until mate approves merge");
@@ -300,16 +332,36 @@ async function verifyJarvisCore() {
     const chipRes = await runtime.executeAxi(opTok, ["dispatch", "--title", "Chip proof", "--body", "Verify structured action"]);
     assert(chipRes.exitCode === 0 && chipRes.action?.kind === "dispatch" && Boolean(chipRes.action.cardId), `Expected structured action chip: ${JSON.stringify(chipRes.action)}`);
 
-    const blockCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Blocked worker resume test", body: "Verify return resumes worker" });
+    const blockCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Blocked worker resume test", body: "Verify return resumes worker", directResume: false });
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
     const heldBlock = runtime.cards.get(blockCard.id)!;
     assert(heldBlock.state === "held" && heldBlock.holder === "firstmate" && Boolean(heldBlock.conversationId), `Expected blocked card held by firstmate: ${JSON.stringify(heldBlock)}`);
     const origConvId = heldBlock.conversationId, origWorktree = heldBlock.worktreePath;
+    runtime.cards.hold(blockCard.id, "captain", { by: "firstmate", reason: "Which branch has the deploy helper?" });
+    assert((await post(`/api/cards/${blockCard.id}/resolve`, { actionId: "reply", reply: cardAnswer })).ok, "Captain card reply failed");
+    await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === answerAck), "First Mate card answer acknowledgement");
+    const answerId = runtime.optchat.latestId("firstmate") - 1;
+    assert(runtime.optchat.zoom("firstmate", answerId + 1, 1) === `${answerId + 1}+1|talk: ${answerAck}`, "First Mate acknowledgement must follow the archived answer");
     const retRes = await runtime.executeAxi(opTok, ["return", blockCard.id, "--summary", "Copied deploy files to /tmp/deploy-helper; continue."]);
     assert(retRes.exitCode === 0 && runtime.cards.get(blockCard.id)?.state === "queued" && runtime.cards.get(blockCard.id)?.holder === "worker", `Expected fleet return to re-queue worker card: ${retRes.stdout}`);
+    const returnNote = runtime.cards.listEntries(blockCard.id).at(-1)?.text;
+    assert(returnNote?.startsWith(`[Captain chat anchor: #${answerId}]\n`), `Expected return to point at the card answer: ${returnNote}`);
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
     const doneBlock = runtime.cards.get(blockCard.id)!;
     assert(doneBlock.state === "done" && doneBlock.conversationId === origConvId && doneBlock.worktreePath === origWorktree && resumedPrompt.includes("Copied deploy files to /tmp/deploy-helper"), `Worker did not resume in place: state=${doneBlock.state} conv=${doneBlock.conversationId}/${origConvId}`);
+    assert(resumedPrompt.includes(`call captain_zoom(${answerId}, 1) before acting`), `Resume did not instruct the worker to read the new captain answer: ${resumedPrompt}`);
+    assert(resumedZoom.includes(`${answerId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${cardAnswer}`), `Resumed worker did not receive the exact captain answer: ${resumedZoom}`);
+    console.log(`  Return after First Mate ack #${answerId + 1}: resume stamp, prompt and worker zoom all point to captain's card answer #${answerId}`);
+
+    const directCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Direct answer resume test", body: "Verify return resumes worker" });
+    await runtime.runWorkerCard(runtime.cards.claimCard(directCard.id)!);
+    runtime.cards.hold(directCard.id, "captain", { by: "firstmate", reason: "Which branch has the rollback script?" });
+    assert((await post(`/api/cards/${directCard.id}/resolve`, { actionId: "reply", reply: directAnswer })).ok, "Captain card reply for direct resume failed");
+    await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === directAck), "First Mate direct answer acknowledgement");
+    const directAnswerId = runtime.optchat.latestId("firstmate") - 1;
+    await until(() => runtime.cards.get(directCard.id)?.workerStatus === "done", "direct worker resume");
+    assert(directZoom.includes(`${directAnswerId}+1|user: From card ${directCard.id} · ${directCard.title}\n${directAnswer}`), `Direct resume did not give the worker the exact card answer: ${directZoom}`);
+    console.log(`  Direct resume: worker zoom points to captain's card answer #${directAnswerId}, not the acknowledgement`);
 
     const badCharter = await fetch(`${jarvisUrl}/api/charters/nonexistent`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: "nope" }) });
     assert(badCharter.status === 404, `Expected 404 for unknown charter PUT, got ${badCharter.status}`);

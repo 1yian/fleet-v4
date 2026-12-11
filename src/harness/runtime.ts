@@ -192,13 +192,8 @@ export class FleetRuntime {
   private scrub = (s: string) => this.scrubber.scrubText(s);
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private cardHost = (card: Card, repo: RepoConfig) => this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
-  private captainAnchorNote = () => {
-    try {
-      const id = this.optchat.latestId("firstmate");
-      return id >= 0 ? `[Captain chat anchor: #${id}]` : "";
-    } catch { return ""; }
-  };
-  private stampAnchor = (text: string) => { const note = this.captainAnchorNote(); return note && !text.includes("[Captain chat anchor:") ? `${note}\n${text}` : text; };
+  private captainAnchorId = () => this.optchat.memory("firstmate").entries.findLast((entry) => entry.kind === "user")?.i ?? null;
+  private stampAnchor = (text: string, id = this.captainAnchorId()) => id === null ? text : `[Captain chat anchor: #${id}]\n${text}`;
   private async notifyConfig(kind: string, id: string) { await this.diagnostics.run(); this.bus.publish("config.updated", { kind, id }); }
   private closeAndCleanup(cardId: string, result: string, by: string) { const closed = this.cards.closeCard(cardId, result, by); if (closed) this.cleanupCardWorktreeIfPresent(closed.card); return closed; }
   private saveConvMap = () => writeFileSync(this.convMapPath, JSON.stringify(Object.fromEntries([...this.mateConversations].map(([k, v]) => [k, Number(v)])), null, 2), "utf8");
@@ -722,12 +717,12 @@ export class FleetRuntime {
     try { this.optchat.append(mateId, role === "user" ? "user" : role === "assistant" ? "talk" : wake ? "notification" : "system", text, date); }
     catch (e) { this.bus.publish("chat.archive_error", { mateId, reason: this.scrub(String(e)) }); }
   }
-  private reconcileCardArchive(row: ChatMessage): ChatMessage {
+  private reconcileCardArchive(row: ChatMessage, fresh = false): ChatMessage {
     if (row.archived !== false || !row.cardReply?.kind) return row;
     const text = cardReplyArchiveText(row.cardReply, row.text);
     try {
       const latest = this.optchat.memory(row.mateId).entries.at(-1);
-      if (latest?.kind !== "user" || latest.text !== text) this.optchat.append(row.mateId, "user", text);
+      if (fresh || latest?.kind !== "user" || latest.text !== text) this.optchat.append(row.mateId, "user", text);
       return { ...row, archived: undefined };
     } catch (e) {
       this.bus.publish("chat.archive_error", { mateId: row.mateId, reason: this.scrub(String(e)) });
@@ -784,7 +779,7 @@ export class FleetRuntime {
       id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: deliver ? id : undefined,
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
-    const msg = deliver ? row : this.reconcileCardArchive(row);
+    const msg = !deliver || card.project || card.conversationId ? this.reconcileCardArchive(row, true) : row;
     if (entry.kind === "decision") {
       if (!this.trySaveCardReply(msg)) return;
     } else {
@@ -1126,8 +1121,7 @@ export class FleetRuntime {
 
   async dispatchCard(input: { readonly mate: string; readonly title?: string; readonly body: string; readonly project?: string | null; readonly initiativeId?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly createdBy?: string }): Promise<Card> {
     const titled = input.title?.trim() ? { title: input.title.trim(), searchDescription: input.body.replaceAll(/\s+/gu, " ").trim().slice(0, 100) } : await generateCardTitle(this.router, input.body);
-    const latestCaptainId = this.optchat.latestId("firstmate");
-    const captainMsgId = latestCaptainId >= 0 ? latestCaptainId : null;
+    const captainMsgId = this.captainAnchorId();
     const card = this.cards.create({ mate: input.mate, title: titled.title, searchDescription: titled.searchDescription, body: this.scrub(input.body), project: input.project ?? null, host: null, initiativeId: input.initiativeId ?? null, branchFrom: input.branchFrom ?? null, needs: input.needs ?? [], createdBy: input.createdBy ?? input.mate, captainMsgId });
     const repo = card.project && this.configStore.getRepo(card.project);
     return repo && card.state === "queued" ? (await this.placeWorker(card, repo)) ?? this.cards.get(card.id)! : card;
@@ -1247,8 +1241,7 @@ export class FleetRuntime {
       const savedCanvas = cleanCanvas ? this.canvas.save(existing.id, cleanCanvas) : existing.cardUi?.canvas;
       card = this.cards.hold(existing.id, "captain", { cardUi: { ...cardUi, ...(savedCanvas ? { canvas: savedCanvas } : {}) }, title, searchDescription, reason: bodyText, by: mateId })!;
     } else {
-      const latestCaptainId = this.optchat.latestId("firstmate");
-      card = this.cards.create({ mate: mateId, title, searchDescription, body: bodyText, state: "held", holder: "captain", project, initiativeId, cardUi, createdBy: mateId, kindSource: "mate:emit", repeatTargets: blockedTargets, captainMsgId: latestCaptainId >= 0 ? latestCaptainId : null });
+      card = this.cards.create({ mate: mateId, title, searchDescription, body: bodyText, state: "held", holder: "captain", project, initiativeId, cardUi, createdBy: mateId, kindSource: "mate:emit", repeatTargets: blockedTargets, captainMsgId: this.captainAnchorId() });
       if (cleanCanvas) {
         const savedCanvas = this.canvas.save(card.id, cleanCanvas);
         card = this.cards.updateCardUi(card.id, { canvas: savedCanvas }) ?? card;
@@ -1311,20 +1304,24 @@ export class FleetRuntime {
     const routeToDependents = waitingDeps.length > 0 && !declining && !incompleteTodoReply;
     const repeatQuestion = this.repeatQuestion(this.repeatTarget(resolvedCard), resolvedCard.title, resolvedCard.body, resolvedCard.cardUi, this.cardCanvasSource(resolvedCard), this.cards.repeatTargets(cardId));
     const decision = { attachments: isSecretSaved ? [] : attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, ...(todo ? { todo: true } : {}) };
+    const beforeAnswer = this.captainAnchorId();
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, ...(todo ? {} : { repeatQuestion }) }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
+    const afterAnswer = this.captainAnchorId();
+    const answerAnchor = afterAnswer !== beforeAnswer ? afterAnswer : null;
     if (card.cardUi && !incompleteTodoReply) this.cards.updateCardUi(cardId, { actions: [], todo: undefined });
     const resumeOrHold = (reason: string) => {
-      const stamped = this.stampAnchor(reason);
+      const stamped = this.stampAnchor(reason, answerAnchor);
       if (card.directResume && card.conversationId) {
+        this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: stamped }, null);
         this.cards.queue(cardId);
         const claimed = !this.stopped && !this.activeWorkers.has(cardId) ? this.cards.claimCard(cardId) : null;
-        if (claimed) void this.runWorkerCard(claimed, stamped);
+        if (claimed) void this.runWorkerCard(claimed);
       } else this.cards.hold(cardId, card.mate, { reason: stamped, by: "captain", initiatedBy: card.mate });
     };
     if (incompleteTodoReply) { this.cards.hold(cardId, "firstmate", { reason: this.stampAnchor(`Captain answered: ${summary}`), by: "captain", initiatedBy: "firstmate" }); return this.cards.get(cardId); }
     if (declining) { if (standalone) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain"); else resumeOrHold(`Captain declined: ${summary}`); return this.cards.get(cardId); }
-    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: this.stampAnchor(`Captain answered (${cardId} - ${card.title}): ${summary}`), meta: decision }, null); };
+    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: this.stampAnchor(`Captain answered (${cardId} - ${card.title}): ${summary}`, answerAnchor), meta: decision }, null); };
     if (isSecretSaved) {
       if (standalone) { propagate(); this.cards.closeCard(cardId, `${summary}.`, "captain"); return this.cards.get(cardId); }
       resumeOrHold(`Captain answered: ${summary}`);
@@ -1711,16 +1708,25 @@ export class FleetRuntime {
       let prevSig = `${watch.value.entries.length}:0:0`;
       watch.start(async (call) => { if (call.kind !== "value") return; const snap = generationSnapshot(call.value), sig = `${call.value.entries.length}:${snap.partialText.length}:${snap.partialThinking.length}`; if (sig !== prevSig) { prevSig = sig; renew(WORKER_ACTIVE_LEASE_MS); } });
       this.activeTurnTools.set(convKey, workerTools);
-      const latestNote = !resumeMessage ? history.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:"))) : undefined;
+      const latestNote = history.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:")));
+      const anchorStamp = /^(?:Merge approved\. )?\[Captain chat anchor: #(\d+)\]\n/u.exec(latestNote?.text ?? "");
+      const noteAnchor = anchorStamp ? this.optchat.memory("firstmate").entries[Number(anchorStamp[1])] : undefined;
+      const resumeAnchor = noteAnchor?.kind === "user" ? noteAnchor.i : this.captainAnchorId();
+      const readAnchor = resumeAnchor === null ? "" : `\n\nIf you have not already read captain message #${resumeAnchor}, call captain_zoom(${resumeAnchor}, 1) before acting.`;
       const anchorLine = card.captainMsgId !== null && card.captainMsgId >= 0 ? `Captain chat anchor: #${card.captainMsgId} (call captain_zoom(${card.captainMsgId}, 1) for exact captain words, or captain_zoom() to browse)` : "";
       const watchHint = card.watch?.reason === "unhealthy"
         ? " If checks still fail after landing, open a revert PR and report regressed with --pr and --evidence instead of closing or re-parking. Only report watching (or done if the window already ended) once live version, health, and smoke pass again."
         : card.watch?.reason === "timeout"
           ? " Report blocked with evidence so your mate can investigate or resume the watch."
           : "";
-      const localPrompt = card.watch && !resumeMessage && latestNote?.by !== card.mate && latestNote?.by !== "captain" ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}` : resumeMessage ? this.stampAnchor(resumeMessage) : (latestNote
-        ? this.stampAnchor(`Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}Latest update (${latestNote.by}): ${latestNote.text}\nCheck the current git/worktree state before continuing.`)
-        : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n"));
+      const resumePrompt = resumeMessage ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
+        ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`
+        : latestNote || hadConversation
+          ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}${latestNote ? `Latest update (${latestNote.by}): ${latestNote.text}\n` : ""}Check the current git/worktree state before continuing.`
+          : null);
+      const localPrompt = resumePrompt !== null
+        ? (noteAnchor?.kind === "user" && !resumeMessage ? resumePrompt : this.stampAnchor(resumePrompt, resumeAnchor)) + readAnchor
+        : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n");
       const baseId = `worker-${card.id}-${card.epoch}`, checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:runner" && e.meta?.workerRun === baseId);
       const restartResumeStep = checkpoint && checkpoint.meta?.restartResume ? Number(checkpoint.meta.continuation) : -1;
       let step = checkpoint ? Number(checkpoint.meta?.continuation) : 0, transientRetries = Number(checkpoint ? checkpoint.meta?.transientRetries ?? 0 : 0), nudges = Number(checkpoint ? checkpoint.meta?.nudges ?? 0 : 0);
@@ -1730,7 +1736,7 @@ export class FleetRuntime {
       });
       while (stillRunning()) {
         const startedAt = Date.now(), pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
-        const content = step ? (step === restartResumeStep ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : workerNudge) : await remoteAttachmentRefs(host, localPrompt);
+        const content = step ? (step === restartResumeStep ? `Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off.${readAnchor}` : workerNudge) : await remoteAttachmentRefs(host, localPrompt);
         this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
         const settled = await (pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
         let replyText = "", thinkingText = "";
