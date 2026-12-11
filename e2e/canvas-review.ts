@@ -263,6 +263,19 @@ try {
   );
   console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold with all pins + state.");
 
+  await visualPage.getByRole("button", { name: "Open command palette" }).click();
+  await visualPage.getByRole("combobox", { name: "Search commands" }).fill(card.id);
+  await visualPage.getByRole("option").filter({ hasText: "Canvas Rollout Plan" }).click();
+  await visualPage.getByRole("button", { name: "Cancel", exact: true }).click();
+  await visualPage.getByText("Card canceled", { exact: true }).waitFor({ state: "visible" });
+  await visualPage.getByRole("button", { name: "Expand", exact: true }).click();
+  await expandedPlan.getByText("Interactive state", { exact: true }).waitFor({ state: "visible" });
+  await expandedPlan.getByText('"$rollout": "staged"', { exact: false }).waitFor({ state: "visible" });
+  assert((await expandedPlan.getByRole("switch", { name: "Annotate", exact: true }).count()) === 0, "Canceled cards must not offer annotation capture");
+  assert((await expandedPlan.getByRole("textbox", { name: "Overall feedback note" }).count()) === 0, "Canceled cards must not offer a feedback form");
+  await expandedPlan.getByRole("button", { name: "Close", exact: true }).click();
+  console.log("PASS: Expanded canceled cards display saved interactive state without annotation or feedback controls.");
+
   const workerCard = runtime.cards.create({ mate: "firstmate", title: "Crewmate Visual Plan", body: "Design sidebar layout", project: "demo" });
   const claimed = runtime.cards.claimCard(workerCard.id)!;
   const workerTok = runtime.mintAxiToken({ role: "worker", cardId: claimed.id, mateId: "firstmate", epoch: claimed.epoch, convId: "dogfood-conv" });

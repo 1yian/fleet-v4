@@ -321,6 +321,10 @@ export function GenerativeUI({
     ? actions
     : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }];
 
+  const hasInteractiveState = Object.keys(mergedState).length > 0;
+  const showAnnotationDetails = annotateActive || pins.length > 0;
+  const canSendFeedback = Boolean(onSendAnnotations || onIterate || onApproveAction);
+
   const modal = expanded && typeof document !== "undefined" && createPortal(
     <div role="dialog" aria-modal="true" aria-label={title ? `Canvas: ${title}` : "Fleet Interactive Canvas"} className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-chrome)]">
       <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 sm:px-5 py-2.5 min-h-14 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
@@ -360,13 +364,15 @@ export function GenerativeUI({
             />
           )}
         </div>
-        {(canAnnotate || onApproveAction) && (
+        {(showAnnotationDetails || hasInteractiveState || canSendFeedback) && (
           <aside className="w-full lg:w-[380px] shrink-0 max-h-[42vh] lg:max-h-none overflow-y-auto border-t lg:border-t-0 lg:border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col min-h-0">
-            <div className="shrink-0 px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
-              <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">{annotateActive || pins.length > 0 ? `Annotations (${pins.length})` : "Feedback"}</span>
-              <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand)]">To {targetMateLabel}</span>
-            </div>
-            {(annotateActive || pins.length > 0 || Object.keys(mergedState).length > 0) && (
+            {(showAnnotationDetails || canSendFeedback) && (
+              <div className="shrink-0 px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
+                <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">{showAnnotationDetails ? `Annotations (${pins.length})` : "Feedback"}</span>
+                <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand)]">To {targetMateLabel}</span>
+              </div>
+            )}
+            {(showAnnotationDetails || hasInteractiveState) && (
               <div className="flex-1 p-4 space-y-3">
                 {annotateActive && pins.length === 0 && (
                   <p className="text-[12.5px] text-[var(--text-muted)] leading-relaxed">
@@ -380,7 +386,7 @@ export function GenerativeUI({
                   onRemovePin={(id) => setPins(pins.filter((p) => p.id !== id))}
                   onClearAll={() => setPins([])}
                 />
-                {Object.keys(mergedState).length > 0 && (
+                {hasInteractiveState && (
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
                     <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1">Interactive state</div>
                     <pre className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-all">{JSON.stringify(mergedState, null, 2)}</pre>
@@ -388,56 +394,58 @@ export function GenerativeUI({
                 )}
               </div>
             )}
-            <div className="shrink-0 p-4 border-t border-[var(--border-hairline)] space-y-2.5 bg-[var(--bg-surface)]">
-              <textarea
-                rows={2}
-                aria-label="Overall feedback note"
-                value={generalReply}
-                onChange={(e) => setGeneralReply(e.target.value)}
-                placeholder={`Optional overall note for ${targetMateLabel}...`}
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] resize-none"
-              />
-              {feedbackSent && <div className="text-[12px] text-[var(--ok)]">{feedbackSent}</div>}
-              <div className="flex flex-col gap-2">
-                {onSendAnnotations && (pins.length > 0 || generalReply.trim()) && (
-                  <button type="button" disabled={busy} onClick={() => void runSubmit("decision")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40 cursor-pointer">
-                    <Send className="h-3.5 w-3.5 shrink-0" /> <span>{pins.length > 0 ? `Send ${pins.length} annotation${pins.length === 1 ? "" : "s"}` : "Send decision"}</span>
-                  </button>
-                )}
-                {!onSendAnnotations && onIterate && (
-                  <button type="button" disabled={busy || (!pins.length && !generalReply.trim())} onClick={() => void runSubmit("iterate")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer">
-                    <RefreshCw className="h-3.5 w-3.5 shrink-0" /> <span>Send to {targetMateLabel}</span>
-                  </button>
-                )}
-                {onApproveAction && (
-                  <div className="flex flex-wrap items-stretch gap-2">
-                    {modalActions.map((act) => {
-                      const isPrimary = pins.length === 0 && (act.isDefault || act.style === "primary");
-                      return (
-                        <button
-                          key={`${act.id}:${isPrimary ? "primary" : "secondary"}`}
-                          type="button"
-                          disabled={busy}
-                          onClick={async () => {
-                            setBusy(true);
-                            try {
-                              await onApproveAction(act.id, { annotations: pins, reply: generalReply.trim() || undefined, uiState: mergedState });
-                              setPins([]);
-                              setGeneralReply("");
-                              setExpanded(false);
-                            } finally { setBusy(false); }
-                          }}
-                          className={`flex-auto min-w-0 max-w-full inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-center text-[12.5px] leading-snug font-medium [overflow-wrap:anywhere] disabled:opacity-40 cursor-pointer ${isPrimary ? "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : act.style === "danger" || act.declines ? "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
-                        >
-                          <span className="min-w-0">{act.label}</span>
-                          {pins.length > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[10.5px] leading-none font-semibold text-[var(--brand)] tabular-nums">+{pins.length}</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+            {canSendFeedback && (
+              <div className="shrink-0 p-4 border-t border-[var(--border-hairline)] space-y-2.5 bg-[var(--bg-surface)]">
+                <textarea
+                  rows={2}
+                  aria-label="Overall feedback note"
+                  value={generalReply}
+                  onChange={(e) => setGeneralReply(e.target.value)}
+                  placeholder={`Optional overall note for ${targetMateLabel}...`}
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] resize-none"
+                />
+                {feedbackSent && <div className="text-[12px] text-[var(--ok)]">{feedbackSent}</div>}
+                <div className="flex flex-col gap-2">
+                  {onSendAnnotations && (pins.length > 0 || generalReply.trim()) && (
+                    <button type="button" disabled={busy} onClick={() => void runSubmit("decision")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40 cursor-pointer">
+                      <Send className="h-3.5 w-3.5 shrink-0" /> <span>{pins.length > 0 ? `Send ${pins.length} annotation${pins.length === 1 ? "" : "s"}` : "Send decision"}</span>
+                    </button>
+                  )}
+                  {!onSendAnnotations && onIterate && (
+                    <button type="button" disabled={busy || (!pins.length && !generalReply.trim())} onClick={() => void runSubmit("iterate")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer">
+                      <RefreshCw className="h-3.5 w-3.5 shrink-0" /> <span>Send to {targetMateLabel}</span>
+                    </button>
+                  )}
+                  {onApproveAction && (
+                    <div className="flex flex-wrap items-stretch gap-2">
+                      {modalActions.map((act) => {
+                        const isPrimary = pins.length === 0 && (act.isDefault || act.style === "primary");
+                        return (
+                          <button
+                            key={`${act.id}:${isPrimary ? "primary" : "secondary"}`}
+                            type="button"
+                            disabled={busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              try {
+                                await onApproveAction(act.id, { annotations: pins, reply: generalReply.trim() || undefined, uiState: mergedState });
+                                setPins([]);
+                                setGeneralReply("");
+                                setExpanded(false);
+                              } finally { setBusy(false); }
+                            }}
+                            className={`flex-auto min-w-0 max-w-full inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-center text-[12.5px] leading-snug font-medium [overflow-wrap:anywhere] disabled:opacity-40 cursor-pointer ${isPrimary ? "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : act.style === "danger" || act.declines ? "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
+                          >
+                            <span className="min-w-0">{act.label}</span>
+                            {pins.length > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[10.5px] leading-none font-semibold text-[var(--brand)] tabular-nums">+{pins.length}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
           </aside>
         )}
       </div>
