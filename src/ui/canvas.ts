@@ -503,8 +503,9 @@ try {
 </body>
 </html>`);
     }
-    const doc = htmlStart.test(source) ? source : `<!doctype html>
-<html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body>${source}</body></html>`;
+    const html = source.replace(/^\uFEFF/u, "");
+    const doc = htmlStart.test(html) ? html : `<!doctype html>
+<html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body>${html}</body></html>`;
     return render(doc.replace(headStart, (start) => `${start}\n${FLEET_THEME_CSS}\n${importMapTag}\n${FLEET_BRIDGE_JS}`));
   }
 

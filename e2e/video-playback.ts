@@ -46,7 +46,7 @@ const html = `<!doctype html><html data-note='Before > After class="untouched"' 
   </main>
 </body></html>`;
 
-const previewRevision = `<!-- Preview revision --><!doctype html><!-- Document root --><html><!-- Preview metadata --><head data-title="Before > After">
+const previewRevision = `\uFEFF<!-- Preview revision --><!doctype html><!-- Document root --><html><!-- Preview metadata --><head data-title="Before > After">
   <script defer src="/api/attachments/media-demo/delayed.js"></script>
 </head><body><h2>Revised preview</h2>
   <video muted loop src="${clip}" preload="auto"></video>
@@ -260,14 +260,23 @@ try {
       await delayed.promise;
       await route.fulfill({ contentType: "application/javascript", body: "" });
     });
+    const assertRevisionDocument = async (video: Locator) => {
+      assert.deepEqual(await video.evaluate(() => ({
+        mode: document.compatMode, title: document.head.dataset.title,
+      })), { mode: "CSS1Compat", title: "Before > After" });
+    };
     const assertInactivePreview = async () => {
-      await waitForMedia(expandedCanvas.locator("video"), "timeupdate");
-      const hiddenPreview = await inlineCanvas.locator("video[data-play-result]").evaluate((video: HTMLVideoElement) => ({
-        title: document.head.dataset.title, domReady: video.hasAttribute("data-dom-ready"),
-        paused: video.paused, time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
+      const expandedPreview = expandedCanvas.locator("video[data-play-result]");
+      await waitForMedia(expandedPreview, "timeupdate");
+      await assertRevisionDocument(expandedPreview);
+      assert.equal(await expandedPreview.getAttribute("data-play-result"), "fulfilled");
+      const inlinePreview = inlineCanvas.locator("video[data-play-result]");
+      await assertRevisionDocument(inlinePreview);
+      const hiddenPreview = await inlinePreview.evaluate((video: HTMLVideoElement) => ({
+        domReady: video.hasAttribute("data-dom-ready"), paused: video.paused,
+        time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
       }));
-      assert.deepEqual(hiddenPreview, { title: "Before > After", domReady: false, paused: true, time: 0, lastTime: 0 });
-      assert.equal(await expandedCanvas.locator("video[data-play-result]").getAttribute("data-play-result"), "fulfilled");
+      assert.deepEqual(hiddenPreview, { domReady: false, paused: true, time: 0, lastTime: 0 });
     };
     const changeActivityDuringNavigation = async (navigate: Locator, transition: Locator) => {
       const inlineRevision = (url: URL) => url.pathname === `/api/canvas/${encodeURIComponent(canvas.scopeId)}/2` && url.searchParams.get("mode") === "inline";
@@ -285,7 +294,9 @@ try {
     };
     try {
       await expand.click();
-      const revise = await axi(["ui", "--card", emittedCard.id, "--html", previewRevision]);
+      const revisionFile = join(home, "preview.html");
+      writeFileSync(revisionFile, previewRevision);
+      const revise = await axi(["ui", "--card", emittedCard.id, "--file", revisionFile]);
       assert.ok(revise.ok, await revise.text());
       await dialog.getByRole("button", { name: /^v2\b/u }).click();
       await assertInactivePreview();
@@ -300,6 +311,7 @@ try {
       await dialog.getByRole("button", { name: /^v1\b/u }).click();
       await changeActivityDuringNavigation(dialog.getByRole("button", { name: /^v2\b/u }), close);
       const activePreview = inlineCanvas.locator("video[data-play-result]");
+      await assertRevisionDocument(activePreview);
       assert.equal(await activePreview.getAttribute("data-play-result"), "fulfilled");
       await waitForMedia(activePreview, "timeupdate");
       assert.equal(await activePreview.getAttribute("data-dom-ready"), null);
