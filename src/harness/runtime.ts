@@ -794,6 +794,7 @@ export class FleetRuntime {
     let detachActivity: (() => void) | undefined, hideStream = wake, hideCardText = Boolean(cardReply);
     let activeRunFirst: EntryId | undefined, segmentFirstEntry: EntryId | undefined, pendingRunFirst: EntryId | undefined;
     const deferredDeliveries: string[] = [];
+    const failedRuns = new Map<SubmissionId, SubmissionId>();
     this.activeTurnTools.set(convKey, liveTools);
     if (!hideStream) this.setLiveStream({ mateId, busy: true, partialText: "", partialThinking: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     const watch = await conv.watch(BACKGROUND_CONTEXT);
@@ -813,7 +814,13 @@ export class FleetRuntime {
       const obs = await this.harness.observeConversation(conv.id, {
         advance: (c) => {
           if (c.kind !== "value") return;
-          const runFirst = (c.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
+          const live = c.value.docs["pi.live"] as LiveState | undefined;
+          const failedInputs = live?.runFailure?.inputs;
+          const failedRun = failedInputs?.[0];
+          if (failedInputs && failedRun !== undefined && !failedRuns.has(failedRun)) {
+            for (const id of failedInputs) failedRuns.set(id, failedRun);
+          }
+          const runFirst = live?.run?.first;
           const prevRunFirst = activeRunFirst;
           for (const e of c.value.entries) {
             if (e.kind !== "fleet.captain" || typeof e.data !== "string" || !inbox.placed(e.data)) continue;
@@ -891,7 +898,9 @@ export class FleetRuntime {
           first = await waitForMateInput(await conv.submit({ type: "input", content: prompt, requestId: retryId }, BACKGROUND_CONTEXT));
         }
       }
-      const seen = new Set<EntryId>();
+      const seen = new Set<string>();
+      const completionKey = (settled: typeof first) => settled.status === "done" && settled.type === "input"
+        ? `answer:${settled.answer}` : `input:${failedRuns.get(settled.id) ?? settled.id}`;
       const readAnswer = async (settled: typeof first) => {
         const answerId = settled.status === "done" && settled.type === "input" ? settled.answer : undefined;
         const answer = answerId !== undefined ? (watch.value.entries.find((e) => e.id === answerId) ?? await conv.commit((tx) => tx.entry(AssistantEntry, answerId), BACKGROUND_CONTEXT)) : undefined;
@@ -918,7 +927,7 @@ export class FleetRuntime {
         const needsAck = settled.status === "done" ? isSilentWakeReply(reply.text)
           : Boolean(resumeNote && isDecision && settled.entry !== undefined && settled.reason !== "aborted");
         if (acknowledgeCard && !savedAck && needsAck && !this.stopped && !this.getChatHistory(mateId).some((m) => m.id === fixedId)) {
-          if (reply.answerId !== undefined) seen.add(reply.answerId);
+          if (reply.answerId !== undefined) seen.add(completionKey(settled));
           settled = await retryAck(await waitForMateInput(await submitAck(`${requestId}-ack`)));
           reply = await readAnswer(settled);
         }
@@ -947,7 +956,8 @@ export class FleetRuntime {
             if (archived !== row) this.trySaveCardReply(archived);
           }
         }
-        if (existing) { recordWake(); if (answerId !== undefined) seen.add(answerId); deliverDeferred(); return existing; }
+        seen.add(completionKey(settled));
+        if (existing) { recordWake(); deliverDeferred(); return existing; }
         const startedAt = watch.value.entries.find((e) => e.id === (segmentFirstEntry ?? settled.entry))?.model?.[0]?.timestamp;
         const ts = this.nextChatTs(mateId);
         const durationMs = startedAt === undefined ? undefined : Math.max(1, ts - startedAt);
@@ -961,7 +971,6 @@ export class FleetRuntime {
           this.mateContext.set(mateId, { tokens, lastTurnAt: Date.now() });
           if (u && tokens >= this.compactTokenThreshold) pendingCompactReason = "tokens";
           else if (u && u.cacheRead === 0 && u.input >= this.coldCompactMinTokens && prevTokens > 0) pendingCompactReason = "cache_cold";
-          seen.add(answerId);
         }
         try { this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, modelMessage); } catch (e) { this.bus.publish("chat.accounting_error", { mateId, reason: this.scrub(String(e)) }); }
         try { if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId); } catch (e) { this.reportDreamError(e); }
@@ -978,9 +987,9 @@ export class FleetRuntime {
         const sub = await next.handle.catch(() => undefined); if (!sub) continue;
         const settled = await waitForMateInput(sub);
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
-        if (settled.status === "unanswered" && settled.reason === "aborted") { this.updateDelivery(mateId, next.id, "withdrawn"); continue; }
+        if (settled.status === "unanswered" && settled.reason === "aborted" && settled.entry === undefined) { this.updateDelivery(mateId, next.id, "withdrawn"); continue; }
         this.updateDelivery(mateId, next.id);
-        if (settled.status !== "done" || settled.type !== "input" || !seen.has(settled.answer)) await finish(settled);
+        if (!seen.has(completionKey(settled))) await finish(settled);
         ack(next.id);
       }
       this.captainInboxes.delete(mateId);

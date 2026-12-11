@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
+import type { ChatMessage } from "../src/harness/runtime.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 const shots = process.argv.slice(2).find((arg) => !arg.startsWith("--"));
-const baseline = process.argv.includes("--baseline");
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-queue-"));
 type GateSignal = ReturnType<typeof Promise.withResolvers<void>>;
 const gates = new Map<string, { entered: GateSignal; release: GateSignal }>();
@@ -25,6 +25,7 @@ const pause = (gate: string) => fauxAssistantMessage([fauxToolCall("bash", { com
 const composer = 'main textarea[placeholder*="Message First Mate"]';
 const queuedNotes = ["Include the API status", "Include the iOS status", "Include the Android status"];
 const priorReply = "Initial status check complete.";
+let failBatch = false;
 const waitForGate = (gate: string) => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -38,7 +39,7 @@ const waitForGate = (gate: string) => {
 
 try {
   new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
-  const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [],
+  const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], dreamEveryNTurns: 0,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
       scenario(text, round, { messages }) {
         if (text.startsWith("Check initial status for ")) {
@@ -49,12 +50,15 @@ try {
         const boundary = messages.slice(0, lastUser).findLastIndex((message) => message.role === "assistant");
         const received = messages.slice(boundary + 1).flatMap((message) => message.role !== "user" ? [] : typeof message.content === "string" ? [message.content] : message.content.flatMap((block) => block.type === "text" ? [block.text] : []));
         if (round === 0 && received.includes(queuedNotes[0]!)) return pause("batch");
+        if (failBatch) return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Invalid model request" });
         return fauxAssistantMessage(`Status checked: ${received.map((note) => note.replace(/^Include the (.+) status$/u, "$1")).join(", ")}.`);
       },
     }),
   });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   const url = `http://127.0.0.1:${server.port}`;
+  const chatUrl = `${url}/api/chats/firstmate`;
+  const postMessage = (text: string, whenBusy: "steer" | "followUp") => fetch(`${chatUrl}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, whenBusy }) });
   let page: CdpPage | undefined;
   try {
     page = await CdpPage.launch({ userDataDir: join(home, "chrome"), captureShots: Boolean(shots) });
@@ -69,8 +73,7 @@ try {
         const busy = waitForGate(busyName), batch = waitForGate("batch");
         const pendingLabel = mode === "steer" ? "Steering · delivered at next step" : "Queued · after this turn";
         const pendingCount = `([...document.querySelectorAll('main small')].filter(el => el.textContent.includes(${JSON.stringify(pendingLabel)})).length)`;
-        const expected = baseline ? 2 : 0;
-        const reply = baseline ? "Status checked: Android." : "Status checked: API, iOS, Android.";
+        const reply = "Status checked: API, iOS, Android.";
         const timeline = `(() => {
           const rows = Array.from(document.querySelectorAll('main .fleet-user-message, main .fleet-prose'), el => el.textContent.trim());
           const start = rows.indexOf(${JSON.stringify(first)});
@@ -82,37 +85,52 @@ try {
         await busy.wait();
         for (const [i, note] of queuedNotes.entries()) {
           if (mode === "steer") await send(note);
-          else {
-            const res = await fetch(`${url}/api/chats/firstmate/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: note, whenBusy: mode }) });
-            assert.equal(res.status, 200);
-          }
+          else assert.equal((await postMessage(note, mode)).status, 200);
           await page.waitFor(`${pendingCount} === ${i + 1}`, `${i + 1} messages visibly queued`);
         }
-        await page.waitFor(`(() => {
-          const composer = document.querySelector('main form').getBoundingClientRect();
-          return [...document.querySelectorAll('main small')].filter(el => el.textContent.includes(${JSON.stringify(pendingLabel)})).every(el => el.getBoundingClientRect().bottom <= composer.top + 1);
-        })()`, `${key}: pending messages are above the composer`);
         if (shots) await page.screenshot(join(shots, `${key}-queued.png`));
 
         busy.release();
         await batch.wait();
-        await page.waitFor(`${pendingCount} === ${expected}`, `${key}: ${expected} pending after the first opening`);
-        console.log(`${key}: ${3 - expected} delivered, ${expected} still queued at the first opening`);
+        await page.waitFor(`${pendingCount} === 0`, `${key}: no messages pending after the first opening`);
+        console.log(`${key}: all queued messages delivered at the first opening`);
         if (shots) await page.screenshot(join(shots, `${key}-first-opening.png`));
         batch.release();
         const settled = `!document.querySelector('button[aria-label="Stop"]') && (${pendingCount} === 0)`;
         await page.waitFor(`${timeline}.includes(${JSON.stringify(reply)})`, `${key}: reply ${reply}`);
         await page.waitFor(settled, `${key}: chat settled`);
         if (shots) await page.screenshot(join(shots, `${key}-reply.png`));
-        if (!baseline) {
-          const expectedOrder = [first, ...(mode === "followUp" ? [priorReply] : []), ...queuedNotes, reply];
-          const order = `${timeline}.filter(text => text.startsWith('Status checked: ') || ${JSON.stringify([first, priorReply, ...queuedNotes])}.includes(text))`;
-          for (const stage of ["delivered", "reloaded"]) {
-            if (stage === "reloaded") { await page.reload(); await page.waitFor(`${timeline}.includes(${JSON.stringify(reply)})`, `${key}: reloaded reply`); }
-            assert.deepEqual(await page.eval(order), expectedOrder, `${key}: separate captain messages and one ordered reply (${stage})`);
-          }
+        const expectedOrder = [first, ...(mode === "followUp" ? [priorReply] : []), ...queuedNotes, reply];
+        const order = `${timeline}.filter(text => text.startsWith('Status checked: ') || ${JSON.stringify([first, priorReply, ...queuedNotes])}.includes(text))`;
+        for (const stage of ["delivered", "reloaded"]) {
+          if (stage === "reloaded") { await page.reload(); await page.waitFor(`${timeline}.includes(${JSON.stringify(reply)})`, `${key}: reloaded reply`); }
+          assert.deepEqual(await page.eval(order), expectedOrder, `${key}: separate captain messages and one ordered reply (${stage})`);
         }
       }
+    }
+
+    failBatch = true;
+    const turns = () => runtime.dreaming.getScheduleState().turnsSinceDream["firstmate"] ?? 0;
+    for (const mode of ["steer", "followUp"] as const) {
+      const busyName = `failure-${mode}`, first = `Check initial status for ${busyName}`;
+      const busy = waitForGate(busyName), batch = waitForGate("batch"), before = turns();
+      const opening = postMessage(first, mode);
+      await busy.wait();
+      for (const note of queuedNotes) assert.equal((await postMessage(note, mode)).status, 200);
+      busy.release();
+      await batch.wait();
+      batch.release();
+      assert.equal((await opening).status, 200);
+      const messages = await page.waitFor<ChatMessage[]>(`(async () => {
+        const { messages, stream } = await (await fetch(${JSON.stringify(chatUrl)})).json();
+        return stream.busy ? false : messages.slice(messages.findIndex(m => m.text === ${JSON.stringify(first)}));
+      })()`, `${mode}: failed batch settled`);
+      const failures = messages.filter((m) => m.text.startsWith("Mate reply not delivered ("));
+      assert.deepEqual(failures.map((m) => m.text), ["Mate reply not delivered (model_error)."], `${mode}: one diagnostic for the failed run`);
+      const inputs = messages.filter((m) => m.role === "user");
+      assert.deepEqual(inputs.map((m) => m.text), [first, ...queuedNotes]);
+      assert(inputs.every((m) => !m.awaitingReply && !m.delivery), `${mode}: every input acknowledged`);
+      assert.equal(turns() - before, mode === "steer" ? 1 : 2, `${mode}: one turn counted per run`);
     }
     assert.deepEqual(page.errors, []);
   } finally {
