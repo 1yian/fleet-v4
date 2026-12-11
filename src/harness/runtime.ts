@@ -34,7 +34,7 @@ import {
   inspectRepoOnHost, probeHost, provisionSkills, remoteAttachmentRefs, remoteCleanupScript, runHostCheck, runOnHost, shellQuote,
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult, type PeerDiscovery,
 } from "../runner/hosts.ts";
-import { applyRename, branchInventory, branchRule, checkRename, conflicts, suggestBranch } from "../runner/branches.ts";
+import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
@@ -514,7 +514,7 @@ export class FleetRuntime {
         const checkout = { host: owner, path: card.worktreePath };
         const inventories = async () => { const own = await branchInventory(checkout, true); return { own, upstream: home.id !== owner.id ? await branchInventory({ host: home, path: repo.path }, true) : own }; };
         const rule = await branchRule(checkout, repo.baseBranch, (await inventories()).own.remote);
-        await checkRename(checkout, card.branchName, name, rule);
+        await checkRename(home.id !== owner.id ? [checkout, { host: home, path: repo.path }] : [checkout], card.branchName, name, rule);
         const { own, upstream } = await inventories();
         if ([...upstream.remote, ...own.remote].includes(card.branchName)) throw Error("Branch has already been pushed.");
         const reservation = this.reserveBranch(card.project, name, [...own.local, ...own.remote, ...upstream.local, ...upstream.remote], false, rule.accepts);
@@ -523,7 +523,7 @@ export class FleetRuntime {
           this.cards.updateExecution(live.id, { pendingBranchName: name });
           const apply = applyRename(checkout, live.branchName, name);
           this.branchRenames.set(live.id, apply);
-          try { await apply; } finally { await this.settleRename(live.id); if (this.branchRenames.get(live.id) === apply) this.branchRenames.delete(live.id); }
+          try { await apply; } catch (err) { if (err instanceof RenameRefused) this.cards.updateExecution(live.id, { pendingBranchName: null }); throw err; } finally { await this.settleRename(live.id); if (this.branchRenames.get(live.id) === apply) this.branchRenames.delete(live.id); }
           const meta = this.conversationMeta.get(p.convId);
           if (meta) this.conversationMeta.set(p.convId, { ...meta, branchName: name });
         } finally { reservation.release(); }
@@ -1513,20 +1513,22 @@ export class FleetRuntime {
     if (!card || !pending) return card;
     const owner = this.configStore.get().hosts.find((h) => h.id === card.host);
     const current = card.worktreePath && owner ? await runOnHost(owner, "git branch --show-current", { cwd: card.worktreePath }) : undefined, branch = current?.ok ? current.stdout.trim() : undefined;
-    if (branch !== pending && branch !== card.branchName) throw Error(`Could not confirm the branch rename for ${id}.`);
-    return this.cards.updateExecution(id, branch === pending ? { branchName: pending, branchRenameAvailable: false, pendingBranchName: null } : { pendingBranchName: null }) ?? card;
+    if (branch !== pending) throw Error(`Could not confirm the branch rename for ${id}.`);
+    return this.cards.updateExecution(id, { branchName: pending, branchRenameAvailable: false, pendingBranchName: null }) ?? card;
   }
 
   private reserveBranch(project: string, requested: string, occupied: string[], disambiguate: boolean, accepts: (name: string) => boolean) {
     const pending = this.reservedBranches.get(project) ?? new Set<string>();
     this.reservedBranches.set(project, pending);
     const taken = [...occupied, ...pending, ...this.cards.list({ project }).flatMap(c => c.branchName ?? [])];
-    let name = requested, i = 1;
-    while (conflicts(name, taken)) {
+    let name = requested;
+    if (conflicts(name, taken)) {
       if (!disambiguate) throw Error("Branch name is already in use.");
       const root = taken.some(n => requested.startsWith(n + "/")) ? requested.replaceAll("/", "-") : requested;
-      name = root + "-" + ++i;
-      if (!accepts(name)) throw Error("Branch name is already in use and no variant fits the repository's branch convention.");
+      const variants = Array.from({ length: 98 }, (_, k) => [root + "-" + (k + 2), ...(k < 26 ? [root + "-" + String.fromCharCode(97 + k)] : [])]).flat();
+      const free = variants.find(v => accepts(v) && !conflicts(v, taken));
+      if (!free) throw Error("Branch name is already in use and no variant fits the repository's branch convention.");
+      name = free;
     }
     if (!disambiguate && !accepts(name)) throw Error("Branch name does not fit the repository's branch convention.");
     pending.add(name);
@@ -1599,7 +1601,8 @@ export class FleetRuntime {
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         renew(WORKER_TOOL_LEASE_MS, true);
         await fetchOriginBase(canonical, home).catch(() => {});
-        const parent = card.branchFrom ? this.cards.get(card.branchFrom) : null;
+        const parent = card.branchFrom ? await this.settleRename(card.branchFrom).catch(() => undefined) : null;
+        if (parent === undefined) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); return; }
         if (card.branchFrom && !parent?.branchName) throw Error("Parent branch is unavailable.");
         const managedParent = parent?.host && (parent.host !== home.id || parent.host !== host.id);
         if (managedParent && (parent.host === home.id || this.activeWorkers.has(parent.id))) await this.saveManagedBranch(parent);
