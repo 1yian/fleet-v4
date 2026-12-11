@@ -741,8 +741,12 @@ export class FleetRuntime {
     if (row.archived !== false || !row.cardReply?.kind) return row;
     const text = cardReplyArchiveText(row.cardReply, row.text);
     try {
-      const latest = this.optchat.memory(row.mateId).entries.at(-1);
-      if (latest?.kind !== "user" || latest.text !== text) this.optchat.append(row.mateId, "user", text);
+      const entries = this.optchat.memory(row.mateId).entries;
+      const original = this.cards.listEntries(row.cardReply.id).find((entry) => `captain-${entry.id}` === row.id);
+      const bound = original?.meta?.answerAnchor;
+      const previous = typeof bound === "number" ? entries[bound] : entries.at(-1);
+      const anchor = previous?.kind === "user" && previous.text === text ? previous.i : this.optchat.append(row.mateId, "user", text).i;
+      if (original) this.cards.bindRecoveredAnswer(original.id, anchor);
       return { ...row, archived: undefined };
     } catch (e) {
       this.bus.publish("chat.archive_error", { mateId: row.mateId, reason: this.scrub(String(e)) });
@@ -803,7 +807,7 @@ export class FleetRuntime {
     if (entry.kind === "decision") {
       if (!this.trySaveCardReply(row)) return;
     } else {
-      this.appendChatMessage(mateId, row);
+      if (deliver) this.appendChatMessage(mateId, row);
       answerAnchor = this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, row.text));
     }
     if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, row)).catch((error) => this.reportCardReplyError(row, error));
@@ -1343,7 +1347,7 @@ export class FleetRuntime {
     };
     if (incompleteTodoReply) { this.cards.hold(cardId, "firstmate", { reason, by: "captain", initiatedBy: "firstmate" }); return this.cards.get(cardId); }
     if (declining) { if (standalone) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain"); else resumeOrHold(); return this.cards.get(cardId); }
-    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: `Captain answered (${cardId} - ${card.title}): ${summary}`, meta: decision }, null); };
+    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: `Captain answered (${cardId} - ${card.title}): ${summary}`, meta: { ...decision, answerSourceEntryId: entry.id } }, null); };
     if (isSecretSaved) {
       if (standalone) { propagate(); this.cards.closeCard(cardId, `${summary}.`, "captain"); return this.cards.get(cardId); }
       resumeOrHold();
@@ -1720,17 +1724,14 @@ export class FleetRuntime {
       const modelLabel = `${sel.provider}/${sel.modelId}`, prevRoute = this.cards.listEntries(card.id).findLast((e) => e.by === "system:runner" && e.meta?.tier)?.meta;
       if (prevRoute?.tier !== sel.tier || prevRoute?.model !== modelLabel) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel}`, meta: { tier: sel.tier, provider: sel.provider, model: modelLabel } });
 
-      const handoff = this.workerHandoff(card.id), hadConversation = Boolean(card.conversationId);
+      const hadConversation = Boolean(card.conversationId);
       const noteText = (entry: Entry | undefined) => {
         const verb = entry?.meta?.resumeDecision, text = entry?.text.replace(anchorStamp, "$1");
         return verb === "answered" || verb === "declined" ? `Captain ${verb}: ${text}` : text;
       };
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
       const missingConversation = hadConversation && !conv, agent = { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, extensions: this.workerExtensions };
-      if (missingConversation) {
-        const log = await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath }), last = handoff.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.meta?.resumeDecision !== undefined);
-        resumeMessage = `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${resumeMessage ?? ""}`;
-      }
+      const log = missingConversation ? await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath }) : null;
       if (!conv) { conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent }, BACKGROUND_CONTEXT); this.cards.updateExecution(card.id, { conversationId: String(conv.id) }); }
       else await conv.configure({ maxTurns: null, ...agent }, BACKGROUND_CONTEXT);
       const convKey = (workerConvKey = String(conv.id)), workerTools = new Map<string, ChatToolTrace>();
@@ -1740,24 +1741,25 @@ export class FleetRuntime {
       let prevSig = `${watch.value.entries.length}:0:0`;
       watch.start(async (call) => { if (call.kind !== "value") return; const snap = generationSnapshot(call.value), sig = `${call.value.entries.length}:${snap.partialText.length}:${snap.partialThinking.length}`; if (sig !== prevSig) { prevSig = sig; renew(WORKER_ACTIVE_LEASE_MS); } });
       this.activeTurnTools.set(convKey, workerTools);
-      const latestNote = handoff.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:")));
-      const archive = this.captainArchive();
-      const resumeAnchor = this.cardAnswerAnchor(handoff, archive) ?? this.captainAnchorId(archive);
-      const readAnchor = resumeAnchor === null ? "" : `\n\nIf you have not already read captain message #${resumeAnchor}, call captain_zoom(${resumeAnchor}, 1) before acting.`;
       const anchorLine = dispatchAnchor !== null ? `Captain chat anchor: #${dispatchAnchor} (call captain_zoom(${dispatchAnchor}, 1) for exact captain words, or captain_zoom() to browse)` : "";
       const watchHint = card.watch?.reason === "unhealthy"
         ? " If checks still fail after landing, open a revert PR and report regressed with --pr and --evidence instead of closing or re-parking. Only report watching (or done if the window already ended) once live version, health, and smoke pass again."
         : card.watch?.reason === "timeout"
           ? " Report blocked with evidence so your mate can investigate or resume the watch."
           : "";
-      const resumePrompt = resumeMessage ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
-        ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`
-        : latestNote || hadConversation
-          ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}${latestNote ? `Latest update (${latestNote.by}): ${noteText(latestNote)}\n` : ""}Check the current git/worktree state before continuing.`
-          : null);
-      const localPrompt = resumePrompt !== null
-        ? this.stampAnchor(resumePrompt, resumeAnchor) + readAnchor
-        : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n");
+      const buildPrompt = (handoff: readonly Entry[]) => {
+        if (log) {
+          const last = handoff.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.kind === "answer" || e.meta?.resumeDecision !== undefined);
+          return `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${resumeMessage ?? ""}`;
+        }
+        const latestNote = handoff.findLast((e) => e.by === card.mate || (hadConversation && e.by.startsWith("system:"))
+          || (e.by === "captain" && (hadConversation || card.watch || e.kind === "decision" || e.meta?.mode === "iterate")));
+        return resumeMessage ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
+          ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`
+          : latestNote || hadConversation
+            ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}${latestNote ? `Latest update (${latestNote.by}): ${noteText(latestNote)}\n` : ""}Check the current git/worktree state before continuing.`
+            : null);
+      };
       const baseId = `worker-${card.id}-${card.epoch}`, checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:runner" && e.meta?.workerRun === baseId);
       const restartResumeStep = checkpoint && checkpoint.meta?.restartResume ? Number(checkpoint.meta.continuation) : -1;
       let step = checkpoint ? Number(checkpoint.meta?.continuation) : 0, transientRetries = Number(checkpoint ? checkpoint.meta?.transientRetries ?? 0 : 0), nudges = Number(checkpoint ? checkpoint.meta?.nudges ?? 0 : 0);
@@ -1767,7 +1769,17 @@ export class FleetRuntime {
       });
       while (stillRunning()) {
         const startedAt = Date.now(), pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
-        const content = step ? (step === restartResumeStep ? `Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off.${readAnchor}` : workerNudge) : await remoteAttachmentRefs(host, localPrompt);
+        let content = workerNudge;
+        if (!step || step === restartResumeStep) {
+          const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(this.workerHandoff(card.id));
+          const localPrompt = prompt ?? [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n");
+          content = await remoteAttachmentRefs(host, localPrompt);
+          if (prompt !== null) {
+            const archive = this.captainArchive();
+            const anchor = this.cardAnswerAnchor(this.workerHandoff(card.id), archive) ?? this.captainAnchorId(archive);
+            if (anchor !== null) content = (step ? content : this.stampAnchor(content, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`;
+          }
+        }
         this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
         const settled = await (pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
         let replyText = "", thinkingText = "";

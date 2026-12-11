@@ -395,7 +395,7 @@ export class CardStore {
     const card = this.get(cardId);
     const captainCard = wake === undefined && !entry.internal && entry.by === "captain" && card
       && (entry.kind === "decision" || ((entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain"
-        && (card.holder !== "worker" || card.state === "queued" || card.state === "watching")))
+        && (card.holder !== "worker" || card.state === "queued" || card.state === "watching" || card.state === "running")))
       ? card
       : null;
     const targetMate = captainCard && (entry.kind === "decision" ? captainCard.mate : captainCard.holder !== "worker" ? captainCard.holder : null);
@@ -413,6 +413,10 @@ export class CardStore {
       this.emit("card.entry", cardId, { entry }, autoWake);
     }
     return entry;
+  }
+
+  bindRecoveredAnswer(entryId: string, answerAnchor: number) {
+    this.db.query("UPDATE entries SET meta_json = json_set(COALESCE(meta_json, '{}'), '$.answerAnchor', ?) WHERE id = ? OR json_extract(meta_json, '$.answerSourceEntryId') = ?").run(answerAnchor, entryId, entryId);
   }
 
   listEntries = (cardId: string, includeInternal = true): Entry[] => (this.db.query(`SELECT * FROM entries WHERE card_id = ?${includeInternal ? "" : " AND internal = 0"} ORDER BY created_at ASC, rowid ASC`).all(cardId) as Row[]).map((r) => ({ id: r.id as string, cardId: r.card_id as string, by: r.by as string, kind: r.kind as EntryKind, text: r.text as string, internal: Boolean(r.internal), meta: parseJson<Record<string, unknown> | null>(r.meta_json, null), createdAt: r.created_at as number }));

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { skillsFor } from "../src/axi/skills.ts";
@@ -195,6 +195,8 @@ async function verifyJarvisCore() {
   const ordinaryReply = "Use the backup deploy helper from the staging branch.";
   const ordinaryAck = "I have your staging branch reply.";
   const queuedReply = "Use the deploy helper from the canary branch instead.";
+  const claimedReply = "Use the deploy helper from the hotfix branch instead.";
+  const archiveLog = join(home, "harness", "optchat", "firstmate", "log.jsonl");
   const laterInstruction = "Use the new namespace for the deploy smoke check.";
   const laterAck = "I have your namespace instruction.";
   const directAnswer = "Use the rollback script from the release branch.";
@@ -228,7 +230,11 @@ async function verifyJarvisCore() {
           if (user === unrelatedMessage) return fauxAssistantMessage(unrelatedAck);
           if (user === laterInstruction) return fauxAssistantMessage(laterAck);
           if (user.startsWith("Captain message from card ") && user.endsWith(ordinaryReply)) return fauxAssistantMessage(ordinaryAck);
-          if (user.startsWith("Captain message from card ") && user.endsWith(cardAnswer)) return fauxAssistantMessage(answerAck);
+          if (user.startsWith("Captain message from card ") && user.endsWith(cardAnswer)) {
+            rmdirSync(archiveLog);
+            renameSync(`${archiveLog}.bak`, archiveLog);
+            return fauxAssistantMessage(answerAck);
+          }
           if (user.startsWith("Captain message from card ") && user.endsWith(directAnswer)) return fauxAssistantMessage(directAck);
           if (user.includes(`Captain answered: ${directAnswer}`)) {
             if (tools === 0) {
@@ -351,9 +357,12 @@ async function verifyJarvisCore() {
     assert(heldBlock.state === "held" && heldBlock.holder === "firstmate" && Boolean(heldBlock.conversationId), `Expected blocked card held by firstmate: ${JSON.stringify(heldBlock)}`);
     const origConvId = heldBlock.conversationId, origWorktree = heldBlock.worktreePath;
     runtime.cards.hold(blockCard.id, "captain", { by: "firstmate", reason: "Which branch has the deploy helper?" });
-    assert((await post(`/api/cards/${blockCard.id}/resolve`, { actionId: "reply", reply: cardAnswer })).ok, "Captain card reply failed");
+    renameSync(archiveLog, `${archiveLog}.bak`);
+    mkdirSync(archiveLog);
+    assert((await post(`/api/cards/${blockCard.id}/resolve`, { actionId: "reply", reply: cardAnswer })).ok, "Captain card reply failed during archive outage");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === answerAck), "First Mate card answer acknowledgement");
     const answerId = runtime.optchat.latestId("firstmate") - 1;
+    assert(runtime.bus.recent().some((event) => event.type === "chat.archive_error" && event.data.mateId === "firstmate"), "Decision should encounter an archive write failure before acknowledgement");
     assert(runtime.optchat.zoom("firstmate", answerId + 1, 1) === `${answerId + 1}+1|talk: ${answerAck}`, "First Mate acknowledgement must follow the archived answer");
     assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated captain request failed");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === unrelatedAck), "First Mate acknowledgement of unrelated request");
@@ -388,14 +397,28 @@ async function verifyJarvisCore() {
     assert(runtime.cards.get(blockCard.id)?.state === "queued" && runtime.cards.get(blockCard.id)?.holder === "worker", "Expected the card to be queued with the worker before replying");
     assert((await post(`/api/cards/${blockCard.id}/reply`, { text: queuedReply })).ok, "Queued card reply failed");
     const queuedId = runtime.optchat.latestId("firstmate");
-    const queuedChat = runtime.getChatHistory("firstmate").find((m) => m.text === queuedReply && m.cardReply?.id === blockCard.id);
-    assert(queuedChat?.cardReply?.routed && !queuedChat.awaitingReply, "The queued reply should be archived without requesting a First Mate acknowledgement");
+    assert(runtime.optchat.zoom("firstmate", queuedId, 1) === `${queuedId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${queuedReply}`, "Queued reply was not archived verbatim");
+    assert(!runtime.getChatHistory("firstmate").some((m) => m.text === queuedReply), "Queued reply should not be projected into First Mate chat");
     assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated request after queued reply failed");
     await until(() => runtime.getChatHistory("firstmate").filter((m) => m.text === unrelatedAck).length === digestAcks + 2, "Unrelated request acknowledgement after queued reply");
     resumedZoom = "";
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
     assert(resumedZoom.includes(`${queuedId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${queuedReply}`), `Queued reply was not the worker's exact zoom target: ${resumedZoom}`);
     assert(runtime.cards.get(blockCard.id)?.state === "held", "Worker did not park after using the queued reply");
+
+    assert((await runtime.executeAxi(opTok, ["return", blockCard.id, "--summary", "Check the final helper."])).exitCode === 0, "Return before claimed reply failed");
+    const claimed = runtime.cards.claimCard(blockCard.id)!;
+    assert(claimed.state === "running" && claimed.holder === "worker", "Expected a claimed worker handoff before replying");
+    assert((await post(`/api/cards/${blockCard.id}/reply`, { text: claimedReply })).ok, "Claimed card reply failed");
+    const claimedEntry = runtime.cards.listEntries(blockCard.id).find((entry) => entry.text === claimedReply);
+    const claimedId = claimedEntry?.meta?.answerAnchor;
+    assert(typeof claimedId === "number" && runtime.optchat.zoom("firstmate", claimedId, 1) === `${claimedId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${claimedReply}`, "Claimed reply was not bound to its verbatim archive entry");
+    assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated request after claimed reply failed");
+    await until(() => runtime.getChatHistory("firstmate").filter((m) => m.text === unrelatedAck).length === digestAcks + 3, "Unrelated request acknowledgement after claimed reply");
+    resumedZoom = "";
+    await runtime.runWorkerCard(claimed);
+    assert(resumedZoom.includes(`${claimedId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${claimedReply}`), `Claimed reply was not the worker's exact zoom target: ${resumedZoom}`);
+    assert(!runtime.getChatHistory("firstmate").some((m) => m.text === claimedReply), "Claimed reply should not be projected into First Mate chat");
 
     assert((await runtime.executeAxi(opTok, ["return", blockCard.id, "--summary", "Run the smoke check now."])).exitCode === 0, "Independent return failed");
     assert(runtime.cards.get(blockCard.id)?.state === "queued", "Expected the card to wait for claim before correcting the instruction");
@@ -406,7 +429,7 @@ async function verifyJarvisCore() {
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
     assert(resumedZoom.includes(`${laterId}+1|user: ${laterInstruction}`), `Independent return did not follow the captain correction sent after return: ${resumedZoom}`);
     assert(runtime.cards.get(blockCard.id)?.state === "done", "Worker did not finish after the independent return");
-    console.log(`  Held reply #${ordinaryId} and queued reply #${queuedId} are used once; independent return reads captain correction #${laterId}`);
+    console.log(`  Held reply #${ordinaryId}, queued reply #${queuedId}, and claimed reply #${claimedId} are used once; independent return reads captain correction #${laterId}`);
 
     const directCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Direct answer resume test", body: "Verify return resumes worker" });
     await runtime.runWorkerCard(runtime.cards.claimCard(directCard.id)!);
