@@ -13,7 +13,7 @@
     "build:web": "vite build --config web/vite.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "bunx oxlint src web/src e2e",
-    "e2e": "bun install --frozen-lockfile && bun run build:web && bun e2e/account-sign-in.ts && bun e2e/card-header.ts && bun e2e/chat-header.ts && bun e2e/chat-wakes.ts && bun e2e/card-replies.ts && bun e2e/chat-steer.ts && bun e2e/sidebar-dependencies.ts && bun e2e/sidebar-toggle.ts && bun e2e/inbox-routines.ts && bun e2e/chat-timer.ts && bun e2e/run-e2e.ts",
+    "e2e": "bun install --frozen-lockfile && bun run build:web && bun e2e/account-sign-in.ts && bun e2e/card-header.ts && bun e2e/chat-header.ts && bun e2e/chat-wakes.ts && bun e2e/card-replies.ts && bun e2e/chat-steer.ts && bun e2e/sidebar-dependencies.ts && bun e2e/sidebar-toggle.ts && bun e2e/inbox-routines.ts && bun e2e/chat-timer.ts && bun e2e/repeat-decisions.ts && bun e2e/run-e2e.ts",
     "e2e:shots": "bun run e2e --shots",
     "e2e:live": "bun run e2e --live"
   },
@@ -33,6 +33,7 @@
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "typescript": "^5.8.0",
     "yaml": "^2.7.0",
     "zod": "^4.0.0"
   },
@@ -47,7 +48,6 @@
     "oxlint": "latest",
     "playwright": "^1.52.0",
     "tailwindcss": "^4.1.0",
-    "typescript": "^5.8.0",
     "vite": "^6.3.0"
   }
 }

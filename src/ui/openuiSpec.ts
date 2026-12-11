@@ -1,5 +1,6 @@
-import { createLibrary, createParser, defineComponent, reactive, type DefinedComponent } from "@openuidev/react-lang";
+import { createLibrary, createParser, defineComponent, reactive, type DefinedComponent, type ElementNode } from "@openuidev/react-lang";
 import { z } from "zod/v4";
+import { htmlText } from "./htmlText.ts";
 
 const s = z.string();
 const num = z.number();
@@ -220,6 +221,42 @@ export function validateOpenUi(code: string): string | null {
   const fatal = parsed.meta.errors[0];
   if (fatal) return `Invalid OpenUI program: ${fatal.message}`;
   return null;
+}
+
+const displayProps: Record<FleetOpenUiName, readonly string[]> = {
+  Col: ["children"], Row: ["children"], Grid: ["children"], Card: ["title", "subtitle", "children"], Box: ["children"],
+  Divider: ["label"], Tabs: ["items"], TabItem: ["label", "children"], Accordion: ["items"], AccordionItem: ["title", "subtitle", "children"],
+  Title: ["text"], Text: ["text"], Caption: ["text"], Badge: ["label"], Callout: ["title", "body"], Markdown: ["content"],
+  List: ["items"], ListItem: ["title", "detail", "badge"], Metrics: ["items"], Metric: ["label", "value", "delta"],
+  Table: ["caption", "columns", "rows"], Chart: ["title"], Code: ["title", "language", "code"], Diff: ["filename", "hunks"],
+  Timeline: ["items"], TimelineItem: ["title", "detail", "meta"], Image: ["caption"], Svg: ["caption"],
+  OptionGroup: ["prompt"], SegmentedControl: ["label", "options"], Checkbox: ["label", "description"], Slider: ["label", "unit"],
+  Select: ["label", "options"], TextInput: ["label", "placeholder"], Button: ["label"],
+};
+
+export function openUiText(code: string): string {
+  const parts: string[] = [];
+  const collect = (value: unknown) => {
+    if (typeof value === "string" || typeof value === "number") {
+      const text = String(value).trim();
+      if (text) parts.push(text);
+    } else if (Array.isArray(value)) {
+      value.forEach(collect);
+    } else if (value && typeof value === "object" && (value as ElementNode).type === "element") {
+      const { typeName, props } = value as ElementNode;
+      if (!Object.hasOwn(displayProps, typeName)) return;
+      for (const prop of displayProps[typeName as FleetOpenUiName]) collect(props[prop]);
+      if (typeName === "OptionGroup" && Array.isArray(props.options)) {
+        for (const option of props.options) if (option && typeof option === "object") collect([option.label, option.description, option.badge]);
+      }
+      if (typeName === "Chart" && Array.isArray(props.items)) {
+        for (const item of props.items) if (item && typeof item === "object") collect([item.label, item.display ?? item.value]);
+      }
+      if (typeName === "Svg" && typeof props.markup === "string" && !/<script|on[a-z]+\s*=/iu.test(props.markup)) collect(htmlText(props.markup));
+    }
+  };
+  collect(openUiParser.parse(code).root);
+  return parts.join("\n");
 }
 
 export function generateFleetOpenUiPrompt(): string {
