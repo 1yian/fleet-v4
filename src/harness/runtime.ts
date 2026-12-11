@@ -1375,7 +1375,7 @@ export class FleetRuntime {
           }
           this.appendChatMessage(mate, { ...row, fleetWake: { status: "pending" } });
         }
-        const prompt = `Fleet inbox for ${mate}:\n${notes}\n\nAct on what needs attention, or reply with exactly ${SILENT_WAKE_MARKER} if no message to the captain is needed.`;
+        const prompt = `Fleet inbox for ${mate}:\n${notes}\n\nAct on what needs attention. Settle ready-to-merge and needs-decision cards under charter or prior captain decisions, or escalate them. Put every outstanding captain decision in the captain's Inbox; lane mates escalate to their parent. Chat is not a substitute. Reply with exactly ${SILENT_WAKE_MARKER} only after handling those cards and if no message to the captain is needed.`;
         await this.runMateTurn(mate, { ...row, text: prompt });
         return true;
       }, (mate, err) => this.bus.publish("wake.error", { mateId: mate, reason: this.scrub(String(err)) }));
