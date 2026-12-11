@@ -9,11 +9,12 @@ const event = z.discriminatedUnion("kind", [
 
 const frameBytes = 3200;
 const maxFrames = 1200;
+const recognizerTimeoutMs = 160_000;
 
 export type VoiceSocket = { start: (socket: ServerWebSocket<VoiceSocket>) => void; input?: (frame: string | Buffer) => void; stop?: () => void };
 
 export function streamVoice(socket: ServerWebSocket<VoiceSocket>, argv: string[], frame: string, released: () => void, scrub: (text: string) => string) {
-  const proc = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 150_000 });
+  const proc = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: recognizerTimeoutMs });
   const stderr = new Response(proc.stderr).text();
   let phase: "loading" | "recording" | "finishing" | "closed" = "loading", frames = 0;
   const finish = (error?: string) => {
