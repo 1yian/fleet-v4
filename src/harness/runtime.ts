@@ -17,7 +17,7 @@ import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor, type Skill } from "../axi/skills.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
-  CanvasAnnotationSchema, latestWorkerReport, referencedCards, REPORT_EFFECTS, reportAdvice,
+  CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
   type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
 } from "../board/types.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
@@ -42,7 +42,7 @@ import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
-import { OPTCHAT_DEFAULT_BUDGET, OptChatManager } from "./optchat.ts";
+import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
 import { ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, turnTranscript, watchWorkerTrace, workerNudge, workerSettlement, type ChatTurnBlock } from "./turnState.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
@@ -62,6 +62,7 @@ export class InvalidCardAction extends Error {}
 export interface CardReplyMeta {
   readonly id: string; readonly title: string; readonly kind?: "picked" | "decided"; readonly routed?: true;
 }
+const anchorStamp = /^(Merge approved\. )?\[Captain chat anchor: #(\d+)\]\n/u;
 const cardReplyArchiveText = (cardReply: Pick<CardReplyMeta, "id" | "title">, text: string) => `From card ${cardReply.id} · ${cardReply.title}\n${text}`;
 const cardDecisionKind = (entry: Entry | undefined): CardReplyMeta["kind"] => entry?.kind === "decision" ? (entry.meta?.decisionKind === "picked" ? "picked" : "decided") : undefined;
 export interface ChatMessage {
@@ -192,10 +193,21 @@ export class FleetRuntime {
   private scrub = (s: string) => this.scrubber.scrubText(s);
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private cardHost = (card: Card, repo: RepoConfig) => this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
-  private captainAnchorId = () => this.optchat.memory("firstmate").entries.findLast((entry) => entry.kind === "user")?.i ?? null;
-  private cardAnswerAnchor = (history: readonly Entry[]) => {
-    const id = history.findLast((entry) => entry.by === "captain" && entry.meta?.answerAnchor !== undefined)?.meta?.answerAnchor;
-    return typeof id === "number" ? id : null;
+  private captainArchive(): readonly OptChatEntry[] {
+    try { return this.optchat.memory("firstmate").entries; }
+    catch { return []; }
+  }
+  private captainAnchorId = (archive = this.captainArchive()) => archive.findLast((entry) => entry.kind === "user")?.i ?? null;
+  private workerHandoff(cardId: string) {
+    const history = this.cards.listEntries(cardId, false);
+    return history.slice(history.findLastIndex((entry) => {
+      const report = readReport(entry);
+      return report !== undefined && report.stateAfter !== "running";
+    }) + 1);
+  }
+  private cardAnswerAnchor = (handoff: readonly Entry[], archive: readonly OptChatEntry[]) => {
+    const id = handoff.findLast((entry) => entry.by === "captain" && entry.meta?.answerAnchor !== undefined)?.meta?.answerAnchor;
+    return typeof id === "number" && archive[id]?.kind === "user" ? id : null;
   };
   private stampAnchor = (text: string, id: number | null) => id === null ? text : `[Captain chat anchor: #${id}]\n${text}`;
   private async notifyConfig(kind: string, id: string) { await this.diagnostics.run(); this.bus.publish("config.updated", { kind, id }); }
@@ -450,7 +462,10 @@ export class FleetRuntime {
         if (approve && resumeWatch) throw new Error("Cannot combine --approve and --resume-watch.");
         const card = this.cards.get(id);
         if (card?.state !== "held" || card.holder !== mate) throw new Error("Only the current holder may route this hold.");
-        const anchor = () => this.cardAnswerAnchor(this.cards.listEntries(id, false)) ?? this.captainAnchorId();
+        const anchor = () => {
+          const archive = this.captainArchive();
+          return this.cardAnswerAnchor(this.workerHandoff(id), archive) ?? this.captainAnchorId(archive);
+        };
         if (command === "return") {
           const clean = summary?.trim();
           if (!clean) throw new Error("Return a held card with a guidance summary.");
@@ -784,13 +799,15 @@ export class FleetRuntime {
       id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind && typeof entry.meta?.answerAnchor !== "number" ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: deliver ? id : undefined,
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
+    let answerAnchor: number | null | undefined;
     if (entry.kind === "decision") {
       if (!this.trySaveCardReply(row)) return;
     } else {
       this.appendChatMessage(mateId, row);
-      this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, row.text));
+      answerAnchor = this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, row.text));
     }
     if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, row)).catch((error) => this.reportCardReplyError(row, error));
+    return answerAnchor;
   }
 
   private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake && !m.cardReply?.routed); }
@@ -1536,7 +1553,7 @@ export class FleetRuntime {
   }
 
   private bindWorker(card: Card, convKey: string, repo: RepoConfig, worktreePath: string, branchName: string, skills: readonly Skill[]) {
-    const archive = this.optchat.memory("firstmate").entries;
+    const archive = card.captainMsgId === null ? [] : this.captainArchive();
     let dispatchCaptainMsgId: number | null = null;
     for (let i = Math.min(card.captainMsgId ?? -1, archive.length - 1); i >= 0; i--) {
       if (archive[i]?.kind === "user") { dispatchCaptainMsgId = i; break; }
@@ -1703,15 +1720,15 @@ export class FleetRuntime {
       const modelLabel = `${sel.provider}/${sel.modelId}`, prevRoute = this.cards.listEntries(card.id).findLast((e) => e.by === "system:runner" && e.meta?.tier)?.meta;
       if (prevRoute?.tier !== sel.tier || prevRoute?.model !== modelLabel) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel}`, meta: { tier: sel.tier, provider: sel.provider, model: modelLabel } });
 
-      const history = this.cards.listEntries(card.id, false), hadConversation = Boolean(card.conversationId);
+      const handoff = this.workerHandoff(card.id), hadConversation = Boolean(card.conversationId);
       const noteText = (entry: Entry | undefined) => {
-        const verb = entry?.meta?.resumeDecision;
-        return entry && (verb === "answered" || verb === "declined") ? `Captain ${verb}: ${entry.text}` : entry?.text;
+        const verb = entry?.meta?.resumeDecision, text = entry?.text.replace(anchorStamp, "$1");
+        return verb === "answered" || verb === "declined" ? `Captain ${verb}: ${text}` : text;
       };
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
       const missingConversation = hadConversation && !conv, agent = { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, extensions: this.workerExtensions };
       if (missingConversation) {
-        const log = await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath }), last = history.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.meta?.resumeDecision !== undefined);
+        const log = await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath }), last = handoff.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.meta?.resumeDecision !== undefined);
         resumeMessage = `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${resumeMessage ?? ""}`;
       }
       if (!conv) { conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent }, BACKGROUND_CONTEXT); this.cards.updateExecution(card.id, { conversationId: String(conv.id) }); }
@@ -1723,10 +1740,10 @@ export class FleetRuntime {
       let prevSig = `${watch.value.entries.length}:0:0`;
       watch.start(async (call) => { if (call.kind !== "value") return; const snap = generationSnapshot(call.value), sig = `${call.value.entries.length}:${snap.partialText.length}:${snap.partialThinking.length}`; if (sig !== prevSig) { prevSig = sig; renew(WORKER_ACTIVE_LEASE_MS); } });
       this.activeTurnTools.set(convKey, workerTools);
-      const latestNote = history.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:")));
-      const anchorStamp = /^(?:Merge approved\. )?\[Captain chat anchor: #(\d+)\]\n/u.exec(latestNote?.text ?? "");
-      const noteAnchor = anchorStamp ? this.optchat.memory("firstmate").entries[Number(anchorStamp[1])] : undefined;
-      const resumeAnchor = this.cardAnswerAnchor(history) ?? (noteAnchor?.kind === "user" ? noteAnchor.i : this.captainAnchorId());
+      const latestNote = handoff.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:")));
+      const stampedNote = handoff.findLast((e) => (e.by === "captain" || e.by === card.mate) && anchorStamp.test(e.text));
+      const archive = this.captainArchive(), noteAnchor = archive[Number(anchorStamp.exec(stampedNote?.text ?? "")?.[2])];
+      const resumeAnchor = this.cardAnswerAnchor(handoff, archive) ?? (noteAnchor?.kind === "user" ? noteAnchor.i : this.captainAnchorId(archive));
       const readAnchor = resumeAnchor === null ? "" : `\n\nIf you have not already read captain message #${resumeAnchor}, call captain_zoom(${resumeAnchor}, 1) before acting.`;
       const anchorLine = dispatchAnchor !== null ? `Captain chat anchor: #${dispatchAnchor} (call captain_zoom(${dispatchAnchor}, 1) for exact captain words, or captain_zoom() to browse)` : "";
       const watchHint = card.watch?.reason === "unhealthy"
@@ -1740,7 +1757,7 @@ export class FleetRuntime {
           ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}${latestNote ? `Latest update (${latestNote.by}): ${noteText(latestNote)}\n` : ""}Check the current git/worktree state before continuing.`
           : null);
       const localPrompt = resumePrompt !== null
-        ? (noteAnchor?.i === resumeAnchor && !resumeMessage ? resumePrompt : this.stampAnchor(resumePrompt, resumeAnchor)) + readAnchor
+        ? this.stampAnchor(resumePrompt, resumeAnchor) + readAnchor
         : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n");
       const baseId = `worker-${card.id}-${card.epoch}`, checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:runner" && e.meta?.workerRun === baseId);
       const restartResumeStep = checkpoint && checkpoint.meta?.restartResume ? Number(checkpoint.meta.continuation) : -1;

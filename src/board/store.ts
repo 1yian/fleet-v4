@@ -55,7 +55,7 @@ const uiJson = (ui: CardUiPayload) => JSON.stringify(CardUiPayloadSchema.parse({
 export class CardStore {
   readonly triggers: TriggerStore;
   readonly dbPath: string;
-  onCaptainReply?: (card: Card, entry: Entry) => void;
+  onCaptainReply?: (card: Card, entry: Entry) => number | null | undefined;
   private readonly db: Database;
   private counter = 0;
 
@@ -391,7 +391,7 @@ export class CardStore {
     const now = Date.now(), id = `e-${now.toString(36)}-${randomUUID().slice(0, 6)}`;
     this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, repeat_question_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, input.meta ? JSON.stringify(input.meta) : null, input.repeatQuestion ? JSON.stringify(input.repeatQuestion) : null, now);
     this.db.query("UPDATE cards SET updated_at = ? WHERE id = ?").run(now, cardId);
-    const entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
+    let entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
     const card = this.get(cardId);
     const captainCard = wake === undefined && !entry.internal && entry.by === "captain" && card
       && (entry.kind === "decision" || ((entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain" && card.holder !== "worker"))
@@ -401,8 +401,16 @@ export class CardStore {
     const autoWake = captainCard && targetMate && targetMate !== "firstmate"
       ? { mate: targetMate, note: `${captainCard.id} ${captainCard.title} - captain ${entry.kind}: ${entry.text.slice(0, 200)}`, terminal: true }
       : wake ?? undefined;
-    this.emit("card.entry", cardId, { entry }, autoWake);
-    if (captainCard) this.onCaptainReply?.(captainCard, entry);
+    try {
+      const answerAnchor = captainCard ? this.onCaptainReply?.(captainCard, entry) : undefined;
+      if (answerAnchor !== undefined) {
+        const meta = { ...entry.meta, answerAnchor };
+        this.db.query("UPDATE entries SET meta_json = ? WHERE id = ?").run(JSON.stringify(meta), id);
+        entry = { ...entry, meta };
+      }
+    } finally {
+      this.emit("card.entry", cardId, { entry }, autoWake);
+    }
     return entry;
   }
 
