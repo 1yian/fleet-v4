@@ -20,10 +20,16 @@ const html = `<!doctype html><html><body>
     #intro { min-height: 100vh; }
     #intro:has(option[value="fixed"]:checked) { min-height: 3200px; }
     #intro:has(option[value="long"]:checked) { min-height: 24000px; }
+    #intro:has(option[value="responsive"]:checked) { min-height: 900px; }
+    @media (min-height: 680px) {
+      main:has(option[value="responsive"]:checked) { min-height: 640px; }
+      #intro:has(option[value="responsive"]:checked) { min-height: 25px; }
+    }
     @media (min-height: 800px) {
-      #intro:has(option[value="responsive"]:checked) { min-height: 60px; }
+      main:has(option[value="responsive"]:checked) { min-height: 740px; }
     }
   </style>
+  <main>
   <section id="intro">
     <h2 tabindex="0" style="margin:0"><span id="intro-label">Full-height intro</span></h2>
     <label>Intro layout <select><option value="viewport">Viewport</option><option value="responsive">Responsive</option><option value="fixed">Fixed</option><option value="long">Very long</option></select></label>
@@ -37,7 +43,19 @@ const html = `<!doctype html><html><body>
     <h2>Canvas Demo Audio</h2>
     <audio src="/api/attachments/media-demo/demo.wav" controls preload="metadata"></audio>
   </section>
+  </main>
 </body></html>`;
+
+const previewRevision = `<h2>Revised preview</h2>
+  <video muted src="${clip}" preload="auto"></video>
+  <script>
+    const preview = document.querySelector('video');
+    preview.addEventListener('canplay', () => preview.play().catch(() => {}).finally(() => {
+      preview.dataset.attempted = '';
+    }), { once: true });
+    preview.addEventListener('timeupdate', () => { preview.dataset.lastTime = String(preview.currentTime); });
+  </script>
+  <img src="/api/attachments/media-demo/delayed.png" alt="">`;
 
 const sampleWav = () => {
   const rate = 8000, samples = rate;
@@ -81,14 +99,16 @@ try {
     copyFileSync(join(import.meta.dir, "fixtures", "sample-clip.webm"), join(dir, "demo.webm"));
     writeFileSync(join(dir, "demo.wav"), sampleWav());
 
-    const emit = await fetch(`${base}/api/axi`, {
+    const axi = (args: string[]) => fetch(`${base}/api/axi`, {
       method: "POST",
       headers: { Authorization: `Bearer ${runtime.getOperatorToken()}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ args: ["emit", "--title", title, "--openui", openui, "--html", html, "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, effect: "approve" }])] }),
+      body: JSON.stringify({ args }),
     });
+    const emit = await axi(["emit", "--title", title, "--openui", openui, "--html", html, "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, effect: "approve" }])]);
     assert.ok(emit.ok, await emit.text());
-    const canvas = runtime.cards.list().find((card) => card.title === title)?.cardUi?.canvas;
-    assert.ok(canvas);
+    const emittedCard = runtime.cards.list().find((card) => card.title === title);
+    const canvas = emittedCard?.cardUi?.canvas;
+    assert.ok(emittedCard && canvas);
 
     const range = await fetch(`${base}/api/attachments/media-demo/demo.mp4`, { headers: { Range: "bytes=0-1023" } });
     assert.equal(range.status, 206);
@@ -229,8 +249,28 @@ try {
         window.addEventListener("resize", () => { if (bounded()) resolve(); }, { signal });
       });
     });
+    const delayed = Promise.withResolvers<void>();
+    await page.route("**/delayed.png", async (route) => { await delayed.promise; await route.abort(); });
+    try {
+      await expand.click();
+      const revise = await axi(["ui", "--card", emittedCard.id, "--html", previewRevision]);
+      assert.ok(revise.ok, await revise.text());
+      await dialog.getByRole("button", { name: /^v2\b/u }).click();
+      await expandedCanvas.getByRole("heading", { name: "Revised preview" }).waitFor({ state: "attached" });
+      await inlineCanvas.getByRole("heading", { name: "Revised preview" }).waitFor({ state: "attached" });
+      await waitForMedia(expandedCanvas.locator("video"), "timeupdate");
+      const hiddenPreview = await inlineCanvas.locator("video[data-attempted]").evaluate((video: HTMLVideoElement) => ({
+        loaded: document.readyState === "complete", paused: video.paused, time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
+      }));
+      assert.deepEqual(hiddenPreview, { loaded: false, paused: true, time: 0, lastTime: 0 });
+      await close.click();
+      assert.ok(await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.paused));
+      assert.equal(await requestPlayback(inlineCanvasVideo), true);
+    } finally {
+      delayed.resolve();
+    }
     assert.deepEqual(errors, []);
-    console.log("PASS: Native Play works inline and expanded, inactive Canvas playback stays paused, and inline sizing recovers within its ceiling.");
+    console.log("PASS: Native Play works inline and expanded, revised inactive Canvas stays paused before load, and inline sizing recovers within its ceiling.");
   } finally {
     await browser?.close();
     server.stop(true);

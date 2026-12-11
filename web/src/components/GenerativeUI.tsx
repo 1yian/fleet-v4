@@ -49,12 +49,12 @@ function CanvasIframe({
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number | null>(260);
-  const lastSize = useRef<{ height: number; viewportHeight: number; viewportWidth: number } | null>(null);
-  const rejectedSize = useRef<{ height: number; width: number } | null>(null);
+  const sizing = useRef<{ pending?: { height: number; from: string; width: number }; rejected?: string }>({});
   const [ready, setReady] = useState(false);
   const [initialTheme] = useState(currentTheme);
+  const [initialInactive] = useState(inactive);
   const mode = expanded ? "expanded" : "inline";
-  const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}`;
+  const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}${initialInactive ? "&inactive=1" : ""}`;
   const latestRef = useRef({ annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch });
   latestRef.current = { annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch };
 
@@ -67,14 +67,20 @@ function CanvasIframe({
       if (!expanded && d.type === "fleet:resize" && typeof d.height === "number" && typeof d.viewportHeight === "number" && typeof d.viewportWidth === "number") {
         const { viewportHeight, viewportWidth } = d;
         const nextHeight = Math.min(20_000, Math.max(140, Math.ceil(d.height)));
-        const previous = lastSize.current;
-        const resizeOverflow = previous?.viewportWidth === viewportWidth && previous.viewportHeight !== viewportHeight && nextHeight > viewportHeight;
-        const rejectedProposal = resizeOverflow && previous.height === viewportHeight;
-        lastSize.current = { height: nextHeight, viewportHeight, viewportWidth };
-        if (rejectedProposal) rejectedSize.current = { height: viewportHeight, width: viewportWidth };
-        const repeatsRejectedSize = rejectedSize.current?.height === nextHeight && rejectedSize.current.width === viewportWidth;
-        setHeight((current) => rejectedProposal || (current === null && (resizeOverflow || repeatsRejectedSize)) ? null : nextHeight);
+        const current = sizing.current;
+        const measurement = `${viewportWidth}:${viewportHeight}:${nextHeight}`;
         setReady(true);
+        if (current.pending?.width === viewportWidth) {
+          if (viewportHeight !== current.pending.height) return;
+          if (nextHeight !== viewportHeight) {
+            sizing.current = { rejected: current.pending.from };
+            setHeight(null);
+            return;
+          }
+        }
+        if (measurement === current.rejected) return;
+        sizing.current = nextHeight === viewportHeight ? {} : { pending: { height: nextHeight, from: measurement, width: viewportWidth } };
+        setHeight(nextHeight);
       }
       if (d.type === "fleet:ready") {
         setReady(true);

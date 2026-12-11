@@ -140,7 +140,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   if (isInline) document.documentElement.classList.add("fleet-inline");
   let state = {};
   let annotateMode = true;
-  let mediaInactive = false;
+  let mediaInactive = params.get("inactive") === "1";
   let pins = [];
   let pointerDown = null;
   let suppressNextClick = false;
@@ -222,7 +222,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
 
   let lastSize = "";
   const reportHeight = () => {
-    if (!isInline) return;
+    if (!isInline || !document.body) return;
     const rootEl = document.getElementById("fleet-canvas-root");
     if (rootEl && rootEl.childElementCount === 0) return;
     const htmlH = document.documentElement ? Math.ceil(document.documentElement.getBoundingClientRect().height) : 0;
@@ -338,7 +338,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
 
   window.addEventListener("scroll", renderPins, { passive: true });
   window.addEventListener("resize", () => { renderPins(); reportHeight(); });
-  window.addEventListener("load", () => { ensureOverlays(); reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
+  document.addEventListener("DOMContentLoaded", () => { reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
   document.addEventListener("play", (ev) => {
     if (mediaInactive && ev.target instanceof HTMLMediaElement) ev.target.pause();
   }, true);
@@ -443,10 +443,10 @@ export class CanvasStore {
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 ${FLEET_THEME_CSS}
 ${importMapTag}
+${FLEET_BRIDGE_JS}
 </head>
 <body>
 <div id="fleet-canvas-root"></div>
-${FLEET_BRIDGE_JS}
 <script type="module">
 import * as React from "react";
 import { createRoot } from "react-dom/client";
@@ -489,11 +489,12 @@ try {
         return `<html${attrs}${htmlClassAttr}>`;
       });
     }
-    doc = /<\/head>/iu.test(doc)
-      ? doc.replace(/<\/head>/iu, `${injectHead}\n</head>`)
-      : doc.replace(/^(\s*<!doctype\s+html[^>]*>(?:\s*<html\b[^>]*>)?)/iu, (start) => `${start}\n${injectHead}`);
-    doc = /<\/body>/iu.test(doc) ? doc.replace(/<\/body>/iu, `${FLEET_BRIDGE_JS}\n</body>`) : `${doc}\n${FLEET_BRIDGE_JS}`;
-    return doc;
+    const headStart = /^(\s*<!doctype\s+html[^>]*>(?:\s*<html\b[^>]*>)?)(\s*<head\b[^>]*>)?/iu;
+    if (/<\/head>/iu.test(doc)) {
+      doc = doc.replace(/<\/head>/iu, () => `${injectHead}\n</head>`);
+      return doc.replace(headStart, (start) => `${start}\n${FLEET_BRIDGE_JS}`);
+    }
+    return doc.replace(headStart, (start) => `${start}\n${injectHead}\n${FLEET_BRIDGE_JS}`);
   }
 
   renderEntryModule(scopeId: string, version: number): string | null {
