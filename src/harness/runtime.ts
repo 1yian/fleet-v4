@@ -346,7 +346,7 @@ export class FleetRuntime {
         }
         return new NodeExecutionEnv({ cwd: cwd ?? homedir(), shellEnv: { ...process.env, PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken } });
       },
-      settings: { afterFailedRun: "continue", stream: { timeoutMs: 120_000 }, retry: { maxRetries: 2 }, progress: { partialIntervalMs: 40, outputIntervalMs: 40, persistWithinMs: 1_000 }, toolExecution: "parallel" },
+      settings: { afterFailedRun: "continue", steeringMode: "all", followUpMode: "all", stream: { timeoutMs: 120_000 }, retry: { maxRetries: 2 }, progress: { partialIntervalMs: 40, outputIntervalMs: 40, persistWithinMs: 1_000 }, toolExecution: "parallel" },
     }, BACKGROUND_CONTEXT);
 
     for (const [mate, id] of this.mateConversations) this.bindMate(mate, String(id));
