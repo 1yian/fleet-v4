@@ -72,16 +72,30 @@ export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: strin
   }
 }
 
+export async function protectManagedCheckout(host: HostConfig, path: string): Promise<void> {
+  const result = await runOnHost(host, `p=${resolveRemotePathExpr(path)}; if test -d "$p/.git"; then git -C "$p" config --local core.bare false && git -C "$p" config --local receive.denyCurrentBranch refuse; fi`, { timeoutMs: 15_000 });
+  if (!result.ok) throw Error(`Could not protect managed checkout on ${host.id}: ${result.stderr}`);
+}
+
 export async function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
   const dstPath = to.host.sshTarget ? to.path : expandHome(to.path);
   const dstExpr = resolveRemotePathExpr(dstPath);
-  if ((await runOnHost(to.host, `test -d ${dstExpr}/.git`, { timeoutMs: 10_000 })).ok) return;
-  const r = await runOnHost(to.host, `mkdir -p ${resolveRemotePathExpr(posix.dirname(dstPath))} && git init ${dstExpr}`, { timeoutMs: 30_000 });
+  const r = await runOnHost(to.host, `test -d ${dstExpr}/.git || git init -b fleet-cache ${dstExpr}`, { timeoutMs: 30_000 });
   if (!r.ok) throw new Error(`Replica init failed on ${to.host.id}: ${r.stderr}`);
   const fromPath = from.host.sshTarget ? from.path : expandHome(from.path);
-  const origin = await runOnHost(from.host, `git -C ${resolveRemotePathExpr(fromPath)} remote get-url origin 2>/dev/null || true`, { timeoutMs: 10_000 });
-  const url = origin.stdout.trim();
-  if (url) await gitHost(to.host, dstPath, ["remote", "add", "origin", url], 15_000).catch(() => {});
+  const remotes = await gitHost(from.host, fromPath, ["remote"]);
+  if (!remotes.ok) throw Error(`Cannot inspect canonical remotes on ${from.host.id}`);
+  const getUrl = async (push: boolean) => {
+    const result = await gitHost(from.host, fromPath, ["remote", "get-url", ...(push ? ["--push"] : []), "origin"]);
+    if (!result.ok || !result.stdout.trim()) throw Error(`Cannot resolve canonical upstream on ${from.host.id}`);
+    return result.stdout.trim();
+  };
+  let sync = "if git remote get-url origin >/dev/null 2>&1; then git remote remove origin; fi";
+  if (remotes.stdout.trim().split("\n").includes("origin")) {
+    const [url, pushUrl] = await Promise.all([getUrl(false), getUrl(true)]);
+    sync = `set -e; if ! git remote get-url origin >/dev/null 2>&1; then git remote add origin ${shellQuote(url)}; elif [ "$(git remote get-url --all origin)" != ${shellQuote(url)} ]; then git config --replace-all remote.origin.url ${shellQuote(url)}; fi; if [ "$(git remote get-url --push --all origin)" != ${shellQuote(pushUrl)} ]; then git config --replace-all remote.origin.pushurl ${shellQuote(pushUrl)}; fi`;
+  }
+  if (!(await runOnHost(to.host, sync, { cwd: dstPath })).ok) throw Error(`Cannot synchronize replica origin on ${to.host.id}`);
 }
 
 export async function choosePlacement(card: Card, repo: RepoConfig, hosts: readonly HostConfig[], activeCards: () => readonly Card[], decisions: DecisionLayer): Promise<{ readonly host: string; readonly reason: string } | null> {
@@ -119,6 +133,7 @@ export async function ensureManagedClone(opts: { readonly repo: RepoConfig; read
     const res = await runOnHost(host, `mkdir -p ${resolveRemotePathExpr(posix.dirname(managedPath))} && GIT_TERMINAL_PROMPT=0 git clone ${sourceExpr} ${pathExpr}`, { timeoutMs: 180_000 });
     if (!res.ok) return { ok: false, managedPath, freshlyCloned: false, cloneOrigin: source, baseBranch: repo.baseBranch, error: res.stderr.trim() || res.stdout.trim() };
   }
+  await protectManagedCheckout(host, managedPath);
   const branchRes = await gitHost(host, managedPath, ["symbolic-ref", "--short", "HEAD"], 10_000);
   const baseBranch = branchRes.ok && branchRes.stdout.trim() ? branchRes.stdout.trim() : repo.baseBranch || "main";
   return { ok: true, managedPath, freshlyCloned: !exists, cloneOrigin: source, baseBranch };

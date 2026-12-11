@@ -665,7 +665,6 @@ async function run() {
       const managedPath = repoRes.repo.path;
       assert(repoRes.freshlyCloned && managedPath !== E2E_REPO && managedPath.includes("/repos/demo-app") && !existsSync(join(managedPath, "UNCOMMITTED_PERSONAL_FILE.txt")), `Managed clone check failed: ${managedPath}`);
       fixture.git(managedPath, "config", "user.name", "Fleet E2E"); fixture.git(managedPath, "config", "user.email", "e2e@example.invalid");
-      fixture.git(managedPath, "config", "receive.denyCurrentBranch", "updateInstead");
       const startupPromise = apiJson<{ result: { ok: boolean; scrubbedOutput: string; redactionCount: number } }>("/api/repos/demo-app/test-startup", { method: "POST" });
       if (!LIVE) assert(peersRes.peers.length === 2 && peersRes.peers.every((p) => p.online && ["build-box", "test-vm"].includes(p.id)), "Fast E2E discovery must use fixture peers");
       return { managedPath, peersCount: peersRes.peers.length, startupPromise };
