@@ -341,6 +341,18 @@ try {
   await page.clickText('div[role="dialog"] button', "Close");
   console.log("PASS: Tall inline canvas auto-sizes stably past 2800px without scrollbars at 1440 & 390, and expanded view preserves scrolling.");
 
+  const attRes = await fetch(`${baseUrl}/api/cards/${encodeURIComponent(tallCard!.id)}/attachments`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "demo-clip.mp4", contentBase64: Buffer.from("mp4").toString("base64") }),
+  });
+  assert(attRes.status === 200, `Card attachment upload without mime failed: ${attRes.status}`);
+  const attJson = (await attRes.json()) as { card: { attachments: Array<{ name: string; mimeType: string }> } };
+  assert(attJson.card.attachments.some((a) => a.name === "demo-clip.mp4" && a.mimeType === "video/mp4"), `Expected inferred video/mp4 mimeType: ${JSON.stringify(attJson.card.attachments)}`);
+  await page.goto(baseUrl);
+  await page.waitForText("demo-clip.mp4");
+  console.log("PASS: Card attachment upload without mime infers mimeType and renders cleanly.");
+
   assert(page.errors.length === 0, `Browser page errors: ${page.errors.join("; ")}`);
   console.log("ALL CANVAS REVIEW E2E CHECKS PASSED (0 page errors)!");
 } finally {
