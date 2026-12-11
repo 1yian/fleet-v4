@@ -39,24 +39,24 @@ interface Props {
 const currentTheme = () => (typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light");
 
 function CanvasIframe({
-  canvas, version, channel, annotateEnabled, pins, uiState, fullscreen,
+  canvas, version, channel, annotateEnabled, pins, uiState, fillViewport,
   onPinRequest, onPinFocus, onStatePatch,
 }: {
   canvas: CanvasMeta; version: number; channel: string; annotateEnabled: boolean;
   pins: Array<CanvasAnnotation & { num: number }>;
-  uiState: Record<string, unknown>; fullscreen?: boolean;
+  uiState: Record<string, unknown>; fillViewport?: boolean;
   onPinRequest: (pin: PendingPin) => void; onPinFocus: (id: string) => void; onStatePatch: (patch: Record<string, unknown>) => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(260);
   const [ready, setReady] = useState(false);
   const [initialTheme] = useState(currentTheme);
-  const mode = fullscreen ? "expanded" : "inline";
+  const mode = fillViewport ? "expanded" : "inline";
   const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}`;
   const latestRef = useRef({ annotateEnabled, pins, uiState, onPinRequest, onPinFocus, onStatePatch });
   latestRef.current = { annotateEnabled, pins, uiState, onPinRequest, onPinFocus, onStatePatch };
 
-  useEffect(() => { setReady(false); }, [canvas.scopeId, version]);
+  useEffect(() => { setReady(false); }, [canvas.scopeId, version, mode]);
 
   const post = (msg: Record<string, unknown>) => { iframeRef.current?.contentWindow?.postMessage({ ...msg, channel }, "*"); };
 
@@ -64,7 +64,7 @@ function CanvasIframe({
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | undefined;
       if (!d || d.channel !== channel) return;
-      if (!fullscreen && d.type === "fleet:resize" && typeof d.height === "number") {
+      if (!fillViewport && d.type === "fleet:resize" && typeof d.height === "number") {
         setHeight(Math.max(120, Math.min(20000, Math.ceil(d.height))));
         setReady(true);
       }
@@ -94,7 +94,7 @@ function CanvasIframe({
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
-  }, [channel, version, fullscreen]);
+  }, [channel, version, fillViewport]);
 
   useEffect(() => { post({ type: "fleet:annotate-mode", enabled: annotateEnabled }); }, [annotateEnabled]);
   useEffect(() => { post({ type: "fleet:pins", pins }); }, [pins]);
@@ -111,13 +111,14 @@ function CanvasIframe({
       key={`${canvas.scopeId}:v${version}`}
       title={`Fleet Canvas ${canvas.scopeId} v${version}`}
       sandbox="allow-scripts"
-      scrolling={fullscreen ? "auto" : "no"}
+      allowFullScreen
+      scrolling={fillViewport ? "auto" : "no"}
       src={src}
       onLoad={() => setReady(true)}
-      className={`w-full border-0 bg-[var(--bg-canvas)] block ${fullscreen ? "" : "overflow-hidden"}`}
+      className={`w-full border-0 bg-[var(--bg-canvas)] block ${fillViewport ? "" : "overflow-hidden"}`}
       style={{
-        height: fullscreen ? "100%" : `${height}px`,
-        minHeight: fullscreen ? "100%" : "140px",
+        height: fillViewport ? "100%" : `${height}px`,
+        minHeight: fillViewport ? "100%" : "140px",
         backgroundColor: "var(--bg-canvas)",
         opacity: ready ? 1 : 0,
       }}
@@ -227,36 +228,39 @@ export function GenerativeUI({
     } finally { setBusy(false); }
   };
 
-  const renderVisualBlocks = (fullscreen: boolean) => (
-    <div className={`space-y-3 ${fullscreen ? "h-full flex flex-col" : ""}`}>
-      {openui && (
-        <div data-fleet-openui className={fullscreen ? "rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5" : ""}>
-          <Renderer
-            response={openui}
-            library={fleetOpenUiLibrary}
-            initialState={mergedState}
-            onStateUpdate={(nextState) => handleStatePatch(nextState)}
-          />
-        </div>
-      )}
-      {canvas && (
-        <div className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden ${fullscreen ? "flex-1 min-h-0" : ""}`}>
-          <CanvasIframe
-            canvas={canvas}
-            version={activeVersion}
-            channel={`${baseChannel}-${fullscreen ? "full" : "inline"}`}
-            annotateEnabled={canAnnotate}
-            pins={numberedCanvasPins}
-            uiState={mergedState}
-            fullscreen={fullscreen}
-            onPinRequest={(p) => (fullscreen ? (setPendingPin(p), setPinDraft("")) : handlePinRequest(p))}
-            onPinFocus={setFocusedPinId}
-            onStatePatch={handleStatePatch}
-          />
-        </div>
-      )}
-    </div>
-  );
+  const renderVisualBlocks = (fullscreen: boolean) => {
+    const fillCanvas = Boolean(fullscreen && !openui);
+    return (
+      <div className={`space-y-3 ${fillCanvas ? "h-full flex flex-col" : ""}`}>
+        {openui && (
+          <div data-fleet-openui className={fullscreen ? "rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5" : ""}>
+            <Renderer
+              response={openui}
+              library={fleetOpenUiLibrary}
+              initialState={mergedState}
+              onStateUpdate={(nextState) => handleStatePatch(nextState)}
+            />
+          </div>
+        )}
+        {canvas && (
+          <div className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden ${fillCanvas ? "flex-1 min-h-0" : ""}`}>
+            <CanvasIframe
+              canvas={canvas}
+              version={activeVersion}
+              channel={`${baseChannel}-${fullscreen ? "full" : "inline"}`}
+              annotateEnabled={canAnnotate}
+              pins={numberedCanvasPins}
+              uiState={mergedState}
+              fillViewport={fillCanvas}
+              onPinRequest={(p) => (fullscreen ? (setPendingPin(p), setPinDraft("")) : handlePinRequest(p))}
+              onPinFocus={setFocusedPinId}
+              onStatePatch={handleStatePatch}
+            />
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const modal = expanded && typeof document !== "undefined" && createPortal(
     <div role="dialog" aria-modal="true" aria-label={title ? `Canvas: ${title}` : "Fleet Interactive Canvas"} className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-chrome)]">
@@ -282,7 +286,7 @@ export function GenerativeUI({
       </header>
 
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        <div ref={modalRootRef} {...modalAnnotator.handlers} className="relative flex-1 min-w-0 min-h-0 overflow-auto p-5 bg-[var(--bg-canvas)]">
+        <div ref={modalRootRef} {...modalAnnotator.handlers} className="relative flex-1 min-w-0 min-h-0 overflow-auto p-3 sm:p-5 bg-[var(--bg-canvas)]">
           {renderVisualBlocks(true)}
           <DomAnnotationOverlay
             rootRef={modalRootRef}
@@ -292,7 +296,7 @@ export function GenerativeUI({
             onFocusPin={setFocusedPinId}
           />
         </div>
-        <aside className="w-full lg:w-[380px] shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col min-h-0">
+        <aside className="w-full lg:w-[380px] shrink-0 max-h-[42vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col min-h-0">
           <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
             <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Annotations ({pins.length})</span>
             <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand)]">To {targetMateLabel}</span>

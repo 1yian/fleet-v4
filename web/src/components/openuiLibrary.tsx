@@ -448,6 +448,26 @@ const Image = defineComponent({
   },
 });
 
+const Video = defineComponent({
+  name: "Video",
+  ...FLEET_OPENUI_SCHEMAS.Video,
+  component: ({ props, bindSource }) => (
+    <figure {...bindSource?.()} data-section={props.caption ?? "Video"} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+      <video
+        src={props.src}
+        poster={props.poster}
+        controls
+        playsInline
+        preload="metadata"
+        muted={props.muted}
+        loop={props.loop}
+        className="block w-full h-auto max-w-full bg-black"
+      />
+      {props.caption && <figcaption className="px-3 py-1.5 text-[11.5px] text-[var(--text-muted)] border-t border-[var(--border-hairline)]">{props.caption}</figcaption>}
+    </figure>
+  ),
+});
+
 const Svg = defineComponent({
   name: "Svg",
   ...FLEET_OPENUI_SCHEMAS.Svg,
@@ -608,7 +628,7 @@ const Button = defineComponent({
 const fleetComponents: DefinedComponent[] = [
   Col, Row, Grid, Card, Box, Divider, Tabs, TabItem, Accordion, AccordionItem,
   Title, Text, Caption, Badge, Callout, Markdown, List, ListItem,
-  Metrics, Metric, Table, Chart, Code, Diff, Timeline, TimelineItem, Image, Svg,
+  Metrics, Metric, Table, Chart, Code, Diff, Timeline, TimelineItem, Image, Video, Svg,
   OptionGroup, SegmentedControl, Checkbox, Slider, Select, TextInput, Button,
 ] as unknown as DefinedComponent[];
 

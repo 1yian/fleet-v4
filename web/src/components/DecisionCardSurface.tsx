@@ -184,7 +184,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
             <div data-section="Evidence" className="space-y-1.5">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]"><Paperclip className="h-3 w-3" /> Evidence ({card.attachments.length})</div>
               <div className="flex flex-wrap gap-2">
-                {card.attachments.map((att) => <a key={att.id} href={att.url} target="_blank" rel="noreferrer" className="fleet-press inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]">{att.mimeType.startsWith("image/") && <img src={att.url} alt={att.name} className="h-7 w-10 rounded object-cover" />}<span className="font-mono text-[11px]">{att.name}</span></a>)}
+                {card.attachments.map((att) => <a key={att.id} href={att.url} target="_blank" rel="noreferrer" className="fleet-press inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]">{att.mimeType?.startsWith("image/") && <img src={att.url} alt={att.name} className="h-7 w-10 rounded object-cover" />}<span className="font-mono text-[11px]">{att.name}</span></a>)}
               </div>
             </div>
           )}

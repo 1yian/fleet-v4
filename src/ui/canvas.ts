@@ -121,6 +121,7 @@ html.fleet-inline, html.fleet-inline body { overflow: hidden !important; height:
 :where(.grid, .flex) > *, :where([style*="display: grid"], [style*="display:grid"], [style*="display: flex"], [style*="display:flex"]) > * { min-width: 0; }
 :where(p, h1, h2, h3, h4, li, td, th) { overflow-wrap: anywhere; }
 :where(img, svg, video, canvas) { max-width: 100%; height: auto; }
+:where(audio) { max-width: 100%; }
 [data-revision] { position: relative; outline: 1px dashed var(--brand-border); outline-offset: 4px; border-radius: 8px; }
 #fleet-hover-ring { position: fixed; pointer-events: none; z-index: 99990; border: 1.5px dashed var(--brand); background: var(--brand-soft); border-radius: 6px; transition: all 60ms ease; display: none; }
 #fleet-hover-tag { position: absolute; top: -21px; left: 0; background: var(--brand); color: #fff; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
@@ -232,7 +233,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   const isOverlay = (el) => !el || el === ring || el === tag || (pinLayer && pinLayer.contains(el));
   const isInteractive = (el) => {
     if (!el || !el.closest) return false;
-    if (el.closest("button,a[href],input,select,textarea,option,optgroup,label,summary,[contenteditable]:not([contenteditable='false']),[data-fleet-no-annotate]")) return true;
+    if (el.closest("button,a[href],input,select,textarea,option,optgroup,label,summary,video,audio,[contenteditable]:not([contenteditable='false']),[data-fleet-no-annotate]")) return true;
     const widget = el.closest("[role='button'],[role='checkbox'],[role='combobox'],[role='menuitem'],[role='menuitemcheckbox'],[role='menuitemradio'],[role='option'],[role='radio'],[role='switch'],[role='tab'],[role='slider'],[role='treeitem']");
     return Boolean(widget);
   };
@@ -332,6 +333,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     }
   });
   window.addEventListener("load", () => { ensureOverlays(); reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
+  document.addEventListener("loadedmetadata", () => { reportHeight(); renderPins(); }, true);
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => { reportHeight(); renderPins(); });
     const startRo = () => {

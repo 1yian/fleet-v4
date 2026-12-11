@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
@@ -352,6 +352,116 @@ try {
   await page.goto(baseUrl);
   await page.waitForText("demo-clip.mp4");
   console.log("PASS: Card attachment upload without mime infers mimeType and renders cleanly.");
+
+  const sampleWav = (() => {
+    const rate = 8000, samples = rate;
+    const buf = Buffer.alloc(44 + samples * 2);
+    buf.write("RIFF", 0); buf.writeUInt32LE(36 + samples * 2, 4); buf.write("WAVE", 8);
+    buf.write("fmt ", 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
+    buf.writeUInt32LE(rate, 24); buf.writeUInt32LE(rate * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
+    buf.write("data", 36); buf.writeUInt32LE(samples * 2, 40);
+    return buf;
+  })();
+  const mediaAttDir = join(runtime.configStore.attachmentsDir, "media-demo");
+  mkdirSync(mediaAttDir, { recursive: true });
+  copyFileSync(join(import.meta.dir, "fixtures", "sample-clip.mp4"), join(mediaAttDir, "demo.mp4"));
+  writeFileSync(join(mediaAttDir, "demo.wav"), sampleWav);
+
+  const mediaOpenUi = `
+root = Col([
+  Title("Media Review Summary", "md"),
+  Metrics([Metric("Clip length", "2.0 s", "16:10 H.264", "good"), Metric("Audio", "1.0 s WAV", "PCM", "neutral")], 2),
+  Video("/api/attachments/media-demo/demo.mp4", "OpenUI video preview"),
+  Card([Text("Long summary section to ensure OpenUI + Canvas stack cleanly in expanded view.", "sm", "secondary")], "Summary notes")
+])
+`;
+  const mediaHtml = `<!doctype html><html><body><div style="display:grid;gap:14px">
+    <section data-section="Canvas Video" style="display:grid;gap:8px">
+      <h2 style="margin:0;font-size:15px">Canvas Demo Video</h2>
+      <video id="demo-video" src="/api/attachments/media-demo/demo.mp4" controls playsinline preload="metadata" style="width:100%;border-radius:10px;background:#000"></video>
+      <p style="margin:0;color:var(--text-secondary)">Caption below video for annotation check.</p>
+    </section>
+    <section data-section="Canvas Audio" style="display:grid;gap:8px">
+      <h2 style="margin:0;font-size:15px">Canvas Demo Audio</h2>
+      <audio id="demo-audio" src="/api/attachments/media-demo/demo.wav" controls preload="metadata" style="width:100%"></audio>
+    </section>
+  </div></body></html>`;
+
+  const mediaEmit = await runAxi([
+    "emit",
+    "--title", "Media Playback Card",
+    "--openui", mediaOpenUi,
+    "--html", mediaHtml,
+    "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, effect: "approve" }]),
+  ]);
+  assert(mediaEmit.status === 200, `Emit media card failed: ${mediaEmit.status} ${mediaEmit.text}`);
+  const mediaCard = runtime.cards.list().find((c) => c.title === "Media Playback Card");
+  assert(mediaCard?.cardUi?.canvas && mediaCard.cardUi.openui, "Media card missing openui or canvas");
+
+  const headRes = await fetch(`${baseUrl}/api/attachments/media-demo/demo.mp4`, { method: "HEAD" });
+  assert(headRes.ok && headRes.headers.get("content-type")?.includes("video/mp4") && headRes.headers.get("accept-ranges") === "bytes", `HEAD attachment check failed: ${headRes.status} ${headRes.headers.get("content-type")}`);
+  const rangeRes = await fetch(`${baseUrl}/api/attachments/media-demo/demo.mp4`, { headers: { Range: "bytes=0-1023" } });
+  assert(rangeRes.status === 206 && rangeRes.headers.get("content-range")?.startsWith("bytes 0-1023/"), `Range attachment check failed: ${rangeRes.status}`);
+
+  const httpsProxyRes = await fetch(`${baseUrl}/api/canvas/${encodeURIComponent(mediaCard!.cardUi!.canvas!.scopeId)}/1?theme=dark&mode=inline`, {
+    headers: { "X-Forwarded-Proto": "https", Host: "maverick.tail7d4c65.ts.net" },
+  });
+  const httpsCsp = httpsProxyRes.headers.get("content-security-policy") ?? "";
+  const httpsHtml = await httpsProxyRes.text();
+  assert(
+    httpsCsp.includes("default-src https://maverick.tail7d4c65.ts.net") &&
+      httpsCsp.includes("media-src https://maverick.tail7d4c65.ts.net") &&
+      httpsHtml.includes("https://maverick.tail7d4c65.ts.net/api/canvas-sdk/react.js"),
+    `Forwarded HTTPS origin not honored in Canvas CSP/importmap: csp=${httpsCsp}`,
+  );
+  console.log("PASS: Attachment HEAD/Range and forwarded HTTPS Canvas CSP/importmap verified.");
+
+  await page.setViewport(1440, 900, 2);
+  await page.goto(baseUrl);
+  await page.waitForText("Media Playback Card");
+  const mediaReady = await page.waitFor<boolean>(`(() => {
+    const f = document.querySelector('iframe[title*="' + ${JSON.stringify(mediaCard!.cardUi!.canvas!.scopeId)} + '"]');
+    const v = document.querySelector('[data-fleet-openui] video');
+    return Boolean(f && f.getBoundingClientRect().height > 300 && v && v.readyState >= 1 && v.getBoundingClientRect().height > 100);
+  })()`, "Media card inline OpenUI video + Canvas mount", 15_000);
+  assert(mediaReady, "Media card inline OpenUI video or Canvas did not size properly");
+
+  const openUiVideoCheck = await page.eval<string>(`(async () => {
+    const v = document.querySelector('[data-fleet-openui] video');
+    if (!v) return JSON.stringify({ ok: false });
+    v.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const pinAfterVideoClick = Boolean(document.querySelector('[data-fleet-pin-popover]'));
+    const cap = v.parentElement?.querySelector('figcaption');
+    cap?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const pinAfterCaptionClick = Boolean(document.querySelector('[data-fleet-pin-popover]'));
+    document.querySelector('[data-fleet-pin-popover] button[aria-label="Cancel pin"]')?.click();
+    return JSON.stringify({ ok: !pinAfterVideoClick && pinAfterCaptionClick, pinAfterVideoClick, pinAfterCaptionClick });
+  })()`);
+  assert(JSON.parse(openUiVideoCheck).ok, `OpenUI Video click/annotate check failed: ${openUiVideoCheck}`);
+
+  const mediaExpandClicked = await page.eval<boolean>(`(() => {
+    const articles = Array.from(document.querySelectorAll('article'));
+    const target = articles.find((a) => a.textContent?.includes('Media Playback Card'));
+    const btn = target && Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.includes('Expand'));
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`);
+  assert(mediaExpandClicked, "Could not click Expand on Media Playback Card");
+  await page.waitForSelector('div[role="dialog"] iframe[data-fleet-canvas-frame]');
+  const expandedCombinedCheck = await page.waitFor<boolean>(`(() => {
+    const openuiEl = document.querySelector('div[role="dialog"] [data-fleet-openui]');
+    const f = document.querySelector('div[role="dialog"] iframe[data-fleet-canvas-frame]');
+    if (!openuiEl || !f) return false;
+    const or = openuiEl.getBoundingClientRect();
+    const fr = f.getBoundingClientRect();
+    return or.height > 200 && fr.height > 300 && f.hasAttribute('allowfullscreen');
+  })()`, "Expanded combined OpenUI + Canvas iframe height > 300", 10_000);
+  assert(expandedCombinedCheck, "Expanded combined OpenUI + Canvas iframe collapsed or missing allowfullscreen");
+  await page.clickText('div[role="dialog"] button', "Close");
+  console.log("PASS: OpenUI Video and combined OpenUI + Canvas media card render visibly both inline and expanded.");
 
   assert(page.errors.length === 0, `Browser page errors: ${page.errors.join("; ")}`);
   console.log("ALL CANVAS REVIEW E2E CHECKS PASSED (0 page errors)!");
