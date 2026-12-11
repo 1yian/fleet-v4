@@ -116,7 +116,9 @@ const FLEET_THEME_CSS = `<style id="fleet-canvas-theme">
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: var(--bg-canvas); color: var(--text-primary); font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
 body { padding: 16px; }
-html.fleet-inline, html.fleet-inline body { overflow: hidden !important; height: auto !important; min-height: 0 !important; max-height: none !important; }
+html.fleet-inline, html.fleet-inline body { height: auto !important; min-height: 0 !important; max-height: none !important; }
+html.fleet-inline { overflow: auto !important; }
+html.fleet-inline body { overflow: visible !important; }
 * { scrollbar-color: var(--border-strong) transparent; scrollbar-width: thin; }
 :where(.grid, .flex) > *, :where([style*="display: grid"], [style*="display:grid"], [style*="display: flex"], [style*="display:flex"]) > * { min-width: 0; }
 :where(p, h1, h2, h3, h4, li, td, th) { overflow-wrap: anywhere; }
@@ -483,7 +485,9 @@ try {
         return `<html${attrs}${htmlClassAttr}>`;
       });
     }
-    doc = /<\/head>/iu.test(doc) ? doc.replace(/<\/head>/iu, `${injectHead}\n</head>`) : `${injectHead}\n${doc}`;
+    doc = /<\/head>/iu.test(doc)
+      ? doc.replace(/<\/head>/iu, `${injectHead}\n</head>`)
+      : doc.replace(/^(\s*<!doctype\s+html[^>]*>(?:\s*<html\b[^>]*>)?)/iu, (start) => `${start}\n${injectHead}`);
     doc = /<\/body>/iu.test(doc) ? doc.replace(/<\/body>/iu, `${FLEET_BRIDGE_JS}\n</body>`) : `${doc}\n${FLEET_BRIDGE_JS}`;
     return doc;
   }

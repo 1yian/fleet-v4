@@ -65,7 +65,7 @@ function CanvasIframe({
       const d = ev.data as Record<string, unknown> | undefined;
       if (!d || d.channel !== channel) return;
       if (!expanded && d.type === "fleet:resize" && typeof d.height === "number") {
-        setHeight(Math.max(120, Math.min(20000, Math.ceil(d.height))));
+        setHeight(Math.max(120, Math.ceil(d.height)));
         setReady(true);
       }
       if (d.type === "fleet:ready") {
@@ -114,13 +114,14 @@ function CanvasIframe({
       title={`Fleet Canvas ${canvas.scopeId} v${version}`}
       sandbox="allow-scripts"
       allowFullScreen
-      scrolling={expanded ? "auto" : "no"}
+      scrolling="auto"
       src={src}
       onLoad={() => setReady(true)}
-      className={`w-full border-0 bg-[var(--bg-canvas)] block ${expanded ? "" : "overflow-hidden"}`}
+      className="w-full border-0 bg-[var(--bg-canvas)] block"
       style={{
         height: expanded ? "100%" : `${height}px`,
         minHeight: expanded ? "100%" : "140px",
+        maxHeight: expanded ? undefined : "100dvh",
         backgroundColor: "var(--bg-canvas)",
         opacity: ready ? 1 : 0,
       }}

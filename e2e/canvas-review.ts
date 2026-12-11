@@ -294,9 +294,10 @@ try {
     await page.waitForText("Tall Canvas Stability Card");
     const settled = await page.waitFor<boolean>(`(() => {
       const f = document.querySelector('iframe[title*="' + ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)} + '"]');
-      return Boolean(f && f.getBoundingClientRect().height > 2800 && getComputedStyle(f).opacity === "1");
+      const height = f?.getBoundingClientRect().height;
+      return Boolean(height && height > innerHeight / 2 && height <= innerHeight && getComputedStyle(f).opacity === "1");
     })()`, `Tall inline canvas auto-size at ${vpLabel}`, 10_000);
-    assert(settled, `Tall inline canvas failed to auto-size past 2800px at ${vpLabel}`);
+    assert(settled, `Tall inline canvas did not fit the viewport at ${vpLabel}`);
 
     const stability = await page.eval<string>(`(async () => {
       const f = document.querySelector('iframe[title*="' + ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)} + '"]');
@@ -310,11 +311,11 @@ try {
       const h2 = Math.round(f.getBoundingClientRect().height);
       window.removeEventListener('message', onMsg);
       return JSON.stringify({
-        ok: h1 === h2 && h1 > 2800 && resizes.length === 0 && f.getAttribute('scrolling') === 'no' && f.getAttribute('src')?.includes('mode=inline'),
-        h1, h2, resizes, scrolling: f.getAttribute('scrolling'), src: f.getAttribute('src'),
+        ok: h1 === h2 && h2 <= innerHeight && resizes.length === 0,
+        h1, h2, resizes, viewportHeight: innerHeight,
       });
     })()`);
-    assert(JSON.parse(stability).ok, `Tall inline canvas unstable or scrollable at ${vpLabel}: ${stability}`);
+    assert(JSON.parse(stability).ok, `Tall inline canvas did not settle at ${vpLabel}: ${stability}`);
   }
 
   await page.setViewport(1440, 900, 2);
@@ -333,13 +334,13 @@ try {
     if (!f) return JSON.stringify({ ok: false });
     const r = f.getBoundingClientRect();
     return JSON.stringify({
-      ok: f.getAttribute('scrolling') === 'auto' && Boolean(f.getAttribute('src')?.includes('mode=expanded')) && r.height > 200 && r.height < 1200,
-      scrolling: f.getAttribute('scrolling'), src: f.getAttribute('src'), height: Math.round(r.height),
+      ok: r.height > 200 && r.height <= innerHeight,
+      height: Math.round(r.height), viewportHeight: innerHeight,
     });
   })()`);
-  assert(JSON.parse(modalIframeCheck).ok, `Expanded modal canvas iframe did not preserve scrolling mode: ${modalIframeCheck}`);
+  assert(JSON.parse(modalIframeCheck).ok, `Expanded modal canvas iframe did not fit the viewport: ${modalIframeCheck}`);
   await page.clickText('div[role="dialog"] button', "Close");
-  console.log("PASS: Tall inline canvas auto-sizes stably past 2800px without scrollbars at 1440 & 390, and expanded view preserves scrolling.");
+  console.log("PASS: Tall Canvas fits and settles within the viewport on desktop and phone.");
 
   const attRes = await fetch(`${baseUrl}/api/cards/${encodeURIComponent(tallCard!.id)}/attachments`, {
     method: "POST",

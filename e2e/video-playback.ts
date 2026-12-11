@@ -16,7 +16,7 @@ const openui = `root = Col([
   Video("${clip}", "OpenUI video preview")
 ])`;
 const html = `<!doctype html><html><body>
-  <section hidden id="intro" style="min-height:100vh">Full-height intro</section>
+  <section style="min-height:100vh"><h2 tabindex="0" style="margin:0">Full-height intro</h2></section>
   <section data-section="Canvas Video">
     <h2>Canvas Demo Video</h2>
     <video src="${clip}" controls playsinline preload="metadata" style="display:block;width:480px"></video>
@@ -104,7 +104,8 @@ try {
     const dialog = page.getByRole("dialog", { name: `Canvas: ${title}` });
     const frame = "iframe[data-fleet-canvas-frame]";
     const inlineOpenui = card.locator("video");
-    const inlineCanvas = card.frameLocator(frame).locator("video");
+    const inlineCanvas = card.frameLocator(frame);
+    const inlineCanvasVideo = inlineCanvas.locator("video");
     const expandedCanvas = dialog.frameLocator(frame);
     const expand = card.getByRole("button", { name: "Expand", exact: true });
     const close = dialog.getByRole("button", { name: "Close", exact: true });
@@ -114,7 +115,9 @@ try {
       await waitForMedia(video, "loadedmetadata");
       const rect = await video.boundingBox();
       assert.ok(rect);
-      await video.click({ position: { x: 24, y: rect.height - 48 } });
+      const position = { x: 24, y: rect.height - 48 };
+      await video.hover({ position });
+      await video.click({ position });
       await waitForMedia(video, "timeupdate").catch((error) => {
         throw new Error(`${label}: native Play did not advance`, { cause: error });
       });
@@ -130,26 +133,31 @@ try {
     await card.getByText("OpenUI video preview", { exact: true }).click();
     await pin.click();
 
-    await play(inlineCanvas, "Inline Canvas");
+    const playBelowIntro = async (canvasFrame: typeof inlineCanvas, label: string) => {
+      const video = canvasFrame.locator("video");
+      assert.ok(await video.evaluate((node) => node.getBoundingClientRect().top >= window.innerHeight), `${label}: fixture must start with the video below the fold`);
+      const intro = canvasFrame.getByRole("heading", { name: "Full-height intro" });
+      await intro.focus();
+      const start = await video.evaluate(() => window.scrollY);
+      await intro.press("PageDown");
+      await video.evaluate(async (_, start) => {
+        if (window.scrollY > start) return;
+        const signal = AbortSignal.timeout(3000);
+        await new Promise<void>((resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error(`Page Down did not scroll Canvas: start=${start}, scroll=${window.scrollY}, viewport=${innerHeight}, document=${document.scrollingElement?.scrollHeight}, overflow=${getComputedStyle(document.documentElement).overflow}`)), { once: true });
+          window.addEventListener("scroll", () => { if (window.scrollY > start) resolve(); }, { signal });
+        });
+      }, start);
+      await play(video, label);
+    };
+
+    await playBelowIntro(inlineCanvas, "Inline Canvas");
     await expand.click();
-    await waitForMedia(inlineCanvas, "pause");
-    await expandedCanvas.locator("#intro").evaluate((intro: HTMLElement) => { intro.hidden = false; });
-    const expandedVideo = expandedCanvas.locator("video");
-    assert.ok(await expandedVideo.evaluate((video) => video.getBoundingClientRect().top >= window.innerHeight), "Expanded Canvas fixture must start with the video below the fold");
-    await expandedCanvas.locator("#intro").hover({ position: { x: 50, y: 50 } });
-    await page.mouse.wheel(0, 550);
-    await expandedVideo.evaluate(async () => {
-      if (window.scrollY > 0) return;
-      const signal = AbortSignal.timeout(3000);
-      await new Promise<void>((resolve, reject) => {
-        signal.addEventListener("abort", () => reject(new Error(`Mouse wheel did not scroll the expanded Canvas: ${JSON.stringify({ href: window.location.href, height: innerHeight, scrollHeight: document.scrollingElement?.scrollHeight, overflow: getComputedStyle(document.documentElement).overflow })}`)), { once: true });
-        window.addEventListener("scroll", () => { if (window.scrollY > 0) resolve(); }, { signal });
-      });
-    });
-    await play(expandedVideo, "Expanded Canvas");
+    await waitForMedia(inlineCanvasVideo, "pause");
+    await playBelowIntro(expandedCanvas, "Expanded Canvas");
     await waitForMedia(expandedCanvas.locator("audio"), "loadedmetadata");
     await close.click();
-    assert.ok(await inlineCanvas.evaluate((video: HTMLVideoElement) => video.paused));
+    assert.ok(await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.paused));
     assert.deepEqual(errors, []);
     console.log("PASS: Native Play advances Canvas and OpenUI videos inline and expanded, and expansion pauses the inline players.");
   } finally {
