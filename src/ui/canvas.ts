@@ -364,7 +364,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
 })();
 </script>`;
 
-const htmlTrivia = /(?:\s|<!--[\s\S]*?-->)*/u.source;
+const htmlTrivia = /(?:\s|<!--(?:(?!-->)[\s\S])*-->)*/u.source;
 const tagAttributes = /(?:[^"'<>]|"[^"]*"|'[^']*')*/u.source;
 const htmlStart = new RegExp(`^${htmlTrivia}<!doctype\\s+html\\b${tagAttributes}>`, "iu");
 const headStart = new RegExp(`${htmlStart.source}(?:${htmlTrivia}<html(?=[\\s/>])${tagAttributes}>)?(?:${htmlTrivia}<head(?=[\\s/>])${tagAttributes}>)?`, "iu");

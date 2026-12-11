@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
-import { chromium, type Locator } from "playwright";
+import { chromium, type Browser, type Locator } from "playwright";
 import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
@@ -77,17 +77,18 @@ root = Col([
 ])
 `;
 
-const TALL_HTML = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+const TALL_HTML = `${Array.from({ length: 48 }, (_, i) => `<!-- Layout note ${i + 1} -->`).join("\n")}
+<style>
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;background:var(--bg-canvas);color:var(--text-primary);font:14px/1.5 system-ui,sans-serif}
 main{max-width:850px;margin:auto;padding:clamp(12px,3vw,26px);display:grid;gap:14px}
 h1{margin:0;font-size:clamp(22px,4vw,34px);line-height:1.12}
 .box{border:1px solid var(--border-subtle);border-radius:12px;background:var(--bg-surface);padding:14px;display:grid;gap:10px}
 .shot{width:100%;aspect-ratio:16/9;border-radius:8px;background:var(--bg-elevated)}
-</style></head><body><main>
+</style><main>
 <h1 tabindex="0">Tall Inline Canvas Stability Check</h1>
 ${Array.from({ length: 10 }, (_, i) => `<section class="box"><h2>Block ${i + 1}</h2><div class="shot"></div><p>Row ${i + 1} content.</p></section>`).join("")}
-</main></body></html>`;
+</main>`;
 
 const runtime = await createFleetInstance({
   fleetHome: home,
@@ -98,6 +99,7 @@ const runtime = await createFleetInstance({
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const baseUrl = server.url.href.replace(/\/$/u, "");
 const page = await CdpPage.launch({ userDataDir: join(home, "chrome"), captureShots: SHOTS });
+let visualBrowser: Browser | undefined;
 
 try {
   const opTok = runtime.getOperatorToken();
@@ -142,23 +144,27 @@ try {
   })()`);
   assert(noPlumbing, "Old plumbing chrome or manual annotate toggle still rendered");
 
-  const iframeLoaded = await page.waitFor<boolean>(`(() => {
-    const f = document.querySelector('iframe[title*="Fleet Canvas"]');
-    return Boolean(f && f.getBoundingClientRect().height >= 140);
-  })()`, "Canvas iframe mount", 15_000);
-  assert(iframeLoaded, "Canvas iframe did not mount");
-
-  const sdkCheck = await page.eval<string>(`(async () => {
-    const res = await fetch('/api/canvas/' + ${JSON.stringify(card!.cardUi!.canvas!.scopeId)} + '/1?theme=dark');
-    const html = await res.text();
-    const entry = await fetch('/api/canvas/' + ${JSON.stringify(card!.cardUi!.canvas!.scopeId)} + '/1/entry.js');
-    const js = await entry.text();
-    const tabsRes = await fetch('/api/canvas-sdk/ui-sdk__react__tabs.js');
-    return JSON.stringify({ docOk: res.ok && html.includes('importmap'), entryOk: entry.ok && js.includes('@ui-sdk/react/tabs'), tabsOk: tabsRes.ok });
-  })()`);
-  const parsedSdk = JSON.parse(sdkCheck) as { docOk: boolean; entryOk: boolean; tabsOk: boolean };
-  assert(parsedSdk.docOk && parsedSdk.entryOk && parsedSdk.tabsOk, `Canvas SDK/module serving failed: ${sdkCheck}`);
-  console.log("PASS: Sandboxed TSX Canvas with bundled @ui-sdk/react/tabs compiled and served cleanly.");
+  visualBrowser = await chromium.launch({ executablePath: findChromeBinary() });
+  const visualPage = await visualBrowser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  visualPage.setDefaultTimeout(10_000);
+  await visualPage.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\//u, (route) => route.abort());
+  await visualPage.goto(baseUrl);
+  const frame = "iframe[data-fleet-canvas-frame]";
+  const plan = visualPage.getByRole("article", { name: "Canvas Rollout Plan", exact: true });
+  const checkTabs = async (surface: Locator) => {
+    const canvas = surface.frameLocator(frame);
+    await canvas.getByText("Ship OpenUI catalog and sandboxed TSX Canvas runtime.", { exact: false }).waitFor({ state: "visible" });
+    const phaseTwo = canvas.getByRole("tab", { name: "Phase 2: Rollout" });
+    await phaseTwo.hover();
+    await phaseTwo.click();
+    await canvas.getByRole("tabpanel").filter({ hasText: "Roll out live annotation pins and revision diffs across all lanes." }).waitFor({ state: "visible" });
+  };
+  await checkTabs(plan);
+  await plan.getByRole("button", { name: "Expand", exact: true }).click();
+  const expandedPlan = visualPage.getByRole("dialog", { name: "Canvas: Canvas Rollout Plan" });
+  await checkTabs(expandedPlan);
+  await expandedPlan.getByRole("button", { name: "Close", exact: true }).click();
+  console.log("PASS: Managed TSX Canvas tabs switch panels inline and expanded.");
 
   await page.clickText("button", "staged");
   await page.waitFor<boolean>(`(async () => {
@@ -285,59 +291,49 @@ try {
   const checkDarkTheme = ({ background, text }: { background: string; text: string }) => {
     assert(background === "rgb(14, 14, 14)" && text === "rgb(237, 237, 237)", `Expected dark Canvas colors, got ${background} and ${text}`);
   };
-  const tallBrowser = await chromium.launch({ executablePath: findChromeBinary() });
-  try {
-    const tallPage = await tallBrowser.newPage({ reducedMotion: "reduce" });
-    tallPage.setDefaultTimeout(10_000);
-    await tallPage.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\//u, (route) => route.abort());
-    const frame = "iframe[data-fleet-canvas-frame]";
-    const card = tallPage.getByRole("article", { name: "Tall Canvas Stability Card", exact: true });
-    const dialog = tallPage.getByRole("dialog", { name: "Canvas: Tall Canvas Stability Card" });
-    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
-      await tallPage.setViewportSize({ width, height });
-      await tallPage.goto(baseUrl);
-      const inline = card.frameLocator(frame).getByText("Row 10 content.", { exact: true });
-      const inlineHeight = await inline.evaluate(async (node) => {
-        const fits = () => innerHeight > 2800 && node.getBoundingClientRect().bottom <= innerHeight;
-        if (!fits()) await new Promise<void>((resolve, reject) => {
-          const signal = AbortSignal.timeout(3000);
-          signal.addEventListener("abort", () => reject(new Error(`Last inline row did not fit: viewport=${innerHeight}`)), { once: true });
-          window.addEventListener("resize", () => { if (fits()) resolve(); }, { signal });
-        });
-        const settledHeight = innerHeight;
-        window.scrollTo(0, document.scrollingElement!.scrollHeight);
-        await new Promise((resolve) => setTimeout(resolve, 700));
-        return settledHeight;
+  const tallSurface = visualPage.getByRole("article", { name: "Tall Canvas Stability Card", exact: true });
+  const dialog = visualPage.getByRole("dialog", { name: "Canvas: Tall Canvas Stability Card" });
+  for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+    await visualPage.setViewportSize({ width, height });
+    await visualPage.goto(baseUrl);
+    const inline = tallSurface.frameLocator(frame).getByText("Row 10 content.", { exact: true });
+    const inlineHeight = await inline.evaluate(async (node) => {
+      const fits = () => innerHeight > 2800 && node.getBoundingClientRect().bottom <= innerHeight;
+      if (!fits()) await new Promise<void>((resolve, reject) => {
+        const signal = AbortSignal.timeout(3000);
+        signal.addEventListener("abort", () => reject(new Error(`Last inline row did not fit: viewport=${innerHeight}`)), { once: true });
+        window.addEventListener("resize", () => { if (fits()) resolve(); }, { signal });
       });
-      const settled = await readTallRow(inline);
-      checkDarkTheme(settled);
-      assert(settled.top >= 0 && settled.bottom <= settled.height && settled.scroll === 0 && settled.height === inlineHeight,
-        `Last row must fit without inner scrolling inline at ${width}px: ${JSON.stringify(settled)}`);
-
-      await card.getByRole("button", { name: "Expand", exact: true }).click();
-      const expanded = dialog.frameLocator(frame);
-      const lastRow = expanded.getByText("Row 10 content.", { exact: true });
-      const expandedStart = await readTallRow(lastRow);
-      checkDarkTheme(expandedStart);
-      assert(expandedStart.scroll === 0 && expandedStart.top >= expandedStart.height && expandedStart.height <= height,
-        `Last row must start below the expanded fold at ${width}px: ${JSON.stringify(expandedStart)}`);
-      await expanded.getByRole("heading", { name: "Tall Inline Canvas Stability Check" }).press("End");
-      await lastRow.evaluate(async (node) => {
-        const reached = () => scrollY > 0 && node.getBoundingClientRect().bottom <= innerHeight;
-        if (reached()) return;
-        await new Promise<void>((resolve, reject) => {
-          const signal = AbortSignal.timeout(3000);
-          signal.addEventListener("abort", () => reject(new Error("End did not scroll to the last Canvas row")), { once: true });
-          window.addEventListener("scroll", () => { if (reached()) resolve(); }, { signal });
-        });
+      const settledHeight = innerHeight;
+      window.scrollTo(0, document.scrollingElement!.scrollHeight);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return settledHeight;
+    });
+    const settled = await readTallRow(inline);
+    checkDarkTheme(settled);
+    assert(settled.top >= 0 && settled.bottom <= settled.height && settled.scroll === 0 && settled.height === inlineHeight,
+      `Last row must fit without inner scrolling inline at ${width}px: ${JSON.stringify(settled)}`);
+    await tallSurface.getByRole("button", { name: "Expand", exact: true }).click();
+    const expanded = dialog.frameLocator(frame);
+    const lastRow = expanded.getByText("Row 10 content.", { exact: true });
+    const expandedStart = await readTallRow(lastRow);
+    checkDarkTheme(expandedStart);
+    assert(expandedStart.scroll === 0 && expandedStart.top >= expandedStart.height && expandedStart.height <= height,
+      `Last row must start below the expanded fold at ${width}px: ${JSON.stringify(expandedStart)}`);
+    await expanded.getByRole("heading", { name: "Tall Inline Canvas Stability Check" }).press("End");
+    await lastRow.evaluate(async (node) => {
+      const reached = () => scrollY > 0 && node.getBoundingClientRect().bottom <= innerHeight;
+      if (reached()) return;
+      await new Promise<void>((resolve, reject) => {
+        const signal = AbortSignal.timeout(3000);
+        signal.addEventListener("abort", () => reject(new Error("End did not scroll to the last Canvas row")), { once: true });
+        window.addEventListener("scroll", () => { if (reached()) resolve(); }, { signal });
       });
-      const expandedEnd = await readTallRow(lastRow);
-      assert(expandedEnd.scroll > 0 && expandedEnd.top >= 0 && expandedEnd.bottom <= expandedEnd.height,
-        `Last row must be reachable by scrolling the expanded Canvas at ${width}px: ${JSON.stringify(expandedEnd)}`);
-      await dialog.getByRole("button", { name: "Close", exact: true }).click();
-    }
-  } finally {
-    await tallBrowser.close();
+    });
+    const expandedEnd = await readTallRow(lastRow);
+    assert(expandedEnd.scroll > 0 && expandedEnd.top >= 0 && expandedEnd.bottom <= expandedEnd.height,
+      `Last row must be reachable by scrolling the expanded Canvas at ${width}px: ${JSON.stringify(expandedEnd)}`);
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
   }
   console.log("PASS: Tall Canvas fits inline, scrolls when expanded, and uses dark colors on desktop and phone.");
 
@@ -356,6 +352,7 @@ try {
   assert(page.errors.length === 0, `Browser page errors: ${page.errors.join("; ")}`);
   console.log("ALL CANVAS REVIEW E2E CHECKS PASSED (0 page errors)!");
 } finally {
+  await visualBrowser?.close();
   await page.close();
   server.stop(true);
   await runtime.stop();

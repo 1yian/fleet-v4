@@ -46,7 +46,7 @@ const html = `<!doctype html><html data-note='Before > After class="untouched"' 
   </main>
 </body></html>`;
 
-const previewRevision = `<!doctype html><html><head data-title="Before > After">
+const previewRevision = `<!-- Preview revision --><!doctype html><!-- Document root --><html><!-- Preview metadata --><head data-title="Before > After">
   <script defer src="/api/attachments/media-demo/delayed.js"></script>
 </head><body><h2>Revised preview</h2>
   <video muted loop src="${clip}" preload="auto"></video>
