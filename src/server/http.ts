@@ -16,7 +16,7 @@ import { voiceService } from "./voice.ts";
 
 const CHAT_PAGE_SIZE = 16;
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
-const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".json": "application/json; charset=utf-8", ".webmanifest": "application/manifest+json; charset=utf-8", ".woff2": "font/woff2" };
+const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".pdf": "application/pdf", ".json": "application/json; charset=utf-8", ".webmanifest": "application/manifest+json; charset=utf-8", ".woff2": "font/woff2" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
 const notFound = (what = "Not found") => json({ error: what }, 404);
 const readJson = <T>(req: Request) => req.json() as Promise<T>;
@@ -211,11 +211,17 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["PATCH", /^\/api\/cards\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const c = runtime.cards.updateUiState(dec(m), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {}); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/cancel$/u, async ({ req, m }) => { const r = runtime.cards.cancelCard(dec(m), (await readJson<{ reason?: string }>(req)).reason ?? "Canceled by captain", "captain"); return r ? json(r) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/attachments$/u, async ({ req, m }) => {
-      const id = dec(m), b = await readJson<{ name: string; mime: string; contentBase64: string }>(req), dir = join(runtime.configStore.attachmentsDir, id);
+      const id = dec(m), b = await readJson<{ name?: string; mime?: string; mimeType?: string; contentBase64?: string }>(req);
+      const name = typeof b.name === "string" ? b.name.trim() : "";
+      if (!name || typeof b.contentBase64 !== "string") return json({ error: "name and contentBase64 are required" }, 400);
+      if (!runtime.cards.get(id)) return notFound("Card not found");
+      const rawMime = typeof b.mimeType === "string" && b.mimeType.trim() ? b.mimeType.trim() : typeof b.mime === "string" && b.mime.trim() ? b.mime.trim() : "";
+      const mimeType = rawMime || MIME[extname(name).toLowerCase()] || "application/octet-stream";
+      const dir = join(runtime.configStore.attachmentsDir, id);
       mkdirSync(dir, { recursive: true });
-      const safe = `${Date.now().toString(36)}-${b.name.replaceAll(/[^A-Za-z0-9._-]/gu, "_")}`, bytes = Buffer.from(b.contentBase64, "base64");
+      const safe = `${Date.now().toString(36)}-${name.replaceAll(/[^A-Za-z0-9._-]/gu, "_")}`, bytes = Buffer.from(b.contentBase64, "base64");
       writeFileSync(join(dir, safe), bytes);
-      const c = runtime.cards.addAttachment(id, { id: `att-${Date.now().toString(36)}`, name: b.name, mimeType: b.mime, url: `/api/attachments/${id}/${safe}`, size: bytes.length, createdAt: Date.now() });
+      const c = runtime.cards.addAttachment(id, { id: `att-${Date.now().toString(36)}`, name, mimeType, url: `/api/attachments/${id}/${safe}`, size: bytes.length, createdAt: Date.now() });
       return c ? json({ card: c }) : notFound("Card not found");
     }],
     ["GET", /^\/api\/attachments\/([^/]+)\/([^/]+)$/u, ({ m }) => { const full = resolve(runtime.configStore.attachmentsDir, dec(m, 1), dec(m, 2)); return !full.startsWith(runtime.configStore.attachmentsDir) || !existsSync(full) ? new Response("Not found", { status: 404 }) : new Response(Bun.file(full)); }],
