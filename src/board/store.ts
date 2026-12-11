@@ -55,7 +55,7 @@ const uiJson = (ui: CardUiPayload) => JSON.stringify(CardUiPayloadSchema.parse({
 export class CardStore {
   readonly triggers: TriggerStore;
   readonly dbPath: string;
-  onCaptainReply?: (card: Card, entry: Entry) => number | null | undefined;
+  onCaptainReply?: (card: Card, entry: Entry, deliver: boolean) => number | null | undefined;
   private readonly db: Database;
   private counter = 0;
 
@@ -394,15 +394,16 @@ export class CardStore {
     let entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
     const card = this.get(cardId);
     const captainCard = wake === undefined && !entry.internal && entry.by === "captain" && card
-      && (entry.kind === "decision" || ((entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain" && card.holder !== "worker"))
+      && (entry.kind === "decision" || ((entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain"
+        && (card.holder !== "worker" || card.state === "queued" || card.state === "watching")))
       ? card
       : null;
-    const targetMate = captainCard ? (entry.kind === "decision" ? captainCard.mate : captainCard.holder) : undefined;
+    const targetMate = captainCard && (entry.kind === "decision" ? captainCard.mate : captainCard.holder !== "worker" ? captainCard.holder : null);
     const autoWake = captainCard && targetMate && targetMate !== "firstmate"
       ? { mate: targetMate, note: `${captainCard.id} ${captainCard.title} - captain ${entry.kind}: ${entry.text.slice(0, 200)}`, terminal: true }
       : wake ?? undefined;
     try {
-      const answerAnchor = captainCard ? this.onCaptainReply?.(captainCard, entry) : undefined;
+      const answerAnchor = captainCard ? this.onCaptainReply?.(captainCard, entry, Boolean(targetMate)) : undefined;
       if (answerAnchor !== undefined) {
         const meta = { ...entry.meta, answerAnchor };
         this.db.query("UPDATE entries SET meta_json = ? WHERE id = ?").run(JSON.stringify(meta), id);

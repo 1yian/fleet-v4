@@ -62,7 +62,7 @@ export class InvalidCardAction extends Error {}
 export interface CardReplyMeta {
   readonly id: string; readonly title: string; readonly kind?: "picked" | "decided"; readonly routed?: true;
 }
-const anchorStamp = /^(Merge approved\. )?\[Captain chat anchor: #(\d+)\]\n/u;
+const anchorStamp = /^(Merge approved\. )?\[Captain chat anchor: #\d+\]\n/u;
 const cardReplyArchiveText = (cardReply: Pick<CardReplyMeta, "id" | "title">, text: string) => `From card ${cardReply.id} · ${cardReply.title}\n${text}`;
 const cardDecisionKind = (entry: Entry | undefined): CardReplyMeta["kind"] => entry?.kind === "decision" ? (entry.meta?.decisionKind === "picked" ? "picked" : "decided") : undefined;
 export interface ChatMessage {
@@ -186,7 +186,7 @@ export class FleetRuntime {
     this.convMapPath = join(deps.configStore.fleetHome, "harness", "conversations.json");
     mkdirSync(this.chatLogDir, { recursive: true });
     this.hostId = deps.configStore.getLocalHost().id;
-    this.cards.onCaptainReply = (card, entry) => this.receiveCaptainCardReply(card, entry);
+    this.cards.onCaptainReply = (card, entry, deliver) => this.receiveCaptainCardReply(card, entry, deliver);
     if (existsSync(this.convMapPath)) try { for (const [k, v] of Object.entries(JSON.parse(readFileSync(this.convMapPath, "utf8")) as Record<string, number>)) this.mateConversations.set(k, Number(v) as ConversationId); } catch {}
   }
 
@@ -791,7 +791,7 @@ export class FleetRuntime {
     catch (error) { this.reportCardReplyError(source, error); return false; }
   }
 
-  private receiveCaptainCardReply(card: Card, entry: Entry, deliver = true) {
+  private receiveCaptainCardReply(card: Card, entry: Entry, deliver: boolean) {
     const mateId = "firstmate", id = `captain-${entry.id}`;
     const kind = cardDecisionKind(entry);
     const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title), kind, routed: deliver ? undefined : true };
@@ -1741,9 +1741,8 @@ export class FleetRuntime {
       watch.start(async (call) => { if (call.kind !== "value") return; const snap = generationSnapshot(call.value), sig = `${call.value.entries.length}:${snap.partialText.length}:${snap.partialThinking.length}`; if (sig !== prevSig) { prevSig = sig; renew(WORKER_ACTIVE_LEASE_MS); } });
       this.activeTurnTools.set(convKey, workerTools);
       const latestNote = handoff.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:")));
-      const stampedNote = handoff.findLast((e) => (e.by === "captain" || e.by === card.mate) && anchorStamp.test(e.text));
-      const archive = this.captainArchive(), noteAnchor = archive[Number(anchorStamp.exec(stampedNote?.text ?? "")?.[2])];
-      const resumeAnchor = this.cardAnswerAnchor(handoff, archive) ?? (noteAnchor?.kind === "user" ? noteAnchor.i : this.captainAnchorId(archive));
+      const archive = this.captainArchive();
+      const resumeAnchor = this.cardAnswerAnchor(handoff, archive) ?? this.captainAnchorId(archive);
       const readAnchor = resumeAnchor === null ? "" : `\n\nIf you have not already read captain message #${resumeAnchor}, call captain_zoom(${resumeAnchor}, 1) before acting.`;
       const anchorLine = dispatchAnchor !== null ? `Captain chat anchor: #${dispatchAnchor} (call captain_zoom(${dispatchAnchor}, 1) for exact captain words, or captain_zoom() to browse)` : "";
       const watchHint = card.watch?.reason === "unhealthy"
