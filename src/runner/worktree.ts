@@ -36,18 +36,19 @@ export async function fetchOriginBase(repo: RepoConfig, host: HostConfig): Promi
 }
 
 export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: string, dstRef = srcRef): Promise<void> {
+  const src = srcRef.startsWith("refs/") ? srcRef : `refs/heads/${srcRef}`, dst = dstRef.startsWith("refs/") ? dstRef : `refs/heads/${dstRef}`;
   const dstPath = to.host.sshTarget ? to.path : expandHome(to.path), srcPath = from.host.sshTarget ? from.path : expandHome(from.path);
   if (from.host.id === to.host.id) {
     if (srcPath === dstPath && srcRef === dstRef) return;
     const res = to.host.sshTarget
-      ? await runOnHost(to.host, `GIT_TERMINAL_PROMPT=0 git fetch ${resolveRemotePathExpr(srcPath)} ${shellQuote(`+refs/heads/${srcRef}:refs/heads/${dstRef}`)}`, { cwd: dstPath, timeoutMs: 120_000 })
-      : await gitHost(to.host, dstPath, ["fetch", srcPath, `+refs/heads/${srcRef}:refs/heads/${dstRef}`]);
+      ? await runOnHost(to.host, `GIT_TERMINAL_PROMPT=0 git fetch ${resolveRemotePathExpr(srcPath)} ${shellQuote(`+${src}:${dst}`)}`, { cwd: dstPath, timeoutMs: 120_000 })
+      : await gitHost(to.host, dstPath, ["fetch", srcPath, `+${src}:${dst}`]);
     if (!res.ok) throw new Error(`Local branch transfer failed: ${res.stderr}`);
     return;
   }
   const id = crypto.randomUUID(), srcBundle = `/tmp/fleet-xfer-src-${id}.bundle`, dstBundle = `/tmp/fleet-xfer-dst-${id}.bundle`;
   try {
-    const mk = await gitHost(from.host, srcPath, ["bundle", "create", srcBundle, `refs/heads/${srcRef}`]);
+    const mk = await gitHost(from.host, srcPath, ["bundle", "create", srcBundle, src]);
     if (!mk.ok) throw new Error(`Bundle creation failed on ${from.host.id}: ${mk.stderr}`);
     const sshOpts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "--"];
     const pull = from.host.sshTarget
@@ -63,7 +64,7 @@ export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: strin
       await Bun.write(dstBundle, pull.stdout);
       if ((await pull.exited) !== 0) throw new Error("SSH bundle read failed");
     }
-    const un = await gitHost(to.host, dstPath, ["fetch", push || pull ? dstBundle : srcBundle, `+refs/heads/${srcRef}:refs/heads/${dstRef}`]);
+    const un = await gitHost(to.host, dstPath, ["fetch", push || pull ? dstBundle : srcBundle, `+${src}:${dst}`]);
     if (!un.ok) throw new Error(`Bundle unpack failed on ${to.host.id}: ${un.stderr}`);
   } finally {
     await runOnHost(from.host, `rm -f ${shellQuote(srcBundle)}`, { timeoutMs: 10_000 }).catch(() => {});
@@ -145,10 +146,10 @@ export async function runStartupScript(worktreePath: string, repo: RepoConfig, s
 
 export async function provisionWorktree(opts: {
   readonly workspacesDir: string; readonly cardId: string; readonly repo: RepoConfig; readonly host: HostConfig;
-  readonly warmCache?: boolean; readonly resumeRef?: string | null; readonly branchFromRef?: string | null; readonly branchFromWorktree?: string | null;
+  readonly branchName: string; readonly existingBranch: boolean; readonly warmCache?: boolean; readonly resumeRef?: string | null; readonly branchFromRef?: string | null; readonly branchFromWorktree?: string | null;
   readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
 }): Promise<ProvisionResult> {
-  const { cardId, repo, host } = opts, branchName = `fleet/${slug(cardId)}`;
+  const { cardId, repo, host, branchName } = opts;
   const repoPath = host.sshTarget ? repo.path : expandHome(repo.path);
   const rootDir = host.sshTarget ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/workspaces/${slug(repo.id)}` : join(opts.workspacesDir, slug(repo.id));
   const rawWorktreePath = `${rootDir}/${slug(cardId)}`;
@@ -159,7 +160,7 @@ export async function provisionWorktree(opts: {
   const nonUrlSource = repo.source && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(repo.source) ? repo.source : null;
   if (host.sshTarget) {
     const ffCmd = opts.resumeRef ? `; git -C "$wt" merge --ff-only ${shellQuote(opts.resumeRef)}` : "";
-    const mk = await runOnHost(host, `set -e; root=${resolveRemotePathExpr(rootDir)}; repo=${resolveRemotePathExpr(repoPath)}; wt=${resolveRemotePathExpr(rawWorktreePath)}; mkdir -p "$root"; git -C "$repo" worktree prune >/dev/null 2>&1 || true; if [ -d "$wt" ]; then git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"; fi; if git -C "$repo" show-ref --verify --quiet ${shellQuote(`refs/heads/${branchName}`)}; then git -C "$repo" worktree add "$wt" ${shellQuote(branchName)}; else git -C "$repo" worktree add -b ${shellQuote(branchName)} "$wt" ${shellQuote(startRef)}; fi${ffCmd}; printf '__FLEET_WT__=%s\\n' "$(cd "$wt" && pwd)"`, { timeoutMs: 60_000 });
+    const mk = await runOnHost(host, `set -e; root=${resolveRemotePathExpr(rootDir)}; repo=${resolveRemotePathExpr(repoPath)}; wt=${resolveRemotePathExpr(rawWorktreePath)}; mkdir -p "$root"; git -C "$repo" worktree prune >/dev/null 2>&1 || true; if [ -d "$wt" ]; then git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"; fi; if ${opts.existingBranch ? "true" : "false"} && git -C "$repo" show-ref --verify --quiet ${shellQuote(`refs/heads/${branchName}`)}; then git -C "$repo" worktree add "$wt" ${shellQuote(branchName)}; else git -C "$repo" worktree add -b ${shellQuote(branchName)} "$wt" ${shellQuote(startRef)}; fi${ffCmd}; printf '__FLEET_WT__=%s\\n' "$(cd "$wt" && pwd)"`, { timeoutMs: 60_000 });
     if (!mk.ok) throw new Error(`Remote worktree creation failed on ${host.id}: ${mk.stderr}`);
     const resolvedLine = mk.stdout.split("\n").find((l) => l.startsWith("__FLEET_WT__="));
     if (resolvedLine) worktreePath = resolvedLine.slice("__FLEET_WT__=".length).trim() || worktreePath;
@@ -172,7 +173,7 @@ export async function provisionWorktree(opts: {
     mkdirSync(rootDir, { recursive: true });
     gitLocal(repoPath, ["worktree", "prune"]);
     if (existsSync(worktreePath)) { gitLocal(repoPath, ["worktree", "remove", "--force", worktreePath]); rmSync(worktreePath, { recursive: true, force: true }); }
-    const branchExists = gitLocal(repoPath, ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`]).ok;
+    const branchExists = opts.existingBranch && gitLocal(repoPath, ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`]).ok;
     const add = branchExists ? gitLocal(repoPath, ["worktree", "add", worktreePath, branchName]) : gitLocal(repoPath, ["worktree", "add", "-b", branchName, worktreePath, startRef]);
     if (!add.ok) throw new Error(`Worktree creation failed: ${add.stderr}`);
     if (opts.resumeRef) {

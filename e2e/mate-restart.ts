@@ -7,6 +7,7 @@ import { ConfigStore } from "../src/config/store.ts";
 import type { Card } from "../src/board/types.ts";
 import type { ChatMessage } from "../src/harness/runtime.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
+import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 if (import.meta.main) {
@@ -19,12 +20,12 @@ if (import.meta.main) {
         if (text.includes("Use the captain's correction")) return fauxAssistantMessage("Verification resumed with the captain's correction.");
         if (text.includes("Check the host")) return round || text.includes("Continuing:") ? fauxAssistantMessage("Host verification finished.") : fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${process.env.PROOF_GATE}` })], { stopReason: "toolUse" });
         if (text.includes("Drain worker tool across restart")) {
-          if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `echo edited >> README.md && echo pending >> draft.txt && curl -fsS ${process.env.PROOF_GATE} > tool-output.txt` })], { stopReason: "toolUse" });
+          if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `test "$FLEET_BRANCH" = feat/drain-worker-tool && ! fleet-worker rename-branch feat/existing && fleet-worker rename-branch feat/drain-tools && ! fleet-worker rename-branch feat/again && git push -u origin HEAD && echo edited >> README.md && echo pending >> draft.txt && curl -fsS ${process.env.PROOF_GATE} > tool-output.txt` })], { stopReason: "toolUse" });
           return fauxAssistantMessage("Unexpected extra round before restart.");
         }
         if (text.includes("Fleet restarted cleanly after your previous tool finished")) {
           return round === 0
-            ? fauxAssistantMessage([fauxToolCall("bash", { command: 'test "$(cat tool-output.txt)" = "Verified" && test "$(tail -n +2 README.md)" = edited && test "$(cat draft.txt)" = pending && test "$(git ls-files --others --exclude-standard draft.txt)" = draft.txt && ! git diff --quiet -- README.md && fleet-worker report --status merged --summary "Worker resumed after tool drain"' })], { stopReason: "toolUse" })
+            ? fauxAssistantMessage([fauxToolCall("bash", { command: 'test "$FLEET_BRANCH" = feat/drain-tools && test "$(git branch --show-current)" = "$FLEET_BRANCH" && test "$(cat tool-output.txt)" = "Verified" && test "$(tail -n +2 README.md)" = edited && test "$(cat draft.txt)" = pending && test "$(git ls-files --others --exclude-standard draft.txt)" = draft.txt && ! git diff --quiet -- README.md && fleet-worker report --status merged --summary "Worker resumed after tool drain"' })], { stopReason: "toolUse" })
             : fauxAssistantMessage("Done.");
         }
       },
@@ -58,6 +59,7 @@ export async function verifyMateRestart(root: string) {
   workerFixture.init(workerRepo);
   workerFixture.git(workerRepo, "add", "README.md");
   workerFixture.git(workerRepo, "commit", "-m", "init");
+  workerFixture.git(workerRepo, "branch", "feat/existing");
   const sequence = async () => {
     chat = await ready();
     const quiet = send("Check the host before deploy").then((r) => r.json()).catch(() => undefined);
@@ -101,6 +103,18 @@ export async function verifyMateRestart(root: string) {
     const summaryUrl = `${baseUrl}/api/cards/${workerCard.id}/summary`;
     const { card: before } = await (await fetch(summaryUrl)).json() as { card: Card };
     assert(before.conversationId && before.worktreePath);
+    assert.equal(before.branchName, "feat/drain-tools");
+    assert.equal(workerFixture.git(workerRepo, "branch", "--list", "feat/drain-tools"), "feat/drain-tools");
+    assert.equal(workerFixture.git(workerRepo, "branch", "--list", "fleet-managed/*"), "");
+    if (process.env.BRANCH_SHOT) {
+      const page = await CdpPage.launch({ userDataDir: join(root, "branch-browser"), captureShots: true });
+      try {
+        await page.goto(baseUrl);
+        await page.clickText(`aside [data-card-id="${before.id}"] button[title]`, before.title);
+        await page.waitFor('document.querySelector("main")?.innerText.includes("feat/drain-tools")', "card branch");
+        await page.screenshot(process.env.BRANCH_SHOT);
+      } finally { await page.close(); }
+    }
     child.kill("SIGTERM");
     await Bun.sleep(150);
     assert.equal(child.exitCode, null, "SIGTERM must wait for in-flight worker tool call to finish");
@@ -114,6 +128,7 @@ export async function verifyMateRestart(root: string) {
     for (;;) {
       const detail = (await (await fetch(`${baseUrl}/api/cards/${workerCard.id}/summary`)).json()) as { card: Card };
       if (detail.card.state === "done") {
+        assert.equal(detail.card.branchName, before.branchName);
         assert.equal(detail.card.host, before.host);
         assert.equal(detail.card.worktreePath, before.worktreePath);
         assert.equal(detail.card.conversationId, before.conversationId);

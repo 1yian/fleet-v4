@@ -95,7 +95,7 @@ export interface Card {
   readonly id: string; readonly initiativeId: string | null; readonly initiativeSource: "auto" | "manual";
   readonly branchFrom: string | null; readonly mate: string; readonly title: string; readonly searchDescription: string; readonly body: string;
   readonly state: CardState; readonly holder: string; readonly project: string | null; readonly host: string | null; readonly needs: readonly string[];
-  readonly conversationId: string | null; readonly worktreePath: string | null; readonly branchName: string | null; readonly prUrl: string | null;
+  readonly conversationId: string | null; readonly worktreePath: string | null; readonly branchName: string | null; readonly branchRenameAvailable?: boolean; readonly prUrl: string | null;
   readonly directResume: boolean; readonly cardUi: CardUiPayload | null; readonly attachments: readonly CardAttachment[];
   readonly workerStatus: WorkerStatus; readonly captainMsgId: number | null;
   readonly snoozeUntil: number | null; readonly epoch: number; readonly attempts: number;

@@ -8,6 +8,7 @@ Do the assigned work yourself end to end. Follow the project's `AGENTS.md` or `C
 
 `fleet-worker` is available on `PATH` (run `fleet-worker --help` for flags):
 - `fleet-worker` / `fleet-worker card [--full]`: inspect your task card, history, and captain chat anchor (`#id`)
+- `fleet-worker rename-branch <name>`: if the default can better fit the repository's convention, rename it once before the first push; push only the task branch.
 - `fleet-worker report --status <status> --summary "..."`: record progress or final handoff
 - `fleet-worker handoff --summary "..." [--recommendation "..."] [--actions '[...]']`: hand off a decision or completed draft
 - `fleet-worker ui guide [topic]` / `fleet-worker ui --openui '...' | --tsx '...' | --html '...' | --file <path>`: build a primarily visual OpenUI or Interactive Canvas (`@ui-sdk`) card body when handing off reviews, plans, or decisions
