@@ -37,8 +37,7 @@ export const RoutingTierSchema = z.object({ chain: z.array(z.string()).min(1).op
 
 const VoiceModelSchema = z.enum(["nano", "full"]);
 const VoiceSelectionSchema = z.object({ model: VoiceModelSchema, destination: z.string() });
-export const VoiceProviderSchema = z.enum(["local", "streaming", "groq"]);
-const VoiceSchema = z.object({ provider: VoiceProviderSchema.default("local"), host: z.string().default(""), active: z.record(z.string(), VoiceSelectionSchema).default({}), streamingActive: z.record(z.string(), z.string()).default({}) });
+const VoiceSchema = z.object({ provider: z.enum(["local", "groq"]).default("local"), host: z.string().default(""), active: z.record(z.string(), VoiceSelectionSchema).default({}) });
 const FleetConfigInputSchema = z.object({
   voice: VoiceSchema.prefault({}),
   dataDir: z.string().default(""), host: z.string().default("127.0.0.1"), port: z.number().int().positive().default(4100),
@@ -51,9 +50,8 @@ const FleetConfigInputSchema = z.object({
 });
 export const fleetConfigSchema = (voiceHosts: (hosts: HostConfig[]) => HostConfig[]) => FleetConfigInputSchema.transform(config => {
   const hosts = voiceHosts(config.hosts);
-  const matchesDestination = (id: string, destination: string) => hosts.some(host => host.id === id && voiceDestination(host) === destination);
-  const active = Object.fromEntries(Object.entries(config.voice.active).filter(([id, selection]) => matchesDestination(id, selection.destination)));
-  const streamingActive = Object.fromEntries(Object.entries(config.voice.streamingActive).filter(([id, destination]) => matchesDestination(id, destination)));
-  return { ...config, voice: { ...config.voice, active, streamingActive } };
+  const active = Object.fromEntries(Object.entries(config.voice.active).flatMap(([id, selection]) =>
+    hosts.some(host => host.id === id && voiceDestination(host) === selection.destination) ? [[id, selection] as const] : []));
+  return { ...config, voice: { ...config.voice, active } };
 });
 export type FleetConfig = z.infer<ReturnType<typeof fleetConfigSchema>>;

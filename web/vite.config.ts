@@ -21,11 +21,6 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "^/api/voice/stream(?:\\?|$)": {
-        target: "http://127.0.0.1:4100",
-        changeOrigin: false,
-        ws: true,
-      },
       "/api": {
         target: "http://127.0.0.1:4100",
         changeOrigin: false,

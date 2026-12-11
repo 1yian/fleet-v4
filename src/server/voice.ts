@@ -1,27 +1,19 @@
 import { z } from "zod";
 import type { FleetRuntime } from "../harness/runtime.ts";
-import { VoiceProviderSchema, voiceDestination as dest, voiceHome, type HostConfig } from "../config/schema.ts";
-import { buildHostShellInvocation, resolveRemotePathExpr, runOnHost, shellQuote } from "../runner/hosts.ts";
-import { streamVoice, type VoiceSocket } from "./voice-stream.ts";
-
-const onlineCode = await Bun.file(new URL("./voice-online.py", import.meta.url)).text();
-const archive = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25";
-const archiveDigest = "0ae73a41cd51599dc7cac9ac083d9d35de53d762ca45923505fde47a3751814b";
-const partialPaths = (id: Model) => `"$root/${id}.part"${id === "nemotron" ? ` "$root/${archive}"` : ""}`;
+import { voiceDestination as dest, voiceHome, type HostConfig } from "../config/schema.ts";
+import { resolveRemotePathExpr, runOnHost, shellQuote } from "../runner/hosts.ts";
 
 const models = {
   nano: { name: "Transcribe 2 Nano", slug: "cohere-transcribe-2.0-nano", bytes: 527797280 },
   full: { name: "Transcribe 2", slug: "cohere-transcribe-2.0", bytes: 2352361856 },
-  nemotron: { name: "Nemotron Streaming 0.6B", bytes: 463945198 },
 };
-const ids = ["nano", "full", "nemotron"] as const;
-const modelPath = (id: Model) => id === "nemotron" ? "nemotron" : `${id}.gguf`;
+const ids = ["nano", "full"] as const;
 type Model = typeof ids[number];
 const changeSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("provider"), provider: VoiceProviderSchema }),
+  z.object({ action: z.literal("provider"), provider: z.enum(["groq", "local"]) }),
   z.object({ action: z.literal("machine"), host: z.string().min(1) }),
   z.object({ action: z.enum(["download", "delete", "activate", "discard"]), host: z.string(), destination: z.string(), model: z.enum(ids) }),
-  z.object({ action: z.literal("repair"), host: z.string(), destination: z.string(), streaming: z.boolean().optional() }),
+  z.object({ action: z.literal("repair"), host: z.string(), destination: z.string() }),
   z.object({ action: z.literal("key"), key: z.string() }),
 ]);
 export type VoiceChange = z.infer<typeof changeSchema>;
@@ -39,29 +31,19 @@ const runtimeWant = `${gpuFn}; want="transcribe-cpp==0.6.0 $(if ${cudaAvailable}
 
 const runtimeReady = `test -x "$root/env/bin/python" && test "$(cat "$root/env/.voice-setup" 2>/dev/null)" = "$want"`;
 
-const inventory = ids.map(id => `if test -${id === "nemotron" ? "d" : "f"} "$root/${modelPath(id)}"; then echo ready; elif test -f "$root/${id}.part"; then wc -c < "$root/${id}.part"; else echo -; fi`).join("; ");
+const inventory = `for m in nano full; do if test -f "$root/$m.gguf"; then echo ready; elif n=$(wc -c < "$root/$m.part" 2>/dev/null); then echo $n; else echo -; fi; done`;
 
-const onlineRuntime = "sherpa-onnx==2.0.4";
-const onlineReady = `test -x "$root/stream-env/bin/python" && test "$(cat "$root/stream-env/.voice-setup" 2>/dev/null)" = ${shellQuote(onlineRuntime)}`;
-const installOnline = `${onlineReady} || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; rm -f stream-env/.voice-setup; uv venv --allow-existing --python 3.12 stream-env; uv pip install --python stream-env/bin/python ${onlineRuntime}; echo ${onlineRuntime} > stream-env/.voice-setup; }`;
-const installModel = `test ! -d nemotron || exit 0; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o nemotron.part https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${archive}.tar.bz2; printf '%s\\n' '${archiveDigest}  nemotron.part' | shasum -a 256 -c; rm -rf ${archive}; tar -xjf nemotron.part; mv ${archive} nemotron; rm -f nemotron.part`;
-
-function clipDownload(id: "nano" | "full") {
-  const { slug, bytes } = models[id], url = `https://huggingface.co/handy-computer/${slug}-gguf/resolve/main/${slug}-Q8_0.gguf`;
-  return `test ! -f ${id}.gguf || exit 0; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
-}
-
-const lockCmd = (mode: "EX" | "SH", seconds: number, busy: string, replaceShell: boolean) => `command -v perl >/dev/null || { echo 'Install perl on this machine first.' >&2; exit 1; }; ${replaceShell ? "exec " : ""}perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my $ok = 0; for (1 .. ${seconds * 10}) { if (flock(F, LOCK_${mode} | LOCK_NB)) { $ok = 1; last } select(undef, undef, undef, 0.1) } $ok or do { print STDERR "${busy}\\n"; exit 75 }; exec @ARGV or die "exec: $!"'`;
-const under = (lock: string, mode: "EX" | "SH", seconds: number, busy: string, command: string, replaceShell = false) => `${lockCmd(mode, seconds, busy, replaceShell)} ${lock} /bin/sh -c ${shellQuote(command)}`;
+const lockCmd = (mode: "EX" | "SH", seconds: number, busy: string) => `command -v perl >/dev/null || { echo 'Install perl on this machine first.' >&2; exit 1; }; perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my $ok = 0; for (1 .. ${seconds * 10}) { if (flock(F, LOCK_${mode} | LOCK_NB)) { $ok = 1; last } select(undef, undef, undef, 0.1) } $ok or do { print STDERR "${busy}\\n"; exit 75 }; exec @ARGV or die "exec: $!"'`;
+const under = (lock: string, mode: "EX" | "SH", seconds: number, busy: string, command: string) => `${lockCmd(mode, seconds, busy)} ${lock} /bin/sh -c ${shellQuote(command)}`;
 const transferBusy = "This model is busy on the machine. Wait for the other transfer to finish.";
 
 const install = `${runtimeWant}; ${runtimeReady} || { command -v uv >/dev/null || { echo 'Install uv on this machine first.' >&2; exit 1; }; rm -f env/.voice-setup; uv venv --allow-existing --python 3.12 env; set -- transcribe-cpp==0.6.0; if ${cudaAvailable}; then set -- "$@" ${shellQuote(cudaWheel)}; fi; uv pip install --python env/bin/python "$@"; echo "$want" > env/.voice-setup; }`;
 
-type Download = { model?: Model; streaming: boolean; dest: string; error?: string };
+type Download = { model?: Model; dest: string; error?: string };
 
 export function voiceService(runtime: FleetRuntime) {
   const frame = `@@fleet-voice-${crypto.randomUUID()}@@`;
-  const downloads = new Map<string, Download>(), locks = new Map<string, Promise<unknown>>(), live = new Set<string>();
+  const downloads = new Map<string, Download>(), locks = new Map<string, Promise<unknown>>();
   let revision = Date.now();
   const bump = () => { revision++; runtime.bus.publish("config.updated", { kind: "voice" }); };
   const exclusive = <T>(host: string, task: () => Promise<T>) => {
@@ -76,13 +58,10 @@ export function voiceService(runtime: FleetRuntime) {
     if (!host) throw Error(unavailable);
     return host;
   };
-  const onVoiceHost = (host: HostConfig, command: string) => {
-    const root = resolveRemotePathExpr(`${voiceHome(host)}/voice/${Buffer.from(host.id).toString("hex")}`);
-    return `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; case "$root" in /*) ;; *) root="$(pwd)/$root" ;; esac; export root; printf '%s\\n' ${shellQuote(frame)}; ${command}`;
-  };
   const run = async (host: HostConfig | undefined, command: string, stdin?: Blob, timeoutMs = 12_000) => {
     if (!host) throw Error(unavailable);
-    const result = await runOnHost(host, onVoiceHost(host, command), { timeoutMs, stdin });
+    const root = resolveRemotePathExpr(`${voiceHome(host)}/voice/${Buffer.from(host.id).toString("hex")}`);
+    const result = await runOnHost(host, `set -eu; export PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin"; root=${root}; case "$root" in /*) ;; *) root="$(pwd)/$root" ;; esac; export root; printf '%s\\n' ${shellQuote(frame)}; ${command}`, { timeoutMs, stdin });
     if (!result.ok) throw Error(runtime.scrubber.scrubText(result.stderr.trim().split("\n").slice(-3).join(" ").slice(-450)) || `Voice command failed on ${host.label}.`);
     const at = result.stdout.lastIndexOf(frame);
     if (at < 0) throw Error(`Voice command on ${host.label} returned no framed output.`);
@@ -93,32 +72,28 @@ export function voiceService(runtime: FleetRuntime) {
     const found = saved.host ? hosts.find(v => v.id === saved.host) : hosts.find(v => !v.sshTarget);
     const host = found?.enabled ? found : undefined, id = found?.id ?? saved.host;
     const destination = host && dest(host), selection = saved.active[id];
-    const streaming = saved.provider === "streaming";
-    const model = streaming ? (destination && saved.streamingActive[id] === destination ? "nemotron" : undefined) : selection && selection.destination === destination ? selection.model : undefined;
-    const route = saved.provider === "groq" ? `groq:${runtime.secretStore.getGroqKeyRevision()}` : encodeURIComponent(JSON.stringify([saved.provider, id, destination, model]));
-    return { provider: saved.provider, streaming, id, host, hosts, model, route };
+    const model = selection && selection.destination === destination ? selection.model : undefined;
+    return { provider: saved.provider, id, host, hosts, model, route: saved.provider === "groq" ? `groq:${runtime.secretStore.getGroqKeyRevision()}` : encodeURIComponent(JSON.stringify([id, destination, model])) };
   };
   async function status() {
     const snap = snapshot(), host = snap.host;
     const running = host && downloads.get(host.id), job = running && running.dest === dest(host) ? running : undefined;
     let error: string | undefined;
     const busyScript = job?.model && !job.error ? `echo BUSY; wc -c < "$root/${job.model}.part" 2>/dev/null || echo -` : "echo BUSY";
-    const ready = snap.streaming ? onlineReady : runtimeReady, env = snap.streaming ? "stream-env" : "env";
-    const info = snap.provider !== "groq" ? await run(host, `uname -s; ${runtimeWant}; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; if ${ready}; then echo current; elif test -e "$root/${env}/bin/python" || test -f "$root/${env}/.voice-setup"; then echo stale; else echo none; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; fleet_gpu; echo MARK; if ! test -d "$root"; then echo -; echo -; elif command -v perl >/dev/null; then perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my ($b, $n) = @ARGV; exec "/bin/sh", "-c", (flock(F, LOCK_SH | LOCK_NB) ? $n : $b) or die "exec: $!"' "$root/lock" ${shellQuote(busyScript)} ${shellQuote(inventory)}; else echo 'Install perl on this machine first.' >&2; exit 1; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
+    const info = snap.provider === "local" ? await run(host, `uname -s; ${runtimeWant}; if ${cudaAvailable}; then echo cuda; else echo cpu; fi; if ${runtimeReady}; then echo current; elif test -e "$root/env/bin/python" || test -f "$root/env/.voice-setup"; then echo stale; else echo none; fi; case "$(uname -s)" in Darwin) sysctl -n machdep.cpu.brand_string hw.memsize ;; *) awk -F ': *' '/^model name/ { print $2; found=1; exit } END {if (!found) print "Linux CPU"}' /proc/cpuinfo; awk '/MemTotal/{printf "%.0f\\n",$2*1024}' /proc/meminfo ;; esac; fleet_gpu; echo MARK; if ! test -d "$root"; then echo -; echo -; elif command -v perl >/dev/null; then perl -e 'use Fcntl qw(:flock); $^F = 255; open(F, ">>", shift) or die "lock: $!"; my ($b, $n) = @ARGV; exec "/bin/sh", "-c", (flock(F, LOCK_SH | LOCK_NB) ? $n : $b) or die "exec: $!"' "$root/lock" ${shellQuote(busyScript)} ${shellQuote(inventory)}; else echo 'Install perl on this machine first.' >&2; exit 1; fi`).catch(e => { error = String(e.message ?? e); return ""; }) : "";
     const [hardware, rest = ""] = info.split("MARK\n"), restLines = rest.split("\n"), busy = restLines[0]?.trim() === "BUSY", files = busy ? "" : rest, tracked = busy ? (restLines[1] ?? "").trim() : "", [os, backend, runtimeState, chip, ram, gpu] = (hardware ?? "").trim().split("\n");
     const setup = runtimeState === "stale" ? "stale" : runtimeState === "current" ? "current" : "none", vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
-    const jobReady = !!job?.error && !!os && !busy && (job.model ? files.split("\n")[ids.indexOf(job.model)]?.trim() === "ready" : job.streaming === snap.streaming && setup === "current");
+    const jobReady = !!job?.error && !!os && !busy && (job.model ? files.split("\n")[ids.indexOf(job.model)]?.trim() === "ready" : setup === "current");
     if (jobReady && host && downloads.get(host.id) === job) downloads.delete(host.id);
-    const shown = !jobReady && snap.provider !== "groq" && job?.streaming === snap.streaming ? job : undefined;
-    const recommended = !os || snap.streaming ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
+    const shown = jobReady ? undefined : job;
+    const recommended = !os ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
     return {
       route: snap.route, provider: snap.provider, observed: !!os, setup, busy, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
       hosts: snap.hosts.filter(v => v.enabled).map(({ id, label }) => ({ id, label })),
       keyConfigured: !!runtime.secretStore.getGroqKey(),
       hardware: os ? `${os === "Darwin" ? "macOS" : os} · ${chip} · ${Math.round(Number(ram) / 2 ** 30)} GB RAM${gpuName ? ` · ${gpuName} · ${Math.round(vram / 1024)} GB VRAM` : ""}` : undefined,
       recommended, reason: recommended === "full" ? "Your GPU has room for the more accurate 2B model." : "The smaller model uses less memory for quick dictation.",
-      models: ids.filter(id => (id === "nemotron") === snap.streaming).map(id => {
-        const index = ids.indexOf(id);
+      models: ids.map((id, index) => {
         const file = busy ? (job?.model === id ? tracked : undefined) : files.split("\n")[index]?.trim();
         return { id, name: models[id].name, bytes: models[id].bytes, known: !!os && !busy, downloaded: file === "ready", partial: /^\d+$/u.test(file ?? ""), progress: Math.min(99, Math.floor(Number(file) / models[id].bytes * 100)) || 0, downloading: shown?.model === id && !shown.error };
       }), error: error ?? shown?.error,
@@ -138,42 +113,42 @@ export function voiceService(runtime: FleetRuntime) {
         const running = downloads.get(slot);
         if (running && !running.error) throw Error(running.dest === key ? "Wait for the model download to finish." : "Wait for the download on this machine's previous location to finish.");
         if (b.action === "repair") {
-          const job: Download = { dest: key, streaming: !!b.streaming };
+          const job: Download = { dest: key };
           downloads.set(slot, job);
           bump();
-          const body = `set -eu; cd "$root"; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try again.", `set -eu; cd "$root"; ${job.streaming ? installOnline : install}`)}`;
+          const body = `set -eu; cd "$root"; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try again.", `set -eu; cd "$root"; ${install}`)}`;
           void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { if (downloads.get(slot) === job) downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
           return;
         }
         const id = b.model;
         if (b.action === "download") {
-          const job: Download = { model: id, dest: key, streaming: id === "nemotron" };
+          const m = models[id], url = `https://huggingface.co/handy-computer/${m.slug}-gguf/resolve/main/${m.slug}-Q8_0.gguf`;
+          const job: Download = { model: id, dest: key };
           downloads.set(slot, job);
           bump();
-          const setup = id === "nemotron" ? installOnline : `command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; ${install}`;
-          const body = `set -eu; cd "$root"; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${setup}`)}; ${id === "nemotron" ? installModel : clipDownload(id)}`;
+          const body = `set -eu; cd "$root"; command -v ffmpeg >/dev/null || { echo 'Install ffmpeg on this machine first.' >&2; exit 1; }; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${install}`)}; test ! -f ${id}.gguf || exit 0; curl -fLsS --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 -o ${id}.part ${shellQuote(url)}; test "$(wc -c < ${id}.part | tr -d ' ')" = ${m.bytes} || { echo 'The model file size did not match. Try downloading again.' >&2; exit 1; }; mv ${id}.part ${id}.gguf`;
           void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { if (downloads.get(slot) === job) downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
         } else if (b.action === "discard") {
-          await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, `rm -rf ${partialPaths(id)}`)}`);
+          await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, `rm -f "$root/${id}.part"`)}`);
           downloads.delete(slot);
           bump();
         } else if (b.action === "activate") {
-          await run(host, `test -${id === "nemotron" ? "d" : "f"} "$root/${modelPath(id)}" || { echo 'Download the model first.' >&2; exit 1; }`);
+          await run(host, `test -f "$root/${id}.gguf" || { echo 'Download the model first.' >&2; exit 1; }`);
           current();
           const latest = cfg();
-          runtime.configStore.update({ voice: id === "nemotron" ? { ...latest, streamingActive: { ...latest.streamingActive, [host.id]: key } } : { ...latest, active: { ...latest.active, [host.id]: { model: id, destination: key } } } });
+          runtime.configStore.update({ voice: { ...latest, active: { ...latest.active, [host.id]: { model: id, destination: key } } } });
           bump();
         } else {
           const latest = cfg();
           const selection = latest.active[host.id];
-          const wasActive = id === "nemotron" ? latest.streamingActive[host.id] === key : selection?.destination === key && selection.model === id;
+          const wasActive = selection?.destination === key && selection.model === id;
           if (wasActive) {
-            const field = id === "nemotron" ? "streamingActive" : "active", remaining = { ...latest[field] };
-            delete remaining[host.id];
-            runtime.configStore.update({ voice: { ...latest, [field]: remaining } });
+            const active = { ...latest.active };
+            delete active[host.id];
+            runtime.configStore.update({ voice: { ...latest, active } });
           }
           try {
-            await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, under('"$root/use.lock"', "EX", 3, "A recording is using this model. Try deleting again.", `rm -rf "$root/${modelPath(id)}" ${partialPaths(id)}`))}`);
+            await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, under('"$root/use.lock"', "EX", 3, "A recording is using this model. Try deleting again.", `rm -f "$root/${id}.gguf" "$root/${id}.part"`))}`);
             downloads.delete(slot);
           } catch (e) {
             if (wasActive) throw Error(`Fleet cleared the active model selection, but could not finish deleting the model: ${(e as Error).message}`);
@@ -194,7 +169,6 @@ export function voiceService(runtime: FleetRuntime) {
     if (!audio.size || audio.size > maxAudioBytes) throw Error("Record a non-empty clip smaller than 25 MB.");
     const snap = snapshot();
     if (req.headers.get("x-voice-route") !== snap.route) throw Error("Voice settings changed. Refresh and record again.");
-    if (snap.streaming) throw Error("Start a live recording to use the streaming model.");
     let text: string;
     if (snap.provider === "groq") {
       const key = runtime.secretStore.getGroqKey();
@@ -213,16 +187,6 @@ export function voiceService(runtime: FleetRuntime) {
     if (!text.trim()) throw Error("No speech detected. Try recording again.");
     return { text: text.trim() };
   }
-  const streamingSocket = (route: string | null): VoiceSocket => ({ start(socket) {
-    const { host, model, route: expected, streaming } = snapshot();
-    if (!streaming || route !== expected) throw Error("Voice settings changed. Refresh and record again.");
-    if (!host || model !== "nemotron") throw Error("Download and activate a streaming model in Settings > Voice.");
-    const key = dest(host);
-    if (live.has(key)) throw Error("A live recording is already using this machine.");
-    const command = onVoiceHost(host, under('"$root/use.lock"', "SH", 3, "The voice runtime is being updated. Try recording again.", `${onlineReady} && cd "$root/nemotron" || { echo 'The streaming model is not ready. Check Settings > Voice.' >&2; exit 1; }; exec "$root/stream-env/bin/python" -c ${shellQuote(onlineCode)}`, true));
-    streamVoice(socket, buildHostShellInvocation(host, command).argv, frame, () => live.delete(key), text => runtime.scrubber.scrubText(text));
-    live.add(key);
-  } });
-  return { status, route: () => { const { route, streaming } = snapshot(); return { route, streaming }; }, revision: () => revision, change, transcribe, streamingSocket };
+  return { status, route: () => snapshot().route, revision: () => revision, change, transcribe };
 }
 export type VoiceStatus = Awaited<ReturnType<ReturnType<typeof voiceService>["status"]>>;
