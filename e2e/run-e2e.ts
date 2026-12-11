@@ -11,6 +11,7 @@ import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders, isMultiplyTask } from "./fauxModels.ts";
+import { verifyBashPolicy } from "./bash-policy.ts";
 import { verifyDeployWatch } from "./deploy-watch.ts";
 import { verifyTriggers } from "./triggers.ts";
 import { verifyMateRestart } from "./mate-restart.ts";
@@ -913,10 +914,11 @@ try {
   else if (!LIVE && !fixtureChild) await launchFastFixture();
   else if (process.argv.includes("--deploy-only")) await verifyDeployWatch(E2E_ROOT, SHOTS);
   else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT);
+  else if (process.argv.includes("--bash-policy-only")) await verifyBashPolicy(E2E_ROOT);
   else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
   else {
     const startedAt = performance.now();
-    if (!LIVE) { await verifyDeployWatch(E2E_ROOT, SHOTS); await verifyTriggers(E2E_ROOT); await verifyFluidPlacement(); await verifyJarvisCore(); }
+    if (!LIVE) { await verifyDeployWatch(E2E_ROOT, SHOTS); await verifyTriggers(E2E_ROOT); await verifyBashPolicy(E2E_ROOT); await verifyFluidPlacement(); await verifyJarvisCore(); }
     if (!process.argv.includes("--placement-only")) {
       await verifyMateRestart(E2E_ROOT); await run();
       if (!process.exitCode) console.log(`[6/6] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${((performance.now() - startedAt) / 1000).toFixed(2)}s!`);

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { arch, cpus, freemem, homedir, hostname, loadavg, platform, totalmem } from "node:os";
 import { join, posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import { FileError, LineScanner, err, ok, type BinaryReader, type ExecutionEnv, type ExecutionError, type FileInfo, type Result, type ShellExecOptions, type ShellExecResult } from "@earendil-works/pi-durable/env";
+import { ExecutionError, FileError, LineScanner, err, ok, type BinaryReader, type ExecutionEnv, type FileInfo, type Result, type ShellExecOptions, type ShellExecResult } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { FLEET_WORKER_SHIM, roleShimsDir } from "../axi/shims.ts";
 import type { Skill } from "../axi/skills.ts";
@@ -60,22 +60,22 @@ export async function runHostCheck(host: HostConfig, command: string, timeout: n
   } finally {clearTimeout(timer);}
 }
 
-export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob }): Promise<HostCommandResult> {
-  const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
-  let fullCmd = command;
+export function buildHostShellInvocation(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string> }): { readonly argv: string[]; readonly cwd?: string; readonly env: NodeJS.ProcessEnv } {
   if (host.sshTarget) {
     const envEntries = opts?.env ? Object.entries(opts.env).filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(k)) : [];
     const envExport = envEntries.length ? `export ${envEntries.map(([k, v]) => `${k}=${shellQuote(v)}`).join(" ")}; ` : "";
     const cd = opts?.cwd ? `cd ${resolveRemotePathExpr(opts.cwd)} && ` : "";
-    fullCmd = cd ? `${cd}{ ${envExport}${command}\n}` : `${envExport}${command}`;
+    const fullCmd = cd ? `${cd}{ ${envExport}${command}\n}` : `${envExport}${command}`;
+    return { argv: ["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -lc ${shellQuote(fullCmd)}`], cwd: undefined, env: process.env };
   }
-  const argv = host.sshTarget ? ["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -lc ${shellQuote(fullCmd)}`] : ["/bin/sh", "-lc", command];
+  return { argv: ["/bin/sh", "-lc", command], cwd: opts?.cwd ? expandHome(opts.cwd) : undefined, env: { ...process.env, ...opts?.env } };
+}
+
+export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob }): Promise<HostCommandResult> {
+  const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
+  const inv = buildHostShellInvocation(host, command, opts);
   try {
-    const proc = Bun.spawn(argv, {
-      cwd: host.sshTarget ? undefined : (opts?.cwd ? expandHome(opts.cwd) : undefined),
-      env: host.sshTarget ? process.env : { ...process.env, ...opts?.env },
-      stdin: opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs,
-    });
+    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
     const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     return { ok: exitCode === 0, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - startedAt };
   } catch (error) {
@@ -297,11 +297,38 @@ export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig
   const overrides: Partial<ExecutionEnv> = {
     id: `ssh:${opts.host.id}`, cwd: opts.worktreePath,
     exec: async (command: string | readonly string[], options: ShellExecOptions | undefined, context: Context): Promise<Result<ShellExecResult, ExecutionError>> => {
+      if (context.abortSignal?.aborted) return err(new ExecutionError("aborted", "aborted"));
       const cmdText = typeof command === "string" ? command : command.map(shellQuote).join(" ");
-      const res = await run(`export PATH=${shimsDirExpr}:"$PATH"; ${cmdText}`, { cwd: options?.cwd ?? opts.worktreePath, env: { ...opts.extraEnv, ...options?.env }, timeoutMs: options?.timeout ? options.timeout * 1000 : 120_000 });
-      if (res.stdout) options?.onOutput?.(res.stdout, context, { stream: "stdout" });
-      if (res.stderr) options?.onOutput?.(res.stderr, context, { stream: "stderr" });
-      return { ok: true, value: { exitCode: res.exitCode } };
+      const inv = buildHostShellInvocation(opts.host, `export PATH=${shimsDirExpr}:"$PATH"; ${cmdText}`, { cwd: options?.cwd ?? opts.worktreePath, env: { ...opts.extraEnv, ...options?.env } });
+      const timeoutSec = options?.timeout ?? 120;
+      const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
+      let timedOut = false, aborted = false;
+      const killTree = () => { try { process.kill(-proc.pid, "SIGKILL"); } catch { try { proc.kill("SIGKILL"); } catch {} } };
+      const timer = setTimeout(() => { timedOut = true; killTree(); }, Math.max(1, Math.round(timeoutSec * 1000)));
+      const onAbort = () => { aborted = true; killTree(); };
+      context.abortSignal?.addEventListener("abort", onAbort, { once: true });
+      const pump = async (stream: ReadableStream<Uint8Array>, kind: "stdout" | "stderr") => {
+        const reader = stream.getReader(), dec = new TextDecoder();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = dec.decode(value, { stream: true });
+          if (chunk) options?.onOutput?.(chunk, context, { stream: kind });
+        }
+        const tail = dec.decode();
+        if (tail) options?.onOutput?.(tail, context, { stream: kind });
+      };
+      try {
+        const [, , exitCode] = await Promise.all([pump(proc.stdout, "stdout"), pump(proc.stderr, "stderr"), proc.exited]);
+        if (timedOut) return err(new ExecutionError("timeout", `timeout:${timeoutSec}`));
+        if (aborted || context.abortSignal?.aborted) return err(new ExecutionError("aborted", "aborted"));
+        return ok({ exitCode });
+      } catch (error) {
+        return err(new ExecutionError("spawn_error", error instanceof Error ? error.message : String(error)));
+      } finally {
+        clearTimeout(timer);
+        context.abortSignal?.removeEventListener("abort", onAbort);
+      }
     },
     absolutePath: async (p) => ok(resolveRemote(p)), joinPath: async (parts) => ok(posix.join(...parts)),
     canonicalPath: async (p) => { const abs = resolveRemote(p), res = await run(`realpath ${shellQuote(abs)} 2>/dev/null || echo "__NF__"`, { timeoutMs: 10_000 }), out = res.stdout.trim(); return !res.ok || out === "__NF__" || !out ? err(new FileError("not_found", `ENOENT: ${abs}`, abs)) : ok(out); },
