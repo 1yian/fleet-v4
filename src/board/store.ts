@@ -411,6 +411,7 @@ export class CardStore {
     const rows = this.db.query(`SELECT e.card_id, c.state, e.text, e.repeat_question_json
       FROM entries e JOIN cards c ON c.id = e.card_id
       WHERE e.by = 'captain' AND e.kind IN ('decision', 'answer')
+        AND NOT EXISTS (SELECT 1 FROM json_each(e.meta_json, '$.uiState'))
         AND ((e.card_id = ? AND json_extract(e.repeat_question_json, '$.blockedTargets') IS NULL)
           OR json_extract(e.repeat_question_json, '$.blockedTargets[0].cardId') = ?)
         AND (json_extract(e.repeat_question_json, '$.cardId') = e.card_id

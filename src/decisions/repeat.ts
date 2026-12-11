@@ -22,6 +22,7 @@ export interface RepeatQuestion extends RepeatTarget {
   };
   readonly visualText: string;
   readonly visualHash: string | null;
+  readonly uiStateEmpty?: boolean;
 }
 
 function tsxText(source: string): string {

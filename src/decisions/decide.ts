@@ -111,6 +111,7 @@ export class DecisionLayer {
   });
 
   async screenRepeatDecision(newCard: RepeatQuestion, previousDecisions: ReturnType<CardStore["listPriorCaptainDecisions"]>) {
+    if (newCard.uiStateEmpty !== true) return undefined;
     const newSummaryLimit = 1500, priorSummaryLimit = 500, titleLimit = 300;
     const summaryHash = repeatFingerprint(newCard.summary), details = JSON.stringify(newCard.details);
     const excerpt = (question: RepeatQuestion | null, summaryLimit: number, hash: string | null) => ({
@@ -123,7 +124,8 @@ export class DecisionLayer {
     });
     const candidates = previousDecisions.flatMap(({ cardId, state, decision, question }) => {
       const priorSummaryHash = question ? repeatFingerprint(question.summary) : null;
-      if (question && (!question.details || JSON.stringify(question.details) !== details || question.visualHash !== newCard.visualHash
+      if (question && (question.uiStateEmpty === false || (question.visualHash !== null && question.uiStateEmpty !== true)
+        || !question.details || JSON.stringify(question.details) !== details || question.visualHash !== newCard.visualHash
         || ((newCard.title.length > titleLimit || question.title.length > titleLimit) && question.title !== newCard.title)
         || ((newCard.summary.length > newSummaryLimit || question.summary.length > priorSummaryLimit) && summaryHash !== priorSummaryHash))) return [];
       return [{ decision, input: { cardId, state, decision: decision.slice(0, 300), contextKnown: question !== null, ...excerpt(question, priorSummaryLimit, priorSummaryHash) } }];

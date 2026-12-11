@@ -1082,40 +1082,61 @@ export class FleetRuntime {
         consequences: ui?.consequences ? this.scrub(ui.consequences) : null,
         actions: (ui?.actions ?? []).map(({ id, label, style, isDefault, declines, effect }) => ({ id, label: this.scrub(label), style, isDefault, declines, effect })),
       },
-      visualText: this.scrub(visualText).slice(0, 4000), visualHash,
+      visualText: this.scrub(visualText).slice(0, 4000), visualHash, uiStateEmpty: Object.keys(ui?.uiState ?? {}).length === 0,
     };
   }
 
   private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly visual?: VisualInput; readonly forceAsk?: boolean }, mateId: string): Promise<ActionReply> {
     const targetCardId = args.cardId ?? this.conversationMeta.get(convId)?.cardId, blockIds = [...new Set((args.blocks ?? []).map((id) => id.trim()).filter(Boolean))].sort();
     if (blockIds.length && targetCardId) return fail("Use either --card or --blocks, not both.");
-    const blockedCards: Card[] = [];
-    for (const id of blockIds) { const b = this.cards.get(id); if (!b) return fail(`Blocked card ${id} not found.`); if (b.state === "done" || b.state === "canceled") return fail(`Blocked card ${id} is already closed.`); blockedCards.push(b); }
     if (mateId !== "firstmate") return fail("Only First Mate emits to the captain. Use fleet escalate <card>.");
-    const existing = targetCardId ? this.cards.get(targetCardId) : null;
-    const choices = args.actions ?? (existing?.state === "held" && existing.holder === mateId ? existing.cardUi?.actions : undefined);
-    const cleanOpenUi = args.visual?.openui !== undefined ? this.scrub(args.visual.openui) : existing?.cardUi?.openui;
+    const readTargets = () => {
+      const blockedCards: Card[] = [];
+      for (const id of blockIds) {
+        const card = this.cards.get(id);
+        if (!card) return `Blocked card ${id} not found.`;
+        if (card.state === "done" || card.state === "canceled") return `Blocked card ${id} is already closed.`;
+        blockedCards.push(card);
+      }
+      const existing = targetCardId ? this.cards.get(targetCardId) : null;
+      if (targetCardId && !existing) return `Card ${targetCardId} not found.`;
+      return { existing, blockedCards, blockedTargets: blockedCards.length ? blockedCards.map((card) => this.repeatTarget(card)) : undefined };
+    };
+    let targets = readTargets();
+    if (typeof targets === "string") return fail(targets);
+    const suppliedOpenUi = args.visual?.openui === undefined ? undefined : this.scrub(args.visual.openui);
     const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
     const title = this.scrub(args.title.trim()), searchDescription = args.summary.slice(0, 100);
-    const cardUi: CardUiPayload = {
+    const proposedUi = (existing: Card | null): CardUiPayload => ({
       summary: this.scrub(args.summary), recommendation: args.recommendation ? this.scrub(args.recommendation) : undefined,
       consequences: args.consequences ? this.scrub(args.consequences) : undefined,
-      ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), actions: [...(choices ?? [])], uiState: existing?.cardUi?.uiState ?? {},
-    };
-    const blockedTargets = blockedCards.length ? blockedCards.map((card) => this.repeatTarget(card)) : undefined;
-    const reviewTarget = existing ? this.repeatTarget(existing) : blockedTargets?.[0];
+      openui: suppliedOpenUi ?? existing?.cardUi?.openui,
+      actions: [...(args.actions ?? (existing?.state === "held" && existing.holder === mateId ? existing.cardUi?.actions : undefined) ?? [])],
+      uiState: existing?.cardUi?.uiState ?? {},
+    });
+    const reviewTarget = targets.existing ? this.repeatTarget(targets.existing) : targets.blockedTargets?.[0];
     if (!args.forceAsk && reviewTarget) {
-      const question = this.repeatQuestion(reviewTarget, title, existing?.body ?? "", cardUi, cleanCanvas ?? this.cardCanvasSource(existing), blockedTargets);
+      const { existing, blockedTargets } = targets;
+      const question = this.repeatQuestion(reviewTarget, title, existing?.body ?? "", proposedUi(existing), cleanCanvas ?? this.cardCanvasSource(existing), blockedTargets);
       const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget, blockedTargets));
-      if (match) { this.bus.publish("decision.repeat_bounced", { cardId: reviewTarget.cardId, priorCardId: match.cardId }); return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`); }
+      const live = readTargets();
+      if (typeof live === "string") return fail(live);
+      targets = live;
+      if (match && live.existing?.prUrl === existing?.prUrl && live.existing?.state === existing?.state && live.existing?.holder === existing?.holder
+        && JSON.stringify(live.existing?.cardUi) === JSON.stringify(existing?.cardUi)
+        && live.blockedTargets?.every((target, i) => target.prUrl === blockedTargets?.[i]?.prUrl) !== false) {
+        this.bus.publish("decision.repeat_bounced", { cardId: reviewTarget.cardId, priorCardId: match.cardId });
+        return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`);
+      }
     }
-    if (targetCardId && !existing) return fail(`Card ${targetCardId} not found.`);
+    const { existing, blockedCards, blockedTargets } = targets;
+    const cardUi = proposedUi(existing);
     if (existing?.state === "done" || existing?.state === "canceled") return fail(`Card ${existing.id} is already closed.`);
     if (args.project !== undefined && !this.configStore.getRepo(args.project)) return fail(`Unknown project '${args.project}'.`);
     if (args.project && existing?.project && existing.project !== args.project) return fail(`Card ${existing.id} already belongs to project '${existing.project}'.`);
     if (args.initiativeId !== undefined && (existing || this.cards.getInitiative(args.initiativeId)?.mate !== mateId)) return fail(existing ? "Use fleet initiative to change an existing card's initiative." : `Initiative ${args.initiativeId} not found for ${mateId}.`);
-    if (targetCardId && (!existing || existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain"))) return fail("The card must be held by First Mate before emitting.");
-    if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) return fail(err); }
+    if (existing && (existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain"))) return fail("The card must be held by First Mate before emitting.");
+    if (cardUi.openui !== undefined) { const err = validateOpenUi(cardUi.openui); if (err) return fail(err); }
     if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
     const related = [...new Set([...blockIds, ...referencedCards(`${args.title}\n${args.summary}`).filter((id) => id !== targetCardId)])].flatMap((id) => this.cards.get(id) ?? []);
     const linkedProjects = [...new Set(related.map((c) => c.project).filter((p): p is string => Boolean(p)))];
@@ -1176,14 +1197,14 @@ export class FleetRuntime {
     const actions = card.cardUi?.actions ?? [];
     const action = actions.find((a) => a.id === input.actionId);
     if (input.actionId && !action && input.actionId !== "reply" && (actions.length || (input.actionId !== "approve" && input.actionId !== "decline"))) return card;
-    if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
+    const resolvedCard = (input.uiState ? this.cards.updateUiState(cardId, input.uiState) : null) ?? card;
     const defaultLabel = annotations.length ? `Annotations (${annotations.length})` : undefined;
     const { kind: decisionKind, summary } = classifyCardDecision(actions, action, input.actionId, feedbackText, defaultLabel);
     const standalone = card.kindSource === "mate:emit" || (!card.project && !card.conversationId);
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
     const declining = action?.effect === "decline" || action?.declines;
     const routeToDependents = waitingDeps.length > 0 && !declining;
-    const repeatQuestion = this.repeatQuestion(this.repeatTarget(card), card.title, card.body, card.cardUi, this.cardCanvasSource(card), this.cards.repeatTargets(cardId));
+    const repeatQuestion = this.repeatQuestion(this.repeatTarget(resolvedCard), resolvedCard.title, resolvedCard.body, resolvedCard.cardUi, this.cardCanvasSource(resolvedCard), this.cards.repeatTargets(cardId));
     const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, repeatQuestion }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);

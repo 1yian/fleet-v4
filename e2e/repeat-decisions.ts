@@ -21,9 +21,9 @@ assert(home === process.env.HOME && home.startsWith(join(process.cwd(), ".fleet-
 const { createFleetInstance } = await import("../src/cli.ts");
 const { startFleetHttpServer } = await import("../src/server/http.ts");
 const requests: unknown[] = [];
-let repeatChoice = "prior_1";
+let repeatChoice = "prior_1", onRepeatRequest: (() => void) | undefined;
 const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, beforeStart: (instance) => {
-  installFauxE2eProviders(instance.router.models, { repeatChoice: (state) => { requests.push(state); return repeatChoice; } });
+  installFauxE2eProviders(instance.router.models, { repeatChoice: (state) => { requests.push(state); onRepeatRequest?.(); return repeatChoice; } });
 } });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const url = `http://127.0.0.1:${server.port}`;
@@ -57,8 +57,8 @@ try {
   const replacementPr = "https://github.com/example/fleet/pull/84";
   runtime.cards.updateExecution(first.id, { prUrl: replacementPr });
   assert.match(await cli(...firstEmit), /status: surfaced/u, "A pre-upgrade approval must not inherit a later PR");
-  const approve = async (id: string, state = "done", reply?: string) => {
-    const response = await fetch(`${url}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actionId: "approve", reply }) });
+  const approve = async (id: string, state = "done", reply?: string, uiState?: Record<string, unknown>) => {
+    const response = await fetch(`${url}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actionId: "approve", reply, uiState }) });
     assert.equal(response.status, 200);
     const { card } = await response.json();
     assert.equal(card.state, state);
@@ -232,7 +232,63 @@ try {
   runtime.cards.addEntry(dependent.id, { by: "captain", kind: "decision", text: `[Captain chat anchor: #1]\nCaptain answered (${source} - Which approval workflow should all teams use?): Approve as is` });
   assert.match(await cli("emit", "--card", dependent.id, ...policy), /status: surfaced/u, "Forwarded decisions, including legacy copies, do not answer the dependent card’s own ask");
   assert.equal(requests.length, linkedRequestCount);
-  console.log("Verified approval identity, repeat bounces, visual context, and public decision history.");
+  const directRace = makeCard("Review the rollout", 96, "fleet");
+  const rolloutAsk = ["--title", "Approve the rollout?", "--summary", "Roll out the update to the first region.", "--actions", actions];
+  const directAsk = ["emit", "--card", directRace.id, ...rolloutAsk];
+  assert.match(await cli(...directAsk), /status: surfaced/u);
+  await approve(directRace.id, "held");
+  const directReplacement = "https://github.com/example/fleet/pull/97";
+  onRepeatRequest = () => { runtime.cards.updateExecution(directRace.id, { prUrl: directReplacement }); };
+  assert.match(await cli(...directAsk), /status: surfaced/u, "A direct match for the PR replaced during classification must not bounce");
+  onRepeatRequest = undefined;
+  assert.equal((requests as Request[]).at(-1)!.newCard.prUrl, directRace.prUrl);
+  await approve(directRace.id, "held");
+  assert.match(await cli(...directAsk), /Bounced by repeat-decision gate/u);
+  assert.equal((requests as Request[]).at(-1)!.newCard.prUrl, directReplacement);
+
+  const api = makeCard("Roll out the API", 98), dashboard = makeCard("Roll out the dashboard", 99, "fleet");
+  const linkedRace = ["emit", "--blocks", `${api.id},${dashboard.id}`, ...rolloutAsk];
+  const surfacedId = (output: string) => {
+    assert.match(output, /status: surfaced/u);
+    const id = output.match(/^card: (\S+)$/mu)?.[1];
+    assert(id, output);
+    return id;
+  };
+  const earlierAsk = surfacedId(await cli(...linkedRace));
+  await approve(earlierAsk);
+  runtime.cards.queue(dashboard.id);
+  const worker = runtime.cards.claimCard(dashboard.id);
+  assert(worker);
+  const linkedReplacement = "https://github.com/example/fleet/pull/100";
+  onRepeatRequest = () => { runtime.cards.recordWorkerReport(worker.id, worker.epoch, { status: "in-review", summary: "Review the replacement dashboard PR", pr: linkedReplacement }); };
+  const refreshedAsk = surfacedId(await cli(...linkedRace));
+  onRepeatRequest = undefined;
+  assert.equal((requests as Request[]).at(-1)!.newCard.blockedTargets.find(({ cardId }) => cardId === dashboard.id)?.prUrl, dashboard.prUrl);
+  const linkedSummary = await fetch(`${url}/api/cards/${dashboard.id}/summary`);
+  assert.equal(linkedSummary.status, 200);
+  const { card: linkedDashboard } = await linkedSummary.json();
+  assert.equal(linkedDashboard.prUrl, linkedReplacement);
+  assert(linkedDashboard.needs.includes(refreshedAsk), "The replacement PR's card must wait for the fresh approval");
+  await approve(refreshedAsk);
+  assert.match(await cli(...linkedRace), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${refreshedAsk}`, "u"));
+
+  const interactive = makeCard("Review the deployment environment", 101, "fleet");
+  const deploymentForm = '$target = "staging"\nroot = Col([TextInput($target, "Deployment target")])';
+  const interactiveAsk = ["--title", "Approve the deployment environment?", "--summary", "Confirm the selected deployment environment.", "--openui", deploymentForm, "--actions", actions];
+  assert.match(await cli("emit", "--card", interactive.id, ...interactiveAsk), /status: surfaced/u);
+  const staging = { target: "staging-west-private" }, production = { target: "production-east-private" };
+  await approve(interactive.id, "held", undefined, staging);
+  const saved = await fetch(`${url}/api/cards/${interactive.id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch: production }) });
+  assert.equal(saved.status, 200);
+  const beforeInteractive = requests.length;
+  assert.match(await cli("emit", "--card", interactive.id, ...interactiveAsk), /status: surfaced/u, "An approval with staging selected cannot suppress an ask with production selected");
+  const interactiveSummary = await fetch(`${url}/api/cards/${interactive.id}/summary`);
+  assert.equal(interactiveSummary.status, 200);
+  assert.deepEqual((await interactiveSummary.json()).card.cardUi.uiState, production);
+  await approve(interactive.id, "held");
+  assert.match(await cli("emit", "--blocks", interactive.id, ...interactiveAsk), /status: surfaced/u, "An ask without saved state cannot reuse an approval made with saved or submitted state");
+  assert.equal(requests.length, beforeInteractive, "Stateful asks and approvals must stay out of the classifier");
+  console.log("Verified approval identity, in-flight PR replacement, interactive state, repeat bounces, visual context, and public decision history.");
 } finally {
   server.stop(true);
   await runtime.stop();
