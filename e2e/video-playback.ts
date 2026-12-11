@@ -20,10 +20,13 @@ const html = `<!doctype html><html><body>
     #intro { min-height: 100vh; }
     #intro:has(option[value="fixed"]:checked) { min-height: 3200px; }
     #intro:has(option[value="long"]:checked) { min-height: 24000px; }
+    @media (min-height: 800px) {
+      #intro:has(option[value="responsive"]:checked) { min-height: 60px; }
+    }
   </style>
   <section id="intro">
     <h2 tabindex="0" style="margin:0"><span id="intro-label">Full-height intro</span></h2>
-    <label>Intro layout <select><option value="viewport">Viewport</option><option value="fixed">Fixed</option><option value="long">Very long</option></select></label>
+    <label>Intro layout <select><option value="viewport">Viewport</option><option value="responsive">Responsive</option><option value="fixed">Fixed</option><option value="long">Very long</option></select></label>
   </section>
   <section data-section="Canvas Video">
     <h2>Canvas Demo Video</h2>
@@ -133,9 +136,17 @@ try {
       assert.equal(await pin.count(), 0, "Native Play must not open an annotation");
     };
 
+    const requestPlayback = (media: Locator) => media.evaluate(async (video: HTMLVideoElement) => {
+      try { await video.play(); } catch (err) {
+        if (!(err instanceof DOMException) || err.name !== "AbortError") throw err;
+      }
+      return !video.paused;
+    });
+
     await play(inlineOpenui, "Inline OpenUI");
     await expand.click();
     await waitForMedia(inlineOpenui, "pause");
+    assert.equal(await requestPlayback(inlineOpenui), false, "OpenUI must not restart playback behind the modal");
     await play(dialog.locator("video"), "Expanded OpenUI");
     await close.click();
     assert.ok(await inlineOpenui.evaluate((video: HTMLVideoElement) => video.paused));
@@ -173,21 +184,30 @@ try {
     await playBelowIntro(inlineCanvas, "Inline Canvas");
     await expand.click();
     await waitForMedia(inlineCanvasVideo, "pause");
-    const requestPlayback = () => inlineCanvasVideo.evaluate(async (video: HTMLVideoElement) => {
-      try { await video.play(); } catch (err) {
-        if (!(err instanceof DOMException) || err.name !== "AbortError") throw err;
-      }
-      return !video.paused;
-    });
-    assert.equal(await requestPlayback(), false, "A Canvas playlist must not restart playback behind the modal");
+    assert.equal(await requestPlayback(inlineCanvasVideo), false, "A Canvas playlist must not restart playback behind the modal");
     await playBelowIntro(expandedCanvas, "Expanded Canvas");
     await waitForMedia(expandedCanvas.locator("audio"), "loadedmetadata");
     await close.click();
     assert.ok(await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.paused));
-    assert.equal(await requestPlayback(), true, "Closing the modal must allow new playback requests");
+    assert.equal(await requestPlayback(inlineCanvasVideo), true, "Closing the modal must allow new playback requests");
     await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.pause());
 
     const layout = inlineCanvas.getByRole("combobox", { name: "Intro layout" });
+    await layout.selectOption("responsive");
+    const viewportSamples = await inlineCanvasVideo.evaluate(async (video) => {
+      const sizes = [];
+      for (let i = 0; i < 30; i++) {
+        await new Promise(requestAnimationFrame);
+        const bounds = video.getBoundingClientRect();
+        sizes.push({ height: innerHeight, clipFits: bounds.top >= 0 && bounds.bottom <= innerHeight });
+      }
+      return sizes.slice(10);
+    });
+    assert.ok(viewportSamples.every(({ height, clipFits }) => height === viewportSamples[0]?.height && height >= 800 && clipFits),
+      `Responsive Canvas must settle with the clip in view: ${JSON.stringify(viewportSamples)}`);
+    await play(inlineCanvasVideo, "Inline Canvas at a height breakpoint");
+    await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.pause());
+
     await layout.selectOption("fixed");
     await inlineCanvasVideo.evaluate((video) => {
       const fits = () => innerHeight > 3200 && document.scrollingElement!.scrollHeight <= innerHeight

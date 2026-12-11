@@ -50,6 +50,7 @@ function CanvasIframe({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number | null>(260);
   const lastSize = useRef<{ height: number; viewportHeight: number; viewportWidth: number } | null>(null);
+  const rejectedSize = useRef<{ height: number; width: number } | null>(null);
   const [ready, setReady] = useState(false);
   const [initialTheme] = useState(currentTheme);
   const mode = expanded ? "expanded" : "inline";
@@ -64,12 +65,15 @@ function CanvasIframe({
       const d = ev.data as Record<string, unknown> | undefined;
       if (!d || d.channel !== channel || ev.source !== iframeRef.current?.contentWindow) return;
       if (!expanded && d.type === "fleet:resize" && typeof d.height === "number" && typeof d.viewportHeight === "number" && typeof d.viewportWidth === "number") {
+        const { viewportHeight, viewportWidth } = d;
         const nextHeight = Math.min(20_000, Math.max(140, Math.ceil(d.height)));
         const previous = lastSize.current;
-        const verticalResize = previous && previous.viewportWidth === d.viewportWidth && previous.viewportHeight !== d.viewportHeight;
-        lastSize.current = { height: nextHeight, viewportHeight: d.viewportHeight, viewportWidth: d.viewportWidth };
-        setHeight((current) => verticalResize && nextHeight > d.viewportHeight
-          && (current === null || previous.height === d.viewportHeight) ? null : nextHeight);
+        const resizeOverflow = previous?.viewportWidth === viewportWidth && previous.viewportHeight !== viewportHeight && nextHeight > viewportHeight;
+        const rejectedProposal = resizeOverflow && previous.height === viewportHeight;
+        lastSize.current = { height: nextHeight, viewportHeight, viewportWidth };
+        if (rejectedProposal) rejectedSize.current = { height: viewportHeight, width: viewportWidth };
+        const repeatsRejectedSize = rejectedSize.current?.height === nextHeight && rejectedSize.current.width === viewportWidth;
+        setHeight((current) => rejectedProposal || (current === null && (resizeOverflow || repeatsRejectedSize)) ? null : nextHeight);
         setReady(true);
       }
       if (d.type === "fleet:ready") {
@@ -239,7 +243,12 @@ export function GenerativeUI({
   const renderVisualBlocks = (fullscreen: boolean) => {
     const inactive = expanded && !fullscreen;
     return (
-      <div ref={fullscreen ? undefined : inlineVisualsRef} inert={inactive} className={`space-y-3 ${fullscreen && canvas ? "h-full" : ""}`}>
+      <div
+        ref={fullscreen ? undefined : inlineVisualsRef}
+        inert={inactive}
+        onPlayCapture={inactive ? (event) => { if (event.target instanceof HTMLMediaElement) event.target.pause(); } : undefined}
+        className={`space-y-3 ${fullscreen && canvas ? "h-full" : ""}`}
+      >
         {openui && (
           <div data-fleet-openui className={fullscreen ? "rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5" : ""}>
             <Renderer

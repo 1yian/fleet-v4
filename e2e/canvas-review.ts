@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
-import { CdpPage } from "./cdp.ts";
+import { chromium, type Locator } from "playwright";
+import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 const assert = (cond: unknown, msg: string) => { if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`); };
@@ -84,7 +85,7 @@ h1{margin:0;font-size:clamp(22px,4vw,34px);line-height:1.12}
 .box{border:1px solid var(--border-subtle);border-radius:12px;background:var(--bg-surface);padding:14px;display:grid;gap:10px}
 .shot{width:100%;aspect-ratio:16/9;border-radius:8px;background:var(--bg-elevated)}
 </style></head><body><main>
-<h1>Tall Inline Canvas Stability Check</h1>
+<h1 tabindex="0">Tall Inline Canvas Stability Check</h1>
 ${Array.from({ length: 10 }, (_, i) => `<section class="box"><h2>Block ${i + 1}</h2><div class="shot"></div><p>Row ${i + 1} content.</p></section>`).join("")}
 </main></body></html>`;
 
@@ -276,62 +277,69 @@ try {
   const tallCard = runtime.cards.list().find((c) => c.title === "Tall Canvas Stability Card");
   assert(tallCard?.cardUi?.canvas, "Tall canvas card missing canvas metadata");
 
-  const docCheck = await page.eval<string>(`(async () => {
-    const scope = ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)};
-    const inlineHtml = await (await fetch('/api/canvas/' + scope + '/1?theme=dark&mode=inline&channel=chk')).text();
-    const expandedHtml = await (await fetch('/api/canvas/' + scope + '/1?theme=dark&mode=expanded&channel=chk')).text();
-    return JSON.stringify({
-      inlineHasDarkAndInline: /<html[^>]*class="[^"]*\\bdark\\b[^"]*\\bfleet-inline\\b/u.test(inlineHtml),
-      expandedHasDarkOnly: /<html[^>]*class="[^"]*\\bdark\\b/u.test(expandedHtml) && !/\\bfleet-inline\\b/u.test(expandedHtml.slice(0, 400)),
-    });
-  })()`);
-  const parsedDocCheck = JSON.parse(docCheck) as { inlineHasDarkAndInline: boolean; expandedHasDarkOnly: boolean };
-  assert(parsedDocCheck.inlineHasDarkAndInline && parsedDocCheck.expandedHasDarkOnly, `Canvas document initial theme/mode classes wrong: ${docCheck}`);
+  const readTallRow = (row: Locator) => row.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const theme = getComputedStyle(document.body);
+    return { height: innerHeight, top: rect.top, bottom: rect.bottom, scroll: scrollY, background: theme.backgroundColor, text: theme.color };
+  });
+  const checkDarkTheme = ({ background, text }: { background: string; text: string }) => {
+    assert(background === "rgb(14, 14, 14)" && text === "rgb(237, 237, 237)", `Expected dark Canvas colors, got ${background} and ${text}`);
+  };
+  const tallBrowser = await chromium.launch({ executablePath: findChromeBinary() });
+  try {
+    const tallPage = await tallBrowser.newPage({ reducedMotion: "reduce" });
+    tallPage.setDefaultTimeout(10_000);
+    await tallPage.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\//u, (route) => route.abort());
+    const frame = "iframe[data-fleet-canvas-frame]";
+    const card = tallPage.getByRole("article", { name: "Tall Canvas Stability Card", exact: true });
+    const dialog = tallPage.getByRole("dialog", { name: "Canvas: Tall Canvas Stability Card" });
+    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+      await tallPage.setViewportSize({ width, height });
+      await tallPage.goto(baseUrl);
+      const inline = card.frameLocator(frame).getByText("Row 10 content.", { exact: true });
+      const inlineHeight = await inline.evaluate(async (node) => {
+        const fits = () => innerHeight > 2800 && node.getBoundingClientRect().bottom <= innerHeight;
+        if (!fits()) await new Promise<void>((resolve, reject) => {
+          const signal = AbortSignal.timeout(3000);
+          signal.addEventListener("abort", () => reject(new Error(`Last inline row did not fit: viewport=${innerHeight}`)), { once: true });
+          window.addEventListener("resize", () => { if (fits()) resolve(); }, { signal });
+        });
+        const settledHeight = innerHeight;
+        window.scrollTo(0, document.scrollingElement!.scrollHeight);
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        return settledHeight;
+      });
+      const settled = await readTallRow(inline);
+      checkDarkTheme(settled);
+      assert(settled.top >= 0 && settled.bottom <= settled.height && settled.scroll === 0 && settled.height === inlineHeight,
+        `Last row must fit without inner scrolling inline at ${width}px: ${JSON.stringify(settled)}`);
 
-  for (const [vpLabel, vpW, vpH] of [["desktop 1440", 1440, 900], ["phone 390", 390, 844]] as const) {
-    await page.setViewport(vpW, vpH, 2);
-    await page.goto(baseUrl);
-    await page.waitForText("Tall Canvas Stability Card");
-    const settled = await page.waitFor<boolean>(`(() => {
-      const f = document.querySelector('iframe[title*="' + ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)} + '"]');
-      return Boolean(f && f.getBoundingClientRect().height > 2800 && getComputedStyle(f).opacity === "1");
-    })()`, `Tall inline canvas auto-size at ${vpLabel}`, 10_000);
-    assert(settled, `Tall inline canvas failed to auto-size past 2800px at ${vpLabel}`);
-
-    const stability = await page.eval<string>(`(async () => {
-      const f = document.querySelector('iframe[title*="' + ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)} + '"]');
-      if (!f) return JSON.stringify({ ok: false });
-      const h1 = Math.round(f.getBoundingClientRect().height);
-      await new Promise((r) => setTimeout(r, 700));
-      const h2 = Math.round(f.getBoundingClientRect().height);
-      return JSON.stringify({ ok: h1 === h2 && h2 > 2800, h1, h2 });
-    })()`);
-    assert(JSON.parse(stability).ok, `Tall inline canvas did not settle at ${vpLabel}: ${stability}`);
+      await card.getByRole("button", { name: "Expand", exact: true }).click();
+      const expanded = dialog.frameLocator(frame);
+      const lastRow = expanded.getByText("Row 10 content.", { exact: true });
+      const expandedStart = await readTallRow(lastRow);
+      checkDarkTheme(expandedStart);
+      assert(expandedStart.scroll === 0 && expandedStart.top >= expandedStart.height && expandedStart.height <= height,
+        `Last row must start below the expanded fold at ${width}px: ${JSON.stringify(expandedStart)}`);
+      await expanded.getByRole("heading", { name: "Tall Inline Canvas Stability Check" }).press("End");
+      await lastRow.evaluate(async (node) => {
+        const reached = () => scrollY > 0 && node.getBoundingClientRect().bottom <= innerHeight;
+        if (reached()) return;
+        await new Promise<void>((resolve, reject) => {
+          const signal = AbortSignal.timeout(3000);
+          signal.addEventListener("abort", () => reject(new Error("End did not scroll to the last Canvas row")), { once: true });
+          window.addEventListener("scroll", () => { if (reached()) resolve(); }, { signal });
+        });
+      });
+      const expandedEnd = await readTallRow(lastRow);
+      assert(expandedEnd.scroll > 0 && expandedEnd.top >= 0 && expandedEnd.bottom <= expandedEnd.height,
+        `Last row must be reachable by scrolling the expanded Canvas at ${width}px: ${JSON.stringify(expandedEnd)}`);
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    }
+  } finally {
+    await tallBrowser.close();
   }
-
-  await page.setViewport(1440, 900, 2);
-  const tallExpandClicked = await page.eval<boolean>(`(() => {
-    const articles = Array.from(document.querySelectorAll('article'));
-    const target = articles.find((a) => a.textContent?.includes('Tall Canvas Stability Card'));
-    const btn = target && Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.includes('Expand'));
-    if (!btn) return false;
-    btn.click();
-    return true;
-  })()`);
-  assert(tallExpandClicked, "Could not click Expand on Tall Canvas Stability Card");
-  await page.waitForSelector('div[role="dialog"] iframe[data-fleet-canvas-frame]');
-  const modalIframeCheck = await page.eval<string>(`(() => {
-    const f = document.querySelector('div[role="dialog"] iframe[data-fleet-canvas-frame]');
-    if (!f) return JSON.stringify({ ok: false });
-    const r = f.getBoundingClientRect();
-    return JSON.stringify({
-      ok: r.height > 200 && r.height <= innerHeight,
-      height: Math.round(r.height), viewportHeight: innerHeight,
-    });
-  })()`);
-  assert(JSON.parse(modalIframeCheck).ok, `Expanded modal canvas iframe did not fit the viewport: ${modalIframeCheck}`);
-  await page.clickText('div[role="dialog"] button', "Close");
-  console.log("PASS: Tall Canvas auto-sizes inline and fits the expanded viewport on desktop and phone.");
+  console.log("PASS: Tall Canvas fits inline, scrolls when expanded, and uses dark colors on desktop and phone.");
 
   const attRes = await fetch(`${baseUrl}/api/cards/${encodeURIComponent(tallCard!.id)}/attachments`, {
     method: "POST",
