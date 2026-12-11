@@ -16,7 +16,7 @@ export async function branchInventory(repo: Checkout, strict: boolean) {
 
 const explicitPattern = (docs: string) => {
   const raw = docs.match(/^\W*branch[- _]?name[- _]?(?:pattern|regex)\s*[:=]\s*`?([^`\n]+?)`?\s*$/imu)?.[1];
-  try { return raw ? { re: new RegExp(raw), dir: raw.match(/^\^?([\p{L}\p{N}._-]+\/)/u)?.[1] } : undefined; } catch { return undefined; }
+  try { return raw ? { re: new RegExp(raw), dirs: (raw.match(/^\^?(?:\(\??:?([^()]+)\)|([^()|]+))\//u)?.slice(1).find(Boolean)?.split('|') ?? []).filter(d => /^[\p{L}\p{N}._-]+$/u.test(d)).map(d => d + '/') } : undefined; } catch { return undefined; }
 };
 const rootOf = (name: string) => name.includes('/') ? name.split('/')[0] + '/' : '';
 const dirOf = (name: string) => name.slice(0, name.lastIndexOf('/') + 1);
@@ -32,7 +32,7 @@ export async function branchRule(repo: Checkout, base: string, remote: string[])
   const guidelines = docs.stdout.trim(), pattern = explicitPattern(guidelines), prefixes = examples.map(dirOf), roots = new Set(examples.map(rootOf));
   const style = (name: string) => publicName(name) && (!roots.size || roots.has(rootOf(name)));
   const accepts = (name: string) => publicName(name) && (pattern ? pattern.re.test(name) : style(name));
-  return { guidelines, examples, prefixes, patternDir: pattern?.dir, style, accepts, fit: (name: string) => accepts(name) ? accepts : style };
+  return { guidelines, examples, prefixes, patternDirs: pattern?.dirs ?? [], hasPattern: !!pattern, style, accepts, fit: (name: string) => accepts(name) ? accepts : style };
 }
 export type BranchRule = Awaited<ReturnType<typeof branchRule>>;
 
@@ -40,12 +40,13 @@ export async function suggestBranch(repo: Checkout, title: string, rule: BranchR
   const { examples, prefixes } = rule;
   const words = title.toLowerCase().replaceAll(/fleet(?:-v4)?|\bc-\d+\b/gu, '').match(/[\p{L}\p{N}]+/gu)?.slice(0, 8) ?? [];
   const slugs = [...new Set([words.join('-'), words.join(''), words[0], words.join('-').replaceAll(/[^\p{L}-]/gu, ''), words.join('').replaceAll(/[^\p{L}]/gu, ''), 'update'].filter((w): w is string => !!w).map(w => w.slice(0, 72)))];
-  const prefix = prefixes.find(p => p && title.toLowerCase().startsWith(leaf(p))) ?? prefixes.find(p => leaf(p) === (/\b(fix|bug|repair)\b/iu.test(title) ? 'fix' : 'feat')) ?? prefixes[0] ?? '';
+  const choose = (dirs: string[]) => dirs.find(p => p && title.toLowerCase().startsWith(leaf(p))) ?? dirs.find(p => leaf(p) === (/\b(fix|bug|repair)\b/iu.test(title) ? 'fix' : 'feat')) ?? dirs[0] ?? '';
+  const prefix = choose(prefixes), patternDir = choose(rule.patternDirs);
   if (examples.length || rule.guidelines) {
     const proposed = await propose(JSON.stringify({ title, examples, branchGuidelines: rule.guidelines.slice(0, 5000) })).catch(() => undefined);
     if (proposed && rule.accepts(proposed) && (await run(repo, `git check-ref-format --branch ${shellQuote(proposed)}`)).ok) return proposed;
   }
-  const dirs = [...new Set([...(rule.patternDir !== undefined ? [rule.patternDir] : []), prefix, ...(rule.patternDir !== undefined ? [''] : [])])];
+  const dirs = [...new Set([...(rule.patternDirs.length ? [patternDir, ...rule.patternDirs] : []), prefix, ...(rule.hasPattern ? [''] : [])])];
   const candidates = dirs.flatMap(d => slugs.map(w => d + w));
   return candidates.find(rule.accepts) ?? candidates.find(rule.style) ?? prefix + 'update';
 }

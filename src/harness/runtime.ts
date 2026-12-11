@@ -1531,7 +1531,8 @@ export class FleetRuntime {
     if (conflicts(name, taken)) {
       if (!disambiguate) throw Error("Branch name is already in use.");
       const root = taken.some(n => requested.startsWith(n + "/")) ? requested.replaceAll("/", "-") : requested;
-      const variants = Array.from({ length: 98 }, (_, k) => [root + "-" + (k + 2), ...(k < 26 ? [root + "-" + String.fromCharCode(97 + k)] : [])]).flat();
+      const alpha = (k: number): string => (k >= 26 ? alpha(Math.floor(k / 26) - 1) : "") + String.fromCharCode(97 + (k % 26));
+      const variants = Array.from({ length: 98 }, (_, k) => [root + "-" + (k + 2), root + "-" + alpha(k), root + alpha(k)]).flat();
       const free = variants.find(v => accepts(v) && !conflicts(v, taken));
       if (!free) throw Error("Branch name is already in use and no variant fits the repository's branch convention.");
       name = free;
