@@ -1,0 +1,293 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { chromium } from "playwright";
+import { createFleetInstance } from "../src/cli.ts";
+import { ConfigStore } from "../src/config/store.ts";
+import { startFleetHttpServer } from "../src/server/http.ts";
+import { findChromeBinary } from "./cdp.ts";
+import { installFauxE2eProviders } from "./fauxModels.ts";
+
+const home = mkdtempSync(join(tmpdir(), "fleet-captain-todo-"));
+const config = new ConfigStore(home);
+config.update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
+
+const secretValue = "ct_live_secret_9f8e7d6c5b4a3210";
+const secretScope = "cleo";
+const secretName = "E8__VINSOLUTIONS_CALL_TRACKING_SECRET";
+const linkSecretName = "VINSOLUTIONS_REVEAL_LINK";
+const linkToken = "one-time-token-999";
+const todoTitle = "Save VinSolutions Call Tracking secret";
+const plainTodoTitle = "Sign in to Cox dealer portal";
+const blockedSecretTitle = "Save backup webhook secret";
+const savedAck = "Got it - E8__VINSOLUTIONS_CALL_TRACKING_SECRET is saved in Cleo secrets and ready for workers.";
+const expiredAck = "Understood - I will ask for a fresh reveal link.";
+
+let revealHits = 0;
+let revealReferer: string | null = null;
+const revealServer = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(req) {
+    const u = new URL(req.url);
+    if (u.pathname === `/reveal/${linkToken}`) {
+      revealHits++;
+      revealReferer = req.headers.get("referer");
+      return new Response(`<!doctype html><html><body><h1>VinSolutions Secret Reveal</h1><code id="revealed">${secretValue}</code></body></html>`, {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  },
+});
+
+const waitUntil = async (fn: () => boolean, label: string, timeoutMs = 15_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fn()) return;
+    await Bun.sleep(30);
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+};
+
+const walkFiles = (dir: string, out: string[] = []): string[] => {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    const st = statSync(full);
+    if (st.isDirectory()) walkFiles(full, out);
+    else out.push(full);
+  }
+  return out;
+};
+
+let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
+let server: ReturnType<typeof startFleetHttpServer> | undefined;
+let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+
+try {
+  const seenModelPrompts: string[] = [];
+  runtime = await createFleetInstance({
+    fleetHome: home,
+    peerDiscovery: () => [],
+    pollIntervalMs: 30,
+    wakeCoalesceMs: 10,
+    minWakeGapMs: 10,
+    beforeStart: (inst) => {
+      inst.secretStore.set(secretScope, linkSecretName, `http://127.0.0.1:${revealServer.port}/reveal/${linkToken}`);
+      inst.secretStore.set(secretScope, "BAD_LINK", "javascript:alert(1)");
+      installFauxE2eProviders(inst.router.models, {
+        scenario: (text, round) => {
+          seenModelPrompts.push(text);
+          if (text.includes("need the VinSolutions Call Tracking secret")) {
+            if (round === 0) {
+              return fauxAssistantMessage([
+                fauxToolCall("bash", {
+                  command: [
+                    "fleet emit --todo",
+                    `--title ${JSON.stringify(todoTitle)}`,
+                    '--summary "VinSolutions requires a human check before revealing this one-time secret."',
+                    '--step "Open the one-time VinSolutions link and pass the human check"',
+                    '--step "Copy the secret and paste it into the field below"',
+                    `--secret-scope ${secretScope}`,
+                    `--secret-name ${secretName}`,
+                    `--link-secret ${secretScope}:${linkSecretName}`,
+                    '--link-label "Open VinSolutions link"',
+                  ].join(" "),
+                }),
+              ], { stopReason: "toolUse" });
+            }
+            return fauxAssistantMessage("I added a to-do card to your Inbox so you can open the link and paste the secret straight into Fleet secrets.");
+          }
+          if (text.startsWith("Captain message from card ") && text.includes(todoTitle) && text.includes(secretName)) {
+            return fauxAssistantMessage(savedAck);
+          }
+          if (text.startsWith("Captain message from card ") && text.includes(blockedSecretTitle) && text.includes("Link expired")) {
+            return fauxAssistantMessage(expiredAck);
+          }
+          return undefined;
+        },
+      });
+    },
+  });
+  server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+  const baseUrl = `http://127.0.0.1:${server.port}`;
+
+  const mateToken = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+  const bad1 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--secret-name", "FOO"]);
+  assert.equal(bad1.exitCode, 2, "Missing --secret-scope must fail");
+  const bad2 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--secret-scope", "cleo"]);
+  assert.equal(bad2.exitCode, 2, "Missing --secret-name must fail");
+  const bad3 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--secret-scope", "cleo", "--secret-name", "bad-name"]);
+  assert.equal(bad3.exitCode, 2, "Invalid secret name must fail");
+  const bad4 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--link-secret", "no-colon"]);
+  assert.equal(bad4.exitCode, 2, "Malformed --link-secret must fail");
+  const bad5 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--link-secret", "cleo:MISSING_LINK"]);
+  assert.match(bad5.stdout, /status: failed/u);
+  assert.match(bad5.stdout, /was not found/u);
+  const bad6 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--link-secret", "cleo:BAD_LINK"]);
+  assert.match(bad6.stdout, /status: failed/u);
+  assert.match(bad6.stdout, /valid http\(s\) URL/u);
+  assert(!bad6.stdout.includes("javascript:alert"), "Error output must never echo secret value");
+
+  await runtime.sendChatMessage("firstmate", "We need the VinSolutions Call Tracking secret from the one-time link.");
+  await waitUntil(() => runtime!.cards.listInbox("active").some((c) => c.title === todoTitle), "First Mate emitted secret to-do card");
+  const todoCard = runtime.cards.listInbox("active").find((c) => c.title === todoTitle)!;
+  assert.equal(todoCard.cardUi?.todo?.secretRequest?.scope, secretScope);
+  assert.equal(todoCard.cardUi?.todo?.secretRequest?.name, secretName);
+  assert.equal(todoCard.cardUi?.todo?.secretLink?.scope, secretScope);
+  assert.equal(todoCard.cardUi?.todo?.secretLink?.name, linkSecretName);
+  assert.equal(revealHits, 0, "Reveal link must NOT be opened before the captain clicks");
+
+  const getOpenLink = await fetch(`${baseUrl}/api/cards/${todoCard.id}/open-link`);
+  assert.equal(getOpenLink.status, 405, "GET /open-link must be rejected to prevent prefetching one-time links");
+  const crossOriginOpenLink = await fetch(`${baseUrl}/api/cards/${todoCard.id}/open-link`, {
+    method: "POST",
+    headers: { Origin: "https://evil.example" },
+  });
+  assert.equal(crossOriginOpenLink.status, 403, "Cross-origin POST /open-link must be rejected");
+  const prematureResolve = await fetch(`${baseUrl}/api/cards/${todoCard.id}/resolve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ promptId: todoCard.cardUi?.promptId, actionId: "secret-saved" }),
+  });
+  assert.equal(prematureResolve.status, 400, "Resolving secret-saved before saving the secret must fail");
+  assert.equal(revealHits, 0, "Failed requests must never touch the reveal link");
+
+  const bootstrapText = await (await fetch(`${baseUrl}/api/bootstrap`)).text();
+  assert(!bootstrapText.includes(linkToken), "Bootstrap payload must never expose the secret URL");
+
+  browser = await chromium.launch({
+    executablePath: findChromeBinary(),
+    chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1",
+  });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  const pageErrors: string[] = [];
+  page.on("pageerror", (e) => pageErrors.push(e.message));
+  await page.goto(baseUrl);
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
+
+  const cardArticle = page.getByRole("article", { name: todoTitle, exact: true });
+  await cardArticle.waitFor();
+  assert.equal(await cardArticle.getByRole("button", { name: "Approve" }).count(), 0, "Secret to-do card must not show Approve");
+  assert.equal(await cardArticle.getByRole("button", { name: "Decline" }).count(), 0, "Secret to-do card must not show Decline");
+  assert.equal(revealHits, 0, "Rendering the card must NOT prefetch the secret link");
+  assert(!(await page.content()).includes(linkToken), "Rendered DOM must never contain the secret URL");
+
+  const [revealTab] = await Promise.all([
+    context.waitForEvent("page"),
+    cardArticle.getByRole("button", { name: "Open VinSolutions link" }).click(),
+  ]);
+  await revealTab.waitForLoadState("domcontentloaded");
+  assert.equal(revealHits, 1, "Clicking Open link resolves and opens the secret URL exactly once");
+  assert.equal(revealReferer, null, "Opened tab must not receive a Referer header");
+  const revealed = (await revealTab.locator("#revealed").textContent())?.trim();
+  assert.equal(revealed, secretValue);
+  await revealTab.close();
+
+  const passwordInput = cardArticle.locator('input[type="password"]');
+  await passwordInput.fill(secretValue);
+  await cardArticle.getByRole("button", { name: "Save secret" }).click();
+  await page.getByText("Nothing waiting on you").waitFor();
+
+  assert.equal(runtime.cards.get(todoCard.id)?.state, "done", "Saving secret closes the standalone to-do card");
+  assert.equal(runtime.secretStore.get(secretScope, secretName), secretValue, "Vault stores the pasted secret value");
+
+  const closedOpenLink = await fetch(`${baseUrl}/api/cards/${todoCard.id}/open-link`, {
+    method: "POST",
+    headers: { Origin: baseUrl, "Sec-Fetch-Site": "same-origin" },
+  });
+  assert.equal(closedOpenLink.status, 404, "Closed card must no longer resolve secret links");
+
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Home\b/u }).click();
+  await page.getByText(savedAck).waitFor();
+  const userBubbles = await page.locator("main .fleet-user-message").allInnerTexts();
+  assert(
+    userBubbles.some((b) => b.includes(`You completed: Saved secret ${secretName} (scope: ${secretScope})`) && b.includes(todoCard.id)),
+    `Expected completion bubble with secret name only, got: ${JSON.stringify(userBubbles)}`,
+  );
+  assert(userBubbles.every((b) => !b.includes(secretValue)), "Echo bubble must never include secret value");
+  assert(seenModelPrompts.some((p) => p.includes(secretName)), "First Mate was notified with secret name");
+  assert(seenModelPrompts.every((p) => !p.includes(secretValue) && !p.includes(linkToken)), "Model prompts must never include secret value or link URL");
+
+  const browserStorage = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, body: document.body.innerText }));
+  assert(!browserStorage.includes(secretValue), "Browser storage and DOM must not contain secret value");
+  assert(!browserStorage.includes(linkToken), "Browser storage and DOM must not contain link token");
+
+  const depCard = runtime.cards.create({ mate: "firstmate", title: "Run Cox sync after login", body: "Sync leads after captain signs in." });
+  const plainEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--todo",
+    "--title", plainTodoTitle,
+    "--step", "Sign in to Cox dealer portal",
+    "--step", "Confirm Santa Cruz Subaru is active",
+    "--blocks", depCard.id,
+    "--force-ask",
+  ]);
+  assert.equal(plainEmit.exitCode, 0, plainEmit.stdout);
+  assert.equal(runtime.cards.get(depCard.id)?.state, "waiting");
+
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
+  const plainArticle = page.getByRole("article", { name: plainTodoTitle, exact: true });
+  await plainArticle.waitFor();
+  assert.equal(await plainArticle.locator('input[type="password"]').count(), 0);
+  await plainArticle.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByText("Nothing waiting on you").waitFor();
+  const plainCard = runtime.cards.list().find((c) => c.title === plainTodoTitle)!;
+  assert.equal(plainCard.state, "done");
+  assert.equal(runtime.cards.get(depCard.id)?.state, "held", "Completing blocking to-do card unblocks dependent card");
+
+  const secretDep = runtime.cards.create({ mate: "firstmate", title: "Webhook worker", body: "Needs backup webhook secret." });
+  const blockedSecretEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--todo",
+    "--title", blockedSecretTitle,
+    "--step", "Paste the backup webhook secret",
+    "--secret-scope", secretScope,
+    "--secret-name", "BACKUP_WEBHOOK_SECRET",
+    "--blocks", secretDep.id,
+    "--force-ask",
+  ]);
+  assert.equal(blockedSecretEmit.exitCode, 0, blockedSecretEmit.stdout);
+  assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting");
+  const blockedArticle = page.getByRole("article", { name: blockedSecretTitle, exact: true });
+  await blockedArticle.waitFor();
+  await blockedArticle.getByLabel("Decision reply").fill("Link expired, send another.");
+  await blockedArticle.getByRole("button", { name: "Send" }).click();
+  await page.getByText("Nothing waiting on you").waitFor();
+  await waitUntil(() => runtime!.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(expiredAck)), "First Mate acknowledges incomplete secret reply");
+  assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting", "Replying without saving secret must NOT unblock dependent card");
+
+  assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join("; ")}`);
+
+  const forbiddenNeedles = [
+    secretValue,
+    Buffer.from(secretValue, "utf8").toString("base64"),
+    encodeURIComponent(secretValue),
+    linkToken,
+    Buffer.from(linkToken, "utf8").toString("base64"),
+  ];
+  const vaultRel = relative(home, runtime.secretStore.vaultPath);
+  for (const file of walkFiles(home)) {
+    const rel = relative(home, file);
+    if (rel === vaultRel) continue;
+    const raw = readFileSync(file).toString("latin1");
+    for (const needle of forbiddenNeedles) {
+      assert(!raw.includes(needle), `Secret leak detected in ${rel} (matched ${needle.slice(0, 12)}...)`);
+    }
+  }
+  assert(readFileSync(runtime.secretStore.vaultPath, "utf8").includes(secretValue), "Vault file must contain the saved secret");
+
+  console.log("PASS: Captain to-do cards, write-only secret field, click-only secret link, and zero-leak audit verified.");
+} finally {
+  revealServer.stop(true);
+  await browser?.close();
+  server?.stop(true);
+  if (runtime) {
+    await runtime.stop();
+    runtime.cards.close();
+  }
+  rmSync(home, { recursive: true, force: true });
+}

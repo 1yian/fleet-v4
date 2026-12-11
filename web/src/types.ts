@@ -1,5 +1,5 @@
 export type {
-  CanvasAnnotation, CanvasMeta, CanvasRevision, CaptainDecision, Card, CardAction, CardState, CardUiPayload, Entry as EntryRecord, FleetPulse, Initiative, LiveBusEvent, StructuredAction, VisualPayload,
+  CanvasAnnotation, CanvasMeta, CanvasRevision, CaptainDecision, Card, CardAction, CardState, CardTodo, CardUiPayload, Entry as EntryRecord, FleetPulse, Initiative, LiveBusEvent, SecretRef, StructuredAction, VisualPayload,
 } from "../../src/board/types.ts";
 export type { FleetConfig, HostConfig, LaneConfig, RepoConfig } from "../../src/config/schema.ts";
 export type { DecisionStats } from "../../src/decisions/decide.ts";

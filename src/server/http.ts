@@ -4,12 +4,13 @@ import { extname, join, resolve } from "node:path";
 import { z } from "zod";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
-import type { FleetRuntime } from "../harness/runtime.ts";
+import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
 import { TIERS, type TierId } from "../router/modelRouter.ts";
 import { PiTiersError } from "../router/piTiers.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
+import { parseSecretHttpUrl } from "../security/secretStore.ts";
 import { ensureCanvasSdk } from "../ui/canvas.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
 import { voiceService } from "./voice.ts";
@@ -212,6 +213,25 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return json({ entry, card: runtime.cards.get(id) });
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => { const c = await runtime.resolveCaptainCard(dec(m), await readJson(req)); return c ? json({ card: c }) : notFound("Card not found"); }],
+    ["POST", /^\/api\/cards\/([^/]+)\/open-link$/u, ({ m }) => {
+      const card = runtime.cards.get(dec(m));
+      const link = card?.state === "held" && card.holder === "captain" ? card.cardUi?.todo?.secretLink : undefined;
+      if (!link) return new Response("Link unavailable for this card.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      const rawUrl = runtime.secretStore.get(link.scope, link.name);
+      if (rawUrl === undefined) return new Response("Link secret not found in Fleet secrets.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      const targetUrl = parseSecretHttpUrl(rawUrl);
+      if (!targetUrl) return new Response("Link secret does not contain a valid http(s) URL.", { status: 422, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      return new Response(null, {
+        status: 303,
+        headers: {
+          Location: targetUrl,
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "Cross-Origin-Opener-Policy": "same-origin",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }],
     ["POST", /^\/api\/cards\/([^/]+)\/snooze$/u, async ({ req, m }) => { const b = await readJson<{ snoozeUntil?: number | null; reason?: string }>(req), c = runtime.cards.snooze(dec(m), b.snoozeUntil ?? null, b.reason); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/unsnooze$/u, ({ m }) => { const c = runtime.cards.unsnooze(dec(m)); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["PATCH", /^\/api\/cards\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const c = runtime.cards.updateUiState(dec(m), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {}); return c ? json({ card: c }) : notFound("Card not found"); }],
@@ -281,7 +301,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["DELETE", /^\/api\/repos\/([^/]+)$/u, async ({ m }) => { const ok = runtime.configStore.deleteRepo(dec(m)); await notifyCfg("repo"); return json({ ok }); }],
     ["GET", /^\/api\/secrets$/u, ({ url }) => json({ secrets: runtime.secretStore.listMeta(url.searchParams.get("scope") ?? undefined) })],
-    ["POST", /^\/api\/secrets$/u, async ({ req }) => { const b = await readJson<{ scope?: string; name?: string; value?: string }>(req); if (!b.scope || !b.name || !b.value) return json({ error: "scope, name, and value are required" }, 400); const secret = runtime.secretStore.set(b.scope, b.name, b.value); runtime.bus.publish("config.updated", { kind: "secret", scope: b.scope }); return json({ secret }, 201); }],
+    ["POST", /^\/api\/secrets$/u, async ({ req }) => { const b = await readJson<{ scope?: string; name?: string; value?: string }>(req); if (!b.scope?.trim() || !b.name?.trim() || !b.value) return json({ error: "scope, name, and value are required" }, 400); const secret = runtime.secretStore.set(b.scope, b.name, b.value); runtime.bus.publish("config.updated", { kind: "secret", scope: secret.scope }); return json({ secret }, 201); }],
     ["DELETE", /^\/api\/secrets\/([^/]+)\/([^/]+)$/u, ({ m }) => { const ok = runtime.secretStore.delete(dec(m, 1), dec(m, 2)); runtime.bus.publish("config.updated", { kind: "secret" }); return json({ ok }); }],
     ["GET", /^\/api\/memory$/u, () => json({ scopes: ["global", ...runtime.configStore.get().lanes.map((l) => l.id)].map((s) => runtime.dreaming.readScope(s)), checkpoints: runtime.dreaming.listCheckpoints(14) })],
     ["POST", /^\/api\/memory\/override$/u, async ({ req }) => { const b = await readJson<{ scope?: string; mode: "remember" | "forget"; text?: string }>(req); return json({ memory: runtime.dreaming.writeManualOverride(b.scope ?? "global", b.text ?? "", b.mode) }); }],
@@ -301,6 +321,15 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (!trusted && !(await isFleetPageOrigin(origin, url, listener.port, "voice"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (url.pathname === "/api/voice" && req.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
       }
+      const openLinkRoute = /^\/api\/cards\/[^/]+\/open-link$/u.test(url.pathname);
+      if (openLinkRoute) {
+        if (req.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST", "Cache-Control": "no-store" } });
+        const fetchSite = req.headers.get("sec-fetch-site");
+        if (fetchSite && fetchSite !== "same-origin") return Response.json({ error: "Fleet page origin required" }, { status: 403 });
+        let origin = req.headers.get("origin");
+        if (origin === null) try { origin = new URL(req.headers.get("referer") ?? "").origin; } catch {}
+        if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
+      }
       const privateRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
       if (privateRoute || attachments) {
         let origin = req.headers.get("origin");
@@ -317,7 +346,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           const m = re.exec(url.pathname);
           if (m) {
             const response = await handler({ req, url, m });
-            if (privateRoute || voiceRoute) for (const k of Object.keys(CORS)) response.headers.delete(k);
+            if (privateRoute || voiceRoute || openLinkRoute) for (const k of Object.keys(CORS)) response.headers.delete(k);
             return response;
           }
         }
@@ -332,7 +361,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       } catch (err) {
         if (voiceRoute) return Response.json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, { status: 422 });
         if (privateRoute) return Response.json({ error: "Account request failed" }, { status: 500 });
-        if (err instanceof InvalidAttachment) return json({ error: err.message }, 400);
+        if (err instanceof InvalidAttachment || err instanceof InvalidCardAction) return json({ error: err.message }, 400);
         return json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, 500);
       }
     },

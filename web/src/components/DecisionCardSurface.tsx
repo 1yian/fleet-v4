@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowUpRight, Clock, CornerDownLeft, Expand, GitBranch, Paperclip, Send } from "lucide-react";
+import { ArrowUpRight, CheckSquare, Clock, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip, Send } from "lucide-react";
+import { api } from "../api.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CanvasAnnotation, CaptainAnswer, Card } from "../types.ts";
@@ -32,8 +33,9 @@ const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; re
 ];
 
 export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
-  const headingId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
+  const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
+  const [secretValue, setSecretValue] = useState(""), [secretStored, setSecretStored] = useState(false), [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
   const [annotations, setAnnotations] = useState<CanvasAnnotation[]>([]);
   const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
@@ -50,6 +52,10 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
 
   const isCaptainHeld = !resolved && card.state === "held" && card.holder === "captain", isSnoozed = cardStatus(card) === "snoozed";
   const actions = card.cardUi?.actions ?? [];
+  const todo = card.cardUi?.todo;
+  const secretRequest = todo?.secretRequest;
+  const secretLink = todo?.secretLink;
+  const todoSteps = todo?.steps ?? [];
   const pullUrl = card.prUrl ?? undefined;
   const targetMateLabel = card.mate === "firstmate" ? "First Mate" : card.mate;
   const hasVisual = Boolean(card.cardUi?.openui || card.cardUi?.canvas);
@@ -110,11 +116,38 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
       if (!compact && !override) setReply("", draft, { files: [] });
     } finally { setBusy(false); }
   };
+  const handleSaveSecret = async () => {
+    if (busy || !secretRequest) return;
+    if (!secretValue && !secretStored) return;
+    setBusy(true);
+    setSecretError(null);
+    try {
+      if (secretValue) {
+        await api.setSecret(secretRequest.scope, secretRequest.name, secretValue);
+        setSecretValue("");
+        setSecretStored(true);
+      }
+      await onResolve(card.id, {
+        promptId: card.cardUi?.promptId,
+        actionId: "secret-saved",
+        mode: "resolve",
+      });
+    } catch (err) {
+      setSecretError(err instanceof Error ? err.message : "Could not save secret. Try again.");
+    } finally { setBusy(false); }
+  };
+
   const handleSnoozePick = async (durationMs: number | null, reason: string) => { setShowSnooze(false); setBusy(true); try { await onSnooze(card.id, durationMs, reason); } finally { setBusy(false); } };
 
   const defaultActions = actions.length
     ? actions
-    : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }, { id: "decline", label: "Decline", style: "danger" as const, isDefault: false, declines: true, effect: "decline" as const }];
+    : secretRequest
+      ? []
+      : todo
+        ? [{ id: "done", label: "Done", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }]
+        : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }, { id: "decline", label: "Decline", style: "danger" as const, isDefault: false, declines: true, effect: "decline" as const }];
+
+  const summaryText = todo ? card.cardUi?.summary?.trim() : (card.cardUi?.summary || card.body);
 
   return (
     <article aria-labelledby={headingId} className="fleet-msg-enter rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-visible transition-colors">
@@ -123,6 +156,11 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
             {resolved ? <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-[12px] font-medium text-[var(--text-secondary)]">Resolved</span> : <CardStatusLabel card={card} pill />}
+            {todo && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                <CheckSquare className="h-3 w-3 text-[var(--text-muted)]" /> To-do
+              </span>
+            )}
             {card.branchName && <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-muted)]"><GitBranch className="h-3.5 w-3.5" /> {card.branchName}</span>}
             {pullUrl && (
               <a href={pullUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2">
@@ -187,7 +225,33 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
               onApproveAction={isCaptainHeld ? async (actionId, payload) => handleAction(actionId, payload) : undefined}
             />
           ) : (
-            <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{card.cardUi?.summary || card.body}</p>
+            <>
+              {summaryText && <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{summaryText}</p>}
+              {!summaryText && todo && todoSteps.length === 0 && !secretRequest && !secretLink && card.body && (
+                <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{card.body}</p>
+              )}
+            </>
+          )}
+
+          {todoSteps.length > 0 && (
+            <ol data-section="Steps" className="list-none p-0 space-y-2.5">
+              {todoSteps.map((step, idx) => (
+                <li key={idx} className="flex items-start gap-2.5">
+                  <span aria-hidden="true" className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
+                    {idx + 1}
+                  </span>
+                  <span className="min-w-0 text-[14px] leading-relaxed text-[var(--text-primary)] [overflow-wrap:anywhere]">{step}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+
+          {!isCaptainHeld && secretRequest && (
+            <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/50 px-3 py-1.5 text-[12px] text-[var(--text-muted)]">
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>Secret target:</span>
+              <code className="fleet-inline-code text-[11px]">{secretRequest.scope}/{secretRequest.name}</code>
+            </div>
           )}
 
           {!showVisual && (card.cardUi?.recommendation || card.cardUi?.consequences) && (
@@ -241,6 +305,76 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           />
         )}
 
+        {isCaptainHeld && secretLink && (
+          <form
+            data-fleet-no-annotate
+            method="POST"
+            action={`/api/cards/${encodeURIComponent(card.id)}/open-link`}
+            target="_blank"
+            rel="noopener"
+            className="flex flex-wrap items-center gap-2.5"
+          >
+            <button
+              type="submit"
+              className="fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2 text-[13.5px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <span>{secretLink.label ?? "Open link"}</span>
+            </button>
+            <span className="text-[12px] text-[var(--text-muted)] [overflow-wrap:anywhere]">
+              Opens secret <code className="fleet-inline-code text-[11px]">{secretLink.scope}/{secretLink.name}</code> in a new tab on click
+            </span>
+          </form>
+        )}
+
+        {isCaptainHeld && secretRequest && (
+          <form
+            data-fleet-no-annotate
+            onSubmit={(e) => { e.preventDefault(); void handleSaveSecret(); }}
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 p-3.5 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+              <label htmlFor={secretInputId} className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--text-primary)]">
+                <KeyRound className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                <span>{secretRequest.label ?? "Secret value"}</span>
+              </label>
+              <div className="inline-flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+                <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                  scope: {secretRequest.scope}
+                </span>
+                <code className="fleet-inline-code text-[11px]">{secretRequest.name}</code>
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                id={secretInputId}
+                type="password"
+                autoComplete="new-password"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                disabled={busy}
+                value={secretValue}
+                onChange={(e) => { setSecretValue(e.target.value); if (secretError) setSecretError(null); }}
+                placeholder="Paste secret value..."
+                className="min-h-[44px] sm:min-h-0 flex-1 min-w-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[13.5px] text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--brand)]"
+              />
+              <button
+                type="submit"
+                disabled={busy || (!secretValue && !secretStored)}
+                className="fleet-press inline-flex min-h-[44px] sm:min-h-0 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-4 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-45 cursor-pointer"
+              >
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span>{busy ? "Saving..." : secretStored ? "Mark done" : "Save secret"}</span>
+              </button>
+            </div>
+            {secretError && <p role="alert" className="text-[12.5px] text-[var(--danger)] m-0">{secretError}</p>}
+            <p className="text-[12px] text-[var(--text-muted)] m-0">
+              Write-only: saves straight to Fleet secrets. Never stored in chat, card history, or agent transcripts.
+            </p>
+          </form>
+        )}
+
         {isCaptainHeld && (
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
@@ -273,7 +407,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
                 })}
               </div>
               <div className="flex items-center gap-3 ml-auto">
-                {annotateActive && annotations.length === 0 && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
+                {annotateActive && annotations.length === 0 && !secretRequest && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
                 <div className="relative">
                   <button type="button" disabled={busy} aria-expanded={isSnoozed ? undefined : showSnooze} onClick={() => (isSnoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze((v) => !v))} className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] leading-snug text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Clock className="h-4 w-4 shrink-0" />{isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
                   {snoozePresence.mounted && (
@@ -287,7 +421,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
             </div>
             {!compact && (
               <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || annotations.length > 0) void handleAction(); }} className="fleet-field-shell flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors">
-                <ReplyField composer={composer} label="Decision reply" placeholder={annotations.length > 0 ? `Optional overall note (sent with your ${annotations.length} annotation${annotations.length === 1 ? "" : "s"})...` : "Or reply with direction (wakes worker or Mate)..."} />
+                <ReplyField composer={composer} label="Decision reply" placeholder={annotations.length > 0 ? `Optional overall note (sent with your ${annotations.length} annotation${annotations.length === 1 ? "" : "s"})...` : secretRequest ? "Need help or link expired? Reply to First Mate (do not paste secrets here)..." : "Or reply with direction (wakes worker or Mate)..."} />
                 <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && annotations.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">Send <CornerDownLeft className="h-3.5 w-3.5" /></button>
               </form>
             )}

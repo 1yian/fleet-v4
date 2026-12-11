@@ -173,7 +173,7 @@ function FleetWakeRow({ msg, wake, mateName, enter }: { msg: ChatMessage; wake: 
 function cardDecisionDisplay(msg: ChatMessage) {
   if (!msg.cardReply?.kind) return null;
   const body = displayText(msg.text, msg.attachments ?? []);
-  const label = msg.cardReply.kind === "picked" ? "You picked:" : "You decided:";
+  const label = msg.cardReply.kind === "picked" ? "You picked:" : msg.cardReply.kind === "completed" ? "You completed:" : "You decided:";
   return { label, body };
 }
 

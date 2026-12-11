@@ -3,8 +3,24 @@ import { join } from "node:path";
 
 export interface SecretMeta { readonly scope: string; readonly name: string; readonly masked: string; readonly updatedAt: number; }
 type SecretVault = Record<string, Record<string, { readonly value: string; readonly updatedAt: number }>>;
+export const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u;
 const maskSecret = (v: string) => (v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
 const isGroqKey = (value: unknown): value is string => typeof value === "string" && value.length <= 512 && /^gsk_[A-Za-z0-9._~+/-]+=*$/u.test(value);
+
+export function parseSecretHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 export class SecretStore {
   readonly secretsDir: string;
@@ -33,8 +49,15 @@ export class SecretStore {
   }
 
   private persist() {
-    writeFileSync(this.vaultPath, JSON.stringify(this.vault, null, 2), { mode: 0o600 });
-    try { chmodSync(this.vaultPath, 0o600); } catch {}
+    const staged = `${this.vaultPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    try {
+      writeFileSync(staged, JSON.stringify(this.vault, null, 2), { mode: 0o600 });
+      chmodSync(staged, 0o600);
+      renameSync(staged, this.vaultPath);
+    } catch (error) {
+      rmSync(staged, { force: true });
+      throw error;
+    }
   }
 
   setGroqKey(value: string | undefined) {
@@ -58,11 +81,20 @@ export class SecretStore {
 
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
+    if (!SECRET_NAME_RE.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
     const updatedAt = Date.now();
     (this.vault[cleanScope] ??= {})[cleanName] = { value, updatedAt };
     this.persist();
     return { scope: cleanScope, name: cleanName, masked: maskSecret(value), updatedAt };
+  }
+
+  get(scope: string, name: string): string | undefined {
+    const cleanScope = scope.trim() || "global", cleanName = name.trim();
+    return this.vault[cleanScope]?.[cleanName]?.value;
+  }
+
+  has(scope: string, name: string): boolean {
+    return this.get(scope, name) !== undefined;
   }
 
   delete(scope: string, name: string): boolean {

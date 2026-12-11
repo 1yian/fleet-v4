@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SECRET_NAME_RE } from "../security/secretStore.ts";
 
 export interface LiveBusEvent { readonly type: string; readonly ts: number; readonly data: Record<string, unknown>; }
 type BusListener = (event: LiveBusEvent) => void;
@@ -74,9 +75,24 @@ export const VisualPayloadSchema = z.object({
 });
 export type VisualPayload = z.infer<typeof VisualPayloadSchema>;
 
+export const SecretRefSchema = z.object({
+  scope: z.string().trim().min(1),
+  name: z.string().trim().regex(SECRET_NAME_RE, "Invalid secret name"),
+  label: z.string().trim().min(1).optional(),
+});
+export type SecretRef = z.infer<typeof SecretRefSchema>;
+
+export const CardTodoSchema = z.object({
+  steps: z.array(z.string().trim().min(1)).default([]),
+  secretRequest: SecretRefSchema.optional(),
+  secretLink: SecretRefSchema.optional(),
+});
+export type CardTodo = z.infer<typeof CardTodoSchema>;
+
 export const CardUiPayloadSchema = z.object({
   promptId: z.string().optional(), summary: z.string().optional(), recommendation: z.string().optional(), consequences: z.string().optional(),
   openui: z.string().optional(), canvas: CanvasMetaSchema.optional(),
+  todo: CardTodoSchema.optional(),
   actions: z.array(CardActionSchema).default([]),
   uiState: z.record(z.string(), z.unknown()).default({}),
 });
