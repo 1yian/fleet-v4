@@ -22,6 +22,16 @@ const notFound = (what = "Not found") => json({ error: what }, 404);
 const readJson = <T>(req: Request) => req.json() as Promise<T>;
 const dec = (m: RegExpExecArray, i = 1) => decodeURIComponent(m[i]!);
 
+async function isFleetPageOrigin(origin: string | null, url: URL, port: number | undefined, route: "private" | "voice"): Promise<boolean> {
+  const direct = origin === url.origin && url.protocol === "http:" && Number(url.port || 80) === port;
+  if (direct && (url.hostname === "localhost" || url.hostname === "127.0.0.1" || (route === "voice" && url.hostname === "[::1]"))) return true;
+  if (!direct && !origin?.startsWith("https:")) return false;
+  const self = (await refreshTailscaleStatus())?.Self;
+  const dns = self?.DNSName?.toLowerCase().replace(/\.$/u, "");
+  const host = self?.HostName?.toLowerCase();
+  return (!!dns && origin === `https://${dns}`) || (direct && (url.hostname === dns || url.hostname === (route === "voice" ? host : host?.replace(/\.$/u, ""))));
+}
+
 function triggerSummaries(runtime: FleetRuntime) {
   const { triggers } = runtime.cards;
   const scrub = (text: string) => runtime.scrubber.scrubText(text);
@@ -274,25 +284,16 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const voiceRoute = /^\/api\/voice(?:\/|$)/u.test(url.pathname);
       if (voiceRoute && req.method !== "GET") {
         const origin = req.headers.get("origin");
-        const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-        const self = local && !origin?.startsWith("https:") ? null : (await refreshTailscaleStatus())?.Self;
-        const dns = self?.DNSName?.toLowerCase().replace(/\.$/u, "");
         const loopbackPeer = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(listener.requestIP(req)?.address ?? "");
-        const direct = origin === url.origin && url.protocol === "http:" && Number(url.port || 80) === listener.port && (local || url.hostname === dns || url.hostname === self?.HostName?.toLowerCase());
         const trusted = !!trustedVoiceOrigin && origin === trustedVoiceOrigin && (trustedVoiceOrigin.startsWith("https:") || (origin === url.origin && loopbackPeer));
-        if (!direct && !(dns && origin === `https://${dns}`) && !trusted) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
+        if (!trusted && !(await isFleetPageOrigin(origin, url, listener.port, "voice"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (url.pathname === "/api/voice" && req.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
       }
       const privateRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
       if (privateRoute || attachments) {
         let origin = req.headers.get("origin");
         if (origin === null && req.method === "GET") try { origin = new URL(req.headers.get("referer") ?? "").origin; } catch {}
-        const forbidden = () => Response.json({ error: "Fleet page origin required" }, { status: 403 });
-        if (origin !== url.origin || url.protocol !== "http:" || Number(url.port || 80) !== listener.port) return forbidden();
-        if (!["localhost", "127.0.0.1"].includes(url.hostname)) {
-          const self = (await refreshTailscaleStatus())?.Self;
-          if (![self?.HostName, self?.DNSName].map((n) => n?.toLowerCase().replace(/\.$/u, "")).includes(url.hostname)) return forbidden();
-        }
+        if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (req.method === "OPTIONS") return new Response(null, { status: 204 });
         if (attachments) return attachmentRoute(req, attachments[1]);
         if (req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });

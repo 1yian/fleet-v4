@@ -42,8 +42,8 @@ export function cleanupAttachments(now = Date.now(), root = attachmentRoot) {
   }
 }
 export async function attachmentRoute(req: Request, id?: string, root = attachmentRoot) {
-  const origin = req.headers.get('Origin'), site = req.headers.get('Sec-Fetch-Site');
-  if ((origin !== null && origin !== new URL(req.url).origin) || (site && site !== 'same-origin' && site !== 'none')) return new Response('Forbidden', {status:403});
+  const site = req.headers.get('Sec-Fetch-Site');
+  if (site && site !== 'same-origin' && site !== 'none') return new Response('Forbidden', {status:403});
   if (req.method === 'GET' && id) {
     try {
       const f = lookupAttachment(id, root);
@@ -51,7 +51,6 @@ export async function attachmentRoute(req: Request, id?: string, root = attachme
     } catch { return new Response('Attachment unavailable', {status:404}); }
   }
   if (req.method !== 'POST' || id) return new Response(null, {status:405});
-  if (origin !== new URL(req.url).origin) return new Response("Same-origin upload required", {status:403});
   if (!/^multipart\/form-data\s*;/iu.test(req.headers.get('content-type') ?? '')) return new Response('Expected multipart upload', {status:415});
   let data: FormData;
   try { data = await req.formData(); } catch { return new Response('Invalid upload', {status:400}); }
