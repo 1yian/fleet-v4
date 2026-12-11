@@ -62,7 +62,7 @@ export class InvalidCardAction extends Error {}
 export interface CardReplyMeta {
   readonly id: string; readonly title: string; readonly kind?: "picked" | "decided"; readonly routed?: true;
 }
-const cardReplyArchiveText = (cardReply: CardReplyMeta, text: string) => `From card ${cardReply.id} · ${cardReply.title}\n${text}`;
+const cardReplyArchiveText = (cardReply: Pick<CardReplyMeta, "id" | "title">, text: string) => `From card ${cardReply.id} · ${cardReply.title}\n${text}`;
 const cardDecisionKind = (entry: Entry | undefined): CardReplyMeta["kind"] => entry?.kind === "decision" ? (entry.meta?.decisionKind === "picked" ? "picked" : "decided") : undefined;
 export interface ChatMessage {
   readonly fleetWake?: FleetWake;
@@ -193,7 +193,11 @@ export class FleetRuntime {
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private cardHost = (card: Card, repo: RepoConfig) => this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
   private captainAnchorId = () => this.optchat.memory("firstmate").entries.findLast((entry) => entry.kind === "user")?.i ?? null;
-  private stampAnchor = (text: string, id = this.captainAnchorId()) => id === null ? text : `[Captain chat anchor: #${id}]\n${text}`;
+  private cardAnswerAnchor = (history: readonly Entry[]) => {
+    const id = history.findLast((entry) => entry.by === "captain" && entry.meta?.answerAnchor !== undefined)?.meta?.answerAnchor;
+    return typeof id === "number" ? id : null;
+  };
+  private stampAnchor = (text: string, id: number | null) => id === null ? text : `[Captain chat anchor: #${id}]\n${text}`;
   private async notifyConfig(kind: string, id: string) { await this.diagnostics.run(); this.bus.publish("config.updated", { kind, id }); }
   private closeAndCleanup(cardId: string, result: string, by: string) { const closed = this.cards.closeCard(cardId, result, by); if (closed) this.cleanupCardWorktreeIfPresent(closed.card); return closed; }
   private saveConvMap = () => writeFileSync(this.convMapPath, JSON.stringify(Object.fromEntries([...this.mateConversations].map(([k, v]) => [k, Number(v)])), null, 2), "utf8");
@@ -446,10 +450,11 @@ export class FleetRuntime {
         if (approve && resumeWatch) throw new Error("Cannot combine --approve and --resume-watch.");
         const card = this.cards.get(id);
         if (card?.state !== "held" || card.holder !== mate) throw new Error("Only the current holder may route this hold.");
+        const anchor = () => this.cardAnswerAnchor(this.cards.listEntries(id, false)) ?? this.captainAnchorId();
         if (command === "return") {
           const clean = summary?.trim();
           if (!clean) throw new Error("Return a held card with a guidance summary.");
-          const stamped = this.stampAnchor(this.scrub(clean));
+          const stamped = this.stampAnchor(this.scrub(clean), anchor());
           if (mate !== card.mate) {
             if (approve) throw new Error("Only the owning mate may approve a merge.");
             if (resumeWatch) throw new Error("Only the owning mate may resume a deployment watch.");
@@ -460,7 +465,7 @@ export class FleetRuntime {
           return this.cards.returnWorker(id, mate, stamped, { approve, resumeWatch });
         }
         const parent = this.cards.parentMate(mate);
-        if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment.")) })!;
+        if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
         const text = this.scrub(summary?.trim() || card.cardUi?.summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.title);
         return this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: card.cardUi?.uiState ?? {} }, reason: text, by: mate })!;
       },
@@ -714,15 +719,15 @@ export class FleetRuntime {
     return `Fleet restarted before replying.${incompleteTools.length ? ` Tool work may be incomplete: ${incompleteTools.join(", ")}.` : ""} Continuing: ${msg.text}`;
   }
   private archiveChat(mateId: string, role: ChatMessage["role"], text: string, wake = false, date?: string) {
-    try { this.optchat.append(mateId, role === "user" ? "user" : role === "assistant" ? "talk" : wake ? "notification" : "system", text, date); }
-    catch (e) { this.bus.publish("chat.archive_error", { mateId, reason: this.scrub(String(e)) }); }
+    try { return this.optchat.append(mateId, role === "user" ? "user" : role === "assistant" ? "talk" : wake ? "notification" : "system", text, date).i; }
+    catch (e) { this.bus.publish("chat.archive_error", { mateId, reason: this.scrub(String(e)) }); return null; }
   }
-  private reconcileCardArchive(row: ChatMessage, fresh = false): ChatMessage {
+  private reconcileCardArchive(row: ChatMessage): ChatMessage {
     if (row.archived !== false || !row.cardReply?.kind) return row;
     const text = cardReplyArchiveText(row.cardReply, row.text);
     try {
       const latest = this.optchat.memory(row.mateId).entries.at(-1);
-      if (fresh || latest?.kind !== "user" || latest.text !== text) this.optchat.append(row.mateId, "user", text);
+      if (latest?.kind !== "user" || latest.text !== text) this.optchat.append(row.mateId, "user", text);
       return { ...row, archived: undefined };
     } catch (e) {
       this.bus.publish("chat.archive_error", { mateId: row.mateId, reason: this.scrub(String(e)) });
@@ -776,17 +781,16 @@ export class FleetRuntime {
     const kind = cardDecisionKind(entry);
     const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title), kind, routed: deliver ? undefined : true };
     const row: ChatMessage = {
-      id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: deliver ? id : undefined,
+      id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind && typeof entry.meta?.answerAnchor !== "number" ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: deliver ? id : undefined,
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
-    const msg = !deliver || card.project || card.conversationId ? this.reconcileCardArchive(row, true) : row;
     if (entry.kind === "decision") {
-      if (!this.trySaveCardReply(msg)) return;
+      if (!this.trySaveCardReply(row)) return;
     } else {
-      this.appendChatMessage(mateId, msg);
-      this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, msg.text));
+      this.appendChatMessage(mateId, row);
+      this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, row.text));
     }
-    if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg)).catch((error) => this.reportCardReplyError(msg, error));
+    if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, row)).catch((error) => this.reportCardReplyError(row, error));
   }
 
   private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake && !m.cardReply?.routed); }
@@ -1277,10 +1281,10 @@ export class FleetRuntime {
     if (input.mode === "iterate") {
       if (!feedbackText) return card;
       if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
-      this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${feedbackText}`);
-      const stamped = this.stampAnchor(feedbackText);
+      const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${feedbackText}`);
+      const stamped = this.stampAnchor(feedbackText, answerAnchor);
       const wakeTarget = card.mate || "firstmate";
-      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: stamped, meta: { attachments, annotations, uiState: input.uiState, mode: "iterate" } }, { mate: wakeTarget, note: `${card.id} ${card.title} - captain sent visual feedback (keep card open & revise with \`fleet ui --card ${card.id}\` or act):\n${stamped}`, terminal: true });
+      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: stamped, meta: { attachments, annotations, uiState: input.uiState, mode: "iterate", answerAnchor } }, { mate: wakeTarget, note: `${card.id} ${card.title} - captain sent visual feedback (keep card open & revise with \`fleet ui --card ${card.id}\` or act):\n${stamped}`, terminal: true });
       return this.cards.get(cardId);
     }
     if (card.state !== "held" || card.holder !== "captain") return card;
@@ -1303,33 +1307,34 @@ export class FleetRuntime {
     const incompleteTodoReply = Boolean(todo) && !isSecretSaved && !declining && !(todo?.secretRequest === undefined && action?.effect === "approve");
     const routeToDependents = waitingDeps.length > 0 && !declining && !incompleteTodoReply;
     const repeatQuestion = this.repeatQuestion(this.repeatTarget(resolvedCard), resolvedCard.title, resolvedCard.body, resolvedCard.cardUi, this.cardCanvasSource(resolvedCard), this.cards.repeatTargets(cardId));
-    const decision = { attachments: isSecretSaved ? [] : attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, ...(todo ? { todo: true } : {}) };
-    const beforeAnswer = this.captainAnchorId();
-    const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, ...(todo ? {} : { repeatQuestion }) }, routeToDependents ? null : undefined);
+    const answerAnchor = routeToDependents || card.project || card.conversationId
+      ? this.archiveChat("firstmate", "user", cardReplyArchiveText({ id: card.id, title: this.scrub(card.title) }, this.scrub(summary)))
+      : null;
+    const decisionVerb = declining ? "declined" : "answered";
+    const reason = `Captain ${decisionVerb}: ${summary}`;
+    const directResume = card.directResume && Boolean(card.conversationId);
+    const decision = { attachments: isSecretSaved ? [] : attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, answerAnchor, ...(todo ? { todo: true } : {}) };
+    const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { ...decision, ...(directResume ? { resumeDecision: decisionVerb } : {}) }, ...(todo ? {} : { repeatQuestion }) }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
-    const afterAnswer = this.captainAnchorId();
-    const answerAnchor = afterAnswer !== beforeAnswer ? afterAnswer : null;
     if (card.cardUi && !incompleteTodoReply) this.cards.updateCardUi(cardId, { actions: [], todo: undefined });
-    const resumeOrHold = (reason: string) => {
-      const stamped = this.stampAnchor(reason, answerAnchor);
-      if (card.directResume && card.conversationId) {
-        this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: stamped }, null);
+    const resumeOrHold = () => {
+      if (directResume) {
         this.cards.queue(cardId);
         const claimed = !this.stopped && !this.activeWorkers.has(cardId) ? this.cards.claimCard(cardId) : null;
         if (claimed) void this.runWorkerCard(claimed);
-      } else this.cards.hold(cardId, card.mate, { reason: stamped, by: "captain", initiatedBy: card.mate });
+      } else this.cards.hold(cardId, card.mate, { reason, by: "captain", initiatedBy: card.mate });
     };
-    if (incompleteTodoReply) { this.cards.hold(cardId, "firstmate", { reason: this.stampAnchor(`Captain answered: ${summary}`), by: "captain", initiatedBy: "firstmate" }); return this.cards.get(cardId); }
-    if (declining) { if (standalone) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain"); else resumeOrHold(`Captain declined: ${summary}`); return this.cards.get(cardId); }
-    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: this.stampAnchor(`Captain answered (${cardId} - ${card.title}): ${summary}`, answerAnchor), meta: decision }, null); };
+    if (incompleteTodoReply) { this.cards.hold(cardId, "firstmate", { reason, by: "captain", initiatedBy: "firstmate" }); return this.cards.get(cardId); }
+    if (declining) { if (standalone) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain"); else resumeOrHold(); return this.cards.get(cardId); }
+    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: `Captain answered (${cardId} - ${card.title}): ${summary}`, meta: decision }, null); };
     if (isSecretSaved) {
       if (standalone) { propagate(); this.cards.closeCard(cardId, `${summary}.`, "captain"); return this.cards.get(cardId); }
-      resumeOrHold(`Captain answered: ${summary}`);
+      resumeOrHold();
       return this.cards.get(cardId);
     }
     if (action?.effect === "approve" && standalone) { propagate(); this.cards.closeCard(cardId, `Approved by captain: ${summary}.`, "captain"); return this.cards.get(cardId); }
-    if (standalone && waitingDeps.length > 0) { propagate(); this.cards.closeCard(cardId, `Captain answered: ${summary}`, "captain"); return this.cards.get(cardId); }
-    resumeOrHold(`Captain answered: ${summary}`);
+    if (standalone && waitingDeps.length > 0) { propagate(); this.cards.closeCard(cardId, reason, "captain"); return this.cards.get(cardId); }
+    resumeOrHold();
     return this.cards.get(cardId);
   }
 
@@ -1531,8 +1536,14 @@ export class FleetRuntime {
   }
 
   private bindWorker(card: Card, convKey: string, repo: RepoConfig, worktreePath: string, branchName: string, skills: readonly Skill[]) {
-    this.conversationMeta.set(convKey, { role: "worker", skills, mateId: card.mate, parentId: card.mate, charter: "", memorySummary: "", cardId: card.id, repoId: repo.id, worktreePath, branchName, dispatchCaptainMsgId: card.captainMsgId });
+    const archive = this.optchat.memory("firstmate").entries;
+    let dispatchCaptainMsgId: number | null = null;
+    for (let i = Math.min(card.captainMsgId ?? -1, archive.length - 1); i >= 0; i--) {
+      if (archive[i]?.kind === "user") { dispatchCaptainMsgId = i; break; }
+    }
+    this.conversationMeta.set(convKey, { role: "worker", skills, mateId: card.mate, parentId: card.mate, charter: "", memorySummary: "", cardId: card.id, repoId: repo.id, worktreePath, branchName, dispatchCaptainMsgId });
     this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
+    return dispatchCaptainMsgId;
   }
 
   runWorkerCard = (card: Card, resumeMessage?: string, pendingId?: SubmissionId, restored = false): Promise<void> => {
@@ -1693,16 +1704,20 @@ export class FleetRuntime {
       if (prevRoute?.tier !== sel.tier || prevRoute?.model !== modelLabel) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel}`, meta: { tier: sel.tier, provider: sel.provider, model: modelLabel } });
 
       const history = this.cards.listEntries(card.id, false), hadConversation = Boolean(card.conversationId);
+      const noteText = (entry: Entry | undefined) => {
+        const verb = entry?.meta?.resumeDecision;
+        return entry && (verb === "answered" || verb === "declined") ? `Captain ${verb}: ${entry.text}` : entry?.text;
+      };
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
       const missingConversation = hadConversation && !conv, agent = { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, extensions: this.workerExtensions };
       if (missingConversation) {
-        const log = await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath }), last = this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:shutdown" || e.kind === "reply");
-        resumeMessage = `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${last?.text ?? "(none recorded)"}\n${resumeMessage ?? ""}`;
+        const log = await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath }), last = history.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.meta?.resumeDecision !== undefined);
+        resumeMessage = `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${resumeMessage ?? ""}`;
       }
       if (!conv) { conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent }, BACKGROUND_CONTEXT); this.cards.updateExecution(card.id, { conversationId: String(conv.id) }); }
       else await conv.configure({ maxTurns: null, ...agent }, BACKGROUND_CONTEXT);
       const convKey = (workerConvKey = String(conv.id)), workerTools = new Map<string, ChatToolTrace>();
-      this.bindWorker(card, convKey, repo, worktreePath, branchName, skills);
+      const dispatchAnchor = this.bindWorker(card, convKey, repo, worktreePath, branchName, skills);
       this.activeWorkerAborts.set(card.id, async () => { await conv!.abort(BACKGROUND_CONTEXT).catch(() => {}); });
       watch = await conv.watch(BACKGROUND_CONTEXT);
       let prevSig = `${watch.value.entries.length}:0:0`;
@@ -1711,9 +1726,9 @@ export class FleetRuntime {
       const latestNote = history.findLast((e) => e.by === "captain" || e.by === card.mate || (hadConversation && e.by.startsWith("system:")));
       const anchorStamp = /^(?:Merge approved\. )?\[Captain chat anchor: #(\d+)\]\n/u.exec(latestNote?.text ?? "");
       const noteAnchor = anchorStamp ? this.optchat.memory("firstmate").entries[Number(anchorStamp[1])] : undefined;
-      const resumeAnchor = noteAnchor?.kind === "user" ? noteAnchor.i : this.captainAnchorId();
+      const resumeAnchor = this.cardAnswerAnchor(history) ?? (noteAnchor?.kind === "user" ? noteAnchor.i : this.captainAnchorId());
       const readAnchor = resumeAnchor === null ? "" : `\n\nIf you have not already read captain message #${resumeAnchor}, call captain_zoom(${resumeAnchor}, 1) before acting.`;
-      const anchorLine = card.captainMsgId !== null && card.captainMsgId >= 0 ? `Captain chat anchor: #${card.captainMsgId} (call captain_zoom(${card.captainMsgId}, 1) for exact captain words, or captain_zoom() to browse)` : "";
+      const anchorLine = dispatchAnchor !== null ? `Captain chat anchor: #${dispatchAnchor} (call captain_zoom(${dispatchAnchor}, 1) for exact captain words, or captain_zoom() to browse)` : "";
       const watchHint = card.watch?.reason === "unhealthy"
         ? " If checks still fail after landing, open a revert PR and report regressed with --pr and --evidence instead of closing or re-parking. Only report watching (or done if the window already ended) once live version, health, and smoke pass again."
         : card.watch?.reason === "timeout"
@@ -1722,10 +1737,10 @@ export class FleetRuntime {
       const resumePrompt = resumeMessage ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
         ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`
         : latestNote || hadConversation
-          ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}${latestNote ? `Latest update (${latestNote.by}): ${latestNote.text}\n` : ""}Check the current git/worktree state before continuing.`
+          ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}${latestNote ? `Latest update (${latestNote.by}): ${noteText(latestNote)}\n` : ""}Check the current git/worktree state before continuing.`
           : null);
       const localPrompt = resumePrompt !== null
-        ? (noteAnchor?.kind === "user" && !resumeMessage ? resumePrompt : this.stampAnchor(resumePrompt, resumeAnchor)) + readAnchor
+        ? (noteAnchor?.i === resumeAnchor && !resumeMessage ? resumePrompt : this.stampAnchor(resumePrompt, resumeAnchor)) + readAnchor
         : [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n");
       const baseId = `worker-${card.id}-${card.epoch}`, checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:runner" && e.meta?.workerRun === baseId);
       const restartResumeStep = checkpoint && checkpoint.meta?.restartResume ? Number(checkpoint.meta.continuation) : -1;

@@ -190,6 +190,8 @@ async function verifyJarvisCore() {
   const dispatchAck = "I have your Jarvis refactor instructions.";
   const cardAnswer = "Use the deploy helper from the pilot branch.";
   const answerAck = "I have your pilot branch decision.";
+  const unrelatedMessage = "Separately, update the name of the weekly digest.";
+  const unrelatedAck = "I have your digest request.";
   const directAnswer = "Use the rollback script from the release branch.";
   const directAck = "I have your release branch decision.";
   const dreamerCharterText = "Monitor Core Repo nightly; never track personal medical notes.";
@@ -218,6 +220,7 @@ async function verifyJarvisCore() {
             }
           }
           if (user === exactCaptainPhrase) return fauxAssistantMessage(dispatchAck);
+          if (user === unrelatedMessage) return fauxAssistantMessage(unrelatedAck);
           if (user.startsWith("Captain message from card ") && user.endsWith(cardAnswer)) return fauxAssistantMessage(answerAck);
           if (user.startsWith("Captain message from card ") && user.endsWith(directAnswer)) return fauxAssistantMessage(directAck);
           if (user.includes(`Captain answered: ${directAnswer}`)) {
@@ -231,7 +234,7 @@ async function verifyJarvisCore() {
           if (user.includes("Verify return resumes worker")) {
             return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status blocked --summary "Need deploy helper files"' })], { stopReason: "toolUse" });
           }
-          if (user.includes("Copied deploy files to /tmp/deploy-helper")) {
+          if (user.includes("Blocked worker resume test") && user.includes("Worker suspended by daemon shutdown.")) {
             resumedPrompt = user;
             if (tools === 0) {
               const id = Number(/call captain_zoom\((\d+), 1\) before acting/u.exec(user)?.[1] ?? 0);
@@ -342,16 +345,22 @@ async function verifyJarvisCore() {
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === answerAck), "First Mate card answer acknowledgement");
     const answerId = runtime.optchat.latestId("firstmate") - 1;
     assert(runtime.optchat.zoom("firstmate", answerId + 1, 1) === `${answerId + 1}+1|talk: ${answerAck}`, "First Mate acknowledgement must follow the archived answer");
+    assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated captain request failed");
+    await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === unrelatedAck), "First Mate acknowledgement of unrelated request");
+    const unrelatedId = runtime.optchat.latestId("firstmate") - 1;
+    assert(unrelatedId > answerId && runtime.optchat.zoom("firstmate", unrelatedId, 1) === `${unrelatedId}+1|user: ${unrelatedMessage}`, "Expected a newer unrelated captain entry in the archive");
     const retRes = await runtime.executeAxi(opTok, ["return", blockCard.id, "--summary", "Copied deploy files to /tmp/deploy-helper; continue."]);
     assert(retRes.exitCode === 0 && runtime.cards.get(blockCard.id)?.state === "queued" && runtime.cards.get(blockCard.id)?.holder === "worker", `Expected fleet return to re-queue worker card: ${retRes.stdout}`);
     const returnNote = runtime.cards.listEntries(blockCard.id).at(-1)?.text;
-    assert(returnNote?.startsWith(`[Captain chat anchor: #${answerId}]\n`), `Expected return to point at the card answer: ${returnNote}`);
-    await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
+    assert(returnNote === `[Captain chat anchor: #${answerId}]\nCopied deploy files to /tmp/deploy-helper; continue.`, `Expected return guidance to point at the card answer: ${returnNote}`);
+    const resumedClaim = runtime.cards.claimCard(blockCard.id)!;
+    runtime.cards.suspendWorker(blockCard.id, resumedClaim.epoch);
+    await runtime.runWorkerCard(resumedClaim);
     const doneBlock = runtime.cards.get(blockCard.id)!;
-    assert(doneBlock.state === "done" && doneBlock.conversationId === origConvId && doneBlock.worktreePath === origWorktree && resumedPrompt.includes("Copied deploy files to /tmp/deploy-helper"), `Worker did not resume in place: state=${doneBlock.state} conv=${doneBlock.conversationId}/${origConvId}`);
+    assert(doneBlock.state === "done" && doneBlock.conversationId === origConvId && doneBlock.worktreePath === origWorktree && resumedPrompt.includes("Worker suspended by daemon shutdown."), `Worker did not resume in place: state=${doneBlock.state} conv=${doneBlock.conversationId}/${origConvId}`);
     assert(resumedPrompt.includes(`call captain_zoom(${answerId}, 1) before acting`), `Resume did not instruct the worker to read the new captain answer: ${resumedPrompt}`);
     assert(resumedZoom.includes(`${answerId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${cardAnswer}`), `Resumed worker did not receive the exact captain answer: ${resumedZoom}`);
-    console.log(`  Return after First Mate ack #${answerId + 1}: resume stamp, prompt and worker zoom all point to captain's card answer #${answerId}`);
+    console.log(`  Return after unrelated captain message #${unrelatedId}: worker zoom still points to card answer #${answerId}`);
 
     const directCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Direct answer resume test", body: "Verify return resumes worker" });
     await runtime.runWorkerCard(runtime.cards.claimCard(directCard.id)!);
@@ -359,9 +368,20 @@ async function verifyJarvisCore() {
     assert((await post(`/api/cards/${directCard.id}/resolve`, { actionId: "reply", reply: directAnswer })).ok, "Captain card reply for direct resume failed");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === directAck), "First Mate direct answer acknowledgement");
     const directAnswerId = runtime.optchat.latestId("firstmate") - 1;
-    await until(() => runtime.cards.get(directCard.id)?.workerStatus === "done", "direct worker resume");
+    await until(() => runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.listEntries(directCard.id, false).some((entry) => readReport(entry)?.status === "done" && entry.text === "Read the release answer"), "direct worker completion report and hold");
+    const publicAnswerEntries = runtime.cards.listEntries(directCard.id, false).filter((entry) => entry.by === "captain");
+    assert(publicAnswerEntries.length === 1 && publicAnswerEntries[0]?.kind === "decision" && publicAnswerEntries[0].text === directAnswer, `Expected one public captain decision: ${JSON.stringify(publicAnswerEntries)}`);
     assert(directZoom.includes(`${directAnswerId}+1|user: From card ${directCard.id} · ${directCard.title}\n${directAnswer}`), `Direct resume did not give the worker the exact card answer: ${directZoom}`);
     console.log(`  Direct resume: worker zoom points to captain's card answer #${directAnswerId}, not the acknowledgement`);
+
+    const legacyCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Legacy dispatch anchor", body: "Verify captain_zoom and ready-to-merge", captainMsgId: captainId + 1 });
+    capturedCaptainZoomText = "";
+    dispatchBrowse = "";
+    await runtime.runWorkerCard(runtime.cards.claimCard(legacyCard.id)!);
+    assert(capturedCaptainZoomText.includes(`${captainId}+1|user: ${exactCaptainPhrase}`), `Legacy dispatch prompt did not point to the preceding captain message: ${capturedCaptainZoomText}`);
+    assert(dispatchBrowse.includes(`Dispatch anchor: #${captainId}\n`), `Legacy browse did not show the corrected dispatch anchor: ${dispatchBrowse}`);
+    assert(runtime.cards.get(legacyCard.id)?.captainMsgId === captainId + 1, "Reading the legacy dispatch anchor must not rewrite it");
+    runtime.cards.cancelCard(legacyCard.id, "Cleanup", "captain");
 
     const badCharter = await fetch(`${jarvisUrl}/api/charters/nonexistent`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: "nope" }) });
     assert(badCharter.status === 404, `Expected 404 for unknown charter PUT, got ${badCharter.status}`);
@@ -974,6 +994,7 @@ try {
   else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT);
   else if (process.argv.includes("--bash-policy-only")) await verifyBashPolicy(E2E_ROOT);
   else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
+  else if (process.argv.includes("--jarvis-only")) await verifyJarvisCore();
   else {
     const startedAt = performance.now();
     if (!LIVE) { await verifyDeployWatch(E2E_ROOT, SHOTS); await verifyTriggers(E2E_ROOT); await verifyBashPolicy(E2E_ROOT); await verifyFluidPlacement(); await verifyJarvisCore(); }
