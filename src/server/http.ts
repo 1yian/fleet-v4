@@ -15,6 +15,7 @@ import { parseSecretHttpUrl } from "../security/secretStore.ts";
 import { ensureCanvasSdk } from "../ui/canvas.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
 import { voiceService } from "./voice.ts";
+import type { VoiceSocket } from "./voice-stream.ts";
 
 const CHAT_PAGE_SIZE = 16;
 const validChatClientId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{32}$/u.test(id);
@@ -115,7 +116,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return new Response(res.stdout, { status: res.exitCode === 0 ? 200 : res.exitCode === 2 ? 400 : 422, headers: { "Content-Type": "text/plain; charset=utf-8", ...CORS } });
     }],
     ["GET", /^\/api\/voice$/u, async () => json(await voice.status())],
-    ["GET", /^\/api\/voice\/route$/u, () => json({ route: voice.route() })],
+    ["GET", /^\/api\/voice\/route$/u, () => json(voice.route())],
     ["POST", /^\/api\/voice$/u, async ({ req }) => { await voice.change(await req.json()); return json({ ok: true }); }],
     ["POST", /^\/api\/voice\/transcribe$/u, async ({ req }) => json(await voice.transcribe(req))],
     ["GET", /^\/api\/models$/u, async () => json(await runtime.routingStatus())],
@@ -340,12 +341,24 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/dreamer\/cluster$/u, async ({ req }) => json(await runtime.dreaming.clusterInitiatives((await readJson<{ mate?: string }>(req).catch(() => ({ mate: undefined }))).mate))],
   ];
 
-  const server = Bun.serve({
+  const server = Bun.serve<VoiceSocket>({
     hostname, port, idleTimeout: 120, maxRequestBodySize: maxFileBytes + 65536,
+    websocket: {
+      maxPayloadLength: 3200,
+      idleTimeout: 40,
+      perMessageDeflate: false,
+      open(socket) {
+        try { socket.data.start(socket); }
+        catch (err) { socket.send(JSON.stringify({ kind: "error", error: runtime.scrubber.scrubText(String((err as Error).message)) })); socket.close(); }
+      },
+      message(socket, message) { socket.data.input?.(message); },
+      close(socket) { socket.data.stop?.(); },
+    },
     async fetch(req, listener) {
       const url = new URL(req.url), attachments = /^\/api\/attachments(?:\/([^/]+))?$/u.exec(url.pathname);
       const voiceRoute = /^\/api\/voice(?:\/|$)/u.test(url.pathname);
-      if (voiceRoute && req.method !== "GET") {
+      const liveVoice = url.pathname === "/api/voice/stream";
+      if (voiceRoute && (req.method !== "GET" || liveVoice)) {
         const origin = req.headers.get("origin");
         const loopbackPeer = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(listener.requestIP(req)?.address ?? "");
         const trusted = !!trustedVoiceOrigin && origin === trustedVoiceOrigin && (trustedVoiceOrigin.startsWith("https:") || (origin === url.origin && loopbackPeer));
@@ -372,6 +385,11 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       }
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
       try {
+        if (liveVoice && req.method === "GET") {
+          if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return Response.json({ error: "Expected WebSocket" }, { status: 426 });
+          if (listener.upgrade(req, { data: voice.streamingSocket(url.searchParams.get("route")) })) return;
+          return Response.json({ error: "Could not open a live recording" }, { status: 400 });
+        }
         for (const [method, re, handler] of routes) {
           if (req.method !== method) continue;
           const m = re.exec(url.pathname);

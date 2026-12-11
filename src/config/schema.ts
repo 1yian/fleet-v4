@@ -37,7 +37,8 @@ export const RoutingTierSchema = z.object({ chain: z.array(z.string()).min(1).op
 
 const VoiceModelSchema = z.enum(["nano", "full"]);
 const VoiceSelectionSchema = z.object({ model: VoiceModelSchema, destination: z.string() });
-const VoiceSchema = z.object({ provider: z.enum(["local", "groq"]).default("local"), host: z.string().default(""), active: z.record(z.string(), VoiceSelectionSchema).default({}) });
+export const VoiceProviderSchema = z.enum(["local", "streaming", "groq"]);
+const VoiceSchema = z.object({ provider: VoiceProviderSchema.default("local"), host: z.string().default(""), active: z.record(z.string(), VoiceSelectionSchema).default({}), streamingActive: z.record(z.string(), z.string()).default({}) });
 const FleetConfigInputSchema = z.object({
   voice: VoiceSchema.prefault({}),
   dataDir: z.string().default(""), host: z.string().default("127.0.0.1"), port: z.number().int().positive().default(4100),

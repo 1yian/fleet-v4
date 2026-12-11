@@ -26,7 +26,24 @@ Chromium on p620 sent the same ten-second synthetic English clip three times to 
 
 A separate CUDA phase measurement identified the RTX 3090, took 3.48 s to load and copy 2,242 MiB of weights to the GPU, and 0.45 s to create a session and decode. Model load dominated, not ffmpeg (0.04 s) or single-clip inference. The first Metal run before kernel caches had been exercised was slower (7.24 s direct; an earlier browser run was 8.80 s compared with repeats of 1.28 s and 0.79 s). These are single synthetic clip results, not accuracy benchmarks or guarantees for conversational speech.
 
-## Run the browser check
+## Live dictation
+
+In **Settings > Voice**, choose **Local · Live**, select **maverick**, then **Download** and **Make active** for Nemotron Streaming 0.6B. Tap the microphone in chat and start speaking when the red stop button appears. Fleet shows an evolving preview in the message box. Tap **Stop recording** to add the final text to the editable draft, or **Cancel dictation** to keep the original draft. Fleet does not send the message. The local and Groq finished-clip modes remain available and keep their own settings.
+
+Live dictation uses the 160 ms INT8 [Nemotron model](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) with sherpa-onnx on the selected machine. The browser sends mono PCM over a same-origin WebSocket. Reverse proxies must forward WebSocket upgrades at `/api/voice/stream`. The selected machine needs `uv`, `curl`, `perl`, `tar`, and `shasum`; live dictation does not use `ffmpeg`. The first download is 464 MB. Fleet starts the recognizer before capturing audio, then streams for up to two minutes and does not store the audio.
+
+In three unpaced decoder trials (two 6.625 s clips and one 16.715 s clip), maverick's four-thread CPU runtime used 0.31-0.35 seconds per second of audio, excluding 1.25-1.44 s of startup. The same setup on p620 CPU used 0.56-0.60 seconds per second of audio; the RTX 3090 was not used. The 80 ms Nemotron variant had less headroom (0.60-0.76 on maverick, over 1.0 on p620). The 160 ms variant had one extra word on the short PCM fixture in the direct test and matched the longer clip after ignoring punctuation and spacing. In the paced browser run it transcribed the short clip as expected. This is a small latency and accuracy check, not a general speech benchmark. Maverick is the recommended host because it kept up comfortably without requiring CUDA or an SSH hop when Fleet is running there.
+
+To rerun the live browser check, extract `test_wavs/0.wav` from the [160 ms archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2), then run:
+
+```sh
+bun run build:web
+FLEET_VOICE_WAV=/path/to/0.wav bun e2e/voice-stream.ts
+```
+
+This opt-in check needs `openssl`, Chrome, and Playwright WebKit. It tests at desktop and iPhone viewport sizes over a local HTTPS reverse proxy with a paced audio fixture and real inference. It downloads the model into a temporary Fleet home. Set `FLEET_VOICE_REMOTE=maverick` to exercise SSH or `FLEET_STREAM_BROWSERS=chrome-desktop,chrome-phone` to run just the Chrome checks. Screenshots and the desktop recording go to `artifacts/voice-stream/`.
+
+## Run the finished-clip browser check
 
 Install `uv`, `curl`, `ffmpeg` and `perl` (Fleet uses it for a destination lock that serializes runtime setup, model transfer and deletion across SSH disconnects) on the local and SSH machines. Fleet creates a Python 3.12 environment under each machine's Fleet home (`voice/`, one directory per Fleet machine ID) on the first download. Internet access to Hugging Face and the runtime distribution is needed for setup. Browser recordings are POSTed to Fleet; the local provider pipes them to the selected machine without creating an audio file there. The hosted provider sends the recording to Groq. The mic stops after two minutes.
 
