@@ -1,7 +1,7 @@
 import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, Radio, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
 import { api } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
@@ -152,22 +152,21 @@ function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateNa
 function FleetWakeRow({ msg, wake, mateName, enter }: { msg: ChatMessage; wake: NonNullable<ChatMessage["fleetWake"]>; mateName: string; enter: string }) {
   const status = wake.status === "screening" ? "Screening" : wake.status === "pending" ? "Delivering" : wake.status === "skipped" ? "Skipped" : `Delivered to ${mateName}`;
   const firstNote = msg.text.split("\n", 1)[0]?.replace(/^- /u, "");
-  return <div className={`space-y-1.5 ${enter}`}>
-    <details data-fleet-wake className="group/wake rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-muted)]">
-      <summary className="flex min-h-9 cursor-pointer list-none flex-wrap items-center gap-x-1.5 gap-y-1 rounded-xl px-2.5 py-1.5 hover:bg-[var(--bg-hover)] sm:gap-x-2 [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 group-open/wake:rotate-90" />
-        <Radio aria-hidden="true" className="size-3.5 shrink-0" />
-        <span className="shrink-0 font-medium text-[var(--text-secondary)]">Fleet wake</span>
-        <span className="max-w-full rounded-full border border-[var(--border-hairline)] px-1.5 leading-4.5 [overflow-wrap:anywhere]">{status}</span>
-        <time className="ml-auto shrink-0 tabular-nums sm:order-last" dateTime={new Date(msg.ts).toISOString()}>{fmtTime(msg.ts)}</time>
-        <span className="basis-full truncate pl-10 group-open/wake:hidden sm:min-w-0 sm:flex-1 sm:basis-0 sm:pl-0">{firstNote}</span>
+  return <div className={`space-y-1 ${enter}`}>
+    <details data-fleet-wake className="group/wake text-[11.5px] leading-5 text-[var(--text-muted)]/80">
+      <summary className="-mx-1.5 flex min-w-0 cursor-pointer list-none flex-nowrap items-center gap-x-1 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-muted)] group-open/wake:text-[var(--text-muted)] sm:py-0.5 [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden="true" className="mr-0.5 size-3 shrink-0 opacity-65 transition-transform duration-150 group-open/wake:rotate-90" />
+        <span className="shrink-0">Fleet wake</span>
+        <span className="shrink-0 before:mr-1 before:content-['·'] before:opacity-60">{status}</span>
+        <time className="order-last ml-auto shrink-0 pl-1.5 text-[11px] tabular-nums opacity-85" dateTime={new Date(msg.ts).toISOString()}>{fmtTime(msg.ts)}</time>
+        <span className={`min-w-0 flex-1 truncate opacity-85 group-open/wake:hidden ${firstNote ? "before:mr-1 before:content-['·'] before:opacity-60" : ""}`}>{firstNote}</span>
       </summary>
-      <div className="space-y-2 border-t border-[var(--border-hairline)] px-3 py-2.5 [overflow-wrap:anywhere]">
+      <div className="mt-1.5 ml-1.5 space-y-1.5 border-l border-[var(--border-hairline)] py-0.5 pl-3 text-[12px] leading-relaxed text-[var(--text-muted)] [overflow-wrap:anywhere]">
         {wake.status === "skipped" && <p><strong className="font-medium text-[var(--text-secondary)]">Skip reason:</strong> {wake.reason}</p>}
         <p className="whitespace-pre-wrap text-[var(--text-secondary)]">{msg.text}</p>
       </div>
     </details>
-    {(msg.thinking?.trim() || !!msg.tools?.length) && <div className="ml-4 border-l border-[var(--border-subtle)] pl-3"><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={msg.tools} durationMs={msg.durationMs} /></div>}
+    {(msg.thinking?.trim() || !!msg.tools?.length) && <div className="ml-1.5 border-l border-[var(--border-hairline)] pl-3"><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={msg.tools} durationMs={msg.durationMs} /></div>}
   </div>;
 }
 
@@ -237,14 +236,13 @@ function FleetActivityGroup({ messages, children }: { messages: ChatMessage[]; c
   const wakes = messages.filter((m) => m.fleetWake), skipped = wakes.filter((m) => m.fleetWake?.status === "skipped").length;
   const label = wakes.length ? `${wakes.length} Fleet ${wakes.length === 1 ? "wake" : "wakes"} · ${skipped} skipped` : "Background activity";
   const time = chatTime.formatRange(messages[0]!.ts, messages.at(-1)!.ts).replace(/\s*\u2013\s*/gu, "-");
-  return <details data-fleet-activity className="group/activity rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-muted)]">
-    <summary className="flex min-h-9 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-xl px-2.5 py-1.5 hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden">
-      <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 group-open/activity:rotate-90" />
-      <Radio aria-hidden="true" className="size-3.5 shrink-0" />
-      <span className="font-medium text-[var(--text-secondary)]">{label}</span>
-      <span className="ml-auto shrink-0 tabular-nums">{time}</span>
+  return <details data-fleet-activity className="group/activity text-[11.5px] leading-5 text-[var(--text-muted)]/80">
+    <summary className="-mx-1.5 flex min-w-0 cursor-pointer list-none flex-nowrap items-center gap-x-1 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-muted)] group-open/activity:text-[var(--text-muted)] sm:py-0.5 [&::-webkit-details-marker]:hidden">
+      <ChevronRight aria-hidden="true" className="mr-0.5 size-3 shrink-0 opacity-65 transition-transform duration-150 group-open/activity:rotate-90" />
+      <span className="min-w-0 truncate">{label}</span>
+      <span className="ml-auto shrink-0 pl-1.5 text-[11px] tabular-nums opacity-85">{time}</span>
     </summary>
-    <div className="space-y-2 border-t border-[var(--border-hairline)] p-2.5">{children}</div>
+    <div className="mt-1.5 ml-1.5 space-y-1.5 border-l border-[var(--border-hairline)] py-0.5 pl-3">{children}</div>
   </details>;
 }
 
