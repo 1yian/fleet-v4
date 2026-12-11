@@ -255,6 +255,9 @@ async function verifyJarvisCore() {
   const ordinaryAck = "I have your staging branch reply.";
   const queuedReply = "Use the deploy helper from the canary branch instead.";
   const claimedReply = "Use the deploy helper from the hotfix branch instead.";
+  const expiringReply = "Try the deploy helper from the preview branch.";
+  const postHoldCorrection = "The preview branch was removed. Use the stable deploy helper.";
+  const postHoldAck = "I have your stable deploy instructions.";
   const archiveLog = join(home, "harness", "optchat", "firstmate", "log.jsonl");
   const laterInstruction = "Use the new namespace for the deploy smoke check.";
   const laterAck = "I have your namespace instruction.";
@@ -288,6 +291,7 @@ async function verifyJarvisCore() {
           if (user === exactCaptainPhrase) return fauxAssistantMessage(dispatchAck);
           if (user === unrelatedMessage) return fauxAssistantMessage(unrelatedAck);
           if (user === laterInstruction) return fauxAssistantMessage(laterAck);
+          if (user === postHoldCorrection) return fauxAssistantMessage(postHoldAck);
           if (user.startsWith("Captain message from card ") && user.endsWith(ordinaryReply)) return fauxAssistantMessage(ordinaryAck);
           if (user.startsWith("Captain message from card ") && user.endsWith(cardAnswer)) {
             rmdirSync(archiveLog);
@@ -475,9 +479,28 @@ async function verifyJarvisCore() {
     assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated request after claimed reply failed");
     await until(() => runtime.getChatHistory("firstmate").filter((m) => m.text === unrelatedAck).length === digestAcks + 3, "Unrelated request acknowledgement after claimed reply");
     resumedZoom = "";
-    await runtime.runWorkerCard(claimed);
-    assert(resumedZoom.includes(`${claimedId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${claimedReply}`), `Claimed reply was not the worker's exact zoom target: ${resumedZoom}`);
+    assert(runtime.cards.renewLease(blockCard.id, -1_000) && runtime.reapExpiredLeases() === 1 && runtime.cards.get(blockCard.id)?.state === "queued", "First expired attempt should requeue the handoff");
+    await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
+    assert(resumedZoom.includes(`${claimedId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${claimedReply}`), `Claimed reply was not the exact zoom target after retry: ${resumedZoom}`);
     assert(!runtime.getChatHistory("firstmate").some((m) => m.text === claimedReply), "Claimed reply should not be projected into First Mate chat");
+
+    assert((await runtime.executeAxi(opTok, ["return", blockCard.id, "--summary", "Try the preview helper."])).exitCode === 0, "Return before lease exhaustion failed");
+    assert((await post(`/api/cards/${blockCard.id}/reply`, { text: expiringReply })).ok, "Reply before lease exhaustion failed");
+    const expiringId = runtime.optchat.latestId("firstmate");
+    assert(runtime.optchat.zoom("firstmate", expiringId, 1) === `${expiringId}+1|user: From card ${blockCard.id} · ${blockCard.title}\n${expiringReply}`, "Reply before lease exhaustion was not archived");
+    for (const expectedState of ["queued", "queued", "held"]) {
+      assert(runtime.cards.claimCard(blockCard.id, -1_000) && runtime.reapExpiredLeases() === 1 && runtime.cards.get(blockCard.id)?.state === expectedState, `Expired lease should move the card to ${expectedState}`);
+    }
+    assert((await post("/api/chats/firstmate/messages", { text: postHoldCorrection })).ok, "Correction after lease exhaustion failed");
+    await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === postHoldAck), "First Mate acknowledgement of correction after lease exhaustion");
+    const postHoldId = runtime.optchat.latestId("firstmate") - 1;
+    const afterHoldSummary = "Check the stable helper.";
+    assert((await runtime.executeAxi(opTok, ["return", blockCard.id, "--summary", afterHoldSummary])).exitCode === 0, "Return after terminal lease hold failed");
+    assert(runtime.cards.listEntries(blockCard.id).at(-1)?.text === `[Captain chat anchor: #${postHoldId}]\n${afterHoldSummary}`, "Return after terminal lease hold should point to the new captain correction");
+    resumedZoom = "";
+    await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
+    assert(resumedZoom.includes(`${postHoldId}+1|user: ${postHoldCorrection}`), `Worker zoomed a spent answer after terminal lease hold: ${resumedZoom}`);
+    console.log(`  Retry kept claimed reply #${claimedId}; terminal lease hold retired reply #${expiringId} in favor of correction #${postHoldId}`);
 
     assert((await runtime.executeAxi(opTok, ["return", blockCard.id, "--summary", "Run the smoke check now."])).exitCode === 0, "Independent return failed");
     assert(runtime.cards.get(blockCard.id)?.state === "queued", "Expected the card to wait for claim before correcting the instruction");

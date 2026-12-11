@@ -201,6 +201,7 @@ export class FleetRuntime {
   private workerHandoff(cardId: string) {
     const history = this.cards.listEntries(cardId, false);
     return history.slice(history.findLastIndex((entry) => {
+      if (entry.kind === "escalation" && entry.by.startsWith("system:")) return true;
       const report = readReport(entry);
       return report !== undefined && report.stateAfter !== "running";
     }) + 1);
