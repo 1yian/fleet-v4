@@ -124,7 +124,7 @@ html.fleet-inline body { overflow: visible !important; }
 :where(p, h1, h2, h3, h4, li, td, th) { overflow-wrap: anywhere; }
 :where(img, svg, video, canvas) { max-width: 100%; height: auto; }
 :where(audio) { max-width: 100%; }
-[data-revision] { position: relative; outline: 1px dashed var(--brand-border); outline-offset: 4px; border-radius: 8px; }
+:where(html.fleet-annotate-mode) [data-revision] { position: relative; outline: 1px dashed var(--brand-border); outline-offset: 4px; border-radius: 8px; }
 #fleet-hover-ring { position: fixed; pointer-events: none; z-index: 99990; border: 1.5px dashed var(--brand); background: var(--brand-soft); border-radius: 6px; transition: all 60ms ease; display: none; }
 #fleet-hover-tag { position: absolute; top: -21px; left: 0; background: var(--brand); color: #fff; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .fleet-pin-dot { position: fixed; z-index: 99995; width: 22px; height: 22px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; border: 2px solid var(--bg-canvas); box-shadow: 0 2px 8px rgba(0,0,0,0.3); cursor: pointer; transform: translate(-50%, -50%); }
