@@ -144,6 +144,7 @@ try {
     const pin = page.getByRole("button", { name: "Cancel pin" });
 
     const play = async (video: Locator, label: string) => {
+      await video.evaluate((node: HTMLVideoElement) => { node.loop = true; });
       await waitForMedia(video, "loadedmetadata");
       const rect = await video.boundingBox();
       assert.ok(rect);
