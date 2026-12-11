@@ -207,10 +207,21 @@ try {
       await play(video, label);
       await (label === "Inline Canvas" ? card : dialog).getByText("Review the intro", { exact: true }).click();
       await introPin.waitFor({ state: "visible" });
-      assert.ok(await intro.evaluate((node) => {
-        const { top, bottom } = node.getBoundingClientRect();
-        return top >= 0 && bottom <= window.innerHeight;
-      }), `${label}: selecting the tray row must reveal its heading inside the Canvas`);
+      await intro.evaluate(async (node, label) => {
+        const revealed = () => {
+          const { top, bottom } = node.getBoundingClientRect();
+          return top >= 0 && bottom <= window.innerHeight;
+        };
+        if (revealed()) return;
+        const signal = AbortSignal.timeout(3000);
+        await new Promise<void>((resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            const { top, bottom } = node.getBoundingClientRect();
+            reject(new Error(`${label}: selecting the tray row must reveal its heading inside the Canvas (top=${top}, bottom=${bottom}, viewport=${innerHeight})`));
+          }, { once: true });
+          window.addEventListener("scroll", () => { if (revealed()) resolve(); }, { signal });
+        });
+      }, label);
     };
 
     await playBelowIntro(inlineCanvas, "Inline Canvas");
