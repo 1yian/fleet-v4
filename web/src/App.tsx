@@ -153,8 +153,6 @@ export function App() {
     await api.saveLane({ id, name, parentMateId: "firstmate", description: "", allowedRepos: [], tier: "orchestrator" });
     await refreshBootstrap(); selectView({ kind: "lane", laneId: id });
   };
-  const renameInitiative = useCallback(async (id: string, title: string) => { await api.renameInitiative(id, title); await refreshBootstrap(); }, [refreshBootstrap]);
-  const deleteInitiative = useCallback(async (id: string) => { await api.deleteInitiative(id); await refreshBootstrap(); }, [refreshBootstrap]);
   const activeMateId = view.kind === "chat" ? view.mateId : "firstmate";
   const openCard = useCallback((cardId: string) => selectView({ kind: "card", cardId }), [selectView]);
   const patchChatUi = useCallback(async (messageId: string, patch: Record<string, unknown>) => { await api.patchChatUiState(activeMateId, messageId, patch); }, [activeMateId]);
@@ -170,8 +168,8 @@ export function App() {
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const sharedSidebarProps = {
     view, onSelect: selectView, pulse: data.pulse, lanes: data.config.lanes, cards: data.cards,
-    repos: data.config.repos, hosts: data.config.hosts, initiatives: data.initiatives, navigationPrefs, diagnostics: data.diagnostics, theme,
-    onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")), onCreateLane: handleCreateLane, onRenameInitiative: renameInitiative, onDeleteInitiative: deleteInitiative,
+    repos: data.config.repos, hosts: data.config.hosts, navigationPrefs, diagnostics: data.diagnostics, theme,
+    onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")), onCreateLane: handleCreateLane,
   };
 
   return (

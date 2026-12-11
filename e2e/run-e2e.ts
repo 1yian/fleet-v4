@@ -566,7 +566,13 @@ async function run() {
 
     const [oauthInit, workerCardId] = await Promise.all([dagAndInitiativesPromise, repoAndWorkerPromise, lanesReadyPromise]);
     await page.clickText("aside button", "Engineering"); await page.waitForText("Lane configuration"); await page.waitForText("Ship clean, verified code"); await page.screenshot(join(SHOTS_DIR, "02c-lane-view.png"));
-    await page.waitForText(oauthInit.title); await page.clickText("aside button", "OAuth rollout verification"); await page.waitForText("Needs (2)"); await page.waitForSelector('select[aria-label="Card initiative"]'); await page.screenshot(join(SHOTS_DIR, "02d-initiatives-and-deps.png"));
+    await page.waitForText("OAuth rollout verification");
+    assert(await page.eval<boolean>(`document.querySelector('aside [data-initiative-id]') === null`), "Sidebar must not render initiative groups");
+    await page.clickText("aside button", "OAuth rollout verification");
+    await page.waitForText("Needs (2)");
+    await page.waitForSelector('select[aria-label="Card initiative"]');
+    assert(await page.eval<string>(`(() => { const sel = document.querySelector('select[aria-label="Card initiative"]'); return sel?.options[sel.selectedIndex]?.text ?? ""; })()`) === oauthInit.title, "Card detail must keep initiative assignment");
+    await page.screenshot(join(SHOTS_DIR, "02d-initiatives-and-deps.png"));
     await page.clickText("aside button", "Inbox"); await page.waitForText("Needs you (1)"); await page.waitForText(decisionCard.title); await page.screenshot(join(SHOTS_DIR, "03-inbox.png"));
     for (const label of ["Not now", "In 1 hour"]) await page.clickText("button", label);
     await page.waitForText("Snoozed (1)");

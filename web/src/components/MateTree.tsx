@@ -1,6 +1,6 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Check, Hourglass, Pencil, X } from "lucide-react";
-import type { Card, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
+import { Hourglass } from "lucide-react";
+import type { Card, HostConfig, LaneConfig, RepoConfig } from "../types.ts";
 import { isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph, WatchLabel } from "./CardStatusGlyph.tsx";
@@ -34,7 +34,7 @@ const CardTime = ({ since, tooltip }: { since: number; tooltip: string }) => {
   const label = formatElapsed(useContext(Now) - since);
   return <span title={`${tooltip} · Running for ${label}`} className="shrink-0 whitespace-nowrap text-[11px] font-normal tabular-nums text-[var(--text-muted)]"><span className="sr-only">Running for </span>{label}</span>;
 };
-const isExpanded = (n: NavNode, prefs: Record<string, boolean>) => (prefs[n.key] ?? (n.initiative ? prefs[`initiative:${n.initiative.id}`] : undefined)) !== false;
+const isExpanded = (n: NavNode, prefs: Record<string, boolean>) => prefs[n.key] !== false;
 
 function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequisites"]>; onSelect: (v: NavView) => void }) {
   const blocked = needs.some((n) => n.problem);
@@ -69,19 +69,18 @@ function DependencyRail({ rail }: { rail: NonNullable<NavNode["rail"]> }) {
   </span>;
 }
 
-export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, initiatives, view, onSelect, onRenameInitiative, onDeleteInitiative, prefs, save, showClosed }: {
+export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, view, onSelect, prefs, save, showClosed }: {
   lanes: LaneConfig[]; cards: Card[];
-  repos: RepoConfig[]; hosts: HostConfig[]; initiatives: Initiative[]; prefs: Record<string, boolean>; save: (k: string, v: boolean) => void;
+  repos: RepoConfig[]; hosts: HostConfig[]; prefs: Record<string, boolean>; save: (k: string, v: boolean) => void;
   showClosed: boolean; view: NavView; onSelect: (v: NavView) => void;
-  onRenameInitiative?: (id: string, title: string) => Promise<void>; onDeleteInitiative?: (id: string) => Promise<void>;
 }) {
-  const [editingInitKey, setEditingInitKey] = useState<string | null>(null), [editTitle, setEditTitle] = useState(""), [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
+  const [closedLimits, setClosedLimits] = useState<Record<string, number>>({});
   const shownChildren = useCallback((n: NavNode) => {
-    if (!n.project && !n.initiative) return n.children;
+    if (!n.project) return n.children;
     const h = n.children.findIndex((r) => r.card && isClosed(r.card));
     return h < 0 ? n.children : n.children.slice(0, h + (closedLimits[n.key] ?? CLOSED_PAGE_SIZE));
   }, [closedLimits]);
-  const root = useMemo(() => navigationTree(lanes, cards, initiatives, repos, showClosed), [lanes, cards, initiatives, repos, showClosed]);
+  const root = useMemo(() => navigationTree(lanes, cards, repos, showClosed), [lanes, cards, repos, showClosed]);
   const hostLabels = useMemo(() => new Map(hosts.map(({ id, label }) => [id, label])), [hosts]);
   const clockActive = useMemo(() => cards.some((c) => c.state === "running"), [cards]);
   const hostLabel = (id: string) => hostLabels.get(id) ?? (id || "local");
@@ -91,7 +90,7 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
     if (!children.length) return null;
     return (
       <Collapsible open={expanded}>
-        <ul inert={!expanded} style={n.initiative ? { marginLeft: dotX(0) - 0.5 } : undefined} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
+        <ul inert={!expanded} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
           {children.map(row)}
           {children.length < n.children.length && <li><button type="button" onClick={() => setClosedLimits((p) => ({ ...p, [n.key]: (p[n.key] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))} className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">Show older…</button></li>}
         </ul>
@@ -103,7 +102,7 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
   );
 
   function row(n: NavNode): ReactNode {
-    const { card, lane, project, initiative, rail } = n, expanded = isExpanded(n, prefs);
+    const { card, lane, project, rail } = n, expanded = isExpanded(n, prefs);
     if (card) {
       const active = view.kind === "card" && view.cardId === card.id, status = n.status!, needs = n.prerequisites ?? [];
       const prerequisite = rail?.incoming ? needs[0]! : undefined;
@@ -133,36 +132,6 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
         </li>
       );
     }
-    if (initiative) {
-      const status = n.status;
-      const allClosed = n.cardCount > 0 && n.closedCount === n.cardCount;
-      const tooltip = [initiative.title, status ? CARD_STATUS_LABELS[status] : null, initiative.summary || null].filter(Boolean).join(" · ");
-      return (
-        <li key={n.key} data-initiative-id={initiative.id} data-initiative-status={status}>
-          <div className="group flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 text-[var(--text-secondary)]">
-            {editingInitKey === n.key ? (
-              <form onSubmit={(e) => { e.preventDefault(); const t = editTitle.trim(); setEditingInitKey(null); if (t && onRenameInitiative) void onRenameInitiative(initiative.id, t); }} className="flex flex-1 min-w-0 items-center gap-1 py-1 pl-2 pr-1.5">
-                <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setEditingInitKey(null); }} autoFocus className="w-full min-w-0 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[12.5px] text-[var(--text-primary)] focus:outline-none" />
-                <button type="submit" aria-label="Save initiative name" className="p-1 text-[var(--ok)] hover:bg-[var(--bg-active)] rounded cursor-pointer"><Check size={13} /></button>
-              </form>
-            ) : (
-              <>
-                <button type="button" onClick={() => save(n.key, !expanded)} aria-expanded={expanded} title={tooltip} style={{ paddingLeft: dotInset(0) }} className="fleet-press flex flex-1 min-w-0 items-center gap-1.5 py-1.5 pr-1.5 text-left text-[13px] cursor-pointer">
-                  {status && <span className="flex shrink-0"><CardStatusGlyph status={status} rollup /></span>}
-                  <span className={`truncate font-medium ${allClosed ? "text-[var(--text-muted)]" : "text-[var(--text-primary)]/90"}`}>{n.title}</span>
-                </button>
-                <div className="hidden group-hover:flex group-focus-within:flex items-center pr-1.5 gap-0.5">
-                  {onRenameInitiative && <button type="button" title="Rename initiative" aria-label={`Rename ${n.title}`} onClick={() => { setEditTitle(initiative.title); setEditingInitKey(n.key); }} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] cursor-pointer"><Pencil size={12} /></button>}
-                  {onDeleteInitiative && <button type="button" title="Ungroup cards (keeps all cards)" aria-label={`Ungroup ${n.title}`} onClick={() => void onDeleteInitiative(initiative.id)} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-active)] cursor-pointer"><X size={12} /></button>}
-                </div>
-              </>
-            )}
-            {toggleBtn(n, expanded, "initiative ")}
-          </div>
-          {renderChildren(n, expanded)}
-        </li>
-      );
-    }
     const target: NavView | null = project ? (project.id === null ? null : { kind: "project", projectId: project.id, mateId: project.mateId }) : lane ? { kind: "lane", laneId: lane.id } : null;
     const active = project ? view.kind === "project" && view.projectId === project.id && view.mateId === project.mateId : lane && ((view.kind === "chat" && view.mateId === lane.id) || (view.kind === "lane" && view.laneId === lane.id));
     const machine = project?.id != null ? (project.hostId !== undefined ? (project.hostId ? hostLabel(project.hostId) : "Automatic") : "Not configured") : null;
@@ -180,5 +149,5 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
       </li>
     );
   }
-  return <nav aria-label="Lane, project, initiative, and card hierarchy"><RunningClock active={clockActive}><ul className="space-y-0.5">{root.children.map(row)}</ul></RunningClock></nav>;
+  return <nav aria-label="Lane, project, and card hierarchy"><RunningClock active={clockActive}><ul className="space-y-0.5">{root.children.map(row)}</ul></RunningClock></nav>;
 });
