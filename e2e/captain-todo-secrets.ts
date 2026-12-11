@@ -24,6 +24,8 @@ const plainTodoTitle = "Sign in to Cox dealer portal";
 const blockedSecretTitle = "Save backup webhook secret";
 const staleSecretTitle = "Save rotated signing secret";
 const escalationTitle = "Confirm dealer portal access";
+const helpTitle = "Sign in to the vendor portal";
+const delegatedTitle = "Lane needs a signing token";
 const savedAck = "Got it - E8__VINSOLUTIONS_CALL_TRACKING_SECRET is saved in Cleo secrets and ready for workers.";
 const expiredAck = "Understood - I will ask for a fresh reveal link.";
 
@@ -354,6 +356,56 @@ try {
   });
   assert.equal(stuckReply.status, 200);
   assert.deepEqual(runtime.cards.get(escalationCard.id)?.cardUi?.actions.map((a) => a.id), ["done"], "A to-do keeps its Done action after a help reply");
+
+  const helpDep = runtime.cards.create({ mate: "firstmate", title: "Portal sync worker", body: "Needs the captain to sign in." });
+  const helpEmit = await runtime.executeAxi(mateToken, ["emit", "--title", helpTitle, "--step", "Sign in to the portal", "--blocks", helpDep.id]);
+  assert.match(helpEmit.stdout, /status: surfaced/u, helpEmit.stdout);
+  const helpCard = runtime.cards.list().find((c) => c.title === helpTitle)!;
+  const helpReply = await fetch(`${baseUrl}/api/cards/${helpCard.id}/resolve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ promptId: helpCard.cardUi?.promptId, reply: "I cannot sign in." }),
+  });
+  assert.equal(helpReply.status, 200);
+  assert.equal(runtime.cards.get(helpCard.id)?.state, "held", "A help reply must not close a manual to-do");
+  assert.equal(runtime.cards.get(helpCard.id)?.holder, "firstmate");
+  assert.equal(runtime.cards.get(helpDep.id)?.state, "waiting", "A help reply must not unblock the waiter");
+
+  const lane = runtime.cards.create({ mate: "ops", title: delegatedTitle, body: "Lane work needing a captain secret.", state: "held", holder: "ops" });
+  runtime.cards.hold(lane.id, "firstmate", { by: "ops", reason: "Needs a captain secret." });
+  const delegatedArgs = ["emit", "--card", lane.id, "--title", delegatedTitle, "--step", "Paste the token", "--secret-scope", secretScope, "--secret-name", "DELEGATED_TOKEN"];
+  assert.match((await runtime.executeAxi(mateToken, delegatedArgs)).stdout, /status: surfaced/u);
+  await fetch(`${baseUrl}/api/cards/${lane.id}/resolve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ promptId: runtime.cards.get(lane.id)?.cardUi?.promptId, reply: "Link expired." }),
+  });
+  assert.equal(runtime.cards.get(lane.id)?.holder, "firstmate", "The issuer keeps a delegated request after a help reply");
+  assert.match((await runtime.executeAxi(mateToken, delegatedArgs)).stdout, /status: surfaced/u, "First Mate can reissue a delegated secret request");
+  const delegatedSave = await fetch(`${baseUrl}/api/secrets`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cardId: lane.id, promptId: runtime.cards.get(lane.id)?.cardUi?.promptId, value: "delegated-token-value" }),
+  });
+  assert.equal(delegatedSave.status, 201);
+  assert.equal(runtime.cards.get(lane.id)?.cardUi?.todo, undefined, "A completed secret request is consumed on a returning card");
+  assert.deepEqual(runtime.cards.get(lane.id)?.cardUi?.actions, []);
+
+  for (const protoScope of ["constructor", "__proto__"]) {
+    const protoEmit = await runtime.executeAxi(mateToken, ["emit", "--title", `Secret in ${protoScope}`, "--step", "Paste it", "--secret-scope", protoScope, "--secret-name", "PORTAL_TOKEN"]);
+    assert.match(protoEmit.stdout, /status: surfaced/u, protoEmit.stdout);
+    const protoCard: { id: string; cardUi?: { promptId?: string } | null } = runtime.cards.list().find((c) => c.title === `Secret in ${protoScope}`)!;
+    const protoSave: Response = await fetch(`${baseUrl}/api/secrets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cardId: protoCard.id, promptId: protoCard.cardUi?.promptId, value: `value-for-${protoScope}` }),
+    });
+    assert.equal(protoSave.status, 201);
+    assert.equal(runtime.secretStore.get(protoScope, "PORTAL_TOKEN"), `value-for-${protoScope}`);
+    const persisted = JSON.parse(readFileSync(runtime.secretStore.vaultPath, "utf8")) as Record<string, Record<string, { value: string }>>;
+    assert.equal(Object.hasOwn(persisted, protoScope) ? persisted[protoScope]?.PORTAL_TOKEN?.value : undefined, `value-for-${protoScope}`, `Scope ${protoScope} must persist as an own vault bucket`);
+    assert.equal(runtime.cards.get(protoCard.id)?.state, "done");
+  }
 
   assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join("; ")}`);
 

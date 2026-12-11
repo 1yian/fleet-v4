@@ -1278,13 +1278,13 @@ export class FleetRuntime {
     const standalone = card.kindSource === "mate:emit" || (!card.project && !card.conversationId);
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
     const declining = !isSecretSaved && (action?.effect === "decline" || action?.declines);
-    const incompleteSecretReply = Boolean(todo?.secretRequest) && !isSecretSaved;
-    const routeToDependents = waitingDeps.length > 0 && !declining && !incompleteSecretReply;
+    const incompleteTodoReply = Boolean(todo) && !isSecretSaved && !declining && !(todo?.secretRequest === undefined && action?.effect === "approve");
+    const routeToDependents = waitingDeps.length > 0 && !declining && !incompleteTodoReply;
     const repeatQuestion = this.repeatQuestion(this.repeatTarget(resolvedCard), resolvedCard.title, resolvedCard.body, resolvedCard.cardUi, this.cardCanvasSource(resolvedCard), this.cards.repeatTargets(cardId));
     const decision = { attachments: isSecretSaved ? [] : attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, ...(todo ? { todo: true } : {}) };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, ...(todo ? {} : { repeatQuestion }) }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
-    if (card.cardUi && !todo) this.cards.updateCardUi(cardId, { actions: [] });
+    if (card.cardUi && !incompleteTodoReply) this.cards.updateCardUi(cardId, { actions: [], todo: undefined });
     const resumeOrHold = (reason: string) => {
       const stamped = this.stampAnchor(reason);
       if (card.directResume && card.conversationId) {
@@ -1293,7 +1293,7 @@ export class FleetRuntime {
         if (claimed) void this.runWorkerCard(claimed, stamped);
       } else this.cards.hold(cardId, card.mate, { reason: stamped, by: "captain", initiatedBy: card.mate });
     };
-    if (incompleteSecretReply) { this.cards.hold(cardId, card.mate, { reason: this.stampAnchor(`Captain answered: ${summary}`), by: "captain", initiatedBy: card.mate }); return this.cards.get(cardId); }
+    if (incompleteTodoReply) { this.cards.hold(cardId, "firstmate", { reason: this.stampAnchor(`Captain answered: ${summary}`), by: "captain", initiatedBy: "firstmate" }); return this.cards.get(cardId); }
     if (declining) { if (standalone) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain"); else resumeOrHold(`Captain declined: ${summary}`); return this.cards.get(cardId); }
     const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: this.stampAnchor(`Captain answered (${cardId} - ${card.title}): ${summary}`), meta: decision }, null); };
     if (isSecretSaved) {

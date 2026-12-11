@@ -482,7 +482,7 @@ export class CardStore {
       const existing = this.get(id);
       if (!existing) return null;
       const by = opts?.by ?? "system:board";
-      const ownerReturn = holder === existing.mate && (SYSTEM_ACTORS.has(by) || by === `worker:${id}` || by === "captain");
+      const ownerReturn = (holder === existing.mate || (holder === "firstmate" && by === "captain")) && (SYSTEM_ACTORS.has(by) || by === `worker:${id}` || by === "captain");
       if (holder === "captain" || !ownerReturn) this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
       if (existing.state !== "held" && holder !== existing.mate) throw new Error("Hold with the card's mate first.");
       if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") this.addEntry(id, { by, kind: "status", text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}` });
