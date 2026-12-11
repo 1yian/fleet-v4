@@ -29,7 +29,7 @@ export async function createFleetInstance(opts?: {
     const lane = configStore.get().lanes.find((l) => l.id === owner);
     if (!configStore.getRepo(project) || (owner !== "firstmate" && (!lane || (lane.allowedRepos.length && !lane.allowedRepos.includes(project))))) throw Error("Project unavailable to trigger owner");
   }, (text) => scrubber.scrubText(text));
-  const router = new ModelRouter(cfg), decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
+  const router = await ModelRouter.create(cfg), decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
   const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming, peerDiscovery: opts?.peerDiscovery, pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs, compactTokenThreshold: opts?.compactTokenThreshold, cacheColdMs: opts?.cacheColdMs, coldCompactMinTokens: opts?.coldCompactMinTokens, dreamEveryNTurns: opts?.dreamEveryNTurns, dreamEveryNCards: opts?.dreamEveryNCards, optchatBudget: opts?.optchatBudget, staleCardThresholdMs: opts?.staleCardThresholdMs, bashPolicy: opts?.bashPolicy, workerToolLeaseMs: opts?.workerToolLeaseMs });
   opts?.beforeStart?.(runtime);
