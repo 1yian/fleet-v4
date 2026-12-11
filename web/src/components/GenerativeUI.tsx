@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Expand, RefreshCw, Send, X } from "lucide-react";
 import { Renderer } from "@openuidev/react-lang";
@@ -52,18 +52,18 @@ function CanvasIframe({
   const sizing = useRef<{ pending?: { height: number; from: string; width: number }; rejected?: string }>({});
   const [ready, setReady] = useState(false);
   const [initialTheme] = useState(currentTheme);
-  const [initialInactive] = useState(inactive);
   const mode = expanded ? "expanded" : "inline";
-  const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}${initialInactive ? "&inactive=1" : ""}`;
+  const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}`;
   const latestRef = useRef({ annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch });
   latestRef.current = { annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch };
 
   const post = (msg: Record<string, unknown>) => { iframeRef.current?.contentWindow?.postMessage({ ...msg, channel }, "*"); };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | undefined;
       if (!d || d.channel !== channel || ev.source !== iframeRef.current?.contentWindow) return;
+      if (d.type === "fleet:media-startup") post({ type: "fleet:media-startup", inactive: latestRef.current.inactive });
       if (!expanded && d.type === "fleet:resize" && typeof d.height === "number" && typeof d.viewportHeight === "number" && typeof d.viewportWidth === "number") {
         const { viewportHeight, viewportWidth } = d;
         const nextHeight = Math.min(20_000, Math.max(140, Math.ceil(d.height)));
@@ -88,7 +88,6 @@ function CanvasIframe({
         post({ type: "fleet:init-state", state: latestRef.current.uiState });
         post({ type: "fleet:annotate-mode", enabled: latestRef.current.annotateEnabled });
         post({ type: "fleet:pins", pins: latestRef.current.pins });
-        post({ type: "fleet:media-inactive", inactive: latestRef.current.inactive });
       }
       if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") latestRef.current.onStatePatch(d.patch as Record<string, unknown>);
       if (d.type === "fleet:pin-request") {
@@ -113,7 +112,7 @@ function CanvasIframe({
 
   useEffect(() => { post({ type: "fleet:annotate-mode", enabled: annotateEnabled }); }, [annotateEnabled]);
   useEffect(() => { post({ type: "fleet:pins", pins }); }, [pins]);
-  useEffect(() => { post({ type: "fleet:media-inactive", inactive }); }, [inactive]);
+  useLayoutEffect(() => { post({ type: "fleet:media-inactive", inactive }); }, [inactive]);
   useEffect(() => {
     const obs = new MutationObserver(() => post({ type: "fleet:theme", theme: currentTheme() }));
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });

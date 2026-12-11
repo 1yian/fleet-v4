@@ -140,7 +140,8 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   if (isInline) document.documentElement.classList.add("fleet-inline");
   let state = {};
   let annotateMode = true;
-  let mediaInactive = params.get("inactive") === "1";
+  let mediaInactive = channel && window.parent !== window ? null : false;
+  const startupPlayback = new Set();
   let pins = [];
   let pointerDown = null;
   let suppressNextClick = false;
@@ -321,9 +322,18 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
       document.documentElement.classList.toggle("fleet-annotate-mode", annotateMode);
       if (!annotateMode) ring.style.display = "none";
     }
-    if (d.type === "fleet:media-inactive" && ev.source === window.parent) {
-      mediaInactive = d.inactive === true;
-      if (mediaInactive) document.querySelectorAll("video, audio").forEach((media) => media.pause());
+    if (ev.source === window.parent) {
+      if (d.type === "fleet:media-startup" && mediaInactive === null) {
+        mediaInactive = d.inactive === true;
+        if (!mediaInactive) startupPlayback.forEach((media) => {
+          if (media.isConnected) media.play().catch(() => {});
+        });
+        startupPlayback.clear();
+      }
+      if (d.type === "fleet:media-inactive" && mediaInactive !== null) {
+        mediaInactive = d.inactive === true;
+        if (mediaInactive) document.querySelectorAll("video, audio").forEach((media) => media.pause());
+      }
     }
     if (d.type === "fleet:pins" && Array.isArray(d.pins)) { pins = d.pins; renderPins(); }
     if (d.type === "fleet:scroll-pin" && d.selector) {
@@ -340,8 +350,12 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   window.addEventListener("resize", () => { renderPins(); reportHeight(); });
   document.addEventListener("DOMContentLoaded", () => { reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
   document.addEventListener("play", (ev) => {
-    if (mediaInactive && ev.target instanceof HTMLMediaElement) ev.target.pause();
+    const media = ev.target;
+    if (mediaInactive === false || !(media instanceof HTMLMediaElement) || media.paused) return;
+    if (mediaInactive === null) startupPlayback.add(media);
+    media.pause();
   }, true);
+  if (mediaInactive === null) post({ type: "fleet:media-startup" });
   document.addEventListener("loadedmetadata", () => { reportHeight(); renderPins(); }, true);
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => { reportHeight(); renderPins(); });

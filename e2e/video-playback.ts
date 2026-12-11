@@ -47,15 +47,16 @@ const html = `<!doctype html><html><body>
 </body></html>`;
 
 const previewRevision = `<h2>Revised preview</h2>
-  <video muted src="${clip}" preload="auto"></video>
+  <video muted loop src="${clip}" preload="auto"></video>
   <script>
     const preview = document.querySelector('video');
+    document.addEventListener('DOMContentLoaded', () => { preview.dataset.domReady = ''; });
     preview.addEventListener('canplay', () => preview.play().catch(() => {}).finally(() => {
       preview.dataset.attempted = '';
     }), { once: true });
     preview.addEventListener('timeupdate', () => { preview.dataset.lastTime = String(preview.currentTime); });
   </script>
-  <img src="/api/attachments/media-demo/delayed.png" alt="">`;
+  <script defer src="/api/attachments/media-demo/delayed.js"></script>`;
 
 const sampleWav = () => {
   const rate = 8000, samples = rate;
@@ -251,22 +252,50 @@ try {
       });
     });
     const delayed = Promise.withResolvers<void>();
-    await page.route("**/delayed.png", async (route) => { await delayed.promise; await route.abort(); });
+    await page.route("**/delayed.js", async (route) => {
+      await delayed.promise;
+      await route.fulfill({ contentType: "application/javascript", body: "" });
+    });
+    const assertInactivePreview = async () => {
+      await waitForMedia(expandedCanvas.locator("video"), "timeupdate");
+      const hiddenPreview = await inlineCanvas.locator("video[data-attempted]").evaluate((video: HTMLVideoElement) => ({
+        domReady: video.hasAttribute("data-dom-ready"), paused: video.paused, time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
+      }));
+      assert.deepEqual(hiddenPreview, { domReady: false, paused: true, time: 0, lastTime: 0 });
+    };
+    const changeActivityDuringNavigation = async (navigate: Locator, transition: Locator) => {
+      const inlineRevision = (url: URL) => url.pathname === `/api/canvas/${encodeURIComponent(canvas.scopeId)}/2` && url.searchParams.get("mode") === "inline";
+      const response = Promise.withResolvers<void>();
+      await page.route(inlineRevision, async (route) => {
+        await response.promise;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await Promise.all([page.waitForRequest((request) => inlineRevision(new URL(request.url()))), navigate.click()]);
+        await transition.click();
+      } finally {
+        response.resolve();
+      }
+    };
     try {
       await expand.click();
       const revise = await axi(["ui", "--card", emittedCard.id, "--html", previewRevision]);
       assert.ok(revise.ok, await revise.text());
       await dialog.getByRole("button", { name: /^v2\b/u }).click();
-      await expandedCanvas.getByRole("heading", { name: "Revised preview" }).waitFor({ state: "attached" });
-      await inlineCanvas.getByRole("heading", { name: "Revised preview" }).waitFor({ state: "attached" });
-      await waitForMedia(expandedCanvas.locator("video"), "timeupdate");
-      const hiddenPreview = await inlineCanvas.locator("video[data-attempted]").evaluate((video: HTMLVideoElement) => ({
-        loaded: document.readyState === "complete", paused: video.paused, time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
-      }));
-      assert.deepEqual(hiddenPreview, { loaded: false, paused: true, time: 0, lastTime: 0 });
+      await assertInactivePreview();
       await close.click();
       assert.ok(await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.paused));
       assert.equal(await requestPlayback(inlineCanvasVideo), true);
+
+      await card.getByRole("button", { name: "v1", exact: true }).click();
+      await changeActivityDuringNavigation(card.getByRole("button", { name: "v2", exact: true }), expand);
+      await assertInactivePreview();
+
+      await dialog.getByRole("button", { name: /^v1\b/u }).click();
+      await changeActivityDuringNavigation(dialog.getByRole("button", { name: /^v2\b/u }), close);
+      const activePreview = inlineCanvas.locator("video[data-attempted]");
+      await waitForMedia(activePreview, "timeupdate");
+      assert.equal(await activePreview.getAttribute("data-dom-ready"), null);
     } finally {
       delayed.resolve();
     }
