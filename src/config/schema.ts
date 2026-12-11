@@ -51,8 +51,9 @@ const FleetConfigInputSchema = z.object({
 });
 export const fleetConfigSchema = (voiceHosts: (hosts: HostConfig[]) => HostConfig[]) => FleetConfigInputSchema.transform(config => {
   const hosts = voiceHosts(config.hosts);
-  const active = Object.fromEntries(Object.entries(config.voice.active).flatMap(([id, selection]) =>
-    hosts.some(host => host.id === id && voiceDestination(host) === selection.destination) ? [[id, selection] as const] : []));
-  return { ...config, voice: { ...config.voice, active } };
+  const matchesDestination = (id: string, destination: string) => hosts.some(host => host.id === id && voiceDestination(host) === destination);
+  const active = Object.fromEntries(Object.entries(config.voice.active).filter(([id, selection]) => matchesDestination(id, selection.destination)));
+  const streamingActive = Object.fromEntries(Object.entries(config.voice.streamingActive).filter(([id, destination]) => matchesDestination(id, destination)));
+  return { ...config, voice: { ...config.voice, active, streamingActive } };
 });
 export type FleetConfig = z.infer<ReturnType<typeof fleetConfigSchema>>;

@@ -7,6 +7,7 @@ import { streamVoice, type VoiceSocket } from "./voice-stream.ts";
 const onlineCode = await Bun.file(new URL("./voice-online.py", import.meta.url)).text();
 const archive = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25";
 const archiveDigest = "0ae73a41cd51599dc7cac9ac083d9d35de53d762ca45923505fde47a3751814b";
+const partialPaths = (id: Model) => `"$root/${id}.part"${id === "nemotron" ? ` "$root/${archive}"` : ""}`;
 
 const models = {
   nano: { name: "Transcribe 2 Nano", slug: "cohere-transcribe-2.0-nano", bytes: 527797280 },
@@ -108,7 +109,7 @@ export function voiceService(runtime: FleetRuntime) {
     const setup = runtimeState === "stale" ? "stale" : runtimeState === "current" ? "current" : "none", vram = Number(gpu?.split(",").at(-1)), gpuName = gpu?.replace(/,\s*\d+$/u, "");
     const jobReady = !!job?.error && !!os && !busy && (job.model ? files.split("\n")[ids.indexOf(job.model)]?.trim() === "ready" : job.streaming === snap.streaming && setup === "current");
     if (jobReady && host && downloads.get(host.id) === job) downloads.delete(host.id);
-    const shown = jobReady ? undefined : job;
+    const shown = !jobReady && snap.provider !== "groq" && job?.streaming === snap.streaming ? job : undefined;
     const recommended = !os || snap.streaming ? undefined : backend === "cuda" && vram >= 8192 ? "full" : "nano";
     return {
       route: snap.route, provider: snap.provider, observed: !!os, setup, busy, host: snap.id, destination: host ? dest(host) : "", active: snap.model,
@@ -153,7 +154,7 @@ export function voiceService(runtime: FleetRuntime) {
           const body = `set -eu; cd "$root"; ${under('"$root/use.lock"', "EX", 120, "A recording is using the voice runtime. Try the download again.", `set -eu; cd "$root"; ${setup}`)}; ${id === "nemotron" ? installModel : clipDownload(id)}`;
           void run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 5, transferBusy, body)}`, undefined, 1_800_000).then(() => { if (downloads.get(slot) === job) downloads.delete(slot); bump(); }, e => { job.error = String(e.message ?? e); bump(); });
         } else if (b.action === "discard") {
-          await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, `rm -f "$root/${id}.part"`)}`);
+          await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, `rm -rf ${partialPaths(id)}`)}`);
           downloads.delete(slot);
           bump();
         } else if (b.action === "activate") {
@@ -172,7 +173,7 @@ export function voiceService(runtime: FleetRuntime) {
             runtime.configStore.update({ voice: { ...latest, [field]: remaining } });
           }
           try {
-            await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, under('"$root/use.lock"', "EX", 3, "A recording is using this model. Try deleting again.", `rm -rf "$root/${modelPath(id)}" "$root/${id}.part"`))}`);
+            await run(host, `mkdir -p "$root"; ${under('"$root/lock"', "EX", 3, transferBusy, under('"$root/use.lock"', "EX", 3, "A recording is using this model. Try deleting again.", `rm -rf "$root/${modelPath(id)}" ${partialPaths(id)}`))}`);
             downloads.delete(slot);
           } catch (e) {
             if (wasActive) throw Error(`Fleet cleared the active model selection, but could not finish deleting the model: ${(e as Error).message}`);

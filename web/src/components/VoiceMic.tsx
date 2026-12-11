@@ -56,16 +56,18 @@ export function VoiceMic({ onText, onPreview, label = "Dictate message", route: 
       meter = window.setInterval(() => { analyser.getByteTimeDomainData(points); setLevel(Math.min(1, Math.max(...points.map(p => Math.abs(p-128))) / 48)); }, 90);
       stream.getAudioTracks().forEach(track => track.addEventListener("ended", () => fail(Error("The microphone disconnected. Try recording again.")), { once: true }));
       if (route.streaming) {
-        let stoppedAt = 0;
-        void resumed.then(() => { if (!control.signal.aborted && ctx.state !== "running") fail(Error("The microphone could not start. Try recording again.")); });
-        const flush = await streamCapture({ route: route.route, context: ctx, source, signal: control.signal,
-          onPartial: text => onPreview?.(text), onError: fail, onStopped: release,
-          onFinal: text => { onText(text, performance.now() - stoppedAt); cancel(); },
-        });
-        stop.current = () => {
-          stoppedAt = performance.now(); setState("transcribing"); flush();
+        let stoppedAt: number | undefined;
+        const settling = () => {
+          if (stoppedAt !== undefined) return;
+          stoppedAt = performance.now(); setState("transcribing");
           finalLimit = window.setTimeout(() => fail(Error("The live transcript did not finish. Try recording again.")), 10_000);
         };
+        void resumed.then(() => { if (!control.signal.aborted && ctx.state !== "running") fail(Error("The microphone could not start. Try recording again.")); });
+        const flush = await streamCapture({ route: route.route, context: ctx, source, signal: control.signal,
+          onPartial: text => onPreview?.(text), onError: fail, onStopped: () => { settling(); release(); },
+          onFinal: text => { onText(text, stoppedAt === undefined ? 0 : performance.now() - stoppedAt); cancel(); },
+        });
+        stop.current = () => { settling(); flush(); };
         limit = window.setTimeout(stop.current, 120_000);
         setState("recording"); return;
       }

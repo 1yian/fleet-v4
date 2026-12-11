@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:https";
@@ -7,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, devices, webkit, type Page } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
+import type { HostConfig } from "../src/config/schema.ts";
 import { runOnHost, shellQuote } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { findChromeBinary } from "./cdp.ts";
@@ -15,76 +17,81 @@ const fixture = resolve(process.env.FLEET_VOICE_WAV ?? "artifacts/voice-stream/s
 const results = resolve("artifacts/voice-stream");
 const expected = "after early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels";
 const normalize = (text: string) => text.toLowerCase().match(/[a-z]+/gu)?.join(" ");
-const home = mkdtempSync(join(tmpdir(), "fleet-stream-e2e-"));
-const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
-const target = process.env.FLEET_VOICE_REMOTE;
-const local = runtime.configStore.getLocalHost();
-const remote = target ? { ...local, id: "voice-remote", label: target, sshTarget: target } : undefined;
-if (remote) {
-  const temp = await runOnHost(remote, "mktemp -d /tmp/fleet-stream-e2e.XXXXXXXX");
-  remote.fleetHome = temp.stdout.trim().split("\n").at(-1) ?? "";
-  assert(temp.ok && /^\/tmp\/fleet-stream-e2e\.\w+$/u.test(remote.fleetHome), "Could not set up isolated remote voice directory");
-  runtime.configStore.update({ hosts: [remote] });
-}
 const sample = Uint8Array.from(await Bun.file(fixture).bytes());
+assert(sample.length > 0, "Voice fixture is empty");
 mkdirSync(results, { recursive: true });
-const cert = join(home, "cert.pem"), key = join(home, "key.pem");
-const openssl = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost"], { stderr: "ignore" });
-assert.equal(openssl.exitCode, 0);
-let listenerPort: number;
-const proxy = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (incoming, outgoing) => {
-  const upstream = request({ host: "127.0.0.1", port: listenerPort, path: incoming.url, method: incoming.method, headers: incoming.headers }, response => {
-    outgoing.writeHead(response.statusCode ?? 502, response.headers);
-    response.pipe(outgoing);
-    outgoing.on("close", () => response.destroy());
-  });
-  upstream.on("error", () => outgoing.destroy());
-  incoming.pipe(upstream);
-});
-proxy.on("upgrade", (req, socket, head) => {
-  const upstream = connect(listenerPort, "127.0.0.1", () => {
-    upstream.write(`${req.method} ${req.url} HTTP/1.1\r\n${req.rawHeaders.reduce((headers, value, i) => headers + value + (i % 2 ? "\r\n" : ": "), "")}\r\n`);
-    upstream.write(head);
-    socket.pipe(upstream).pipe(socket);
-  });
-  upstream.on("error", () => socket.destroy());
-  socket.on("error", () => upstream.destroy());
-  socket.on("close", () => upstream.destroy());
-  upstream.on("close", () => socket.destroy());
-});
-await new Promise<void>(done => proxy.listen(0, "127.0.0.1", done));
-const address = proxy.address();
-assert(address && typeof address !== "string");
-const url = `https://127.0.0.1:${address.port}`;
-process.env.FLEET_VOICE_ORIGIN = url;
-const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
-listenerPort = server.port!;
-
-async function install(page: Page) {
-  await page.goto(url);
-  await page.getByRole("textbox", { name: "Message First Mate" }).waitFor();
-  const menu = page.getByRole("button", { name: "Open navigation", exact: true });
-  if (await menu.isVisible()) await menu.click();
-  await page.getByRole("button", { name: "Settings", exact: true }).first().click();
-  await page.getByRole("button", { name: "Voice", exact: true }).click();
-  const provider = page.getByLabel("Transcription provider");
-  await provider.selectOption("streaming");
-  if (remote) await page.getByLabel("Voice machine").selectOption(remote.id);
-  await page.getByRole("button", { name: "Download Nemotron Streaming 0.6B" }).click();
-  const active = page.getByRole("button", { name: "Make active", exact: true });
-  try { await active.click({ timeout: 120_000 }); }
-  catch (error) { throw Error((await page.getByRole("alert").allTextContents()).join(" ") || "Model did not download.", { cause: error }); }
-  await page.getByText("Active", { exact: true }).waitFor();
-  await provider.selectOption("groq");
-  await page.getByLabel("Groq API key").waitFor();
-  await provider.selectOption("local");
-  await page.getByText("Transcribe 2 Nano", { exact: true }).waitFor();
-  await provider.selectOption("streaming");
-  await page.getByText("Active", { exact: true }).waitFor();
-}
-
-const variants = (process.env.FLEET_STREAM_BROWSERS ?? "chrome-desktop,chrome-phone,webkit-desktop,webkit-phone").split(",");
+const home = mkdtempSync(join(tmpdir(), "fleet-stream-e2e-"));
+let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
+let remote: HostConfig | undefined;
+let proxy: ReturnType<typeof createServer> | undefined;
+let server: ReturnType<typeof startFleetHttpServer> | undefined;
 try {
+  runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
+  const cert = join(home, "cert.pem"), key = join(home, "key.pem");
+  const openssl = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost"], { stderr: "ignore" });
+  assert.equal(openssl.exitCode, 0);
+  const target = process.env.FLEET_VOICE_REMOTE;
+  if (target) {
+    const host = { ...runtime.configStore.getLocalHost(), id: "voice-remote", label: target, sshTarget: target };
+    const temp = await runOnHost(host, "mktemp -d /tmp/fleet-stream-e2e.XXXXXXXX");
+    const fleetHome = temp.stdout.trim().split("\n").at(-1) ?? "";
+    if (/^\/tmp\/fleet-stream-e2e\.\w+$/u.test(fleetHome)) remote = { ...host, fleetHome };
+    assert(temp.ok && remote, "Could not set up isolated remote voice directory");
+    runtime.configStore.update({ hosts: [remote] });
+  }
+  let listenerPort: number;
+  proxy = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (incoming, outgoing) => {
+    const upstream = request({ host: "127.0.0.1", port: listenerPort, path: incoming.url, method: incoming.method, headers: incoming.headers }, response => {
+      outgoing.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(outgoing);
+      outgoing.on("close", () => response.destroy());
+    });
+    upstream.on("error", () => outgoing.destroy());
+    incoming.pipe(upstream);
+  });
+  proxy.on("upgrade", (req, socket, head) => {
+    const upstream = connect(listenerPort, "127.0.0.1", () => {
+      upstream.write(`${req.method} ${req.url} HTTP/1.1\r\n${req.rawHeaders.reduce((headers, value, i) => headers + value + (i % 2 ? "\r\n" : ": "), "")}\r\n`);
+      upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+    socket.on("close", () => upstream.destroy());
+    upstream.on("close", () => socket.destroy());
+  });
+  await once(proxy.listen(0, "127.0.0.1"), "listening");
+  const address = proxy.address();
+  assert(address && typeof address !== "string");
+  const url = `https://127.0.0.1:${address.port}`;
+  process.env.FLEET_VOICE_ORIGIN = url;
+  server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+  listenerPort = server.port!;
+
+  async function install(page: Page) {
+    await page.goto(url);
+    await page.getByRole("textbox", { name: "Message First Mate" }).waitFor();
+    const menu = page.getByRole("button", { name: "Open navigation", exact: true });
+    if (await menu.isVisible()) await menu.click();
+    await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+    await page.getByRole("button", { name: "Voice", exact: true }).click();
+    const provider = page.getByLabel("Transcription provider");
+    await provider.selectOption("streaming");
+    if (remote) await page.getByLabel("Voice machine").selectOption(remote.id);
+    await page.getByRole("button", { name: "Download Nemotron Streaming 0.6B" }).click();
+    const active = page.getByRole("button", { name: "Make active", exact: true });
+    try { await active.click({ timeout: 120_000 }); }
+    catch (error) { throw Error((await page.getByRole("alert").allTextContents()).join(" ") || "Model did not download.", { cause: error }); }
+    await page.getByText("Active", { exact: true }).waitFor();
+    await provider.selectOption("groq");
+    await page.getByLabel("Groq API key").waitFor();
+    await provider.selectOption("local");
+    await page.getByText("Transcribe 2 Nano", { exact: true }).waitFor();
+    await provider.selectOption("streaming");
+    await page.getByText("Active", { exact: true }).waitFor();
+  }
+
+  const variants = (process.env.FLEET_STREAM_BROWSERS ?? "chrome-desktop,chrome-phone,webkit-desktop,webkit-phone").split(",");
   const rejected = await fetch(`http://127.0.0.1:${listenerPort}/api/voice/stream`, { headers: { Origin: "https://other.example" } });
   assert.equal(rejected.status, 403);
   for (const [index, name] of variants.entries()) {
@@ -188,10 +195,18 @@ try {
     } finally { await browser.close(); }
   }
 } finally {
-  proxy.close();
-  server.stop(true);
-  if (remote) await runOnHost(remote, `rm -rf ${shellQuote(remote.fleetHome)}`);
-  await runtime.stop();
-  runtime.cards.close();
-  rmSync(home, { recursive: true, force: true });
+  try {
+    proxy?.close();
+    server?.stop(true);
+    if (remote) {
+      const cleanup = await runOnHost(remote, `rm -rf ${shellQuote(remote.fleetHome)}`);
+      assert(cleanup.ok, `Could not remove isolated remote voice directory: ${cleanup.stderr}`);
+    }
+  } finally {
+    try { await runtime?.stop(); }
+    finally {
+      try { runtime?.cards.close(); }
+      finally { rmSync(home, { recursive: true, force: true }); }
+    }
+  }
 }

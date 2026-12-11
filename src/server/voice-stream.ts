@@ -7,12 +7,15 @@ const event = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("final"), text: z.string() }),
 ]);
 
+const frameBytes = 3200;
+const maxFrames = 1200;
+
 export type VoiceSocket = { start: (socket: ServerWebSocket<VoiceSocket>) => void; input?: (frame: string | Buffer) => void; stop?: () => void };
 
 export function streamVoice(socket: ServerWebSocket<VoiceSocket>, argv: string[], frame: string, released: () => void, scrub: (text: string) => string) {
   const proc = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 150_000 });
   const stderr = new Response(proc.stderr).text();
-  let phase: "loading" | "recording" | "finishing" | "closed" = "loading", bytes = 0;
+  let phase: "loading" | "recording" | "finishing" | "closed" = "loading", frames = 0;
   const finish = (error?: string) => {
     if (phase === "closed") return;
     phase = "closed";
@@ -23,14 +26,21 @@ export function streamVoice(socket: ServerWebSocket<VoiceSocket>, argv: string[]
   const closed = () => phase === "closed";
   socket.data.stop = () => finish();
   socket.data.input = message => {
-    if (phase === "closed") return;
+    if (phase === "closed" || phase === "finishing") return;
     try {
-      if (phase === "recording" && message === "stop") { phase = "finishing"; proc.stdin.end(); return; }
-      if (phase !== "recording" || typeof message === "string" || message.length !== 3200 || (bytes += message.length) > 3_840_000) {
+      if (phase !== "recording" || (message !== "stop" && (typeof message === "string" || message.length !== frameBytes))) {
         finish("Invalid streaming audio. Try recording again."); return;
       }
-      proc.stdin.write(message);
-      proc.stdin.flush();
+      if (message !== "stop") {
+        proc.stdin.write(message);
+        proc.stdin.flush();
+        frames++;
+      }
+      if (message === "stop" || frames === maxFrames) {
+        phase = "finishing";
+        proc.stdin.end();
+        socket.send(JSON.stringify({ kind: "stopped" }));
+      }
     } catch { finish("Lost the streaming recognizer. Try recording again."); }
   };
   void (async () => {
