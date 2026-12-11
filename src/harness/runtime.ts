@@ -137,7 +137,7 @@ export class FleetRuntime {
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>(); private readonly chatMessages = new Map<string, ChatMessage[]>();
   private readonly liveStreams = new Map<string, LiveStreamState>();
   private readonly activeWorkers = new Map<string, Promise<void>>(); private readonly deferredCleanup = new Set<string>();
-  private readonly inFlightWorkerTools = new Map<string, Set<string>>();
+  private readonly inFlightWorkerTools = new Map<string, Map<string, number>>();
   private readonly workerCheckpoints = new Map<string, () => void>(); private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
   private readonly workerLeaseRenewers = new Map<string, (leaseMs: number, immediate?: boolean) => void>();
   private readonly workerLogByCard = new Map<string, ChatMessage[]>(); private readonly dreamerAlerts = new Map<string, string[]>();
@@ -251,6 +251,7 @@ export class FleetRuntime {
       const m = this.conversationMeta.get(convId);
       if (m?.role === "mate") this.setLiveStream({ ...this.getLiveStream(m.mateId), busy: true, activeTools: [...map.values()] });
     };
+    const toolLeaseMs = (args: Record<string, unknown>) => { const timeoutSec = typeof args.timeout === "number" && Number.isFinite(args.timeout) && args.timeout > 0 ? Math.min(args.timeout, 2_147_483) : 0; return Math.max(WORKER_TOOL_LEASE_MS, Math.ceil(timeoutSec * 1000) + 60_000); };
     const renewIfWorker = (convId: string, ms: number) => { const m = this.conversationMeta.get(convId); if (m?.role === "worker" && m.cardId) this.workerLeaseRenewers.get(m.cardId)?.(ms, true); };
 
     const baseExt = createPiBaseExtension({
@@ -260,13 +261,13 @@ export class FleetRuntime {
         getMeta: (id) => this.conversationMeta.get(id), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
         onToolStart: (convId, info) => {
           const m = this.conversationMeta.get(convId);
-          if (m?.role === "worker" && m.cardId) { let set = this.inFlightWorkerTools.get(m.cardId); if (!set) { set = new Set(); this.inFlightWorkerTools.set(m.cardId, set); } set.add(info.id); }
+          if (m?.role === "worker" && m.cardId) { let map = this.inFlightWorkerTools.get(m.cardId); if (!map) { map = new Map(); this.inFlightWorkerTools.set(m.cardId, map); } map.set(info.id, Date.now() + toolLeaseMs(info.args)); }
           renewIfWorker(convId, WORKER_TOOL_LEASE_MS);
           updateTools(convId, (map) => { const shell = info.name === "bash" && typeof info.args.command === "string" ? this.scrub(info.args.command) : undefined; map.set(info.id, { id: info.id, name: info.name, parentCallId: info.parentCallId, status: "running", summary: this.scrub(summarizeToolCall(info.name, shell === undefined ? info.args : { command: shell })), input: shell ?? this.scrub(JSON.stringify(info.args, null, 2)).slice(0, 4000), output: "", startedAt: Date.now() }); });
         },
         onToolEnd: (convId, info) => {
           const m = this.conversationMeta.get(convId);
-          if (m?.role === "worker" && m.cardId) { const set = this.inFlightWorkerTools.get(m.cardId); set?.delete(info.id); if (set && set.size === 0) this.inFlightWorkerTools.delete(m.cardId); }
+          if (m?.role === "worker" && m.cardId) { const map = this.inFlightWorkerTools.get(m.cardId); map?.delete(info.id); if (map && map.size === 0) this.inFlightWorkerTools.delete(m.cardId); }
           renewIfWorker(convId, WORKER_ACTIVE_LEASE_MS);
           updateTools(convId, (map) => { const prev = map.get(info.id), now = Date.now(); map.set(info.id, { id: info.id, name: info.name, parentCallId: prev?.parentCallId, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrub(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1, actions: prev?.actions }); });
         },
@@ -1422,7 +1423,7 @@ export class FleetRuntime {
   private async driveWorker(card: Card, resumeMessage: string | undefined, pendingId: SubmissionId | undefined, restored: boolean): Promise<void> {
     let workspace: Card | null = null;
     let lastRenewAt = 0, watch: Awaited<ReturnType<Conversation["watch"]>> | undefined, workerConvKey: string | undefined, stopMonitor: (() => void) | undefined;
-    const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < 5_000)) return; lastRenewAt = now; this.cards.renewLease(card.id, leaseMs); };
+    const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < 5_000)) return; lastRenewAt = now; const inFlight = this.inFlightWorkerTools.get(card.id), floorMs = inFlight && inFlight.size > 0 ? Math.max(...inFlight.values()) - now : 0; this.cards.renewLease(card.id, Math.max(leaseMs, floorMs)); };
     this.workerLeaseRenewers.set(card.id, renew); renew(WORKER_ACTIVE_LEASE_MS, true);
     this.workerCheckpoints.set(card.id, () => {
       const view = watch?.value, last = view && (generationSnapshot(view).partialText || [...view.entries].reverse().map((e) => (AssistantEntry.is(e) ? extractBlocks(e.model?.[0]?.content, "text") : "")).find(Boolean));
