@@ -146,17 +146,25 @@ export class ModelRouter {
     this.piTiersPath = expandHome(config.piTiersPath);
     for (const base of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), piVertexProvider(dirname(authPath))]) {
       const builtins = base.getModels();
-      const chatModels = catalog.getProvider(base.id)?.getModels().flatMap(({ id, api, name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens }) => {
+      const chatById = new Map(builtins.map((model) => [model.id, model]));
+      for (const { id, api, baseUrl, name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens, compat, promptCache, samplingParams, samplingParamsByThinkingLevel } of catalog.getProvider(base.id)?.getModels() ?? []) {
         const existing = builtins.find((model) => model.id === id);
-        const transport = existing ?? builtins.find((model) => model.api === api);
-        if (!transport || transport.api !== api) return [];
-        return [{ ...existing, provider: base.id, id, api, baseUrl: transport.baseUrl, name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens }];
-      });
-      const provider: Provider = chatModels ? {
+        const transport = (existing ? [existing] : builtins).find((model) => model.api === api && model.baseUrl === baseUrl);
+        if (!transport) continue;
+        chatById.set(id, {
+          ...existing, provider: base.id, id, api: transport.api, baseUrl: transport.baseUrl,
+          name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens,
+          compat: compat ?? existing?.compat, promptCache: promptCache ?? existing?.promptCache,
+          samplingParams: samplingParams ?? existing?.samplingParams,
+          samplingParamsByThinkingLevel: samplingParamsByThinkingLevel ?? existing?.samplingParamsByThinkingLevel,
+        });
+      }
+      const chatModels = [...chatById.values()];
+      const provider: Provider = {
         ...base,
         getModels: () => chatModels,
         getAllModels: () => [...chatModels, ...(base.getAllModels?.() ?? []).filter((model) => !isModelType(model, "chat"))],
-      } : base;
+      };
       this.providerTemplates.set(provider.id, provider);
       this.models.setProvider(this.observe(provider));
     }

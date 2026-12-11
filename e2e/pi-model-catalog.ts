@@ -22,15 +22,19 @@ try {
     id: astra, name: title, provider: "openai-codex", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api",
     reasoning: true, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 400_000, maxTokens: 32_768,
     headers: { "X-Catalog-Probe": "fixture" },
+    compat: { supportsMidConvoSystemMessages: true, supportsToolSearch: true },
+    promptCache: { short: 300 }, samplingParams: { temperature: 0.25 }, samplingParamsByThinkingLevel: { low: { top_p: 0.5 } },
   };
+  const gateway = "https://catalog.example.invalid";
   await Bun.write(join(home, "models-store.json"), JSON.stringify({ "openai-codex": {
     checkedAt: Date.now(), lastModified: Date.UTC(2100, 0, 1), models: [
       catalogEntry,
+      { ...catalogEntry, id: "gateway-catalog-probe", name: "Gateway Catalog Probe", baseUrl: gateway },
       { ...catalogEntry, id: "unsupported-catalog-probe", name: "Unsupported Catalog Probe", api: "openai-responses" },
     ],
   } }));
   await Bun.write(modelsPath, JSON.stringify({ providers: {
-    "openai-codex": { baseUrl: "https://catalog.example.invalid" },
+    "openai-codex": { models: [{ id: "gpt-6.2-astra", name: "Incompatible Deep Override", api: "openai-responses", baseUrl: gateway }] },
     anthropic: { models: [{ id: "unsigned-catalog-probe", name: "Unsigned Catalog Probe" }] },
   } }));
   for (const key of Object.keys(process.env)) if (key.startsWith("ANTHROPIC_")) delete process.env[key];
@@ -45,7 +49,7 @@ try {
   await page.waitForSelector(quick);
   await page.clickText(`${quick} button`, "Edit");
   await page.clickText(`${quick} button`, "Add model");
-  for (const probe of ["Unsigned Catalog Probe", "Unsupported Catalog Probe"]) {
+  for (const probe of ["Unsigned Catalog Probe", "Gateway Catalog Probe", "Unsupported Catalog Probe", "Incompatible Deep Override"]) {
     await page.fill(search, probe);
     await page.waitForText("No connected models match");
     await page.fill(search, "Astra");
@@ -78,10 +82,16 @@ try {
         assert.equal(model?.baseUrl, "https://chatgpt.com/backend-api");
         assert.ok(!Object.keys(model?.headers ?? {}).some((header) => header.toLowerCase() === "x-catalog-probe"));
       }
+      assert.ok(!models.some((model) => model.id === "gateway-catalog-probe" || model.id === "unsupported-catalog-probe"));
+      const native = models.find((model) => model.id === astra);
+      assert.deepEqual(native?.compat, { supportsMidConvoSystemMessages: true, supportsToolSearch: true });
+      assert.deepEqual(native?.promptCache, { short: 300 });
+      assert.deepEqual(native?.samplingParams, { temperature: 0.25 });
+      assert.deepEqual(native?.samplingParamsByThinkingLevel, { low: { top_p: 0.5 } });
     }
   }
   assert.deepEqual(page.errors, []);
-  console.info("Pi catalog: cached Astra appears and saves, Deep stays on 6.2, unsigned and unsupported models stay hidden, Fleet transport is preserved");
+  console.info("Pi catalog: native cached Astra saves, incompatible models stay hidden, Deep stays on Fleet's 6.2, and native metadata is preserved");
 } finally {
   await page?.close();
   server?.stop(true);
