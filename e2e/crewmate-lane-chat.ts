@@ -20,14 +20,15 @@ writeFileSync(join(repoPath, "README.md"), "# Demo App\n");
 execFileSync("git", ["add", "."], { cwd: repoPath });
 execFileSync("git", ["commit", "-m", "init"], { cwd: repoPath });
 
-const holdEntered = Promise.withResolvers<void>();
+let holdEntered = false;
 const holdRelease = Promise.withResolvers<void>();
+const auditPr = "https://github.com/fleet-test/demo-app/pull/7";
 const gateServer = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   idleTimeout: 120,
   async fetch() {
-    holdEntered.resolve();
+    holdEntered = true;
     await holdRelease.promise;
     return new Response("gate-released");
   },
@@ -57,7 +58,7 @@ try {
     startScheduler: false,
     pollIntervalMs: 30,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
-      scenario(text, round) {
+      scenario(text, round, { lastToolResult }) {
         if (text.includes("Check lane composer flow")) {
           if (round === 0) {
             return fauxAssistantMessage([
@@ -78,13 +79,14 @@ try {
             return fauxAssistantMessage([
               fauxThinking("Reporting done."),
               { type: "text", text: "README headings look clean." },
-              fauxToolCall("bash", { command: "fleet-worker report --status done --summary 'README verified'" }),
+              fauxToolCall("bash", { command: `fleet-worker report --status done --summary 'README verified' --pr ${auditPr}` }),
             ], { stopReason: "toolUse" });
           }
           return fauxAssistantMessage("README headings look clean.");
         }
         if (text.includes("Which file did you audit?")) {
-          return fauxAssistantMessage("I audited README.md in the demo-app repository.");
+          if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: "printf closed-card-shell-ran" })], { stopReason: "toolUse" });
+          return fauxAssistantMessage(lastToolResult.includes("closed-card-shell-ran") ? "Closed-card shell unexpectedly ran." : "I audited README.md in the demo-app repository.");
         }
         if (text.includes("Live voice fixes")) {
           if (round === 0) {
@@ -107,6 +109,23 @@ try {
   await runtime.start();
   await runtime.addOrCloneRepo({ id: "demo-app", name: "Demo App", source: repoPath, useDirectPath: true });
 
+  const prerequisite = runtime.cards.create({ mate: "frontend", title: "Pending prerequisite", body: "Wait for approval." });
+  const waitingCard = await runtime.dispatchCard({ mate: "frontend", project: "demo-app", title: "Gated work", body: "Do not start before approval.", needs: [prerequisite.id] });
+  const decisionCard = runtime.cards.create({
+    mate: "firstmate", holder: "captain", state: "held", project: "demo-app", title: "Review changes", body: "Review before returning the worker.",
+    cardUi: { actions: [{ id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" }], uiState: {} },
+  });
+  for (const [cardId, state] of [[waitingCard.id, "waiting"], [decisionCard.id, "held"]] as const) {
+    const res = await fetch(`${baseUrl}/api/cards/${cardId}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Here is context, not an approval." }) });
+    assert.equal(res.status, 200, `Chat adds context to a ${state} card`);
+    const { card } = await res.json() as { card: { state: string; holder: string; cardUi?: { actions: { id: string }[] } } };
+    assert.equal(card.state, state, "Chat cannot start a gated worker");
+    if (state === "held") {
+      assert.equal(card.holder, "captain", "Chat cannot transfer the captain's hold");
+      assert.equal(card.cardUi?.actions[0]?.id, "approve", "Chat preserves the pending approval action");
+    }
+  }
+
   const finishedCard = await runtime.dispatchCard({
     mate: "frontend",
     project: "demo-app",
@@ -122,7 +141,7 @@ try {
     title: "Live voice fixes",
     body: "Live voice fixes.",
   });
-  await holdEntered.promise;
+  await waitUntil(() => holdEntered, "running worker to reach HTTP gate");
   await waitUntil(() => Boolean(runtime!.cards.get(runningCard.id)?.conversationId), "running card conv");
 
   page = await CdpPage.launch({ userDataDir: join(home, "chrome") });
@@ -156,16 +175,19 @@ try {
 
   await page.fill(`textarea[placeholder="Message ${runningCard.id}..."]`, "Also check Safari dark mode");
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
+  await page.waitFor(`performance.getEntriesByName(location.origin + ${JSON.stringify(`/api/cards/${runningCard.id}/messages`)}).some(entry => entry.responseStatus === 200)`, "worker accepted the steer before releasing the gate");
   holdRelease.resolve();
   await page.waitForText("Confirmed Safari dark mode checks are included.");
 
   await page.clickSelector('main header button[aria-label="Card actions"]');
   await page.clickText('main header [role="menu"] button', /^\s*Cancel card\s*$/u);
   await page.waitFor('document.querySelector("main header")?.innerText?.includes("Canceled")', "Canceled via ... menu");
+  await page.waitForText("Canceled: Canceled by captain");
 
   await page.clickSelector(`aside [data-card-id="${finishedCard.id}"] button[title]`);
   await page.waitFor(`document.querySelector("main header h1")?.textContent === ${JSON.stringify(finishedCard.title)}`, "Finished crewmate header");
   await page.waitForText("README headings look clean.");
+  await page.waitForSelector(`main a[href="${auditPr}"]`);
   await page.waitForSelector(`textarea[placeholder="Message ${finishedCard.id}..."]`);
   const finishedText = await page.eval<string>('document.querySelector("main").innerText');
   for (const banned of ["Worker trace", "Summary", "Read only", "Loaded activity", "Load earlier activity"]) {

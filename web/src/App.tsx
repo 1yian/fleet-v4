@@ -139,8 +139,8 @@ export function App() {
     return () => { window.clearInterval(resync); closed = true; window.clearTimeout(timer); es.close(); };
   }, [refreshBootstrap, loadMateChat]);
 
-  const handleSendChat = async (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[]) => {
-    try { await api.sendChat(mateId, text, whenBusy, attachments); } finally { await Promise.all([loadMateChat(mateId), refreshBootstrap()]); }
+  const handleSendChat = async (mateId: string, text: string, attachments?: string[]) => {
+    try { await api.sendChat(mateId, text, "steer", attachments); } finally { await Promise.all([loadMateChat(mateId), refreshBootstrap()]); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
   const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => { await api.resolveCard(cardId, payload); await refreshBootstrap(); };
@@ -195,7 +195,7 @@ export function App() {
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
             <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
-              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onBack={activeMateId !== "firstmate" ? () => selectView({ kind: "chat", mateId: "firstmate" }) : undefined} onSend={(text, mode, attachments) => handleSendChat(activeMateId, text, mode, attachments)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
+              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments) => handleSendChat(activeMateId, text, attachments)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
               {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "routines" && <RoutinesView routines={data.triggers} lanes={data.config.lanes} />}

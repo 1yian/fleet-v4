@@ -116,10 +116,9 @@ function buildWorkerChat(rows: readonly ChatMessage[], rawStream: LiveStreamStat
 
 function entryMessages(card: Card, entries: readonly EntryRecord[]): ChatMessage[] {
   const out: ChatMessage[] = [];
-  if (card.body.trim()) out.push({ id: `${card.id}-brief`, mateId: card.mate, role: "user", text: card.body, ts: card.createdAt });
   for (const e of entries) {
     if (e.internal || !e.text.trim()) continue;
-    if (e.by === "captain") out.push({ id: e.id, mateId: card.mate, role: "user", text: e.text, ts: e.createdAt, attachments: e.meta?.attachments as Attachment[] | undefined });
+    if (e.by === "captain" && (e.kind === "reply" || e.kind === "decision" || e.kind === "answer")) out.push({ id: e.id, mateId: card.mate, role: "user", text: e.text, ts: e.createdAt, attachments: e.meta?.attachments as Attachment[] | undefined });
     else if (e.kind === "reply" || e.kind === "report") {
       const report = e.kind === "report" && e.meta && typeof e.meta.report === "object" && e.meta.report !== null ? e.meta.report as { pr?: unknown } : null;
       const pr = typeof report?.pr === "string" ? report.pr : null;
@@ -129,6 +128,26 @@ function entryMessages(card: Card, entries: readonly EntryRecord[]): ChatMessage
     else out.push({ id: e.id, mateId: card.mate, role: "system", text: e.text, ts: e.createdAt });
   }
   return out;
+}
+
+function mergeCardMessages(card: Card, entries: readonly EntryRecord[], rows: readonly ChatMessage[], chat: readonly ChatMessage[]): ChatMessage[] {
+  const board = entryMessages(card, entries), byId = new Map(board.map((msg) => [msg.id, msg]));
+  const normalize = (text: string) => text.trim().replaceAll(/\s+/gu, " ");
+  const assistant = new Map<string, string>(), traceIds = new Set<string>();
+  const mirrored = new Set<string>();
+  for (const row of rows) {
+    traceIds.add(row.id);
+    if (row.role === "assistant" && row.text.trim()) {
+      const id = row.id.split(":")[0]!;
+      assistant.set(id, `${assistant.get(id) ?? ""} ${row.text}`);
+    } else if (row.role === "user") mirrored.add(`user:${normalize(row.text)}`);
+  }
+  for (const text of assistant.values()) mirrored.add(`assistant:${normalize(text)}`);
+  const brief = normalize(card.body);
+  const inTrace = rows.some((row) => row.role === "user" && !byId.has(row.id) && normalize(row.text).includes(brief));
+  const messages = [...chat.map((row) => byId.get(row.id) ?? row), ...board.filter((row) => !traceIds.has(row.id) && !mirrored.delete(`${row.role}:${normalize(row.text)}`))];
+  if (brief && !inTrace) messages.push({ id: `${card.id}-brief`, mateId: card.mate, role: "user", text: card.body, ts: card.createdAt });
+  return messages.sort((a, b) => a.ts - b.ts);
 }
 
 function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => void }) {
@@ -158,7 +177,7 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
 export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const streamKey = `card:${cardId}`;
   const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]);
-  const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamTime, setStreamTime] = useState<number>(), [streamLoaded, setStreamLoaded] = useState(false);
+  const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamTime, setStreamTime] = useState<number>(), [streamStatus, setStreamStatus] = useState<"loading" | "connected" | "reconnecting" | "unavailable">("loading");
   const [earlier, setEarlier] = useState<number | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const revision = useRef(0), conversationId = card?.conversationId ?? null;
 
@@ -169,8 +188,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   }, [cardId, refreshTick]);
 
   useEffect(() => {
-    if (!conversationId) { setRows([]); setRawStream(undefined); setEarlier(null); setStreamLoaded(false); return; }
-    setStreamLoaded(false);
+    setRows([]); setRawStream(undefined); setEarlier(null); setStreamStatus("loading");
+    if (!conversationId) return;
     const events = new EventSource(`/api/events?cardId=${encodeURIComponent(cardId)}`);
     events.addEventListener("worker.stream", (event) => {
       const update = JSON.parse(event.data) as WorkerUpdate;
@@ -179,8 +198,10 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       else if (update.messages.length) setRows((prev) => [...prev, ...update.messages]);
       setRawStream(update.stream);
       setStreamTime(update.serverTime ?? Date.now());
-      setStreamLoaded(true);
+      setStreamStatus("connected");
     });
+    events.addEventListener("worker.error", () => { setStreamStatus("unavailable"); setRawStream(undefined); });
+    events.onerror = () => { setStreamStatus((status) => status === "unavailable" ? status : "reconnecting"); setRawStream(undefined); };
     return () => { revision.current += 1; events.close(); };
   }, [cardId, conversationId]);
 
@@ -203,9 +224,9 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     setRows((prev) => [...page.messages, ...prev]);
   }, [cardId, conversationId, earlier]);
 
-  const handleSend = useCallback(async (text: string, mode?: "steer", attachments?: string[]) => {
+  const handleSend = useCallback(async (text: string, attachments?: string[]) => {
     setError(null);
-    const res = await api.sendCardMessage(cardId, text, mode, attachments);
+    const res = await api.sendCardMessage(cardId, text, attachments);
     setCard(res.card);
     await onRefresh();
   }, [cardId, onRefresh]);
@@ -221,11 +242,16 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     finally { setBusy(false); }
   }, [cardId, onRefresh]);
 
+  const messages = useMemo(() => card ? mergeCardMessages(card, entries, conversationId ? rows : [], workerChat?.messages ?? []) : [], [card, entries, conversationId, rows, workerChat]);
+
   if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">Loading {cardId}...</div>;
 
   const isCaptainHeld = card.state === "held" && card.holder === "captain", isOpen = card.state !== "done" && card.state !== "canceled";
-  const messages = workerChat ? workerChat.messages : entryMessages(card, entries);
   const inlineItems: Array<{ ts: number; element: ReactElement }> = [];
+  if (conversationId && streamStatus !== "connected") {
+    const notice = streamStatus === "unavailable" ? "Worker transcript unavailable." : streamStatus === "reconnecting" ? "Reconnecting to worker transcript..." : "Loading worker transcript...";
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <p key="transcript-status" role="status" className="text-center text-[13px] text-[var(--text-muted)]">{notice}</p> });
+  }
   if (isCaptainHeld) {
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.cardUi?.promptId ?? card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   } else if (card.cardUi?.openui || card.cardUi?.canvas) {
@@ -243,7 +269,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
           title={card.title}
           onIterate={isOpen ? async ({ annotations, reply, uiState }) => {
             const lines = [reply?.trim(), ...annotations.map((a, i) => `${i + 1}. [${a.targetLabel}]${a.quote ? ` ("${a.quote}")` : ""}: ${a.comment}`), Object.keys(uiState).length ? `Interactive state: ${JSON.stringify(uiState)}` : ""].filter(Boolean);
-            if (lines.length) await handleSend(lines.join("\n"), "steer");
+            if (lines.length) await handleSend(lines.join("\n"));
           } : undefined}
         />
       ),
@@ -256,16 +282,16 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       mateName={card.id}
       streamKey={streamKey}
       composerKey={`card:${card.id}`}
-      composerLabel={card.id}
       messages={messages}
       inlineItems={inlineItems}
       hasEarlier={Boolean(conversationId && earlier !== null)}
       onEarlier={loadEarlier}
+      historyHead={rows[0]?.id}
       onSend={handleSend}
       onStop={handleStop}
       onOpenCard={onOpenCard}
       onOpenFleetSetup={onOpenFleetSetup}
-      emptyState={conversationId && !streamLoaded ? <div className="text-[13px] text-[var(--text-muted)]">Loading {card.id}...</div> : <div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h2><p className="text-[14.5px] text-[var(--text-muted)]">Send a message to {card.id}.</p></div>}
+      emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h2><p className="text-[14.5px] text-[var(--text-muted)]">Send a message to {card.id}.</p></div>}
       header={(scrolled) => (
         <>
           <header className={`min-h-14 sm:h-14 shrink-0 px-4 sm:px-7 py-2 sm:py-0 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>

@@ -1,7 +1,7 @@
 import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
 import { api } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
@@ -14,11 +14,11 @@ import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
 
 interface ChatProps {
-  mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; captainDecisions?: CaptainDecision[]; hasEarlier?: boolean; onEarlier?: (mateId: string) => Promise<void>;
-  streamKey?: string; composerKey?: `chat:${string}` | `card:${string}`; composerLabel?: string; onStop?: () => void; onBack?: () => void;
+  mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; captainDecisions?: CaptainDecision[]; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
+  streamKey?: string; composerKey?: `chat:${string}` | `card:${string}`; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: Array<{ ts: number; element: ReactElement }>;
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
-  onSend: (text: string, mode?: "steer", attachments?: string[]) => Promise<void>;
+  onSend: (text: string, attachments?: string[]) => Promise<void>;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onResolveCard?: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard?: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -142,7 +142,7 @@ function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateNa
       onStateChange={(p) => patch?.(Object.fromEntries(Object.entries(p).map(([k, v]) => [partId + "/" + k, v])))}
       annotatable={Boolean(onSend)}
       targetMateLabel={mateName ?? "First Mate"}
-      onIterate={onSend ? async ({ annotations, reply, uiState }) => { await onSend(formatChatAnnotations(annotations, reply, uiState), "steer"); } : undefined}
+      onIterate={onSend ? async ({ annotations, reply, uiState }) => { await onSend(formatChatAnnotations(annotations, reply, uiState)); } : undefined}
     />
   );
   return <div className="space-y-3">
@@ -230,7 +230,7 @@ const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOp
         onStateChange={(p) => void onChatUiState?.(msg.id, p)}
         annotatable={Boolean(onSend)}
         targetMateLabel={mateName}
-        onIterate={onSend ? async ({ annotations, reply, uiState }) => { await onSend(formatChatAnnotations(annotations, reply, uiState), "steer"); } : undefined}
+        onIterate={onSend ? async ({ annotations, reply, uiState }) => { await onSend(formatChatAnnotations(annotations, reply, uiState)); } : undefined}
       />
     )}
     {copy && <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}><CopyButton text={copy} label="Copy response" compact />{time && <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">{time}</span>}</div>}
@@ -295,7 +295,7 @@ function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: Return
     e.preventDefault(); const trimmed = input.trim();
     if ((!trimmed && !draft.files?.length) || draft.uploading || !setDraft("", draft, { files: [], error: undefined })) return;
     setSendFailed(false); onSubmit();
-    try { await chat.onSend(trimmed, "steer", draft.files?.map((f) => f.id)); } catch { setSendFailed(true); }
+    try { await chat.onSend(trimmed, draft.files?.map((f) => f.id)); } catch { setSendFailed(true); }
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
     {sendFailed && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">Chat request failed. Check the conversation before resending.</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
@@ -319,7 +319,7 @@ class PreservePageAnchor extends Component<AnchorProps> {
 }
 
 export function ChatView(p: ChatProps) {
-  const streamKey = p.streamKey ?? p.mateId, composerKey = p.composerKey ?? `chat:${p.mateId}`, composerLabel = p.composerLabel ?? p.mateName;
+  const streamKey = p.streamKey ?? p.mateId, composerKey = p.composerKey ?? `chat:${p.mateId}`;
   const busy = useMateStream(streamKey, (s) => !!s?.busy), streamStartedAt = useMateStream(streamKey, (s) => (s?.busy ? s.startedAt : undefined)), loadingEarlier = useRef(false), [scrolled, setScrolled] = useState(false), [showScrollBottom, setShowScrollBottom] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null), contentRef = useRef<HTMLDivElement>(null), chatRef = useRef<HTMLDivElement>(null), pinned = useRef(true), lastScrollTop = useRef(0), initialTail = useRef<string | undefined>(undefined);
   const delivered: ChatMessage[] = [], pending: ChatMessage[] = [];
@@ -334,7 +334,7 @@ export function ChatView(p: ChatProps) {
     }),
     ...(p.inlineItems ?? []),
   ];
-  const isEmpty = p.messages.length === 0 && !busy && decisions.length === 0;
+  const isEmpty = p.messages.length === 0 && !busy && !p.hasEarlier && decisions.length === 0;
   initialTail.current ??= delivered.at(-1)?.id;
   const scrollToBottom = useCallback(() => { pinned.current = true; setShowScrollBottom(false); const vp = scrollRef.current; if (vp) { vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; } }, []);
   useLayoutEffect(() => {
@@ -344,6 +344,20 @@ export function ChatView(p: ChatProps) {
     const follow = () => { if (!pinned.current) return; vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; };
     follow(); const ro = new ResizeObserver(follow); ro.observe(vp); ro.observe(content); return () => ro.disconnect();
   }, [isEmpty]);
+  const { hasEarlier, onEarlier, mateId } = p;
+  const loadEarlier = useCallback(() => {
+    if (!hasEarlier || !onEarlier || loadingEarlier.current) return;
+    loadingEarlier.current = true;
+    void onEarlier(mateId).catch(() => {}).finally(() => { loadingEarlier.current = false; });
+  }, [hasEarlier, onEarlier, mateId]);
+  useEffect(() => {
+    const vp = scrollRef.current, content = contentRef.current;
+    if (!hasEarlier || !vp || !content) return;
+    const fill = () => { if (vp.scrollHeight <= vp.clientHeight) loadEarlier(); };
+    const observer = new ResizeObserver(fill);
+    observer.observe(vp); observer.observe(content);
+    return () => observer.disconnect();
+  }, [hasEarlier, isEmpty, loadEarlier, p.messages.length]);
   const defaultStop = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
   const stopChat = p.onStop ?? defaultStop;
   useEffect(() => {
@@ -356,13 +370,12 @@ export function ChatView(p: ChatProps) {
   const projectCount = p.projectCount ?? 0, machineCount = p.machineCount ?? 0;
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
-  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer composer={draftComposer} chat={{ label: composerLabel, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
+  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer composer={draftComposer} chat={{ label: p.mateName, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
   return <div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
           <SidebarOpenButton />
-          {!isFirstMate && p.onBack && <button type="button" onClick={p.onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] place-items-center rounded-lg sm:size-8 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>}
           <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] truncate">{p.mateName}</h1>
         </div>
         {isFirstMate && p.onOpenSettings && (
@@ -393,12 +406,12 @@ export function ChatView(p: ChatProps) {
         if (dist <= 1) pinned.current = true;
         else if (el.scrollTop < lastScrollTop.current) pinned.current = false;
         lastScrollTop.current = el.scrollTop;
-        if (el.scrollTop < 240 && (dist > 96 || !pinned.current) && p.hasEarlier && p.onEarlier && !loadingEarlier.current) { loadingEarlier.current = true; void p.onEarlier(p.mateId).catch(() => {}).finally(() => { loadingEarlier.current = false; }); }
+        if (el.scrollTop < 240 && (dist > 96 || !pinned.current)) loadEarlier();
         setShowScrollBottom(!pinned.current);
       }} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           <ActivityTranscript key={streamKey}>
-            <PreservePageAnchor first={delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
+            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
             <MateReply streamKey={streamKey} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
             {pending.map((msg) => <MessageRow key={msg.id} msg={msg} mateName={p.mateName} animate last={false} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />)}
           </ActivityTranscript>

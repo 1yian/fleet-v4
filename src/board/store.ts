@@ -49,6 +49,7 @@ CREATE INDEX IF NOT EXISTS idx_captain_decisions_card ON events(card_id, seq DES
 
 const SYSTEM_ACTORS = new Set(["system:runner", "system:lease", "system:board", "board"]);
 const CARD_SELECT = "SELECT c.*, (SELECT COUNT(*) FROM entries e WHERE e.card_id = c.id) AS entry_count FROM cards c";
+const NEEDS_MET = "NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done' AND dep.watch_json IS NULL)";
 const parseJson = <T>(raw: unknown, fb: T): T => { if (typeof raw !== "string" || !raw) return fb; try { return JSON.parse(raw) as T; } catch { return fb; } };
 const uiJson = (ui: CardUiPayload) => JSON.stringify(CardUiPayloadSchema.parse({ ...ui, promptId: randomUUID() }));
 
@@ -180,7 +181,7 @@ export class CardStore {
 
   listStaleHeldCards(olderThanMs: number): Card[] {
     const cutoff = Date.now() - olderThanMs, now = Date.now();
-    const sql = `${CARD_SELECT} WHERE c.state = 'held' AND c.holder != 'captain' AND c.updated_at <= ? AND (c.snooze_until IS NULL OR c.snooze_until <= ?) AND NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done' AND dep.watch_json IS NULL) AND NOT EXISTS (SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = c.holder AND e.card_id = c.id)`;
+    const sql = `${CARD_SELECT} WHERE c.state = 'held' AND c.holder != 'captain' AND c.updated_at <= ? AND (c.snooze_until IS NULL OR c.snooze_until <= ?) AND ${NEEDS_MET} AND NOT EXISTS (SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = c.holder AND e.card_id = c.id)`;
     return (this.db.query(sql).all(cutoff, now) as Row[]).map((r) => this.mapCard(r));
   }
 
@@ -460,16 +461,16 @@ export class CardStore {
   }
 
   claimNextQueued(allowedHosts?: readonly string[] | null, leaseMs = WORKER_ACTIVE_LEASE_MS, excludeIds?: readonly string[]): Card | null {
-    const hosts = allowedHosts?.filter(Boolean) ?? [], excluded = excludeIds?.filter(Boolean) ?? [], clauses = ["state = 'queued'"], params: string[] = [];
+    const hosts = allowedHosts?.filter(Boolean) ?? [], excluded = excludeIds?.filter(Boolean) ?? [], clauses = ["state = 'queued'", NEEDS_MET], params: string[] = [];
     if (hosts.length) { clauses.push(`(host IS NULL OR host IN (${hosts.map(() => "?").join(",")}))`); params.push(...hosts); }
     if (excluded.length) { clauses.push(`id NOT IN (${excluded.map(() => "?").join(",")})`); params.push(...excluded); }
-    const row = this.db.query(`SELECT id FROM cards WHERE ${clauses.join(" AND ")} ORDER BY created_at ASC LIMIT 1`).get(...params) as { id: string } | null;
+    const row = this.db.query(`SELECT id FROM cards c WHERE ${clauses.join(" AND ")} ORDER BY created_at ASC LIMIT 1`).get(...params) as { id: string } | null;
     return row ? this.claimCard(row.id, leaseMs) : null;
   }
 
   claimCard(id: string, leaseMs = WORKER_ACTIVE_LEASE_MS): Card | null {
     const now = Date.now();
-    if (!this.db.query("UPDATE cards SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued'").run(now + leaseMs, now, now, id).changes) return null;
+    if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
     const card = this.get(id)!;
     this.emit("card.claimed", card.id, { card, hostId: card.host });
     return card;
@@ -487,8 +488,11 @@ export class CardStore {
   }
 
   queue(id: string, opts?: { readonly resetAttempts?: boolean; readonly holder?: string }): Card | null {
-    const card = this.patchCard(id, { state: "queued", worker_status: null, claim_by: null, lease_until: null, snooze_until: null, ...(opts?.resetAttempts ? { attempts: 0 } : {}), ...(opts?.holder ? { holder: opts.holder } : {}) });
-    if (card) this.emit("card.queued", id, { card });
+    const current = this.get(id);
+    if (!current) return null;
+    const state = this.unmetNeeds(current.needs).length ? "waiting" : "queued";
+    const card = this.patchCard(id, { state, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, ...(opts?.resetAttempts ? { attempts: 0 } : {}), ...(opts?.holder ? { holder: opts.holder } : {}) });
+    if (card) this.emit(state === "queued" ? "card.queued" : "card.updated", id, { card });
     return card;
   }
 
@@ -530,6 +534,7 @@ export class CardStore {
       if (approve && resumeWatch) throw Error("Cannot combine --approve and --resume-watch");
       const card = this.get(id);
       if (!card || card.state !== "held" || card.holder !== by || card.mate !== by) throw Error("Not the owning mate's hold");
+      if (this.unmetNeeds(card.needs).length) throw new Error("Card still has unmet dependencies.");
       const latest = latestWorkerReport(this.listEntries(id), card.epoch)?.report.status;
       if (approve) {
         if (latest !== "ready-to-merge" && latest !== "regressed") throw Error("Only a reviewed merge or revert may be approved");

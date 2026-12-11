@@ -138,7 +138,9 @@ export class FleetRuntime {
   private readonly liveStreams = new Map<string, LiveStreamState>();
   private readonly activeWorkers = new Map<string, Promise<void>>(); private readonly deferredCleanup = new Set<string>();
   private readonly inFlightWorkerTools = new Map<string, Set<string>>();
-  private readonly workerCheckpoints = new Map<string, () => void>(); private readonly activeWorkerAborts = new Map<string, () => Promise<void>>(); private readonly cardChatAborts = new Map<string, () => Promise<void>>();
+  private readonly workerCheckpoints = new Map<string, () => void>(); private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
+  private readonly activeWorkerInputs = new Map<string, (text: string) => Promise<void>>();
+  private readonly cardChatTurns = new Map<string, { ready: Promise<Conversation>; pending: number; stopping: boolean }>();
   private readonly workerLeaseRenewers = new Map<string, (leaseMs: number, immediate?: boolean) => void>();
   private readonly workerLogByCard = new Map<string, ChatMessage[]>(); private readonly dreamerAlerts = new Map<string, string[]>();
   private readonly placementRetries = new Map<string, number>();
@@ -462,7 +464,6 @@ export class FleetRuntime {
             return this.cards.hold(id, card.mate, { by: mate, reason: stamped })!;
           }
           if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
-          if (this.cards.unmetNeeds(card.needs).length) throw new Error("Card still has unmet dependencies.");
           return this.cards.returnWorker(id, mate, stamped, { approve, resumeWatch });
         }
         const parent = this.cards.parentMate(mate);
@@ -613,7 +614,9 @@ export class FleetRuntime {
         this.saveRestartNotice(input, this.restartNotice(input, tools));
       }
     }
-    this.stopGrouping?.(); this.stopDreamCardWatch?.(); await Promise.allSettled(this.backgroundTicks);
+    this.stopGrouping?.(); this.stopDreamCardWatch?.();
+    await Promise.allSettled([...this.cardChatTurns.keys()].map((id) => this.stopCardChat(id)));
+    await Promise.allSettled(this.backgroundTicks);
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.shellJobs.killAll().catch(() => {});
@@ -1553,75 +1556,77 @@ export class FleetRuntime {
     return dispatchCaptainMsgId;
   }
 
-  async sendCardMessage(cardId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[]): Promise<{ readonly card: Card; readonly delivered: "steer" | "resumed" | "followUp" | "reply" }> {
-    if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
-    const card = this.cards.get(cardId);
-    if (!card) throw new Error("Card not found");
-    const text = attachedText(rawText, attachments ?? []);
-    if (!text) throw new Error("Empty message.");
-    const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
-    const host = repo ? this.cardHost(card, repo) : undefined;
-    const isWorkerCard = Boolean(card.project && card.kindSource !== "mate:emit");
+  private submitCardInput(conv: Conversation, content: string, whenIdle?: "reject") {
+    return conv.submit({ type: "input", content, requestId: `captain-${crypto.randomUUID()}`, whenBusy: "steer", whenIdle }, BACKGROUND_CONTEXT);
+  }
 
-    if (this.activeWorkers.has(cardId)) {
-      if (card.conversationId) {
-        const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT);
-        if (conv) {
-          const content = host ? await remoteAttachmentRefs(host, text) : text;
-          this.workerLeaseRenewers.get(cardId)?.(WORKER_ACTIVE_LEASE_MS, true);
-          await conv.submit({ type: "input", content, requestId: `captain-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`, whenBusy }, BACKGROUND_CONTEXT);
-          return { card: this.cards.get(cardId) ?? card, delivered: "steer" };
-        }
-      }
-      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: attachments?.length ? { attachments } : null }, null);
-      return { card: this.cards.get(cardId) ?? card, delivered: "reply" };
-    }
-
-    if (isWorkerCard && card.state !== "done" && card.state !== "canceled") {
-      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: attachments?.length ? { attachments } : null }, null);
-      if (card.cardUi?.actions.length) this.cards.updateCardUi(cardId, { actions: [] });
-      this.cards.queue(cardId, { resetAttempts: true, holder: "worker" });
-      const claimed = !this.stopped && !this.activeWorkers.has(cardId) ? this.cards.claimCard(cardId) : null;
-      if (claimed) void this.runWorkerCard(claimed, text, undefined, false, true);
-      return { card: this.cards.get(cardId) ?? card, delivered: "resumed" };
-    }
-
-    if (card.conversationId) {
-      const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT);
-      if (conv) {
-        const worktreeAvailable = Boolean(card.worktreePath && (host?.sshTarget || existsSync(card.worktreePath)));
-        const content = host && worktreeAvailable ? await remoteAttachmentRefs(host, text) : text;
-        if (this.cardChatAborts.has(cardId)) {
-          await conv.submit({ type: "input", content, requestId: `captain-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`, whenBusy }, BACKGROUND_CONTEXT);
-          return { card: this.cards.get(cardId) ?? card, delivered: "steer" };
-        }
-        const sel = await this.router.resolve("default", { stickyKey: `card:${card.id}` });
+  private async sendCardFollowUp(cardId: string, convId: string, text: string) {
+    let turn = this.cardChatTurns.get(convId);
+    if (!turn) {
+      const ready = Promise.resolve().then(async () => {
+        const conv = await this.harness.conversation(Number(convId) as ConversationId, BACKGROUND_CONTEXT);
+        if (!conv) throw new InvalidCardAction("Worker transcript unavailable.");
+        const sel = await this.router.resolve("default", { stickyKey: `card:${cardId}` });
         if (!sel) throw new Error("No authenticated model available for worker.");
-        const convKey = String(conv.id);
-        const cwd = worktreeAvailable ? card.worktreePath! : homedir();
-        const skills = skillsFor("worker");
-        if (repo && worktreeAvailable && card.branchName) this.bindWorker(card, convKey, repo, card.worktreePath!, card.branchName, skills);
-        else {
-          this.conversationMeta.set(convKey, { role: "worker", skills, mateId: card.mate, parentId: card.mate, charter: "", memorySummary: "", cardId: card.id, repoId: repo?.id, dispatchCaptainMsgId: card.captainMsgId });
-          this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
+        await conv.configure({ maxTurns: null, model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: this.configStore.fleetHome, extensions: [] }, BACKGROUND_CONTEXT);
+        return conv;
+      });
+      turn = { ready, pending: 0, stopping: false };
+      this.cardChatTurns.set(convId, turn);
+    }
+    const owner = turn;
+    if (owner.stopping) throw new InvalidCardAction("The conversation is stopping. Retry in a moment.");
+    owner.pending++;
+    const submission = owner.ready.then((conv) => {
+      if (this.stopped || owner.stopping) throw new InvalidCardAction("The conversation is stopping. Retry in a moment.");
+      return this.submitCardInput(conv, text);
+    });
+    const settled = submission.then(waitForMateInput).then(() => {}, () => {}).finally(() => {
+      this.backgroundTicks.delete(settled);
+      if (--owner.pending === 0 && !owner.stopping) this.cardChatTurns.delete(convId);
+    });
+    this.backgroundTicks.add(settled);
+    await submission;
+  }
+
+  private async stopCardChat(convId: string) {
+    const owner = this.cardChatTurns.get(convId);
+    if (!owner || owner.stopping) return;
+    owner.stopping = true;
+    try { await (await owner.ready).abort(BACKGROUND_CONTEXT); }
+    catch {}
+    finally {
+      owner.stopping = false;
+      if (!owner.pending) this.cardChatTurns.delete(convId);
+    }
+  }
+
+  async sendCardMessage(cardId: string, rawText: string, attachments?: Attachment[]): Promise<{ readonly card: Card }> {
+    if (this.stopped || this.draining) throw new InvalidCardAction("Fleet is restarting. Retry after reconnecting.");
+    const card = this.cards.get(cardId);
+    if (!card) throw new InvalidCardAction("Card not found");
+    const text = this.scrub(attachedText(rawText, attachments ?? []));
+    if (!text) throw new InvalidCardAction("Empty message.");
+    const isWorkerCard = Boolean(card.project && card.kindSource !== "mate:emit"), closed = card.state === "done" || card.state === "canceled";
+    if (this.activeWorkers.has(cardId) || card.state === "running") {
+      const submit = this.activeWorkerInputs.get(cardId);
+      if (!submit) throw new InvalidCardAction("The worker is transitioning. Retry in a moment.");
+      await submit(text);
+    } else if (card.conversationId && (closed || !isWorkerCard)) {
+      await this.sendCardFollowUp(cardId, card.conversationId, text);
+    } else {
+      const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: attachments?.length ? { attachments } : null }, isWorkerCard && !closed ? null : undefined);
+      if (isWorkerCard && !closed && !this.cards.unmetNeeds(card.needs).length) {
+        const latest = card.state === "held" ? latestWorkerReport(this.cards.listEntries(cardId, false), card.epoch) : undefined;
+        const stopped = latest?.report.status === "stopped" && card.holder === card.mate && card.holder !== "captain" && !card.cardUi?.actions.length && !card.snoozeUntil && !card.watch;
+        if (stopped) this.cards.queue(cardId, { resetAttempts: true, holder: "worker" });
+        if (stopped || card.state === "queued") {
+          const claimed = this.cards.claimCard(cardId);
+          if (claimed) void this.runWorkerCard(claimed, entry);
         }
-        await conv.configure({ maxTurns: null, model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd, extensions: this.workerExtensions }, BACKGROUND_CONTEXT);
-        this.activeTurnTools.set(convKey, new Map());
-        this.cardChatAborts.set(cardId, async () => { await conv.abort(BACKGROUND_CONTEXT).catch(() => {}); });
-        const sub = await conv.submit({ type: "input", content, requestId: `captain-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`, whenBusy }, BACKGROUND_CONTEXT);
-        const track: Promise<void> = sub.wait(BACKGROUND_CONTEXT).then(() => {}, () => {}).finally(() => {
-          this.activeTurnTools.delete(convKey);
-          this.cardChatAborts.delete(cardId);
-          this.revokeConvAxiToken(convKey);
-          this.backgroundTicks.delete(track);
-        });
-        this.backgroundTicks.add(track);
-        return { card: this.cards.get(cardId) ?? card, delivered: "followUp" };
       }
     }
-
-    this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: attachments?.length ? { attachments } : null });
-    return { card: this.cards.get(cardId) ?? card, delivered: "reply" };
+    return { card: this.cards.get(cardId) ?? card };
   }
 
   async stopCardWorker(cardId: string): Promise<void> {
@@ -1630,15 +1635,15 @@ export class FleetRuntime {
     if (card.state === "running" && this.activeWorkers.has(cardId)) {
       this.cards.recordWorkerReport(cardId, card.epoch, { status: "stopped", summary: "Stopped by captain.", needs: "Send a message to resume." }, { synthetic: true });
     }
-    const abort = this.activeWorkerAborts.get(cardId) ?? this.cardChatAborts.get(cardId);
+    const abort = this.activeWorkerAborts.get(cardId);
     if (abort) await abort();
-    else if (card.conversationId) await this.abortWorkerConversation(card.conversationId).catch(() => {});
+    else if (card.conversationId) await this.stopCardChat(card.conversationId);
   }
 
-  runWorkerCard = (card: Card, resumeMessage?: string, pendingId?: SubmissionId, restored = false, directMessage = false): Promise<void> => {
+  runWorkerCard = (card: Card, resume?: string | Entry, pendingId?: SubmissionId, restored = false): Promise<void> => {
     const active = this.activeWorkers.get(card.id);
     if (active) return active;
-    const promise = this.driveWorker(card, resumeMessage, pendingId, restored, directMessage).finally(() => {
+    const promise = this.driveWorker(card, resume, pendingId, restored).finally(() => {
       this.activeWorkers.delete(card.id);
       if (this.deferredCleanup.delete(card.id)) { const latest = this.cards.get(card.id); if (latest) this.removeCardWorktree(latest); }
     });
@@ -1725,7 +1730,9 @@ export class FleetRuntime {
     this.placementLock = run.catch(() => {}); return run;
   }
 
-  private async driveWorker(card: Card, resumeMessage: string | undefined, pendingId: SubmissionId | undefined, restored: boolean, directMessage = false): Promise<void> {
+  private async driveWorker(card: Card, resume: string | Entry | undefined, pendingId: SubmissionId | undefined, restored: boolean): Promise<void> {
+    const resumeEntry = typeof resume === "object" ? resume : undefined;
+    const resumeMessage = typeof resume === "string" ? resume : resumeEntry?.text;
     let workspace: Card | null = null;
     let lastRenewAt = 0, watch: Awaited<ReturnType<Conversation["watch"]>> | undefined, workerConvKey: string | undefined, stopMonitor: (() => void) | undefined;
     const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < 5_000)) return; lastRenewAt = now; this.cards.renewLease(card.id, leaseMs); };
@@ -1825,7 +1832,8 @@ export class FleetRuntime {
         }
         const latestNote = notes.findLast((e) => e.by === card.mate || (hadConversation && e.by.startsWith("system:"))
           || (e.by === "captain" && (hadConversation || card.watch || e.kind === "decision" || e.meta?.mode === "iterate")));
-        return resumeMessage ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
+        const directPrompt = resumeMessage ? (resumeEntry && !hadConversation ? `Card #${card.id}: ${card.title}\n\n${card.body}\n\nCaptain: ${resumeMessage}` : resumeMessage) : null;
+        return directPrompt ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
           ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`
           : latestNote || hadConversation
             ? `Resuming Card #${card.id} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}${latestNote ? `Latest update (${latestNote.by}): ${noteText(latestNote)}\n` : ""}Check the current git/worktree state before continuing.`
@@ -1842,6 +1850,7 @@ export class FleetRuntime {
         const handoff = this.workerHandoff(card.id);
         const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff);
         if (prompt === null) return [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n");
+        if (!step && resumeEntry) return prompt;
         const archive = this.captainArchive();
         const anchor = this.cardAnswerAnchor(handoff, archive) ?? this.captainAnchorId(archive);
         return anchor === null ? prompt : (step ? prompt : this.stampAnchor(prompt, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`;
@@ -1865,7 +1874,22 @@ export class FleetRuntime {
         if (!stillRunning()) return;
         if (!step || step === restartResumeStep) this.cards.markWorkerPromptSubmitted(card);
         if (!pending) this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
-        const settled = await (pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+        const primary = pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId, ...(!step && resumeEntry ? { entry: { kind: "fleet.card-chat", data: resumeEntry.id } } : {}) }, BACKGROUND_CONTEXT);
+        const steering = new Set<Promise<void>>();
+        const submit = async (text: string) => {
+          const input = await remoteAttachmentRefs(host, text);
+          if (!stillRunning() || this.activeWorkerInputs.get(card.id) !== submit) throw new InvalidCardAction("The worker is transitioning. Retry in a moment.");
+          renew(WORKER_ACTIVE_LEASE_MS, true);
+          const submission = this.submitCardInput(conv, input, "reject");
+          const finished = submission.then(waitForMateInput).then(() => {}, () => {}).finally(() => steering.delete(finished));
+          steering.add(finished);
+          await submission;
+        };
+        this.activeWorkerInputs.set(card.id, submit);
+        const settled = await primary.wait(BACKGROUND_CONTEXT).finally(async () => {
+          this.activeWorkerInputs.delete(card.id);
+          await Promise.all(steering);
+        });
         let replyText = "", thinkingText = "";
         if (settled.status === "done" && settled.type === "input") {
           const firstMsg = (await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT))?.model?.[0];
@@ -1913,7 +1937,7 @@ export class FleetRuntime {
       if (!workerConvKey && restored && card.conversationId && !this.stopped) await this.abortWorkerConversation(card.conversationId).catch(() => {});
       const latest = await this.settleRename(card.id).catch((err) => { this.reportCheckpointFailure(card, err); return null; });
       if (workspace && latest && latest.epoch === workspace.epoch) await this.checkpointWorkerFiles({ ...workspace, state: latest.state, branchName: latest.branchName }).catch((err) => this.reportCheckpointFailure(card, err));
-      if (workerConvKey) { await this.shellJobs.killConversation(workerConvKey).catch(() => {}); this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.terminateConvs.delete(workerConvKey); }
+      if (workerConvKey) { await this.shellJobs.killConversation(workerConvKey).catch(() => {}); this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.conversationMeta.delete(workerConvKey); this.terminateConvs.delete(workerConvKey); }
       await watch?.stop().catch(() => {});
       this.inFlightWorkerTools.delete(card.id);
       this.workerLeaseRenewers.delete(card.id); this.activeWorkerAborts.delete(card.id); this.workerCheckpoints.delete(card.id);

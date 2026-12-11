@@ -31,7 +31,7 @@ export const api = {
   getWorkerLogs: (cardId: string) => req<{ workerLogs: ChatMessage[] }>(`/api/cards/${enc(cardId)}/worker-logs`),
   getCardDiff: (cardId: string) => req<{ diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null }>(`/api/cards/${enc(cardId)}/diff`),
   getWorkerTrace: (cardId: string, through: number) => req<{ cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null }>(`/api/cards/${enc(cardId)}/trace?through=${through}`),
-  sendCardMessage: (cardId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[]) => send<{ card: Card; delivered: string }>("POST", `/api/cards/${enc(cardId)}/messages`, { text, whenBusy, attachments }),
+  sendCardMessage: (cardId: string, text: string, attachments?: string[]) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/messages`, { text, attachments }),
   stopCard: (cardId: string) => send<{ ok: boolean }>("POST", `/api/cards/${enc(cardId)}/stop`),
   replyCard: (cardId: string, text: string, attachments?: string[]) => send<{ entry: EntryRecord; card: Card }>("POST", `/api/cards/${enc(cardId)}/reply`, { text, attachments }),
   assignCardInitiative: (cardId: string, initiativeId: string | null) => send<{ card: Card }>("PATCH", `/api/cards/${enc(cardId)}/initiative`, { initiativeId }),

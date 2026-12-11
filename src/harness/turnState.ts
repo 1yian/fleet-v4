@@ -206,7 +206,7 @@ function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): C
     const exitCode = msg.toolName !== "bash" ? undefined : !msg.isError ? 0 : failedCode ? Number(failedCode) : undefined;
     return [{ ...base, role: "assistant", text: "", tools: [{ patch, exitCode, durationMs: msg.durationMs, id: msg.toolCallId, name: clean(msg.toolName), summary: clean(msg.toolName), input: "", output: clean(text), status: msg.isError ? "error" : "done", startedAt: msg.timestamp }, ...nested.map((t) => ({ ...t, input: clean(t.input), output: clean(t.output) }))] }];
   }
-  if (msg.role === "user") return [{ ...base, role: "user", text: clean(text) }];
+  if (msg.role === "user") return [{ ...base, ...(entry.kind === "fleet.card-chat" && typeof entry.data === "string" ? { id: entry.data } : {}), role: "user", text: clean(text) }];
   return msg.content.flatMap<ChatMessage>((b, i) => {
     const part = { ...base, id: `${base.id}:${i}`, role: "assistant" as const, text: "" };
     if (b.type === "text") return [{ ...part, text: clean(b.text) }];

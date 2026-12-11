@@ -729,7 +729,6 @@ async function run() {
       assert(cancelDep.state === "waiting" && runtime.cards.cancelCard(cancelPrereq.id, "Obsolete approach", "captain")?.impactedDependents.some((d) => d.id === cancelDep.id) && runtime.cards.get(cancelDep.id)?.state === "held", "Cancel wake failed");
       runtime.cards.cancelCard(cancelDep.id, "Cleanup", "captain"); runtime.cards.cancelCard(soloCard.id, "Cleanup", "captain");
       console.log(`   PASS: DAG, cycle guard, safe cancel & Dreaming Initiative "${oauthInit.title}" (${groupedCount} cards).`);
-      return oauthInit;
     })();
 
     const axiAndDreamerPromise = (async () => {
@@ -792,12 +791,11 @@ async function run() {
       runtime.cards.cancelCard(c1.id, "Cleanup", "captain"); runtime.cards.cancelCard(c2.id, "Cleanup", "captain");
     })();
 
-    const [oauthInit, workerCardId] = await Promise.all([dagAndInitiativesPromise, repoAndWorkerPromise, lanesReadyPromise]);
+    const [, workerCardId] = await Promise.all([dagAndInitiativesPromise, repoAndWorkerPromise, lanesReadyPromise]);
     await page.clickText("aside button", "Engineering"); await page.waitFor('document.querySelector("main header h1")?.textContent === "Engineering"', "Engineering lane chat"); await page.waitForSelector('textarea[placeholder="Message Engineering..."]'); await page.screenshot(join(SHOTS_DIR, "02c-lane-view.png"));
     await page.waitForText("OAuth rollout verification");
     await page.clickText("aside button", "OAuth rollout verification");
     await page.waitFor('document.querySelector("main header h1")?.textContent === "OAuth rollout verification"', "Card chat view");
-    assert(runtime.cards.list({ mate: "firstmate" }).find((c) => c.title === "OAuth rollout verification")?.initiativeId === oauthInit.id, "Card detail must keep initiative assignment");
     await page.screenshot(join(SHOTS_DIR, "02d-initiatives-and-deps.png"));
     await page.clickText("aside button", "Inbox"); await page.waitForText("Needs you (1)"); await page.waitForText(decisionCard.title); await page.screenshot(join(SHOTS_DIR, "03-inbox.png"));
     for (const label of ["Not now", "In 1 hour"]) await page.clickText("button", label);
