@@ -88,6 +88,8 @@ export class CardStore {
     addCol("cards", "running_since", "INTEGER");
     addCol("cards", "kind_source", "TEXT");
     addCol("cards", "worker_status", "TEXT");
+    addCol("cards", "branch_rename_available", "INTEGER NOT NULL DEFAULT 0");
+    addCol("cards", "pending_branch_name", "TEXT");
     addCol("cards", "watch_json", "TEXT");
     addCol("cards", "merge_approval", "INTEGER");
     addCol("cards", "captain_msg_id", "INTEGER");
@@ -367,10 +369,14 @@ export class CardStore {
     return updated;
   }
 
-  updateExecution(id: string, fields: { readonly conversationId?: string | null; readonly worktreePath?: string | null; readonly branchName?: string | null; readonly prUrl?: string | null; readonly host?: string | null; readonly workerStatus?: WorkerStatus }): Card | null {
+  pendingBranch(id: string): string | null { return (this.db.query("SELECT pending_branch_name AS n FROM cards WHERE id = ?").get(id) as { n: string | null } | null)?.n ?? null; }
+
+  updateExecution(id: string, fields: { readonly conversationId?: string | null; readonly worktreePath?: string | null; readonly branchName?: string | null; readonly branchRenameAvailable?: boolean; readonly pendingBranchName?: string | null; readonly prUrl?: string | null; readonly host?: string | null; readonly workerStatus?: WorkerStatus }): Card | null {
     const cols: Record<string, string | number | null> = {};
     if (fields.conversationId !== undefined) cols.conversation_id = fields.conversationId;
     if (fields.worktreePath !== undefined) cols.worktree_path = fields.worktreePath;
+    if (fields.branchRenameAvailable !== undefined) cols.branch_rename_available = Number(fields.branchRenameAvailable);
+    if (fields.pendingBranchName !== undefined) cols.pending_branch_name = fields.pendingBranchName;
     if (fields.branchName !== undefined) cols.branch_name = fields.branchName;
     if (fields.prUrl !== undefined) cols.pr_url = fields.prUrl;
     if (fields.host !== undefined) cols.host = fields.host;
@@ -708,7 +714,7 @@ export class CardStore {
       branchFrom: (r.branch_from as string | null) ?? null, mate: r.mate as string, title: r.title as string, searchDescription: (r.search_description as string) ?? "",
       body: (r.body as string) ?? "", state: r.state as CardState, holder: r.holder as string, project: (r.project as string | null) ?? null,
       host: (r.host as string | null) ?? null, needs: parseJson<string[]>(r.needs_json, []), conversationId: (r.conversation_id as string | null) ?? null,
-      worktreePath: (r.worktree_path as string | null) ?? null, branchName: (r.branch_name as string | null) ?? null, prUrl: (r.pr_url as string | null) ?? null,
+      worktreePath: (r.worktree_path as string | null) ?? null, branchRenameAvailable: Boolean(r.branch_rename_available), branchName: (r.branch_name as string | null) ?? null, prUrl: (r.pr_url as string | null) ?? null,
       directResume: Boolean(r.direct_resume), cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
       watch: parseJson<DeployWatch | null>(r.watch_json, null), workerStatus, captainMsgId: typeof r.captain_msg_id === "number" ? r.captain_msg_id : null,
       snoozeUntil: (r.snooze_until as number | null) ?? null, epoch: r.epoch as number, attempts: r.attempts as number,

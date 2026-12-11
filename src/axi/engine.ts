@@ -46,6 +46,7 @@ export interface AxiBackend {
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
   readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: VisualInput & { readonly cardId?: string }) => string;
+  readonly renameBranch: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, name: string) => Promise<void>;
   readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport, ui?: { readonly actions?: readonly CardAction[]; readonly visual?: VisualInput }) => Promise<ActionReply> | ActionReply;
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
 }
@@ -238,7 +239,7 @@ const SETUP_SPECS: Record<string, readonly [string, FlagMap]> = {
 };
 
 async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "worker" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet-worker", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Interact with your assigned task card\ncommands:\n  skill [name [file]] | card | report | handoff | ui`;
+  const bin = "fleet-worker", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Interact with your assigned task card\ncommands:\n  skill [name [file]] | card | rename-branch <name> | report | handoff | ui`;
   if (!cmd) {
     const detail = backend.getCardDetail(principal.cardId);
     if (!detail) return cmdErr(`Assigned card ${principal.cardId} not found.`);
@@ -249,6 +250,13 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
   if (cmd === "card" || cmd === "view") return handleCardView(backend, bin, rest, principal.cardId);
   if (cmd === "ui") return handleUi(principal, backend, bin, rest);
+  if (cmd === "rename-branch") {
+    const p = parseCmd(rest, `${bin} rename-branch <name>`, "Rename the unpublished card branch once", {});
+    if (!p.ok) return p.res;
+    if (p.pos.length !== 1) return usageErr("Expected one branch name.", p.help);
+    try { await backend.renameBranch(principal, p.pos[0]!); return ok({ branch: p.pos[0]! }); }
+    catch (err) { return cmdErr(err instanceof Error ? err.message : String(err)); }
+  }
   if (cmd === "report" || cmd === "handoff") {
     const alias = cmd === "handoff";
     const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"], ...(alias ? { recommendation: ["string", "Recommended path"] as const, actions: ["string", "JSON decision choices"] as const, openui: ["string", "OpenUI Lang 1.0 program"] as const, tsx: ["string", "Interactive TSX Canvas source"] as const, html: ["string", "Interactive HTML/SVG Canvas source"] as const, file: ["string", "Path to .tsx/.html/.oui visual file"] as const } : {}) });
@@ -266,7 +274,7 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
     const action: StructuredAction = { kind: "report", text: `Reported ${parsed.data.status}`, cardId: principal.cardId, tone: res.status === "failed" ? "error" : "neutral" };
     return res.status === "failed" ? cmdErr(res.message, undefined, action) : ok(alias ? { ...res, status: "handed_off" } : res, action);
   }
-  return usageErr(`unknown command '${cmd}' (valid: card, report, handoff, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: card, rename-branch, report, handoff, ui)`, topHelp);
 }
 
 async function runDreamerAxi(principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
