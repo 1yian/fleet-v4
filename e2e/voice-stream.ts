@@ -7,6 +7,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, devices, webkit, type Page } from "playwright";
+import { installFauxE2eProviders } from "./fauxModels.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import type { HostConfig } from "../src/config/schema.ts";
 import { runOnHost, shellQuote } from "../src/runner/hosts.ts";
@@ -39,7 +40,7 @@ let remote: HostConfig | undefined;
 let proxy: ReturnType<typeof createServer> | undefined;
 let server: ReturnType<typeof startFleetHttpServer> | undefined;
 try {
-  runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
+  runtime = await createFleetInstance({ fleetHome: home, pollIntervalMs: 600_000, peerDiscovery: () => [], beforeStart: inst => { installFauxE2eProviders(inst.router.models, {}); } });
   const cert = join(home, "cert.pem"), key = join(home, "key.pem");
   const openssl = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost"], { stderr: "ignore" });
   assert.equal(openssl.exitCode, 0);
@@ -111,16 +112,18 @@ try {
     const chrome = name.startsWith("chrome"), phone = name.endsWith("phone");
     const browser = chrome ? await chromium.launch({ executablePath: findChromeBinary(), args: ["--no-sandbox"] }) : await webkit.launch();
     try {
-      const context = await browser.newContext({ ...(phone ? devices["iPhone 13"] : {}), ignoreHTTPSErrors: true, viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, ...(index === 0 && chrome ? { recordVideo: { dir: results, size: { width: 1440, height: 1000 } } } : {}) });
+      const context = await browser.newContext({ ...(phone ? devices["iPhone 13"] : {}), ignoreHTTPSErrors: true, viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, recordVideo: { dir: results, size: phone ? { width: 390, height: 844 } : { width: 1440, height: 1000 } } });
       try {
         const page = await context.newPage();
         const useAudioFixture = () => page.evaluate((bytes: number[]) => {
           let capture: AudioContext | undefined;
-          window.addEventListener("click", event => {
+          const connectCapture = (event: Event) => {
             if (!(event.target instanceof Element) || !event.target.closest('[aria-label="Dictate message"], [aria-label="Start live test"]')) return;
             capture = new AudioContext();
             void capture.resume();
-          }, { capture: true });
+          };
+          window.addEventListener("click", connectCapture, { capture: true });
+          window.addEventListener("pointerdown", event => { if (event.pointerType === "touch") connectCapture(event); }, { capture: true });
           Object.defineProperty(Object.getPrototypeOf(navigator.mediaDevices), "getUserMedia", { configurable: true, value: async () => {
             if (!capture) throw Error("Missing microphone gesture");
             const ctx = capture, dest = ctx.createMediaStreamDestination(), node = ctx.createBufferSource();
@@ -128,7 +131,7 @@ try {
             node.buffer = await ctx.decodeAudioData(new Uint8Array(bytes).buffer);
             node.connect(dest);
             const observer = new MutationObserver(() => {
-              if (!document.querySelector('[aria-label="Stop recording"]')) return;
+              if (!document.querySelector('[aria-label="Stop recording"], [aria-label="Release to send"]')) return;
               observer.disconnect();
               node.start();
               document.body.dataset.audioStarted = String(performance.now());
@@ -139,9 +142,11 @@ try {
             return dest.stream;
           } });
         }, Array.from(sample));
-        const errors: string[] = [], sent: string[] = [];
+        const errors: string[] = [];
+        const messages = () => runtime!.getChatHistory("firstmate").filter(msg => msg.role === "user");
+        const initialMessages = messages().length;
+        const sent = () => messages().slice(initialMessages).map(msg => msg.text);
         page.on("pageerror", error => errors.push(error.message));
-        page.on("request", req => { if (req.method() === "POST" && /\/api\/chats\/[^/]+\/messages$/u.test(new URL(req.url()).pathname)) sent.push(req.url()); });
         if (index === 0) {
           await install(page);
           await page.screenshot({ path: join(results, "desktop-settings.png") });
@@ -165,45 +170,101 @@ try {
         assert.equal(await page.evaluate(() => window.isSecureContext), true);
         await useAudioFixture();
         const draft = page.getByRole("textbox", { name: "Message First Mate" }), start = page.getByRole("button", { name: "Dictate message" }), stop = page.getByRole("button", { name: "Stop recording" });
-        await draft.fill("Draft:");
-        const listen = async () => {
-          await start.click();
-          const alert = page.getByRole("alert");
-          await stop.or(alert).first().waitFor();
-          assert(await stop.isVisible(), (await alert.allTextContents()).join(" "));
+        const hold = page.getByRole("button", { name: "Release to send" }), alert = page.getByRole("alert");
+        const reopen = async () => { await page.reload(); await useAudioFixture(); await start.waitFor(); };
+        const awaitCapture = async () => {
+          const indicator = phone ? hold : stop;
+          await indicator.or(alert).first().waitFor();
+          assert(await indicator.isVisible(), (await alert.allTextContents()).join(" "));
           const first = await page.waitForFunction(() => {
             const at = document.body.dataset.audioStarted;
             return at && /^Draft: After(?:\s|$)/u.test(document.querySelector("textarea")?.value ?? "") ? performance.now() - Number(at) : false;
           }, undefined, { timeout: 9000 });
           return first.jsonValue();
         };
-        const firstMs = await listen();
-        assert.equal(await page.getByRole("button", { name: "Send message" }).isEnabled(), false);
-        await page.waitForFunction(() => /nightfall/u.test(document.querySelector("textarea")?.value ?? ""));
-        assert(await stop.isVisible(), "Partial was not visible during recording");
-        if (chrome) await page.screenshot({ path: join(results, `${phone ? "phone" : "desktop"}-live.png`), scale: "css" });
-        await page.waitForFunction(() => /brothel/u.test(document.querySelector("textarea")?.value ?? ""));
-        const stopped = performance.now();
-        await stop.click();
-        await start.waitFor();
-        const settleMs = Math.round(performance.now() - stopped);
-        assertTranscript(await draft.inputValue());
-        assert.equal(await page.getByRole("button", { name: "Send message" }).isEnabled(), true);
-        await page.reload();
-        await useAudioFixture();
-        await draft.waitFor();
-        assertTranscript(await draft.inputValue());
+        const lastWords = () => page.waitForFunction(() => /brothel/u.test(document.querySelector("textarea")?.value ?? ""));
+        const verifySend = async (releaseOrSend: () => Promise<unknown>) => {
+          assert.deepEqual(sent(), [], "A partial transcript was sent");
+          const started = performance.now();
+          await releaseOrSend();
+          await page.getByText(/^After early nightfall.*brothels[.!]?$/u).nth(initialMessages).waitFor();
+          const [text, ...extra] = sent();
+          assert(typeof text === "string");
+          assertTranscript(`Draft: ${text}`);
+          assert.deepEqual(extra, [], "A single gesture sent more than one message");
+          assert.equal(await draft.inputValue(), "Draft:");
+          await start.waitFor();
+          await page.screenshot({ path: join(results, `${name}-sent.png`), scale: "css" });
+          return Math.round(performance.now() - started);
+        };
         await draft.fill("Draft:");
-        await listen();
-        await page.getByRole("button", { name: "Cancel dictation" }).click();
-        assert.equal(await draft.inputValue(), "Draft:");
-        assert.deepEqual(sent, []);
+        if (phone) {
+          const bounds = (await start.boundingBox())!, x = Math.round(bounds.x + bounds.width / 2), y = Math.round(bounds.y + bounds.height / 2);
+          let press: () => Promise<unknown>, release: () => Promise<unknown>, pointerCancel: () => Promise<unknown>;
+          if (chrome) {
+            const cdp = await context.newCDPSession(page);
+            press = () => cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+            release = () => cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+            pointerCancel = () => cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+          } else {
+            await page.evaluate(() => {
+              let mic: Element | null = null;
+              const forward = (event: PointerEvent) => {
+                if (event.pointerType !== "mouse") return;
+                if (event.type === "pointerdown") mic = (event.target as Element).closest('[aria-label="Dictate message"]');
+                if (!mic) return;
+                event.stopImmediatePropagation();
+                mic.dispatchEvent(new PointerEvent(event.type, { bubbles: true, cancelable: true, pointerId: event.pointerId, pointerType: "touch", isPrimary: true }));
+                if (event.type === "pointerup") mic = null;
+              };
+              window.addEventListener("pointerdown", forward, { capture: true });
+              window.addEventListener("pointerup", forward, { capture: true });
+            });
+            press = async () => { await page.mouse.move(x, y); await page.mouse.down(); };
+            release = () => page.mouse.up();
+            pointerCancel = async () => { await hold.dispatchEvent("pointercancel", { pointerId: 1, isPrimary: true, pointerType: "touch" }); await page.mouse.up(); };
+          }
+          if (chrome) {
+            await press(); await awaitCapture(); await pointerCancel();
+            await start.waitFor();
+            assert.equal(await draft.inputValue(), "Draft:");
+            assert.deepEqual(sent(), []);
+            await reopen();
+          }
+          await press();
+          const firstMs = await awaitCapture();
+          await page.screenshot({ path: join(results, `${name}-holding.png`), scale: "css" });
+          await lastWords();
+          const sentMs = await verifySend(release);
+          console.log(`${name}: held phone mic, first word ${Math.round(Number(firstMs))} ms, release to visible sent transcript ${sentMs} ms`);
+        } else {
+          await start.click();
+          const firstMs = await awaitCapture();
+          const send = page.getByRole("button", { name: "Send dictated message" });
+          assert.equal(await send.isEnabled(), true);
+          await page.screenshot({ path: join(results, `${name}-recording.png`), scale: "css" });
+          await lastWords();
+          await stop.click(); await start.waitFor();
+          assertTranscript(await draft.inputValue());
+          assert.equal(await draft.getAttribute("readonly"), null);
+          assert.deepEqual(sent(), []);
+          await page.screenshot({ path: join(results, `${name}-stopped.png`), scale: "css" });
+          await reopen();
+          assertTranscript(await draft.inputValue());
+          await draft.fill("Draft:");
+          await start.click(); await awaitCapture();
+          await page.getByRole("button", { name: "Cancel dictation" }).click();
+          assert.equal(await draft.inputValue(), "Draft:"); assert.deepEqual(sent(), []);
+          await reopen();
+          await start.click(); await awaitCapture(); await lastWords();
+          const sentMs = await verifySend(() => send.click());
+          console.log(`${name}: first word ${Math.round(Number(firstMs))} ms, Stop kept an editable draft, Send delivered only final text in ${sentMs} ms`);
+        }
         assert.deepEqual(errors, []);
-        console.log(`${name}: first correct word ${Math.round(Number(firstMs))} ms, stop to editable draft ${settleMs} ms; cancel restored draft; no messages sent`);
       } finally {
         const video = context.pages()[0]?.video();
         await context.close();
-        if (video) { await video.saveAs(join(results, "desktop-recording.webm")); await video.delete(); }
+        if (video) { await video.saveAs(join(results, `${name}-gestures.webm`)); await video.delete(); }
       }
     } finally { await browser.close(); }
   }

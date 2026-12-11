@@ -64,7 +64,7 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const canTest = status?.provider === "groq" ? status.keyConfigured : !!active;
   const secure = window.isSecureContext;
   return <div className="space-y-7">
-    <SettingSection title="Voice" description="Turn spoken English into an editable draft. Fleet never sends the message for you.">
+    <SettingSection title="Voice" description="Choose how Fleet turns spoken English into text. Testing your microphone won’t send a message.">
       {!status ? <SettingRow label={loadError || "Loading voice settings…"}>{null}</SettingRow> : <>
         <SettingRow label="Transcription provider" description={status.provider === "groq" ? "Finished recordings are sent to Groq." : streaming ? "Watch words appear as you speak. Audio is processed on the selected Fleet machine." : "Finished recordings are processed on the selected Fleet machine."}>
           <Select aria-label="Transcription provider" disabled={locked} value={status.provider} onChange={e => void change({ action: "provider", provider: e.target.value as VoiceStatus["provider"] })}><option value="streaming">Local · Live</option><option value="local">Local · Finished clip</option><option value="groq">Groq · Finished clip</option></Select>

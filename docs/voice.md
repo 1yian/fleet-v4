@@ -28,7 +28,9 @@ A separate CUDA phase measurement identified the RTX 3090, took 3.48 s to load a
 
 ## Live dictation
 
-In **Settings > Voice**, choose **Local · Live**, select **maverick**, then **Download** and **Make active** for Nemotron Streaming 0.6B. Tap the microphone in chat and start speaking when the red stop button appears. Fleet shows an evolving preview in the message box. Tap **Stop recording** to add the final text to the editable draft, or **Cancel dictation** to keep the original draft. Fleet does not send the message. The local and Groq finished-clip modes remain available and keep their own settings.
+On a phone, hold down the microphone in chat. Speak when **Release to send** appears, then let go to send the transcribed text as a chat message. On desktop, click the microphone to start. **Stop recording** keeps the transcript in the editable draft. **Send dictated message** finishes recording and sends the final transcript. Sending this way leaves any earlier draft or attachments in place. Cancelling does not send anything.
+
+In **Settings > Voice**, select a finished-clip provider, or choose **Local · Live**, select **maverick**, then **Download** and **Make active** for Nemotron Streaming 0.6B. The live option shows an evolving preview in the message box. Fleet only sends the final text, never the audio or a partial preview.
 
 Live dictation uses the 160 ms INT8 [Nemotron model](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) with sherpa-onnx on the selected machine. The browser sends mono PCM over a same-origin WebSocket. Reverse proxies must forward WebSocket upgrades at `/api/voice/stream`. The selected machine needs `uv`, `curl`, `perl`, `tar`, and `shasum`; live dictation does not use `ffmpeg`. The first download is 464 MB. Fleet starts the recognizer before capturing audio, then streams for up to two minutes and does not store the audio.
 
@@ -41,7 +43,7 @@ bun run build:web
 FLEET_VOICE_WAV=/path/to/0.wav bun e2e/voice-stream.ts
 ```
 
-This opt-in check needs `openssl`, Chrome, and Playwright WebKit. It tests at desktop and iPhone viewport sizes over a local HTTPS reverse proxy with a paced audio fixture and real inference. It downloads the model into a temporary Fleet home. Set `FLEET_VOICE_REMOTE=maverick` to exercise SSH or `FLEET_STREAM_BROWSERS=chrome-desktop,chrome-phone` to run just the Chrome checks. Screenshots and the desktop recording go to `artifacts/voice-stream/`.
+This opt-in check needs `openssl`, Chrome, and Playwright WebKit. It checks desktop Stop and Send and mobile hold-and-release over a local HTTPS reverse proxy with a paced audio fixture and real inference. Chromium uses input-protocol touch gestures for the phone test; desktop WebKit uses an iPhone-sized viewport and a pointer-event adapter for the hold gesture. It downloads the model into a temporary Fleet home. Set `FLEET_VOICE_REMOTE=maverick` to exercise SSH or `FLEET_STREAM_BROWSERS=chrome-desktop,chrome-phone` to run just the Chrome checks. Screenshots and the desktop recording go to `artifacts/voice-stream/`.
 
 ## Run the finished-clip browser check
 
