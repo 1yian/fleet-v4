@@ -13,10 +13,9 @@ const shapes: Record<CardStatus, ReactNode> = {
   captain: <circle cx="7" cy="7" r="5.75" fill="currentColor" stroke="none" />, snoozed: ring, done: complete,
   canceled: <>{ring}<path d="m3.5 10.5 7-7" /></>,
 };
-const attentionTone = "color-mix(in srgb, var(--warn) 55%, var(--text-muted))";
 const tones: Partial<Record<CardStatus, string>> = {
-  running: attentionTone, "in-review": "var(--info)", "ready-to-merge": "var(--ok)",
-  held: attentionTone,
+  running: "var(--warn-icon)", "in-review": "var(--info)", "ready-to-merge": "var(--ok)",
+  held: "var(--warn-icon)",
   captain: "var(--brand)",
 };
 const labelStyles: Partial<Record<CardStatus, { color: string; bg: string }>> = {
