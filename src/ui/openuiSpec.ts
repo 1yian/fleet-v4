@@ -233,7 +233,7 @@ const displayProps: Record<FleetOpenUiName, readonly string[]> = {
   Title: ["text"], Text: ["text"], Caption: ["text"], Badge: ["label"], Callout: ["title", "body"], Markdown: ["content"],
   List: ["items"], ListItem: ["title", "detail", "badge"], Metrics: ["items"], Metric: ["label", "value", "delta"],
   Table: ["caption", "columns", "rows"], Chart: ["title"], Code: ["title", "language", "code"], Diff: ["filename", "hunks"],
-  Timeline: ["items"], TimelineItem: ["title", "detail", "meta"], Image: ["caption"], Svg: ["caption"],
+  Timeline: ["items"], TimelineItem: ["title", "detail", "meta"], Image: ["caption"], Video: ["caption"], Svg: ["caption"],
   OptionGroup: ["prompt"], SegmentedControl: ["label", "options"], Checkbox: ["label", "description"], Slider: ["label", "unit"],
   Select: ["label", "options"], TextInput: ["label", "placeholder"], Button: ["label"],
 };
