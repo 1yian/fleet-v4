@@ -399,26 +399,17 @@ export class CardStore {
 
   listEntries = (cardId: string, includeInternal = true): Entry[] => (this.db.query(`SELECT * FROM entries WHERE card_id = ?${includeInternal ? "" : " AND internal = 0"} ORDER BY created_at ASC, rowid ASC`).all(cardId) as Row[]).map((r) => ({ id: r.id as string, cardId: r.card_id as string, by: r.by as string, kind: r.kind as EntryKind, text: r.text as string, internal: Boolean(r.internal), meta: parseJson<Record<string, unknown> | null>(r.meta_json, null), createdAt: r.created_at as number }));
 
-  listPriorCaptainDecisions(cardId: string | undefined, cardApproval: boolean) {
-    if (cardApproval && !cardId) return [];
-    const ids = new Set<string>();
-    const card = cardId ? this.get(cardId) : null;
-    if (card) {
-      ids.add(card.id);
-      if (!cardApproval) {
-        if (card.initiativeId) for (const c of this.list({ mate: card.mate, initiativeId: card.initiativeId })) ids.add(c.id);
-        if (card.branchFrom) ids.add(card.branchFrom);
-        for (const n of card.needs) ids.add(n);
-      }
-    } else if (cardId) return [];
-    const scope = ids.size ? `AND e.card_id IN (${[...ids].map(() => "?").join(",")})` : "";
+  listPriorCaptainDecisions(cardId: string) {
     return (this.db.query(`SELECT c.state, e.text, e.repeat_question_json
-      FROM entries e JOIN cards c ON c.id = json_extract(e.repeat_question_json, '$.cardId')
-      WHERE e.by = 'captain' AND e.kind IN ('decision', 'answer') ${scope} ${cardApproval ? "AND c.id = e.card_id" : ""}
-      ORDER BY e.created_at DESC, e.rowid DESC LIMIT 15`).all(...ids) as Row[]).flatMap((row) => {
-      const question = parseJson<RepeatQuestion | null>(row.repeat_question_json, null);
-      return question ? [{ ...question, state: row.state as CardState, decision: row.text as string }] : [];
-    });
+      FROM entries e JOIN cards c ON c.id = e.card_id
+      WHERE e.card_id = ? AND e.by = 'captain' AND e.kind IN ('decision', 'answer')
+        AND (json_extract(e.repeat_question_json, '$.cardId') = e.card_id
+          OR (e.repeat_question_json IS NULL AND e.text NOT LIKE 'Captain answered (% - %'
+            AND e.text NOT LIKE '[Captain chat anchor: #%]' || char(10) || 'Captain answered (% - %'))
+      ORDER BY e.created_at DESC, e.rowid DESC LIMIT 15`).all(cardId) as Row[]).map((row) => ({
+      cardId, state: row.state as CardState, decision: row.text as string,
+      question: parseJson<RepeatQuestion | null>(row.repeat_question_json, null),
+    }));
   }
 
   claimNextQueued(allowedHosts?: readonly string[] | null, leaseMs = WORKER_ACTIVE_LEASE_MS, excludeIds?: readonly string[]): Card | null {

@@ -23,7 +23,7 @@ import {
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
 import { validateOpenUi } from "../ui/openuiSpec.ts";
-import { decisionVisualText, isCardApproval, visualExcerpt } from "../decisions/repeat.ts";
+import { decisionVisual, type RepeatQuestion } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -1063,15 +1063,17 @@ export class FleetRuntime {
     return { status: "dispatched", card: card.id, title, host: card.host, captainMsgId: card.captainMsgId, message: `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${title}"${card.host ? `, machine=${card.host}` : ""}${card.captainMsgId !== null ? `, captain_msg=#${card.captainMsgId}` : ""}).` };
   }
 
-  private repeatQuestion(card: Card | null, title: string, summary: string, choices: readonly CardAction[], visual?: VisualInput) {
+  private cardCanvasSource(card: Card | null): VisualInput["canvas"] {
     const saved = card?.cardUi?.canvas;
-    const stored = !visual?.canvas && saved ? this.canvas.readSource(saved.scopeId, saved.version) : null;
-    const canvas = visual?.canvas ?? (stored ? { ...stored.revision, source: stored.source } : undefined);
-    const visualText = this.scrub(decisionVisualText(visual?.openui ?? card?.cardUi?.openui, canvas));
+    const stored = saved ? this.canvas.readSource(saved.scopeId, saved.version) : null;
+    return stored ? { kind: stored.revision.kind, source: stored.source } : undefined;
+  }
+
+  private repeatQuestion(card: Card, title: string, summary: string, visual: VisualInput): RepeatQuestion {
+    const { visualText, visualHash } = decisionVisual(visual);
     return {
-      cardId: card?.id ?? null, prUrl: card?.prUrl ?? null, branch: card?.branchName ?? null,
-      title: this.scrub(title.trim()), summary: this.scrub(summary), ...visualExcerpt(visualText),
-      cardApproval: isCardApproval([title, summary, visualText, ...choices.map((action) => action.label)]),
+      cardId: card.id, prUrl: card.prUrl, branch: card.branchName,
+      title: this.scrub(title.trim()), summary: this.scrub(summary), visualText: this.scrub(visualText).slice(0, 4000), visualHash,
     };
   }
 
@@ -1083,10 +1085,13 @@ export class FleetRuntime {
     if (mateId !== "firstmate") return fail("Only First Mate emits to the captain. Use fleet escalate <card>.");
     const existing = targetCardId ? this.cards.get(targetCardId) : null;
     const choices = args.actions ?? (existing?.state === "held" && existing.holder === mateId ? existing.cardUi?.actions : undefined);
-    if (!args.forceAsk) {
-      const question = this.repeatQuestion(existing, args.title, args.summary, choices ?? [], args.visual);
-      const match = await this.decisions.screenRepeatDecision({ ...question, actions: choices?.map((a) => this.scrub(a.label)) ?? [] }, this.cards.listPriorCaptainDecisions(targetCardId, question.cardApproval));
-      if (match) { this.bus.publish("decision.repeat_bounced", { cardId: targetCardId, priorCardId: match.cardId }); return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`); }
+    const cleanOpenUi = args.visual?.openui !== undefined ? this.scrub(args.visual.openui) : existing?.cardUi?.openui;
+    const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
+    const reviewTarget = existing ?? (blockedCards.length === 1 ? blockedCards[0] : undefined);
+    if (!args.forceAsk && reviewTarget) {
+      const question = this.repeatQuestion(reviewTarget, args.title, args.summary, { openui: cleanOpenUi, canvas: cleanCanvas ?? this.cardCanvasSource(existing) });
+      const match = await this.decisions.screenRepeatDecision({ ...question, actions: choices?.map((a) => this.scrub(a.label)) ?? [] }, this.cards.listPriorCaptainDecisions(reviewTarget.id));
+      if (match) { this.bus.publish("decision.repeat_bounced", { cardId: reviewTarget.id, priorCardId: match.cardId }); return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`); }
     }
     if (targetCardId && !existing) return fail(`Card ${targetCardId} not found.`);
     if (existing?.state === "done" || existing?.state === "canceled") return fail(`Card ${existing.id} is already closed.`);
@@ -1094,9 +1099,7 @@ export class FleetRuntime {
     if (args.project && existing?.project && existing.project !== args.project) return fail(`Card ${existing.id} already belongs to project '${existing.project}'.`);
     if (args.initiativeId !== undefined && (existing || this.cards.getInitiative(args.initiativeId)?.mate !== mateId)) return fail(existing ? "Use fleet initiative to change an existing card's initiative." : `Initiative ${args.initiativeId} not found for ${mateId}.`);
     if (targetCardId && (!existing || existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain"))) return fail("The card must be held by First Mate before emitting.");
-    const cleanOpenUi = args.visual?.openui !== undefined ? this.scrub(args.visual.openui) : existing?.cardUi?.openui;
     if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) return fail(err); }
-    const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
     if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
     const related = [...new Set([...blockIds, ...referencedCards(`${args.title}\n${args.summary}`).filter((id) => id !== targetCardId)])].flatMap((id) => this.cards.get(id) ?? []);
     const linkedProjects = [...new Set(related.map((c) => c.project).filter((p): p is string => Boolean(p)))];
@@ -1167,7 +1170,7 @@ export class FleetRuntime {
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
     const declining = action?.effect === "decline" || action?.declines;
     const routeToDependents = waitingDeps.length > 0 && !declining;
-    const repeatQuestion = this.repeatQuestion(card, card.title, card.cardUi?.summary ?? card.searchDescription, actions);
+    const repeatQuestion = this.repeatQuestion(card, card.title, card.cardUi?.summary ?? card.searchDescription, { openui: card.cardUi?.openui, canvas: this.cardCanvasSource(card) });
     const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, repeatQuestion }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);

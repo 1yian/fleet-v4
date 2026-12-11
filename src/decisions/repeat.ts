@@ -5,25 +5,13 @@ import { htmlText, nonDisplayTags, hidesText } from "../ui/htmlText.ts";
 import { openUiText } from "../ui/openuiSpec.ts";
 
 export interface RepeatQuestion {
-  readonly cardId: string | null;
+  readonly cardId: string;
   readonly prUrl: string | null;
   readonly branch: string | null;
   readonly title: string;
   readonly summary: string;
-  readonly cardApproval: boolean;
   readonly visualText: string;
-  readonly visualTailHash: string | null;
-}
-
-const specificApproval = /\b(?:approve|reject|decline|sign[ -]off on)\s+(?:(?:this|the|proposed|current)\s+){0,2}(?:merge|plan|PR|pull request)\b(?!\s+(?:approval|workflow|process|policy|strategy|rules?|templates?)\b)|\bmerge\s+(?:this (?:PR|pull request|branch)|PR\s*#?\d+|pull request\s*#?\d+)\b|^\s*(?:approve|reject|sign[ -]off on)\s+[^?\n]+\b(?:PR|pull request)\s*#?\d+\b/imu;
-
-export function isCardApproval(parts: readonly string[]): boolean {
-  return parts.some((part) => specificApproval.test(part));
-}
-
-export function visualExcerpt(text: string) {
-  const tail = text.slice(4000);
-  return { visualText: text.slice(0, 4000), visualTailHash: tail ? createHash("sha256").update(tail).digest("hex") : null };
+  readonly visualHash: string | null;
 }
 
 function tsxText(source: string): string {
@@ -48,7 +36,10 @@ function tsxText(source: string): string {
   return parts.map((text) => text.replace(/\s+/gu, " ").trim()).filter(Boolean).join("\n");
 }
 
-export function decisionVisualText(openui?: string, canvas?: VisualInput["canvas"]): string {
-  return [openui ? openUiText(openui) : "",
-    canvas ? (canvas.kind === "html" ? htmlText(canvas.source) : tsxText(canvas.source)) : ""].filter(Boolean).join("\n");
+export function decisionVisual({ openui, canvas }: VisualInput) {
+  return {
+    visualText: [openui ? openUiText(openui) : "",
+      canvas ? (canvas.kind === "html" ? htmlText(canvas.source) : tsxText(canvas.source)) : ""].filter(Boolean).join("\n"),
+    visualHash: openui === undefined && !canvas ? null : createHash("sha256").update(JSON.stringify([openui, canvas?.kind, canvas?.source])).digest("hex"),
+  };
 }
