@@ -78,7 +78,6 @@ export type VisualPayload = z.infer<typeof VisualPayloadSchema>;
 export const SecretRefSchema = z.object({
   scope: z.string().trim().min(1),
   name: z.string().trim().regex(SECRET_NAME_RE, "Invalid secret name"),
-  label: z.string().trim().min(1).optional(),
 });
 export type SecretRef = z.infer<typeof SecretRefSchema>;
 

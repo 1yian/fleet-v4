@@ -36,7 +36,7 @@ import {
 } from "../runner/hosts.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
-import { parseSecretHttpUrl, type SecretStore } from "../security/secretStore.ts";
+import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
@@ -59,13 +59,10 @@ type FleetWake = { readonly status: "screening" | "pending" | "delivered" | "qui
 export class InvalidCardAction extends Error {}
 
 export interface CardReplyMeta {
-  readonly id: string; readonly title: string; readonly kind?: "picked" | "decided" | "completed"; readonly routed?: true;
+  readonly id: string; readonly title: string; readonly kind?: "picked" | "decided"; readonly routed?: true;
 }
 const cardReplyArchiveText = (cardReply: CardReplyMeta, text: string) => `From card ${cardReply.id} · ${cardReply.title}\n${text}`;
-const cardDecisionKind = (entry: Entry | undefined): CardReplyMeta["kind"] =>
-  entry?.kind === "decision"
-    ? (entry.meta?.decisionKind === "picked" ? "picked" : entry.meta?.decisionKind === "completed" ? "completed" : "decided")
-    : undefined;
+const cardDecisionKind = (entry: Entry | undefined): CardReplyMeta["kind"] => entry?.kind === "decision" ? (entry.meta?.decisionKind === "picked" ? "picked" : "decided") : undefined;
 export interface ChatMessage {
   readonly fleetWake?: FleetWake;
   readonly cardReply?: CardReplyMeta;
@@ -118,23 +115,11 @@ const fixedReplyId = (requestId: string) => `${requestId}-a`;
 const GENERIC_DECISION_LABELS = new Set(["approve", "confirm", "decline", "cancel", "reject"]);
 const isSilentWakeReply = (text: string) => { const t = text.trim().replace(/^`+|`+$/gu, "").trim(); return !t || t.toUpperCase() === SILENT_WAKE_MARKER; };
 
-function classifyCardDecision(
-  actions: readonly CardAction[],
-  action: CardAction | undefined,
-  actionId: string | undefined,
-  reply: string | undefined,
-  defaultLabel?: string,
-  todo?: CardTodo,
-): { readonly kind: "picked" | "decided" | "completed"; readonly summary: string } {
-  const cleanReply = reply?.trim() || "";
-  if (todo && !todo.secretRequest && (!action || (!action.declines && action.effect !== "decline" && action.effect !== "cancel"))) {
-    const label = action?.label ?? (actionId === "done" ? "Done" : undefined);
-    const summary = cleanReply ? (label ? `${label}: ${cleanReply}` : cleanReply) : (label ?? "Done");
-    return { kind: "completed", summary };
-  }
+function classifyCardDecision(actions: readonly CardAction[], action: CardAction | undefined, actionId: string | undefined, reply: string | undefined, defaultLabel?: string): { readonly kind: "picked" | "decided"; readonly summary: string } {
   const isPicked = Boolean(action && actions.length >= 2 && !GENERIC_DECISION_LABELS.has(action.label.trim().toLowerCase()));
   const fallbackLabel = actionId === "approve" ? "Approve" : actionId === "decline" ? "Decline" : actionId === "reply" ? undefined : (actionId ?? defaultLabel);
   const label = action?.label ?? fallbackLabel;
+  const cleanReply = reply?.trim() || "";
   const summary = cleanReply ? (label ? `${label}: ${cleanReply}` : cleanReply) : (label ?? "Reply");
   return { kind: isPicked ? "picked" : "decided", summary };
 }
@@ -1149,7 +1134,6 @@ export class FleetRuntime {
         recommendation: ui?.recommendation ? this.scrub(ui.recommendation) : null,
         consequences: ui?.consequences ? this.scrub(ui.consequences) : null,
         actions: (ui?.actions ?? []).map(({ id, label, style, isDefault, declines, effect }) => ({ id, label: this.scrub(label), style, isDefault, declines, effect })),
-        ...(ui?.todo ? { todo: ui.todo } : {}),
       },
       visualText: this.scrub(visualText).slice(0, 4000), visualHash, uiStateEmpty: Object.keys(ui?.uiState ?? {}).length === 0,
     };
@@ -1159,17 +1143,14 @@ export class FleetRuntime {
     const targetCardId = args.cardId ?? this.conversationMeta.get(convId)?.cardId, blockIds = [...new Set((args.blocks ?? []).map((id) => id.trim()).filter(Boolean))].sort();
     if (blockIds.length && targetCardId) return fail("Use either --card or --blocks, not both.");
     if (mateId !== "firstmate") return fail("Only First Mate emits to the captain. Use fleet escalate <card>.");
+    if (args.todo?.secretRequest && args.actions?.length) return fail("A secret to-do completes only when the captain saves the secret. Do not pass --actions.");
     if (args.todo?.secretLink) {
       const { scope, name } = args.todo.secretLink;
       const rawUrl = this.secretStore.get(scope, name);
       if (rawUrl === undefined) return fail(`Link secret '${scope}:${name}' was not found in Fleet secrets.`);
       if (!parseSecretHttpUrl(rawUrl)) return fail(`Link secret '${scope}:${name}' does not contain a valid http(s) URL.`);
     }
-    const cleanTodo: CardTodo | undefined = args.todo ? {
-      steps: args.todo.steps.map((s) => this.scrub(s)),
-      ...(args.todo.secretRequest ? { secretRequest: { scope: args.todo.secretRequest.scope, name: args.todo.secretRequest.name, ...(args.todo.secretRequest.label ? { label: this.scrub(args.todo.secretRequest.label) } : {}) } } : {}),
-      ...(args.todo.secretLink ? { secretLink: { scope: args.todo.secretLink.scope, name: args.todo.secretLink.name, ...(args.todo.secretLink.label ? { label: this.scrub(args.todo.secretLink.label) } : {}) } } : {}),
-    } : undefined;
+    const cleanTodo: CardTodo | undefined = args.todo ? { ...args.todo, steps: args.todo.steps.map((s) => this.scrub(s)) } : undefined;
     const defaultTodoActions: readonly CardAction[] = cleanTodo && !cleanTodo.secretRequest
       ? [{ id: "done", label: "Done", style: "primary", isDefault: true, declines: false, effect: "approve" }]
       : [];
@@ -1203,9 +1184,9 @@ export class FleetRuntime {
       uiState: existing?.cardUi?.uiState ?? {},
     });
     const reviewTarget = targets.existing ? this.repeatTarget(targets.existing) : targets.blockedTargets?.[0];
-    if (!args.forceAsk && reviewTarget) {
+    if (!args.forceAsk && !cleanTodo && reviewTarget) {
       const { existing, blockedTargets } = targets;
-      const question = this.repeatQuestion(reviewTarget, title, existing?.body ?? bodyText, proposedUi(existing), cleanCanvas ?? this.cardCanvasSource(existing), blockedTargets);
+      const question = this.repeatQuestion(reviewTarget, title, existing?.body ?? "", proposedUi(existing), cleanCanvas ?? this.cardCanvasSource(existing), blockedTargets);
       const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget, blockedTargets));
       const live = readTargets();
       if (typeof live === "string") return fail(live);
@@ -1297,18 +1278,18 @@ export class FleetRuntime {
     const defaultLabel = annotations.length ? `Annotations (${annotations.length})` : undefined;
     const secretReq = isSecretSaved ? todo!.secretRequest! : undefined;
     const { kind: decisionKind, summary } = secretReq
-      ? { kind: "completed" as const, summary: `Saved secret ${secretReq.name} (scope: ${secretReq.scope})` }
-      : classifyCardDecision(actions, action, input.actionId, feedbackText, defaultLabel, todo);
+      ? { kind: "decided" as const, summary: `Saved secret ${secretReq.name} (scope: ${secretReq.scope})` }
+      : classifyCardDecision(actions, action, input.actionId, feedbackText, defaultLabel);
     const standalone = card.kindSource === "mate:emit" || (!card.project && !card.conversationId);
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
     const declining = !isSecretSaved && (action?.effect === "decline" || action?.declines);
-    const incompleteSecretReply = Boolean(todo?.secretRequest) && !isSecretSaved && !declining;
+    const incompleteSecretReply = Boolean(todo?.secretRequest) && !isSecretSaved;
     const routeToDependents = waitingDeps.length > 0 && !declining && !incompleteSecretReply;
     const repeatQuestion = this.repeatQuestion(this.repeatTarget(resolvedCard), resolvedCard.title, resolvedCard.body, resolvedCard.cardUi, this.cardCanvasSource(resolvedCard), this.cards.repeatTargets(cardId));
     const decision = secretReq
       ? { attachments: [], promptId: input.promptId, actionId: "secret-saved", decisionKind, secretSaved: { scope: secretReq.scope, name: secretReq.name } }
       : { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
-    const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, repeatQuestion }, routeToDependents ? null : undefined);
+    const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, ...(todo ? {} : { repeatQuestion }) }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
     const resumeOrHold = (reason: string) => {
@@ -1319,17 +1300,25 @@ export class FleetRuntime {
         if (claimed) void this.runWorkerCard(claimed, stamped);
       } else this.cards.hold(cardId, card.mate, { reason: stamped, by: "captain", initiatedBy: card.mate });
     };
+    if (incompleteSecretReply) { this.cards.hold(cardId, card.mate, { reason: this.stampAnchor(`Captain answered: ${summary}`), by: "captain", initiatedBy: card.mate }); return this.cards.get(cardId); }
     if (declining) { if (standalone) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain"); else resumeOrHold(`Captain declined: ${summary}`); return this.cards.get(cardId); }
     const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: this.stampAnchor(`Captain answered (${cardId} - ${card.title}): ${summary}`), meta: decision }, null); };
     if (isSecretSaved) {
       if (standalone) { propagate(); this.cards.closeCard(cardId, `${summary}.`, "captain"); return this.cards.get(cardId); }
-      resumeOrHold(`Captain completed: ${summary}`);
+      resumeOrHold(`Captain answered: ${summary}`);
       return this.cards.get(cardId);
     }
-    if (action?.effect === "approve" && standalone) { propagate(); this.cards.closeCard(cardId, `${todo ? "Completed" : "Approved"} by captain: ${summary}.`, "captain"); return this.cards.get(cardId); }
-    if (standalone && waitingDeps.length > 0 && !incompleteSecretReply) { propagate(); this.cards.closeCard(cardId, `Captain answered: ${summary}`, "captain"); return this.cards.get(cardId); }
-    resumeOrHold(`${todo && !incompleteSecretReply ? "Captain completed" : "Captain answered"}: ${summary}`);
+    if (action?.effect === "approve" && standalone) { propagate(); this.cards.closeCard(cardId, `Approved by captain: ${summary}.`, "captain"); return this.cards.get(cardId); }
+    if (standalone && waitingDeps.length > 0) { propagate(); this.cards.closeCard(cardId, `Captain answered: ${summary}`, "captain"); return this.cards.get(cardId); }
+    resumeOrHold(`Captain answered: ${summary}`);
     return this.cards.get(cardId);
+  }
+
+  saveCardSecret(cardId: string, promptId: string | undefined, value: string): SecretMeta {
+    const card = this.cards.get(cardId);
+    const req = card?.state === "held" && card.holder === "captain" ? card.cardUi?.todo?.secretRequest : undefined;
+    if (!card || !req || (card.cardUi?.promptId && promptId !== card.cardUi.promptId)) throw new InvalidCardAction("This secret request is no longer active. Reload the card.");
+    return this.secretStore.set(req.scope, req.name, value);
   }
 
   private cleanupCardWorktreeIfPresent(card: Card) { if (this.activeWorkers.has(card.id)) this.deferredCleanup.add(card.id); else this.removeCardWorktree(card); }

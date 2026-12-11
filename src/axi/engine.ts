@@ -153,13 +153,6 @@ function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDeta
         ].filter(Boolean).join(" + "),
       } : {}),
       ...(card.cardUi?.actions?.length ? { visual_actions: card.cardUi.actions.map((a) => a.label) } : {}),
-      ...(card.cardUi?.todo ? {
-        todo: {
-          ...(card.cardUi.todo.steps.length ? { steps: card.cardUi.todo.steps } : {}),
-          ...(card.cardUi.todo.secretRequest ? { secret_request: `${card.cardUi.todo.secretRequest.scope}/${card.cardUi.todo.secretRequest.name}` } : {}),
-          ...(card.cardUi.todo.secretLink ? { secret_link: `${card.cardUi.todo.secretLink.scope}/${card.cardUi.todo.secretLink.name}` } : {}),
-        },
-      } : {}),
       ...(card.result ? { result: card.result } : {}),
       entries_count: entries.length,
     },
@@ -345,9 +338,9 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     try { const card = backend.routeHold(p.pos[0], principal.mateId, returning ? "return" : "escalate", p.f.summary as string | undefined, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true }); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: returning ? "return" : "escalate", text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
   }
   if (cmd === "emit" || cmd === "decide") {
-    const p = parseCmd(rest, `${bin} emit --title "..." [--openui '...' | --tsx '...' | --html '...' | --file <path> | --todo | --summary "..."] [flags]`, "Surface a primarily visual decision, plan, merge-review, or captain to-do card to captain's Inbox", {
+    const p = parseCmd(rest, `${bin} emit --title "..." [--openui '...' | --tsx '...' | --html '...' | --file <path> | --step "..." | --secret-scope <scope> --secret-name <NAME> | --summary "..."] [flags]`, "Surface a primarily visual decision, plan, merge-review, or captain to-do card to captain's Inbox", {
       title: ["string!", "Short title"],
-      summary: ["string", "Concise 1-line plain-text fallback (required only when no visual or to-do steps/secret are attached)"],
+      summary: ["string", "Concise 1-line plain-text fallback (required only when no visual or to-do step, secret, or link is attached)"],
       card: ["string", "Existing card id"],
       blocks: ["list", "Open card IDs blocked on this decision"],
       project: ["string", "Project id"],
@@ -355,13 +348,10 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
       recommendation: ["string", "Optional concise recommendation (prefer putting inside visual)"],
       consequences: ["string", "Optional concise impact/risk (prefer putting inside visual)"],
       actions: ["string", "JSON array of choices"],
-      todo: ["boolean", "Create a captain to-do card with steps and a Done button"],
-      step: ["repeat", "Numbered manual step for the captain (repeatable; implies --todo)"],
-      "secret-scope": ["string", "Target secret scope for a write-only password field (requires --secret-name; implies --todo)"],
-      "secret-name": ["string", "Target secret name for a write-only password field (requires --secret-scope; implies --todo)"],
-      "secret-label": ["string", "Optional label for the write-only secret input"],
-      "link-secret": ["string", "Stored secret holding an http(s) URL as scope:name for an Open link button (implies --todo)"],
-      "link-label": ["string", "Optional label for the Open link button (default: Open link)"],
+      step: ["repeat", "Numbered manual step for the captain; makes this a captain to-do card (repeatable)"],
+      "secret-scope": ["string", "Target secret scope for a write-only password field on a to-do card (requires --secret-name)"],
+      "secret-name": ["string", "Target secret name for a write-only password field on a to-do card (requires --secret-scope)"],
+      "link-secret": ["string", "Stored secret holding an http(s) URL as scope:name for an Open link button on a to-do card"],
       openui: ["string", "OpenUI Lang 1.0 declarative visual (renders as the card body)"],
       tsx: ["string", "Interactive TSX React Canvas source (renders as the card body with @ui-sdk)"],
       html: ["string", "Interactive HTML/SVG Canvas source (renders as the card body)"],
@@ -377,15 +367,11 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const rawSteps = ((p.f.step as string[] | undefined) ?? []).map((s) => s.trim()).filter(Boolean);
     const rawSecretScope = typeof p.f["secret-scope"] === "string" ? p.f["secret-scope"].trim() : "";
     const rawSecretName = typeof p.f["secret-name"] === "string" ? p.f["secret-name"].trim() : "";
-    const rawSecretLabel = typeof p.f["secret-label"] === "string" ? p.f["secret-label"].trim() : "";
     const rawLinkSecret = typeof p.f["link-secret"] === "string" ? p.f["link-secret"].trim() : "";
-    const rawLinkLabel = typeof p.f["link-label"] === "string" ? p.f["link-label"].trim() : "";
     if (Boolean(rawSecretScope) !== Boolean(rawSecretName)) return usageErr("--secret-scope and --secret-name must be provided together.", p.help);
-    if (rawSecretLabel && !rawSecretName) return usageErr("--secret-label requires --secret-scope and --secret-name.", p.help);
-    if (rawLinkLabel && !rawLinkSecret) return usageErr("--link-label requires --link-secret.", p.help);
     let secretRequest: SecretRef | undefined;
     if (rawSecretName) {
-      const parsed = SecretRefSchema.safeParse({ scope: rawSecretScope, name: rawSecretName, ...(rawSecretLabel ? { label: rawSecretLabel } : {}) });
+      const parsed = SecretRefSchema.safeParse({ scope: rawSecretScope, name: rawSecretName });
       if (!parsed.success) return usageErr(parsed.error.issues.map((i) => i.message).join("; "), p.help);
       secretRequest = parsed.data;
     }
@@ -393,14 +379,14 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     if (rawLinkSecret) {
       const sep = rawLinkSecret.indexOf(":");
       if (sep <= 0 || sep === rawLinkSecret.length - 1) return usageErr("--link-secret must be formatted as scope:name (for example cleo:REVEAL_LINK).", p.help);
-      const parsed = SecretRefSchema.safeParse({ scope: rawLinkSecret.slice(0, sep), name: rawLinkSecret.slice(sep + 1), ...(rawLinkLabel ? { label: rawLinkLabel } : {}) });
+      const parsed = SecretRefSchema.safeParse({ scope: rawLinkSecret.slice(0, sep), name: rawLinkSecret.slice(sep + 1) });
       if (!parsed.success) return usageErr(parsed.error.issues.map((i) => i.message).join("; "), p.help);
       secretLink = parsed.data;
     }
-    const isTodo = Boolean(p.f.todo || rawSteps.length || secretRequest || secretLink);
+    const isTodo = Boolean(rawSteps.length || secretRequest || secretLink);
     const todo = isTodo ? CardTodoSchema.parse({ steps: rawSteps, ...(secretRequest ? { secretRequest } : {}), ...(secretLink ? { secretLink } : {}) }) : undefined;
     const rawSummary = typeof p.f.summary === "string" ? p.f.summary.trim() : "";
-    if (!rawSummary && !visualParsed.value && !todo) return usageErr("Provide a visual (--openui, --tsx, --html, or --file), --todo/--step/--secret-name, or --summary.", p.help);
+    if (!rawSummary && !visualParsed.value && !todo) return usageErr("Provide a visual (--openui, --tsx, --html, or --file), --step/--secret-name/--link-secret, or --summary.", p.help);
     const summary = rawSummary || visualParsed.value?.canvas?.summary || visualParsed.value?.canvas?.title || (!todo ? (p.f.title as string) : undefined);
     const reply = await backend.emitCard(principal, { cardId: p.f.card as string | undefined, blocks: p.f.blocks as string[] | undefined, project: p.f.project as string | undefined, initiativeId: p.f.initiative as string | undefined, title: p.f.title as string, summary, recommendation: p.f.recommendation as string | undefined, consequences: p.f.consequences as string | undefined, actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined, todo, visual: visualParsed.value, forceAsk: Boolean(p.f["force-ask"]) });
     const cardId = typeof reply.card === "string" ? reply.card : undefined;

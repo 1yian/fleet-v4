@@ -35,7 +35,7 @@ const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; re
 export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
   const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
-  const [secretValue, setSecretValue] = useState(""), [secretStored, setSecretStored] = useState(false), [secretError, setSecretError] = useState<string | null>(null);
+  const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
   const [annotations, setAnnotations] = useState<CanvasAnnotation[]>([]);
   const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
@@ -117,21 +117,17 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
     } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
-    if (busy || !secretRequest) return;
-    if (!secretValue && !secretStored) return;
+    if (busy || !secretRequest || !secretValue) return;
     setBusy(true);
     setSecretError(null);
     try {
-      if (secretValue) {
-        await api.setSecret(secretRequest.scope, secretRequest.name, secretValue);
-        setSecretValue("");
-        setSecretStored(true);
-      }
+      await api.saveCardSecret(card.id, card.cardUi?.promptId, secretValue);
       await onResolve(card.id, {
         promptId: card.cardUi?.promptId,
         actionId: "secret-saved",
         mode: "resolve",
       });
+      setSecretValue("");
     } catch (err) {
       setSecretError(err instanceof Error ? err.message : "Could not save secret. Try again.");
     } finally { setBusy(false); }
@@ -143,9 +139,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
     ? actions
     : secretRequest
       ? []
-      : todo
-        ? [{ id: "done", label: "Done", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }]
-        : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }, { id: "decline", label: "Decline", style: "danger" as const, isDefault: false, declines: true, effect: "decline" as const }];
+      : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }, { id: "decline", label: "Decline", style: "danger" as const, isDefault: false, declines: true, effect: "decline" as const }];
 
   const summaryText = todo ? card.cardUi?.summary?.trim() : (card.cardUi?.summary || card.body);
 
@@ -227,9 +221,6 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           ) : (
             <>
               {summaryText && <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{summaryText}</p>}
-              {!summaryText && todo && todoSteps.length === 0 && !secretRequest && !secretLink && card.body && (
-                <p className="text-[14.5px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">{card.body}</p>
-              )}
             </>
           )}
 
@@ -319,7 +310,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
               className="fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2 text-[13.5px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-              <span>{secretLink.label ?? "Open link"}</span>
+              <span>Open link</span>
             </button>
             <span className="text-[12px] text-[var(--text-muted)] [overflow-wrap:anywhere]">
               Opens secret <code className="fleet-inline-code text-[11px]">{secretLink.scope}/{secretLink.name}</code> in a new tab on click
@@ -336,7 +327,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
               <label htmlFor={secretInputId} className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--text-primary)]">
                 <KeyRound className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-                <span>{secretRequest.label ?? "Secret value"}</span>
+                <span>Secret value</span>
               </label>
               <div className="inline-flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
                 <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
@@ -361,11 +352,11 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
               />
               <button
                 type="submit"
-                disabled={busy || (!secretValue && !secretStored)}
+                disabled={busy || !secretValue}
                 className="fleet-press inline-flex min-h-[44px] sm:min-h-0 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-4 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-45 cursor-pointer"
               >
                 <Lock className="h-3.5 w-3.5 shrink-0" />
-                <span>{busy ? "Saving..." : secretStored ? "Mark done" : "Save secret"}</span>
+                <span>{busy ? "Saving..." : "Save secret"}</span>
               </button>
             </div>
             {secretError && <p role="alert" className="text-[12.5px] text-[var(--danger)] m-0">{secretError}</p>}

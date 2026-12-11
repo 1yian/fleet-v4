@@ -85,7 +85,7 @@ try {
               return fauxAssistantMessage([
                 fauxToolCall("bash", {
                   command: [
-                    "fleet emit --todo",
+                    "fleet emit",
                     `--title ${JSON.stringify(todoTitle)}`,
                     '--summary "VinSolutions requires a human check before revealing this one-time secret."',
                     '--step "Open the one-time VinSolutions link and pass the human check"',
@@ -93,7 +93,6 @@ try {
                     `--secret-scope ${secretScope}`,
                     `--secret-name ${secretName}`,
                     `--link-secret ${secretScope}:${linkSecretName}`,
-                    '--link-label "Open VinSolutions link"',
                   ].join(" "),
                 }),
               ], { stopReason: "toolUse" });
@@ -178,7 +177,7 @@ try {
 
   const [revealTab] = await Promise.all([
     context.waitForEvent("page"),
-    cardArticle.getByRole("button", { name: "Open VinSolutions link" }).click(),
+    cardArticle.getByRole("button", { name: "Open link" }).click(),
   ]);
   await revealTab.waitForLoadState("domcontentloaded");
   assert.equal(revealHits, 1, "Clicking Open link resolves and opens the secret URL exactly once");
@@ -205,7 +204,7 @@ try {
   await page.getByText(savedAck).waitFor();
   const userBubbles = await page.locator("main .fleet-user-message").allInnerTexts();
   assert(
-    userBubbles.some((b) => b.includes(`You completed: Saved secret ${secretName} (scope: ${secretScope})`) && b.includes(todoCard.id)),
+    userBubbles.some((b) => b.includes(`You decided: Saved secret ${secretName} (scope: ${secretScope})`) && b.includes(todoCard.id)),
     `Expected completion bubble with secret name only, got: ${JSON.stringify(userBubbles)}`,
   );
   assert(userBubbles.every((b) => !b.includes(secretValue)), "Echo bubble must never include secret value");
@@ -219,12 +218,10 @@ try {
   const depCard = runtime.cards.create({ mate: "firstmate", title: "Run Cox sync after login", body: "Sync leads after captain signs in." });
   const plainEmit = await runtime.executeAxi(mateToken, [
     "emit",
-    "--todo",
     "--title", plainTodoTitle,
     "--step", "Sign in to Cox dealer portal",
     "--step", "Confirm Santa Cruz Subaru is active",
     "--blocks", depCard.id,
-    "--force-ask",
   ]);
   assert.equal(plainEmit.exitCode, 0, plainEmit.stdout);
   assert.equal(runtime.cards.get(depCard.id)?.state, "waiting");
@@ -242,13 +239,11 @@ try {
   const secretDep = runtime.cards.create({ mate: "firstmate", title: "Webhook worker", body: "Needs backup webhook secret." });
   const blockedSecretEmit = await runtime.executeAxi(mateToken, [
     "emit",
-    "--todo",
     "--title", blockedSecretTitle,
     "--step", "Paste the backup webhook secret",
     "--secret-scope", secretScope,
     "--secret-name", "BACKUP_WEBHOOK_SECRET",
     "--blocks", secretDep.id,
-    "--force-ask",
   ]);
   assert.equal(blockedSecretEmit.exitCode, 0, blockedSecretEmit.stdout);
   assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting");
@@ -259,6 +254,50 @@ try {
   await page.getByText("Nothing waiting on you").waitFor();
   await waitUntil(() => runtime!.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(expiredAck)), "First Mate acknowledges incomplete secret reply");
   assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting", "Replying without saving secret must NOT unblock dependent card");
+
+  const retryEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--title", blockedSecretTitle,
+    "--step", "Paste the backup webhook secret from the fresh link",
+    "--secret-scope", secretScope,
+    "--secret-name", "BACKUP_WEBHOOK_SECRET",
+    "--blocks", secretDep.id,
+  ]);
+  assert.equal(retryEmit.exitCode, 0, retryEmit.stdout);
+  assert.match(retryEmit.stdout, /status: surfaced/u, "Re-emitting a manual task after an expired-link reply must not be bounced by the repeat gate");
+  const retryCard = runtime.cards.listInbox("active").find((c) => c.title === blockedSecretTitle)!;
+  assert.equal(retryCard.holder, "captain");
+
+  const actionEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--title", "Secret with custom action",
+    "--step", "Paste it",
+    "--secret-scope", secretScope,
+    "--secret-name", "ACTION_SECRET",
+    "--actions", JSON.stringify([{ id: "approve", label: "Approve", effect: "approve" }]),
+  ]);
+  assert.match(actionEmit.stdout, /status: failed/u, "Secret to-dos must not accept custom actions that bypass saving");
+
+  const stalePromptId = retryCard.cardUi?.promptId;
+  const supersede = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--card", retryCard.id,
+    "--title", blockedSecretTitle,
+    "--step", "Paste the replacement secret",
+    "--secret-scope", secretScope,
+    "--secret-name", "BACKUP_WEBHOOK_SECRET_V2",
+  ]);
+  assert.match(supersede.stdout, /status: surfaced/u, supersede.stdout);
+  assert.notEqual(runtime.cards.get(retryCard.id)?.cardUi?.promptId, stalePromptId);
+
+  const staleSave = await fetch(`${baseUrl}/api/secrets`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cardId: retryCard.id, promptId: stalePromptId, value: "stale-value-must-not-land" }),
+  });
+  assert.equal(staleSave.status, 400, "Saving against a superseded secret request must be rejected");
+  assert.equal(runtime.secretStore.has(secretScope, "BACKUP_WEBHOOK_SECRET"), false, "Stale save must not write the vault");
+  assert.equal(runtime.secretStore.has(secretScope, "BACKUP_WEBHOOK_SECRET_V2"), false, "Stale save must not write the new target either");
 
   assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join("; ")}`);
 
