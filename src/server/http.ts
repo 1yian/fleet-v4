@@ -264,7 +264,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["GET", /^\/api\/canvas\/([^/]+)(?:\/(\d+))?$/u, async ({ req, m, url }) => {
       const o = requestOrigin(req, url);
-      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, o, Boolean(url.searchParams.get("channel")));
+      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, o);
       return html ? new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src ${o} data: blob:; script-src ${o} 'unsafe-inline'; style-src ${o} 'unsafe-inline'; img-src ${o} data: blob: https:; font-src ${o} data:;`, ...CORS } }) : new Response("Not found", { status: 404 });
     }],
     ["GET", /^\/api\/lanes$/u, () => json({ lanes: runtime.configStore.get().lanes.map((l) => ({ ...l, charter: runtime.configStore.getCharter(l.id) })), firstmateCharter: runtime.configStore.getCharter("firstmate") })],
@@ -353,9 +353,14 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (privateRoute) return Response.json({ error: "Not found" }, { status: 404 });
         if (existsSync(webDistDir)) {
           const candidate = resolve(webDistDir, url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/u, ""));
-          if (candidate.startsWith(webDistDir) && existsSync(candidate)) return new Response(Bun.file(candidate), { headers: { "Content-Type": MIME[extname(candidate)] ?? "application/octet-stream" } });
+          if (candidate.startsWith(webDistDir) && existsSync(candidate)) {
+            const ext = extname(candidate);
+            const headers: Record<string, string> = { "Content-Type": MIME[ext] ?? "application/octet-stream" };
+            if (ext === ".html") headers["Cache-Control"] = "no-cache";
+            return new Response(Bun.file(candidate), { headers });
+          }
           const indexFile = join(webDistDir, "index.html");
-          if (existsSync(indexFile)) return new Response(Bun.file(indexFile), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+          if (existsSync(indexFile)) return new Response(Bun.file(indexFile), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
         }
         return notFound();
       } catch (err) {

@@ -113,18 +113,25 @@ try {
     const canvas = emittedCard?.cardUi?.canvas;
     assert.ok(emittedCard && canvas);
 
+    const index = await fetch(`${base}/`);
+    assert.ok(index.ok);
+    assert.equal(index.headers.get("cache-control"), "no-cache");
+
     const range = await fetch(`${base}/api/attachments/media-demo/demo.mp4`, { headers: { Range: "bytes=0-1023" } });
     assert.equal(range.status, 206);
     assert.equal((await range.arrayBuffer()).byteLength, 1024);
     const publicHost = "fleet.example.test";
-    const proxy = await fetch(`${base}/api/canvas/${encodeURIComponent(canvas.scopeId)}/1`, { headers: { "X-Forwarded-Proto": "https", Host: publicHost } });
+    const proxy = await fetch(`${base}/api/canvas/${encodeURIComponent(canvas.scopeId)}/1?theme=dark&mode=inline&channel=legacy`, { headers: { "X-Forwarded-Proto": "https", Host: publicHost } });
     assert.ok(proxy.ok);
     const directives = new Map(proxy.headers.get("content-security-policy")?.split(";").map((directive) => {
       const [name, ...sources] = directive.trim().split(/\s+/u);
       return [name, sources] as const;
     }));
     assert.ok((directives.get("media-src") ?? directives.get("default-src"))?.includes(`https://${publicHost}`));
-    const importMap = (await proxy.text()).match(/<script type="importmap">(.*?)<\/script>/su)?.[1];
+    const proxyHtml = await proxy.text();
+    assert.ok(proxyHtml.includes('id="fleet-canvas-theme"') && proxyHtml.includes("Canvas Demo Video"));
+    assert.ok(!proxyHtml.includes("document.write("), "Managed Canvas responses must render HTML directly without a document.write startup gate");
+    const importMap = proxyHtml.match(/<script type="importmap">(.*?)<\/script>/su)?.[1];
     assert.ok(importMap);
     assert.equal(new URL(JSON.parse(importMap).imports.react).origin, `https://${publicHost}`);
 
@@ -361,6 +368,47 @@ try {
     await inlineCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
     await expand.click();
     await expandedCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
+    const stalePage = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" });
+    stalePage.setDefaultTimeout(10_000);
+    await stalePage.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\//u, (route) => route.abort());
+    await stalePage.addInitScript(() => {
+      const origAdd = window.addEventListener.bind(window);
+      window.addEventListener = function (type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) {
+        if (type === "message" && typeof listener === "function") {
+          return origAdd(type, function (this: unknown, ev: Event) {
+            if ((ev as MessageEvent).data?.type === "fleet:media-startup") return;
+            return listener.call(this, ev);
+          }, opts);
+        }
+        return origAdd(type, listener, opts);
+      } as typeof window.addEventListener;
+    });
+    await stalePage.goto(base, { waitUntil: "domcontentloaded" });
+    const staleCard = stalePage.getByRole("article", { name: title, exact: true });
+    const staleCanvas = staleCard.frameLocator(frame);
+    await staleCanvas.getByRole("heading", { name: "Revised preview" }).waitFor({ state: "visible" });
+    const stalePreview = staleCanvas.locator("video[data-play-result]");
+    await waitForMedia(stalePreview, "timeupdate");
+    assert.equal(await stalePreview.getAttribute("data-play-result"), "fulfilled");
+    await staleCard.getByRole("button", { name: "v1", exact: true }).click();
+    await staleCanvas.getByRole("heading", { name: "Canvas Demo Video" }).waitFor({ state: "visible" });
+    const staleVideo = staleCanvas.locator("video");
+    await waitForMedia(staleVideo, "loadedmetadata");
+    const staleMetrics = await staleVideo.evaluate(async (video: HTMLVideoElement) => {
+      await video.play();
+      return {
+        dark: document.documentElement.classList.contains("dark"),
+        bg: getComputedStyle(document.documentElement).backgroundColor,
+        height: innerHeight,
+        paused: video.paused,
+      };
+    });
+    assert.equal(staleMetrics.dark, true);
+    assert.equal(staleMetrics.bg, "rgb(14, 14, 14)");
+    assert.ok(staleMetrics.height > 260, `Stale tab Canvas must resize beyond 260px, got ${staleMetrics.height}`);
+    assert.equal(staleMetrics.paused, false);
+    await stalePage.close();
+
     await page.setViewportSize({ width: 640, height: 320 });
     await overallNote.fill("The clip played in both layouts.");
     await dialogToggle.click();
@@ -373,7 +421,7 @@ try {
       "Approving with Annotate off must submit both the queued pin and the overall note");
 
     assert.deepEqual(errors, []);
-    console.log("PASS: Native Play, inactive revision playback, bounded sizing, cross-revision markers, and approval from a short expanded dialog.");
+    console.log("PASS: Native Play, inactive revision playback, stale-client fallback, bounded sizing, cross-revision markers, and approval from a short expanded dialog.");
   } finally {
     await browser?.close();
     server.stop(true);
