@@ -523,7 +523,9 @@ export class FleetRuntime {
           this.cards.updateExecution(live.id, { pendingBranchName: name });
           const apply = applyRename(checkout, live.branchName, name);
           this.branchRenames.set(live.id, apply);
-          try { await apply; } catch (err) { if (err instanceof RenameRefused) this.cards.updateExecution(live.id, { pendingBranchName: null }); throw err; } finally { await this.settleRename(live.id); if (this.branchRenames.get(live.id) === apply) this.branchRenames.delete(live.id); }
+          let failure: unknown;
+          try { await apply; } catch (err) { failure = err; if (err instanceof RenameRefused && await this.currentBranch(live) === live.branchName) this.cards.updateExecution(live.id, { pendingBranchName: null }); }
+          try { const settled = await this.settleRename(live.id); if (failure && settled?.branchName !== name) throw failure; } finally { if (this.branchRenames.get(live.id) === apply) this.branchRenames.delete(live.id); }
           const meta = this.conversationMeta.get(p.convId);
           if (meta) this.conversationMeta.set(p.convId, { ...meta, branchName: name });
         } finally { reservation.release(); }
@@ -1507,20 +1509,24 @@ export class FleetRuntime {
     return promise;
   };
 
+  private async currentBranch(card: Card): Promise<string | undefined> {
+    const owner = this.configStore.get().hosts.find((h) => h.id === card.host);
+    const current = card.worktreePath && owner ? await runOnHost(owner, "git branch --show-current", { cwd: card.worktreePath }) : undefined;
+    return current?.ok ? current.stdout.trim() : undefined;
+  }
+
   private async settleRename(id: string): Promise<Card | null> {
     await this.branchRenames.get(id)?.catch(() => {});
     const card = this.cards.get(id), pending = this.cards.pendingBranch(id);
     if (!card || !pending) return card;
-    const owner = this.configStore.get().hosts.find((h) => h.id === card.host);
-    const current = card.worktreePath && owner ? await runOnHost(owner, "git branch --show-current", { cwd: card.worktreePath }) : undefined, branch = current?.ok ? current.stdout.trim() : undefined;
-    if (branch !== pending) throw Error(`Could not confirm the branch rename for ${id}.`);
+    if (await this.currentBranch(card) !== pending) throw Error(`Could not confirm the branch rename for ${id}.`);
     return this.cards.updateExecution(id, { branchName: pending, branchRenameAvailable: false, pendingBranchName: null }) ?? card;
   }
 
   private reserveBranch(project: string, requested: string, occupied: string[], disambiguate: boolean, accepts: (name: string) => boolean) {
     const pending = this.reservedBranches.get(project) ?? new Set<string>();
     this.reservedBranches.set(project, pending);
-    const taken = [...occupied, ...pending, ...this.cards.list({ project }).flatMap(c => c.branchName ?? [])];
+    const taken = [...occupied, ...pending, ...this.cards.list({ project }).flatMap(c => [c.branchName, this.cards.pendingBranch(c.id)].filter((n): n is string => !!n))];
     let name = requested;
     if (conflicts(name, taken)) {
       if (!disambiguate) throw Error("Branch name is already in use.");

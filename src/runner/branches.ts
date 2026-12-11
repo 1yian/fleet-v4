@@ -38,13 +38,16 @@ export type BranchRule = Awaited<ReturnType<typeof branchRule>>;
 
 export async function suggestBranch(repo: Checkout, title: string, rule: BranchRule, propose: (context: string) => Promise<string | undefined>) {
   const { examples, prefixes } = rule;
-  const slug = title.toLowerCase().replaceAll(/fleet(?:-v4)?|\bc-\d+\b/gu, '').match(/[\p{L}\p{N}]+/gu)?.slice(0, 8).join('-').slice(0, 72) || 'update';
+  const words = title.toLowerCase().replaceAll(/fleet(?:-v4)?|\bc-\d+\b/gu, '').match(/[\p{L}\p{N}]+/gu)?.slice(0, 8) ?? [];
+  const slugs = [...new Set([words.join('-'), words.join(''), words[0], words.join('-').replaceAll(/[^\p{L}-]/gu, ''), words.join('').replaceAll(/[^\p{L}]/gu, ''), 'update'].filter((w): w is string => !!w).map(w => w.slice(0, 72)))];
   const prefix = prefixes.find(p => p && title.toLowerCase().startsWith(leaf(p))) ?? prefixes.find(p => leaf(p) === (/\b(fix|bug|repair)\b/iu.test(title) ? 'fix' : 'feat')) ?? prefixes[0] ?? '';
   if (examples.length || rule.guidelines) {
     const proposed = await propose(JSON.stringify({ title, examples, branchGuidelines: rule.guidelines.slice(0, 5000) })).catch(() => undefined);
     if (proposed && rule.accepts(proposed) && (await run(repo, `git check-ref-format --branch ${shellQuote(proposed)}`)).ok) return proposed;
   }
-  return [rule.patternDir, prefix].filter((p): p is string => p !== undefined).map(p => p + slug).find(rule.accepts) ?? prefix + slug;
+  const dirs = [...new Set([...(rule.patternDir !== undefined ? [rule.patternDir] : []), prefix, ...(rule.patternDir !== undefined ? [''] : [])])];
+  const candidates = dirs.flatMap(d => slugs.map(w => d + w));
+  return candidates.find(rule.accepts) ?? candidates.find(rule.style) ?? prefix + 'update';
 }
 
 export const conflicts = (candidate: string, names: Iterable<string>) => Array.from(names).some(n => n === candidate || n.startsWith(candidate + '/') || candidate.startsWith(n + '/'));
@@ -53,7 +56,7 @@ export async function checkRename(repos: Checkout[], old: string, name: string, 
   if (!rule.accepts(name)) throw Error("Choose a branch name that follows the repository's branch convention, without Fleet identifiers.");
   const script = `set -e; urls=""; for r in $(git remote); do a=$(git remote get-url --all "$r"); b=$(git remote get-url --push --all "$r"); urls="$urls
 $a
-$b"; done; for g in $(printf '%s\\n' "$urls" | sed -E 's#^[a-zA-Z+.-]+://##; s#^[^@/]*@##; s#:#/#; s#[.]git$##; s#/$##' | grep '^github[.]com/' | sort -u || true); do gh pr list --repo "$g" --head ${shellQuote(old)} --state all --limit 1 --json number --jq '.[].number'; done`;
+$b"; done; for g in $(printf '%s\\n' "$urls" | sed -E 's#^[a-zA-Z+.-]+://##; s#^[^@/]*@##; s#^ssh[.]github[.]com([:/])#github.com\\1#; s#^github[.]com:443/#github.com/#; s#:#/#; s#[.]git$##; s#/$##' | grep '^github[.]com/' | sort -u || true); do gh pr list --repo "$g" --head ${shellQuote(old)} --state all --limit 1 --json number --jq '.[].number'; done`;
   for (const repo of repos) {
     const prs = await run(repo, script);
     if (!prs.ok || prs.stdout.trim()) throw Error(prs.ok ? 'A pull request already exists for this branch.' : 'Could not verify pull request history.');
