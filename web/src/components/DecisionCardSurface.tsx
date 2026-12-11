@@ -117,16 +117,12 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
     } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
-    if (busy || !secretRequest || !secretValue) return;
+    const promptId = card.cardUi?.promptId;
+    if (busy || !secretRequest || !secretValue || !promptId) return;
     setBusy(true);
     setSecretError(null);
     try {
-      await api.saveCardSecret(card.id, card.cardUi?.promptId, secretValue);
-      await onResolve(card.id, {
-        promptId: card.cardUi?.promptId,
-        actionId: "secret-saved",
-        mode: "resolve",
-      });
+      await api.saveCardSecret(card.id, promptId, secretValue);
       setSecretValue("");
     } catch (err) {
       setSecretError(err instanceof Error ? err.message : "Could not save secret. Try again.");
@@ -135,11 +131,9 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
 
   const handleSnoozePick = async (durationMs: number | null, reason: string) => { setShowSnooze(false); setBusy(true); try { await onSnooze(card.id, durationMs, reason); } finally { setBusy(false); } };
 
-  const defaultActions = actions.length
+  const defaultActions = actions.length || todo
     ? actions
-    : secretRequest
-      ? []
-      : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }, { id: "decline", label: "Decline", style: "danger" as const, isDefault: false, declines: true, effect: "decline" as const }];
+    : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }, { id: "decline", label: "Decline", style: "danger" as const, isDefault: false, declines: true, effect: "decline" as const }];
 
   const summaryText = todo ? card.cardUi?.summary?.trim() : (card.cardUi?.summary || card.body);
 
@@ -300,7 +294,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           <form
             data-fleet-no-annotate
             method="POST"
-            action={`/api/cards/${encodeURIComponent(card.id)}/open-link`}
+            action={`/api/cards/${encodeURIComponent(card.id)}/open-link?prompt=${encodeURIComponent(card.cardUi?.promptId ?? "")}`}
             target="_blank"
             rel="noopener"
             className="flex flex-wrap items-center gap-2.5"

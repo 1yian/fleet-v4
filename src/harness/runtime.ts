@@ -18,7 +18,7 @@ import { skillsFor, type Skill } from "../axi/skills.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   CanvasAnnotationSchema, latestWorkerReport, referencedCards, REPORT_EFFECTS, reportAdvice,
-  type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type StructuredAction, type VisualPayload, type WorkerReport,
+  type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
 } from "../board/types.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
@@ -1245,7 +1245,7 @@ export class FleetRuntime {
     return parts.join("\n");
   }
 
-  async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly CanvasAnnotation[]; readonly mode?: "iterate" | "resolve" }): Promise<Card | null> {
+  async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly CanvasAnnotation[]; readonly mode?: "iterate" | "resolve" }, secretSaved?: SecretRef): Promise<Card | null> {
     const card = this.cards.get(cardId);
     if (!card || card.state === "done" || card.state === "canceled") return card;
     const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
@@ -1266,19 +1266,14 @@ export class FleetRuntime {
     const actions = card.cardUi?.actions ?? [];
     const todo = card.cardUi?.todo;
     const action = actions.find((a) => a.id === input.actionId);
-    const isSecretSaved = input.actionId === "secret-saved";
-    if (isSecretSaved) {
-      const req = todo?.secretRequest;
-      if (!req) throw new InvalidCardAction("Card does not request a secret.");
-      if (!this.secretStore.has(req.scope, req.name)) throw new InvalidCardAction(`Secret ${req.scope}/${req.name} has not been saved yet.`);
-    } else if (input.actionId && !action && input.actionId !== "reply" && (actions.length || Boolean(todo?.secretRequest) || (input.actionId !== "approve" && input.actionId !== "decline"))) {
+    const isSecretSaved = secretSaved !== undefined;
+    if (!isSecretSaved && input.actionId && !action && input.actionId !== "reply" && (actions.length || Boolean(todo?.secretRequest) || (input.actionId !== "approve" && input.actionId !== "decline"))) {
       return card;
     }
     const resolvedCard = (!isSecretSaved && input.uiState ? this.cards.updateUiState(cardId, input.uiState) : null) ?? card;
     const defaultLabel = annotations.length ? `Annotations (${annotations.length})` : undefined;
-    const secretReq = isSecretSaved ? todo!.secretRequest! : undefined;
-    const { kind: decisionKind, summary } = secretReq
-      ? { kind: "decided" as const, summary: `Saved secret ${secretReq.name} (scope: ${secretReq.scope})` }
+    const { kind: decisionKind, summary } = secretSaved
+      ? { kind: "decided" as const, summary: `Saved secret ${secretSaved.name} (scope: ${secretSaved.scope})` }
       : classifyCardDecision(actions, action, input.actionId, feedbackText, defaultLabel);
     const standalone = card.kindSource === "mate:emit" || (!card.project && !card.conversationId);
     const waitingDeps = standalone ? this.cards.listDependents(cardId).filter((d) => d.state === "waiting") : [];
@@ -1286,12 +1281,10 @@ export class FleetRuntime {
     const incompleteSecretReply = Boolean(todo?.secretRequest) && !isSecretSaved;
     const routeToDependents = waitingDeps.length > 0 && !declining && !incompleteSecretReply;
     const repeatQuestion = this.repeatQuestion(this.repeatTarget(resolvedCard), resolvedCard.title, resolvedCard.body, resolvedCard.cardUi, this.cardCanvasSource(resolvedCard), this.cards.repeatTargets(cardId));
-    const decision = secretReq
-      ? { attachments: [], promptId: input.promptId, actionId: "secret-saved", decisionKind, secretSaved: { scope: secretReq.scope, name: secretReq.name } }
-      : { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
+    const decision = { attachments: isSecretSaved ? [] : attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, ...(todo ? { todo: true } : {}) };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, ...(todo ? {} : { repeatQuestion }) }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
-    if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
+    if (card.cardUi && !todo) this.cards.updateCardUi(cardId, { actions: [] });
     const resumeOrHold = (reason: string) => {
       const stamped = this.stampAnchor(reason);
       if (card.directResume && card.conversationId) {
@@ -1314,11 +1307,13 @@ export class FleetRuntime {
     return this.cards.get(cardId);
   }
 
-  saveCardSecret(cardId: string, promptId: string | undefined, value: string): SecretMeta {
+  async completeCardSecret(cardId: string, promptId: string, value: string): Promise<SecretMeta> {
     const card = this.cards.get(cardId);
     const req = card?.state === "held" && card.holder === "captain" ? card.cardUi?.todo?.secretRequest : undefined;
-    if (!card || !req || (card.cardUi?.promptId && promptId !== card.cardUi.promptId)) throw new InvalidCardAction("This secret request is no longer active. Reload the card.");
-    return this.secretStore.set(req.scope, req.name, value);
+    if (!req || promptId !== card?.cardUi?.promptId) throw new InvalidCardAction("This secret request is no longer active. Reload the card.");
+    const secret = this.secretStore.set(req.scope, req.name, value);
+    await this.resolveCaptainCard(cardId, { promptId }, req);
+    return secret;
   }
 
   private cleanupCardWorktreeIfPresent(card: Card) { if (this.activeWorkers.has(card.id)) this.deferredCleanup.add(card.id); else this.removeCardWorktree(card); }

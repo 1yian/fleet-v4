@@ -213,9 +213,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return json({ entry, card: runtime.cards.get(id) });
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => { const c = await runtime.resolveCaptainCard(dec(m), await readJson(req)); return c ? json({ card: c }) : notFound("Card not found"); }],
-    ["POST", /^\/api\/cards\/([^/]+)\/open-link$/u, ({ m }) => {
+    ["POST", /^\/api\/cards\/([^/]+)\/open-link$/u, ({ m, url }) => {
       const card = runtime.cards.get(dec(m));
-      const link = card?.state === "held" && card.holder === "captain" ? card.cardUi?.todo?.secretLink : undefined;
+      const link = card?.state === "held" && card.holder === "captain" && url.searchParams.get("prompt") === card.cardUi?.promptId ? card.cardUi?.todo?.secretLink : undefined;
       if (!link) return new Response("Link unavailable for this card.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       const rawUrl = runtime.secretStore.get(link.scope, link.name);
       if (rawUrl === undefined) return new Response("Link secret not found in Fleet secrets.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
@@ -301,7 +301,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["DELETE", /^\/api\/repos\/([^/]+)$/u, async ({ m }) => { const ok = runtime.configStore.deleteRepo(dec(m)); await notifyCfg("repo"); return json({ ok }); }],
     ["GET", /^\/api\/secrets$/u, ({ url }) => json({ secrets: runtime.secretStore.listMeta(url.searchParams.get("scope") ?? undefined) })],
-    ["POST", /^\/api\/secrets$/u, async ({ req }) => { const b = await readJson<{ scope?: string; name?: string; value?: string; cardId?: string; promptId?: string }>(req); if (!b.value || (b.cardId === undefined && (!b.scope?.trim() || !b.name?.trim()))) return json({ error: "scope, name, and value are required" }, 400); const secret = b.cardId === undefined ? runtime.secretStore.set(b.scope!, b.name!, b.value) : runtime.saveCardSecret(b.cardId, b.promptId, b.value); runtime.bus.publish("config.updated", { kind: "secret", scope: secret.scope }); return json({ secret }, 201); }],
+    ["POST", /^\/api\/secrets$/u, async ({ req }) => { const { scope, name, value, cardId, promptId } = await readJson<Record<string, unknown>>(req); const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== ""; if (typeof value !== "string" || !value || (cardId === undefined ? !text(scope) || !text(name) : !text(cardId) || !text(promptId))) return json({ error: cardId === undefined ? "scope, name, and value are required" : "cardId, promptId, and value are required" }, 400); const secret = cardId === undefined ? runtime.secretStore.set(scope as string, name as string, value) : await runtime.completeCardSecret(cardId as string, promptId as string, value); runtime.bus.publish("config.updated", { kind: "secret", scope: secret.scope }); return json({ secret }, 201); }],
     ["DELETE", /^\/api\/secrets\/([^/]+)\/([^/]+)$/u, ({ m }) => { const ok = runtime.secretStore.delete(dec(m, 1), dec(m, 2)); runtime.bus.publish("config.updated", { kind: "secret" }); return json({ ok }); }],
     ["GET", /^\/api\/memory$/u, () => json({ scopes: ["global", ...runtime.configStore.get().lanes.map((l) => l.id)].map((s) => runtime.dreaming.readScope(s)), checkpoints: runtime.dreaming.listCheckpoints(14) })],
     ["POST", /^\/api\/memory\/override$/u, async ({ req }) => { const b = await readJson<{ scope?: string; mode: "remember" | "forget"; text?: string }>(req); return json({ memory: runtime.dreaming.writeManualOverride(b.scope ?? "global", b.text ?? "", b.mode) }); }],

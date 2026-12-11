@@ -22,6 +22,8 @@ const linkToken = "one-time-token-999";
 const todoTitle = "Save VinSolutions Call Tracking secret";
 const plainTodoTitle = "Sign in to Cox dealer portal";
 const blockedSecretTitle = "Save backup webhook secret";
+const staleSecretTitle = "Save rotated signing secret";
+const escalationTitle = "Confirm dealer portal access";
 const savedAck = "Got it - E8__VINSOLUTIONS_CALL_TRACKING_SECRET is saved in Cleo secrets and ready for workers.";
 const expiredAck = "Understood - I will ask for a fresh reveal link.";
 
@@ -139,19 +141,32 @@ try {
   assert.equal(todoCard.cardUi?.todo?.secretLink?.name, linkSecretName);
   assert.equal(revealHits, 0, "Reveal link must NOT be opened before the captain clicks");
 
-  const getOpenLink = await fetch(`${baseUrl}/api/cards/${todoCard.id}/open-link`);
+  const openLinkUrl = `${baseUrl}/api/cards/${todoCard.id}/open-link?prompt=${todoCard.cardUi?.promptId}`;
+  const getOpenLink = await fetch(openLinkUrl);
   assert.equal(getOpenLink.status, 405, "GET /open-link must be rejected to prevent prefetching one-time links");
-  const crossOriginOpenLink = await fetch(`${baseUrl}/api/cards/${todoCard.id}/open-link`, {
+  const crossOriginOpenLink = await fetch(openLinkUrl, {
     method: "POST",
     headers: { Origin: "https://evil.example" },
   });
   assert.equal(crossOriginOpenLink.status, 403, "Cross-origin POST /open-link must be rejected");
-  const prematureResolve = await fetch(`${baseUrl}/api/cards/${todoCard.id}/resolve`, {
+  const oldCredential = "old-credential-not-from-this-prompt";
+  runtime.secretStore.set(secretScope, secretName, oldCredential);
+  const forgedResolve = await fetch(`${baseUrl}/api/cards/${todoCard.id}/resolve`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ promptId: todoCard.cardUi?.promptId, actionId: "secret-saved" }),
   });
-  assert.equal(prematureResolve.status, 400, "Resolving secret-saved before saving the secret must fail");
+  assert.equal(forgedResolve.status, 200);
+  const afterForged = runtime.cards.get(todoCard.id)!;
+  assert.equal(afterForged.state, "held", "/resolve must not complete a secret request without a save for this prompt");
+  assert.equal(afterForged.holder, "captain");
+  for (const body of [{ cardId: todoCard.id, promptId: todoCard.cardUi?.promptId, value: 12345 }, { cardId: todoCard.id, value: "no-prompt" }, { scope: secretScope, name: "NUM_SECRET", value: 12345 }]) {
+    const bad = await fetch(`${baseUrl}/api/secrets`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal(bad.status, 400, `Malformed secret write ${JSON.stringify(body)} must be rejected`);
+  }
+  assert.equal(runtime.secretStore.get(secretScope, secretName), oldCredential, "Rejected requests must not touch the vault");
+  assert.equal(runtime.secretStore.get(secretScope, "NUM_SECRET"), undefined);
+  assert.equal(runtime.cards.get(todoCard.id)?.state, "held");
   assert.equal(revealHits, 0, "Failed requests must never touch the reveal link");
 
   const bootstrapText = await (await fetch(`${baseUrl}/api/bootstrap`)).text();
@@ -194,7 +209,9 @@ try {
   assert.equal(runtime.cards.get(todoCard.id)?.state, "done", "Saving secret closes the standalone to-do card");
   assert.equal(runtime.secretStore.get(secretScope, secretName), secretValue, "Vault stores the pasted secret value");
 
-  const closedOpenLink = await fetch(`${baseUrl}/api/cards/${todoCard.id}/open-link`, {
+  assert.deepEqual(runtime.cards.listPriorCaptainDecisions({ cardId: todoCard.id, prUrl: null, branch: null }), [], "Manual to-do history must never be a repeat-decision candidate");
+
+  const closedOpenLink = await fetch(`${baseUrl}/api/cards/${todoCard.id}/open-link?prompt=${todoCard.cardUi?.promptId}`, {
     method: "POST",
     headers: { Origin: baseUrl, "Sec-Fetch-Site": "same-origin" },
   });
@@ -255,18 +272,25 @@ try {
   await waitUntil(() => runtime!.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(expiredAck)), "First Mate acknowledges incomplete secret reply");
   assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting", "Replying without saving secret must NOT unblock dependent card");
 
+  const blockedCard = runtime.cards.list().find((c) => c.title === blockedSecretTitle)!;
+  assert.equal(blockedCard.holder, "firstmate");
   const retryEmit = await runtime.executeAxi(mateToken, [
     "emit",
+    "--card", blockedCard.id,
     "--title", blockedSecretTitle,
     "--step", "Paste the backup webhook secret from the fresh link",
     "--secret-scope", secretScope,
     "--secret-name", "BACKUP_WEBHOOK_SECRET",
-    "--blocks", secretDep.id,
   ]);
-  assert.equal(retryEmit.exitCode, 0, retryEmit.stdout);
-  assert.match(retryEmit.stdout, /status: surfaced/u, "Re-emitting a manual task after an expired-link reply must not be bounced by the repeat gate");
-  const retryCard = runtime.cards.listInbox("active").find((c) => c.title === blockedSecretTitle)!;
-  assert.equal(retryCard.holder, "captain");
+  assert.match(retryEmit.stdout, /status: surfaced/u, "Reissuing a manual task after an expired-link reply must not be bounced by the repeat gate");
+  assert.equal(runtime.cards.get(blockedCard.id)?.holder, "captain");
+  assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting");
+  await blockedArticle.locator('input[type="password"]').fill("backup-webhook-secret-value");
+  await blockedArticle.getByRole("button", { name: "Save secret" }).click();
+  await page.getByText("Nothing waiting on you").waitFor();
+  assert.equal(runtime.secretStore.get(secretScope, "BACKUP_WEBHOOK_SECRET"), "backup-webhook-secret-value");
+  assert.equal(runtime.cards.get(blockedCard.id)?.state, "done");
+  assert.equal(runtime.cards.get(secretDep.id)?.state, "held", "Saving the reissued secret must unblock the original waiter");
 
   const actionEmit = await runtime.executeAxi(mateToken, [
     "emit",
@@ -278,26 +302,58 @@ try {
   ]);
   assert.match(actionEmit.stdout, /status: failed/u, "Secret to-dos must not accept custom actions that bypass saving");
 
-  const stalePromptId = retryCard.cardUi?.promptId;
+  const staleEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--title", staleSecretTitle,
+    "--step", "Open the link and paste the secret",
+    "--secret-scope", secretScope,
+    "--secret-name", "STALE_SECRET_A",
+    "--link-secret", `${secretScope}:${linkSecretName}`,
+  ]);
+  assert.match(staleEmit.stdout, /status: surfaced/u, staleEmit.stdout);
+  const staleCard = runtime.cards.list().find((c) => c.title === staleSecretTitle)!;
+  const stalePromptId = staleCard.cardUi?.promptId;
   const supersede = await runtime.executeAxi(mateToken, [
     "emit",
-    "--card", retryCard.id,
-    "--title", blockedSecretTitle,
+    "--card", staleCard.id,
+    "--title", staleSecretTitle,
     "--step", "Paste the replacement secret",
     "--secret-scope", secretScope,
-    "--secret-name", "BACKUP_WEBHOOK_SECRET_V2",
+    "--secret-name", "STALE_SECRET_B",
+    "--link-secret", `${secretScope}:${linkSecretName}`,
   ]);
   assert.match(supersede.stdout, /status: surfaced/u, supersede.stdout);
-  assert.notEqual(runtime.cards.get(retryCard.id)?.cardUi?.promptId, stalePromptId);
+  assert.notEqual(runtime.cards.get(staleCard.id)?.cardUi?.promptId, stalePromptId);
 
   const staleSave = await fetch(`${baseUrl}/api/secrets`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ cardId: retryCard.id, promptId: stalePromptId, value: "stale-value-must-not-land" }),
+    body: JSON.stringify({ cardId: staleCard.id, promptId: stalePromptId, value: "stale-value-must-not-land" }),
   });
   assert.equal(staleSave.status, 400, "Saving against a superseded secret request must be rejected");
-  assert.equal(runtime.secretStore.has(secretScope, "BACKUP_WEBHOOK_SECRET"), false, "Stale save must not write the vault");
-  assert.equal(runtime.secretStore.has(secretScope, "BACKUP_WEBHOOK_SECRET_V2"), false, "Stale save must not write the new target either");
+  assert.equal(runtime.secretStore.get(secretScope, "STALE_SECRET_A"), undefined, "Stale save must not write the old target");
+  assert.equal(runtime.secretStore.get(secretScope, "STALE_SECRET_B"), undefined, "Stale save must not write the new target");
+  assert.equal(runtime.cards.get(staleCard.id)?.state, "held", "Stale save must not complete the replacement request");
+
+  const hitsBeforeStaleOpen = revealHits;
+  const staleOpen = await fetch(`${baseUrl}/api/cards/${staleCard.id}/open-link?prompt=${stalePromptId}`, {
+    method: "POST",
+    headers: { Origin: baseUrl, "Sec-Fetch-Site": "same-origin" },
+    redirect: "manual",
+  });
+  assert.equal(staleOpen.status, 404, "A superseded prompt must not open the replacement link");
+  assert.equal(revealHits, hitsBeforeStaleOpen);
+
+  const escalationEmit = await runtime.executeAxi(mateToken, ["emit", "--title", escalationTitle, "--step", "Confirm the dealer portal is reachable"]);
+  assert.match(escalationEmit.stdout, /status: surfaced/u, escalationEmit.stdout);
+  const escalationCard = runtime.cards.list().find((c) => c.title === escalationTitle)!;
+  const stuckReply = await fetch(`${baseUrl}/api/cards/${escalationCard.id}/resolve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ promptId: escalationCard.cardUi?.promptId, reply: "I am stuck on step 1." }),
+  });
+  assert.equal(stuckReply.status, 200);
+  assert.deepEqual(runtime.cards.get(escalationCard.id)?.cardUi?.actions.map((a) => a.id), ["done"], "A to-do keeps its Done action after a help reply");
 
   assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join("; ")}`);
 

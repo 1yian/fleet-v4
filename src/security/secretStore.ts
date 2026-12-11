@@ -49,15 +49,8 @@ export class SecretStore {
   }
 
   private persist() {
-    const staged = `${this.vaultPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-    try {
-      writeFileSync(staged, JSON.stringify(this.vault, null, 2), { mode: 0o600 });
-      chmodSync(staged, 0o600);
-      renameSync(staged, this.vaultPath);
-    } catch (error) {
-      rmSync(staged, { force: true });
-      throw error;
-    }
+    writeFileSync(this.vaultPath, JSON.stringify(this.vault, null, 2), { mode: 0o600 });
+    try { chmodSync(this.vaultPath, 0o600); } catch {}
   }
 
   setGroqKey(value: string | undefined) {
@@ -91,10 +84,6 @@ export class SecretStore {
   get(scope: string, name: string): string | undefined {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
     return this.vault[cleanScope]?.[cleanName]?.value;
-  }
-
-  has(scope: string, name: string): boolean {
-    return this.get(scope, name) !== undefined;
   }
 
   delete(scope: string, name: string): boolean {
