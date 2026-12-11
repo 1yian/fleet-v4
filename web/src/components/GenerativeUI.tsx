@@ -49,7 +49,14 @@ function CanvasIframe({
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(260);
-  const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${currentTheme()}&channel=${encodeURIComponent(channel)}`;
+  const [ready, setReady] = useState(false);
+  const [initialTheme] = useState(currentTheme);
+  const mode = fullscreen ? "expanded" : "inline";
+  const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}`;
+  const latestRef = useRef({ annotateEnabled, pins, uiState, onPinRequest, onPinFocus, onStatePatch });
+  latestRef.current = { annotateEnabled, pins, uiState, onPinRequest, onPinFocus, onStatePatch };
+
+  useEffect(() => { setReady(false); }, [canvas.scopeId, version]);
 
   const post = (msg: Record<string, unknown>) => { iframeRef.current?.contentWindow?.postMessage({ ...msg, channel }, "*"); };
 
@@ -57,20 +64,24 @@ function CanvasIframe({
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | undefined;
       if (!d || d.channel !== channel) return;
-      if (d.type === "fleet:resize" && typeof d.height === "number") setHeight(Math.max(120, Math.min(2800, d.height + 4)));
-      if (d.type === "fleet:ready") {
-        post({ type: "fleet:theme", theme: currentTheme() });
-        post({ type: "fleet:init-state", state: uiState });
-        post({ type: "fleet:annotate-mode", enabled: annotateEnabled });
-        post({ type: "fleet:pins", pins });
+      if (!fullscreen && d.type === "fleet:resize" && typeof d.height === "number") {
+        setHeight(Math.max(120, Math.min(20000, Math.ceil(d.height))));
+        setReady(true);
       }
-      if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") onStatePatch(d.patch as Record<string, unknown>);
+      if (d.type === "fleet:ready") {
+        setReady(true);
+        post({ type: "fleet:theme", theme: currentTheme() });
+        post({ type: "fleet:init-state", state: latestRef.current.uiState });
+        post({ type: "fleet:annotate-mode", enabled: latestRef.current.annotateEnabled });
+        post({ type: "fleet:pins", pins: latestRef.current.pins });
+      }
+      if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") latestRef.current.onStatePatch(d.patch as Record<string, unknown>);
       if (d.type === "fleet:pin-request") {
         const rect = iframeRef.current?.getBoundingClientRect();
         const anchor = rect && typeof d.clientX === "number" && typeof d.clientY === "number"
           ? { x: rect.left + d.clientX, y: rect.top + d.clientY }
           : rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
-        onPinRequest({
+        latestRef.current.onPinRequest({
           source: "canvas",
           version,
           targetLabel: String(d.targetLabel || "Canvas"),
@@ -79,11 +90,11 @@ function CanvasIframe({
           anchor,
         });
       }
-      if (d.type === "fleet:pin-focus" && typeof d.id === "string") onPinFocus(d.id);
+      if (d.type === "fleet:pin-focus" && typeof d.id === "string") latestRef.current.onPinFocus(d.id);
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
-  }, [channel, version, annotateEnabled, pins, uiState, onPinRequest, onPinFocus, onStatePatch]);
+  }, [channel, version, fullscreen]);
 
   useEffect(() => { post({ type: "fleet:annotate-mode", enabled: annotateEnabled }); }, [annotateEnabled]);
   useEffect(() => { post({ type: "fleet:pins", pins }); }, [pins]);
@@ -100,9 +111,16 @@ function CanvasIframe({
       key={`${canvas.scopeId}:v${version}`}
       title={`Fleet Canvas ${canvas.scopeId} v${version}`}
       sandbox="allow-scripts"
+      scrolling={fullscreen ? "auto" : "no"}
       src={src}
-      className="w-full border-0 bg-[var(--bg-canvas)] block"
-      style={{ height: fullscreen ? "100%" : `${height}px`, minHeight: fullscreen ? "100%" : "140px" }}
+      onLoad={() => setReady(true)}
+      className={`w-full border-0 bg-[var(--bg-canvas)] block ${fullscreen ? "" : "overflow-hidden"}`}
+      style={{
+        height: fullscreen ? "100%" : `${height}px`,
+        minHeight: fullscreen ? "100%" : "140px",
+        backgroundColor: "var(--bg-canvas)",
+        opacity: ready ? 1 : 0,
+      }}
     />
   );
 }

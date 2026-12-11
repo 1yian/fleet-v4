@@ -76,6 +76,18 @@ root = Col([
 ])
 `;
 
+const TALL_HTML = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg-canvas);color:var(--text-primary);font:14px/1.5 system-ui,sans-serif}
+main{max-width:850px;margin:auto;padding:clamp(12px,3vw,26px);display:grid;gap:14px}
+h1{margin:0;font-size:clamp(22px,4vw,34px);line-height:1.12}
+.box{border:1px solid var(--border-subtle);border-radius:12px;background:var(--bg-surface);padding:14px;display:grid;gap:10px}
+.shot{width:100%;aspect-ratio:16/9;border-radius:8px;background:var(--bg-elevated)}
+</style></head><body><main>
+<h1>Tall Inline Canvas Stability Check</h1>
+${Array.from({ length: 10 }, (_, i) => `<section class="box"><h2>Block ${i + 1}</h2><div class="shot"></div><p>Row ${i + 1} content.</p></section>`).join("")}
+</main></body></html>`;
+
 const runtime = await createFleetInstance({
   fleetHome: home,
   pollIntervalMs: 600_000,
@@ -253,6 +265,81 @@ try {
   const escalated = runtime.cards.get(claimed.id)!;
   assert(escalated.state === "held" && escalated.holder === "captain" && escalated.cardUi?.canvas?.version === 1 && escalated.cardUi.actions[0]?.label === "Build this", `Escalation dropped worker Canvas or actions: ${JSON.stringify(escalated.cardUi)}`);
   console.log("PASS: Worker ui -> handoff merge, Mate card visual visibility, and escalate passthrough verified.");
+
+  const tallEmit = await runAxi([
+    "emit",
+    "--title", "Tall Canvas Stability Card",
+    "--html", TALL_HTML,
+    "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, effect: "approve" }]),
+  ]);
+  assert(tallEmit.status === 200, `Emit tall canvas card failed: ${tallEmit.status} ${tallEmit.text}`);
+  const tallCard = runtime.cards.list().find((c) => c.title === "Tall Canvas Stability Card");
+  assert(tallCard?.cardUi?.canvas, "Tall canvas card missing canvas metadata");
+
+  const docCheck = await page.eval<string>(`(async () => {
+    const scope = ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)};
+    const inlineHtml = await (await fetch('/api/canvas/' + scope + '/1?theme=dark&mode=inline&channel=chk')).text();
+    const expandedHtml = await (await fetch('/api/canvas/' + scope + '/1?theme=dark&mode=expanded&channel=chk')).text();
+    return JSON.stringify({
+      inlineHasDarkAndInline: /<html[^>]*class="[^"]*\\bdark\\b[^"]*\\bfleet-inline\\b/u.test(inlineHtml),
+      expandedHasDarkOnly: /<html[^>]*class="[^"]*\\bdark\\b/u.test(expandedHtml) && !/\\bfleet-inline\\b/u.test(expandedHtml.slice(0, 400)),
+    });
+  })()`);
+  const parsedDocCheck = JSON.parse(docCheck) as { inlineHasDarkAndInline: boolean; expandedHasDarkOnly: boolean };
+  assert(parsedDocCheck.inlineHasDarkAndInline && parsedDocCheck.expandedHasDarkOnly, `Canvas document initial theme/mode classes wrong: ${docCheck}`);
+
+  for (const [vpLabel, vpW, vpH] of [["desktop 1440", 1440, 900], ["phone 390", 390, 844]] as const) {
+    await page.setViewport(vpW, vpH, 2);
+    await page.goto(baseUrl);
+    await page.waitForText("Tall Canvas Stability Card");
+    const settled = await page.waitFor<boolean>(`(() => {
+      const f = document.querySelector('iframe[title*="' + ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)} + '"]');
+      return Boolean(f && f.getBoundingClientRect().height > 2800 && getComputedStyle(f).opacity === "1");
+    })()`, `Tall inline canvas auto-size at ${vpLabel}`, 10_000);
+    assert(settled, `Tall inline canvas failed to auto-size past 2800px at ${vpLabel}`);
+
+    const stability = await page.eval<string>(`(async () => {
+      const f = document.querySelector('iframe[title*="' + ${JSON.stringify(tallCard!.cardUi!.canvas!.scopeId)} + '"]');
+      if (!f) return JSON.stringify({ ok: false });
+      const ch = new URL(f.getAttribute('src') || '', location.href).searchParams.get('channel');
+      const resizes = [];
+      const onMsg = (ev) => { if (ev.data && ev.data.type === 'fleet:resize' && ev.data.channel === ch) resizes.push(ev.data.height); };
+      window.addEventListener('message', onMsg);
+      const h1 = Math.round(f.getBoundingClientRect().height);
+      await new Promise((r) => setTimeout(r, 700));
+      const h2 = Math.round(f.getBoundingClientRect().height);
+      window.removeEventListener('message', onMsg);
+      return JSON.stringify({
+        ok: h1 === h2 && h1 > 2800 && resizes.length === 0 && f.getAttribute('scrolling') === 'no' && f.getAttribute('src')?.includes('mode=inline'),
+        h1, h2, resizes, scrolling: f.getAttribute('scrolling'), src: f.getAttribute('src'),
+      });
+    })()`);
+    assert(JSON.parse(stability).ok, `Tall inline canvas unstable or scrollable at ${vpLabel}: ${stability}`);
+  }
+
+  await page.setViewport(1440, 900, 2);
+  const tallExpandClicked = await page.eval<boolean>(`(() => {
+    const articles = Array.from(document.querySelectorAll('article'));
+    const target = articles.find((a) => a.textContent?.includes('Tall Canvas Stability Card'));
+    const btn = target && Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.includes('Expand'));
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`);
+  assert(tallExpandClicked, "Could not click Expand on Tall Canvas Stability Card");
+  await page.waitForSelector('div[role="dialog"] iframe[data-fleet-canvas-frame]');
+  const modalIframeCheck = await page.eval<string>(`(() => {
+    const f = document.querySelector('div[role="dialog"] iframe[data-fleet-canvas-frame]');
+    if (!f) return JSON.stringify({ ok: false });
+    const r = f.getBoundingClientRect();
+    return JSON.stringify({
+      ok: f.getAttribute('scrolling') === 'auto' && Boolean(f.getAttribute('src')?.includes('mode=expanded')) && r.height > 200 && r.height < 1200,
+      scrolling: f.getAttribute('scrolling'), src: f.getAttribute('src'), height: Math.round(r.height),
+    });
+  })()`);
+  assert(JSON.parse(modalIframeCheck).ok, `Expanded modal canvas iframe did not preserve scrolling mode: ${modalIframeCheck}`);
+  await page.clickText('div[role="dialog"] button', "Close");
+  console.log("PASS: Tall inline canvas auto-sizes stably past 2800px without scrollbars at 1440 & 390, and expanded view preserves scrolling.");
 
   assert(page.errors.length === 0, `Browser page errors: ${page.errors.join("; ")}`);
   console.log("ALL CANVAS REVIEW E2E CHECKS PASSED (0 page errors)!");

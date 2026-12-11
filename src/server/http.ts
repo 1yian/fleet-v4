@@ -231,7 +231,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return js ? new Response(js, { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store", ...CORS } }) : new Response("Not found", { status: 404 });
     }],
     ["GET", /^\/api\/canvas\/([^/]+)(?:\/(\d+))?$/u, async ({ m, url }) => {
-      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, url.origin);
+      const theme = url.searchParams.get("theme") === "dark" ? "dark" : "light";
+      const mode = url.searchParams.get("mode") === "expanded" ? "expanded" : "inline";
+      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, url.origin, { theme, mode });
       const o = url.origin;
       return html ? new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src ${o} data: blob:; script-src ${o} 'unsafe-inline'; style-src ${o} 'unsafe-inline'; img-src ${o} data: blob: https:; font-src ${o} data:;`, ...CORS } }) : new Response("Not found", { status: 404 });
     }],
