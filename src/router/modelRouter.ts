@@ -15,6 +15,7 @@ import { z } from "zod";
 import type { FleetConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
 import { AccountStore, accountBase } from "./accountStore.ts";
+import { loadPiModelProviders } from "./piModels.ts";
 import { fromPiTierProvider, parseTierSpec, piTiersSignature, readPiTiers, writePiReviewerChain } from "./piTiers.ts";
 
 export type ModelFamily = "anthropic" | "openai" | "xai" | "other";
@@ -130,12 +131,13 @@ export class ModelRouter {
   get useTypeSafe() { return this.overrides["background"]?.useTypeSafe !== false; }
 
   constructor(config: FleetConfig) {
-    const authPath = expandHome(config.piAuthPath);
+    const authPath = expandHome(config.piAuthPath), agentDir = dirname(authPath);
     this.accounts = new AccountStore(authPath, expandHome(config.dataDir));
     this.models = createModels({ credentials: this.accounts });
-    this.multiPassPath = join(dirname(authPath), "multi-pass.json");
+    this.multiPassPath = join(agentDir, "multi-pass.json");
     this.piTiersPath = expandHome(config.piTiersPath);
-    for (const p of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), piVertexProvider(dirname(authPath))]) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
+    const native = [piClaudeTransport(anthropicProvider(), agentDir), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), piVertexProvider(agentDir)];
+    for (const p of loadPiModelProviders(join(agentDir, "models.json"), native)) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
     this.syncProviders();
     this.piTiersSig = piTiersSignature(this.piTiersPath);
     const loaded = readPiTiers(this.piTiersPath);
