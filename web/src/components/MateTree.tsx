@@ -119,7 +119,7 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, ini
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>{runningSince !== null && <CardTime since={runningSince} tooltip={tooltip} />}</span>
                 {status === "watching" && <span className="block text-[11px] text-[var(--text-muted)]"><WatchLabel card={card} /></span>}
-                {status === "in-review" && <span className="block text-[11px] text-[var(--brand)]">In review</span>}
+                {status === "in-review" && <span className="block text-[11px] text-[var(--info)]">In review</span>}
                 {status === "ready-to-merge" && <span className="block text-[11px] text-[var(--ok)]">Ready to merge</span>}
                 {detail && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{detail}</span>}
                 {waiting && waiting !== detail && <span className="sr-only">{waiting}</span>}
