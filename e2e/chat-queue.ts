@@ -122,7 +122,7 @@ try {
       if (outcome === "stop") assert.equal((await fetch(`${chatUrl}/stop`, { method: "POST" })).status, 200);
       batch.release();
       assert.equal((await opening).status, 200);
-      const messages = await page.waitFor<ChatMessage[]>(`(async () => {
+      const messages: ChatMessage[] = await page.waitFor<ChatMessage[]>(`(async () => {
         const { messages, stream } = await (await fetch(${JSON.stringify(chatUrl)})).json();
         return stream.busy ? false : messages.slice(messages.findIndex(m => m.text === ${JSON.stringify(first)}));
       })()`, `${busyName}: chat settled`);
