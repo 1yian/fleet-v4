@@ -111,26 +111,33 @@ try {
 
     failBatch = true;
     const turns = () => runtime.dreaming.getScheduleState().turnsSinceDream["firstmate"] ?? 0;
-    for (const mode of ["steer", "followUp"] as const) {
-      const busyName = `failure-${mode}`, first = `Check initial status for ${busyName}`;
+    for (const [outcome, mode] of [["error", "steer"], ["error", "followUp"], ["stop", "steer"], ["stop", "followUp"]] as const) {
+      const busyName = `${outcome}-${mode}`, first = `Check initial status for ${busyName}`;
       const busy = waitForGate(busyName), batch = waitForGate("batch"), before = turns();
       const opening = postMessage(first, mode);
       await busy.wait();
       for (const note of queuedNotes) assert.equal((await postMessage(note, mode)).status, 200);
       busy.release();
       await batch.wait();
+      if (outcome === "stop") assert.equal((await fetch(`${chatUrl}/stop`, { method: "POST" })).status, 200);
       batch.release();
       assert.equal((await opening).status, 200);
       const messages = await page.waitFor<ChatMessage[]>(`(async () => {
         const { messages, stream } = await (await fetch(${JSON.stringify(chatUrl)})).json();
         return stream.busy ? false : messages.slice(messages.findIndex(m => m.text === ${JSON.stringify(first)}));
-      })()`, `${mode}: failed batch settled`);
-      const failures = messages.filter((m) => m.text.startsWith("Mate reply not delivered ("));
-      assert.deepEqual(failures.map((m) => m.text), ["Mate reply not delivered (model_error)."], `${mode}: one diagnostic for the failed run`);
+      })()`, `${busyName}: chat settled`);
+      const failures = messages.filter((m) => m.text.startsWith("Mate reply not delivered (")).map((m) => m.text);
       const inputs = messages.filter((m) => m.role === "user");
       assert.deepEqual(inputs.map((m) => m.text), [first, ...queuedNotes]);
-      assert(inputs.every((m) => !m.awaitingReply && !m.delivery), `${mode}: every input acknowledged`);
-      assert.equal(turns() - before, mode === "steer" ? 1 : 2, `${mode}: one turn counted per run`);
+      assert(inputs.every((m) => !m.delivery), `${busyName}: every input placed`);
+      if (outcome === "stop") {
+        assert.deepEqual(failures, mode === "steer" ? ["Mate reply not delivered (aborted)."] : [], `${busyName}: Stop adds no diagnostic for queued inputs`);
+        assert.equal(turns() - before, 1, `${busyName}: only the initial turn is counted`);
+      } else {
+        assert.deepEqual(failures, ["Mate reply not delivered (model_error)."], `${busyName}: one diagnostic for the failed run`);
+        assert(inputs.every((m) => !m.awaitingReply), `${busyName}: every input acknowledged`);
+        assert.equal(turns() - before, mode === "steer" ? 1 : 2, `${busyName}: one turn counted per run`);
+      }
     }
     assert.deepEqual(page.errors, []);
   } finally {

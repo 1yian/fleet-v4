@@ -987,7 +987,7 @@ export class FleetRuntime {
         const sub = await next.handle.catch(() => undefined); if (!sub) continue;
         const settled = await waitForMateInput(sub);
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
-        if (settled.status === "unanswered" && settled.reason === "aborted" && settled.entry === undefined) { this.updateDelivery(mateId, next.id, "withdrawn"); continue; }
+        if (settled.status === "unanswered" && settled.reason === "aborted") { this.updateDelivery(mateId, next.id, "withdrawn"); continue; }
         this.updateDelivery(mateId, next.id);
         if (!seen.has(completionKey(settled))) await finish(settled);
         ack(next.id);
