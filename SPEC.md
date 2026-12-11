@@ -15,7 +15,7 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 ### 1. Mates, Dreamer & Real OptChat Memory
 - First Mate, Lane Mates, and the Proactive Dreamer have persistent histories backed by **OptChat** (`src/harness/optchat.ts`): an append-only authoritative message log + LLM-folded binary summary tree (`<chat>` sawtooth view) with `zoom(id, n)` and `date(id)`.
 - Workers, Lane Mates, and Dreamer have an unbounded read-only **`captain_zoom(id?, n?)`** and **`captain_date(id)`** tool pointing to First Mate's OptChat history.
-- Every dispatch and mate/captain reply automatically stamps the current First Mate OptChat message ID (`captainMsgId` / `[Captain chat anchor: #N]`) so workers can inspect the captain's exact words on demand without automatic excerpt injection.
+- Dispatches, mate returns/escalations, and worker resumes automatically stamp a captain OptChat message anchor (`captainMsgId` / `[Captain chat anchor: #N]`): the captain's exact archived card answer (`answerAnchor`) when resuming from a card reply or decision in the current handoff, otherwise the captain's most recent `user` message in First Mate's OptChat (skipping First Mate lines). Resumed workers are instructed to call `captain_zoom(N, 1)` before acting if they have not already read that message, without automatic excerpt injection.
 - Dreamer has its own custom instructions charter (`charters/dreamer.md`, editable in Settings -> Lanes & Memory) applied to both proactive runs and memory synthesis, plus its own `"dreamer"` OptChat scope recording checkpoints and alerts across runs.
 
 ### 2. Workers & Mate-Authorized Delivery
