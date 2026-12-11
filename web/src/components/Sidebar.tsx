@@ -103,7 +103,7 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
   const navBtn = (active: boolean) => `fleet-press flex items-center justify-between rounded-lg px-3 py-2 text-[14px] cursor-pointer ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`;
 
   return (
-    <aside className="fleet-sidebar w-[min(260px,90vw)] shrink-0 h-full bg-[var(--bg-sidebar)] flex flex-col select-none">
+    <aside className="fleet-sidebar w-[min(260px,90vw)] shrink-0 h-full overflow-hidden bg-[var(--bg-sidebar)] flex flex-col select-none">
       <div className="h-14 shrink-0 px-3 flex items-center justify-between gap-1">
         <button
           ref={mobile ? undefined : sidebarToggle?.registerSidebarButton}
@@ -128,42 +128,40 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2.5 py-1.5 space-y-5">
-        <nav aria-label="Main navigation" className="grid gap-0.5">
-          <button type="button" aria-current={homeActive ? "page" : undefined} onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className={navBtn(homeActive)}>
-            <span className="flex items-center gap-2.5"><House aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Home</span>
-            <HomeStatusBadge needsAttention={needsAttention} hasRunningCards={hasRunningCards} />
-          </button>
-          <button type="button" aria-current={inboxActive ? "page" : undefined} onClick={() => onSelect({ kind: "inbox" })} className={navBtn(inboxActive)}>
-            <span className="flex items-center gap-2.5"><Inbox aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Inbox</span>
-            <span className="flex items-center gap-1.5 tabular-nums">
-              {pulse.needsYou > 0 && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">{pulse.needsYou}</span>}
-              {pulse.snoozed > 0 && <span className="text-[11.5px] text-[var(--text-muted)]">{pulse.snoozed}z</span>}
-            </span>
-          </button>
-          <button type="button" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn(view.kind === "routines")}>
-            <span className="flex items-center gap-2.5"><Repeat aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Routines</span>
-          </button>
-        </nav>
+      <nav aria-label="Main navigation" className="shrink-0 px-2.5 pt-1.5 pb-3.5 grid gap-0.5">
+        <button type="button" aria-current={homeActive ? "page" : undefined} onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className={navBtn(homeActive)}>
+          <span className="flex items-center gap-2.5"><House aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Home</span>
+          <HomeStatusBadge needsAttention={needsAttention} hasRunningCards={hasRunningCards} />
+        </button>
+        <button type="button" aria-current={inboxActive ? "page" : undefined} onClick={() => onSelect({ kind: "inbox" })} className={navBtn(inboxActive)}>
+          <span className="flex items-center gap-2.5"><Inbox aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Inbox</span>
+          <span className="flex items-center gap-1.5 tabular-nums">
+            {pulse.needsYou > 0 && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">{pulse.needsYou}</span>}
+            {pulse.snoozed > 0 && <span className="text-[11.5px] text-[var(--text-muted)]">{pulse.snoozed}z</span>}
+          </span>
+        </button>
+        <button type="button" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn(view.kind === "routines")}>
+          <span className="flex items-center gap-2.5"><Repeat aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Routines</span>
+        </button>
+      </nav>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between px-3">
-            <span className="text-[12px] font-medium text-[var(--text-muted)]">Workspace</span>
-            <div className="flex items-center gap-1">
-              <button type="button" onClick={() => setAddingLane((v) => !v)} title="New Lane" className={`fleet-press rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-transform ${addingLane ? "rotate-45 text-[var(--text-primary)]" : ""}`}><Plus className="h-4 w-4" /></button>
-              <SidebarOptionsMenu options={[{ label: "Show closed cards", checked: showClosed, onSelect: () => setShowClosed(!showClosed) }]} />
-            </div>
+      <div data-sidebar-scroll="workspace" className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-2.5 py-1.5 space-y-1.5">
+        <div className="flex items-center justify-between px-3">
+          <span className="text-[12px] font-medium text-[var(--text-muted)]">Workspace</span>
+          <div className="flex items-center gap-1">
+            <button type="button" onClick={() => setAddingLane((v) => !v)} title="New Lane" className={`fleet-press rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-transform ${addingLane ? "rotate-45 text-[var(--text-primary)]" : ""}`}><Plus className="h-4 w-4" /></button>
+            <SidebarOptionsMenu options={[{ label: "Show closed cards", checked: showClosed, onSelect: () => setShowClosed(!showClosed) }]} />
           </div>
-          <Collapsible open={addingLane}>
-            <form onSubmit={async (e) => { e.preventDefault(); const t = newLaneName.trim(); if (!t) return; await onCreateLane(t); setNewLaneName(""); setAddingLane(false); }} className="px-1 py-1">
-              <input value={newLaneName} onChange={(e) => setNewLaneName(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setAddingLane(false); }} placeholder="Lane name..." className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
-            </form>
-          </Collapsible>
-          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} prefs={prefs} save={save} showClosed={showClosed} />
         </div>
+        <Collapsible open={addingLane}>
+          <form onSubmit={async (e) => { e.preventDefault(); const t = newLaneName.trim(); if (!t) return; await onCreateLane(t); setNewLaneName(""); setAddingLane(false); }} className="px-1 py-1">
+            <input value={newLaneName} onChange={(e) => setNewLaneName(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setAddingLane(false); }} placeholder="Lane name..." className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
+          </form>
+        </Collapsible>
+        <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} prefs={prefs} save={save} showClosed={showClosed} />
       </div>
 
-      <div className="p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-1">
+      <div className="shrink-0 p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-1">
         <button type="button" onClick={() => onSelect({ kind: "settings", tab: "general" })} className={`flex-1 ${navBtn(view.kind === "settings")}`}>
           <span className="flex items-center gap-2.5"><Settings className="h-4 w-4 text-[var(--text-muted)]" /> Settings</span>
           {issues.length > 0 && <StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} />}

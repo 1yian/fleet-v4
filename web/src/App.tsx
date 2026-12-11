@@ -189,7 +189,7 @@ export function App() {
           </div>
           <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={sidebarToggle.collapse} />
           {mobileNavOpen && (
-            <dialog ref={mobileDrawer} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }} onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }} className="fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none bg-[var(--bg-sidebar)] text-[var(--text-primary)] backdrop:bg-black/45">
+            <dialog ref={mobileDrawer} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }} onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }} className="fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none overflow-hidden bg-[var(--bg-sidebar)] text-[var(--text-primary)] backdrop:bg-black/45">
               <Sidebar {...sharedSidebarProps} onCollapse={() => setMobileNavOpen(false)} mobile onOpenPalette={() => { setMobileNavOpen(false); setPaletteOpen(true); }} />
             </dialog>
           )}
