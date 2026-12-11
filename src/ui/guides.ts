@@ -8,7 +8,7 @@ const INDEX_GUIDE = `# Fleet Visual UI & Canvas Guide
 Make captain-facing cards, plans, proposals, comparisons, and merge reviews **primarily visual**.
 When you attach OpenUI or an Interactive Canvas to a card, **that visual IS the entire card body** - do not write a prose wall in \`--summary\` / \`--recommendation\` / \`--consequences\` and bolt a widget underneath. Put the whole review (screenshots, diagrams, metrics, tradeoffs, risks, recommendation callout, interactive controls) directly in the visual surface.
 
-The entire UI is **annotatable by default** (Lavish-style): the captain can click any block, screenshot, row, or diagram node - or highlight any text - to stack multiple numbered annotations and send them all together as a decision (or request a live \`v2\` revision in place).
+The entire UI is **annotatable by default** (Lavish-style): the captain can click any block, screenshot, row, or diagram node - or highlight any text - to stack multiple numbered annotations and send them all together as a decision.
 
 1. **OpenUI (\`--openui\`)** - Declarative, reactive native Fleet components.
    Use for: clean visual review cards, screenshot galleries, metrics, comparison tables, charts, diffs, timelines, checklists, and interactive option/scope pickers with \`$variables\`.
@@ -32,7 +32,7 @@ The entire UI is **annotatable by default** (Lavish-style): the captain can clic
 ## Decision button & density hygiene
 
 - Keep \`--actions\` to 2-3 short buttons (2-4 words each, e.g. \`"Approve plan"\`, \`"Use folders"\`, \`"Decline"\`) and mark the recommended action \`"style": "primary", "isDefault": true\`.
-- Never add a "Revise / Annotate" button to \`--actions\` - Fleet automatically adds **Send N annotations** and **Revise in place** as soon as the captain pins feedback.
+- Never add a "Revise / Annotate" button to \`--actions\` - Fleet automatically adds **Send N annotations** as soon as the captain pins feedback.
 - Keep layouts scannable and tight: use \`Tabs\` or \`Accordion\` (\`@ui-sdk/react/tabs\`, \`@ui-sdk/react/accordion\`) to organize secondary details instead of tall stacked walls.
 
 ## Playbooks (load on demand before authoring)

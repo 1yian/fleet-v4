@@ -315,9 +315,9 @@ export function GenerativeUI({
                   <Send className="h-3.5 w-3.5 shrink-0" /> <span>{pins.length > 0 ? `Send ${pins.length} annotation${pins.length === 1 ? "" : "s"}` : "Send decision"}</span>
                 </button>
               )}
-              {onIterate && (
+              {!onSendAnnotations && onIterate && (
                 <button type="button" disabled={busy || (!pins.length && !generalReply.trim())} onClick={() => void runSubmit("iterate")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer">
-                  <RefreshCw className="h-3.5 w-3.5 shrink-0" /> <span>{onSendAnnotations ? "Revise in place" : `Send to ${targetMateLabel}`}</span>
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" /> <span>Send to {targetMateLabel}</span>
                 </button>
               )}
               {onApproveAction && (
