@@ -16,7 +16,15 @@ const openui = `root = Col([
   Video("${clip}", "OpenUI video preview")
 ])`;
 const html = `<!doctype html><html><body>
-  <section style="min-height:100vh"><h2 tabindex="0" style="margin:0"><span id="intro-label">Full-height intro</span></h2></section>
+  <style>
+    #intro { min-height: 100vh; }
+    #intro:has(option[value="fixed"]:checked) { min-height: 3200px; }
+    #intro:has(option[value="long"]:checked) { min-height: 24000px; }
+  </style>
+  <section id="intro">
+    <h2 tabindex="0" style="margin:0"><span id="intro-label">Full-height intro</span></h2>
+    <label>Intro layout <select><option value="viewport">Viewport</option><option value="fixed">Fixed</option><option value="long">Very long</option></select></label>
+  </section>
   <section data-section="Canvas Video">
     <h2>Canvas Demo Video</h2>
     <video src="${clip}" controls playsinline preload="metadata" style="display:block;width:480px"></video>
@@ -165,12 +173,44 @@ try {
     await playBelowIntro(inlineCanvas, "Inline Canvas");
     await expand.click();
     await waitForMedia(inlineCanvasVideo, "pause");
+    const requestPlayback = () => inlineCanvasVideo.evaluate(async (video: HTMLVideoElement) => {
+      try { await video.play(); } catch (err) {
+        if (!(err instanceof DOMException) || err.name !== "AbortError") throw err;
+      }
+      return !video.paused;
+    });
+    assert.equal(await requestPlayback(), false, "A Canvas playlist must not restart playback behind the modal");
     await playBelowIntro(expandedCanvas, "Expanded Canvas");
     await waitForMedia(expandedCanvas.locator("audio"), "loadedmetadata");
     await close.click();
     assert.ok(await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.paused));
+    assert.equal(await requestPlayback(), true, "Closing the modal must allow new playback requests");
+    await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.pause());
+
+    const layout = inlineCanvas.getByRole("combobox", { name: "Intro layout" });
+    await layout.selectOption("fixed");
+    await inlineCanvasVideo.evaluate((video) => {
+      const fits = () => innerHeight > 3200 && document.scrollingElement!.scrollHeight <= innerHeight
+        && video.getBoundingClientRect().bottom <= innerHeight;
+      if (fits()) return;
+      return new Promise<void>((resolve, reject) => {
+        const signal = AbortSignal.timeout(3000);
+        signal.addEventListener("abort", () => reject(new Error(`Fixed intro and clip did not fit: viewport=${innerHeight}`)), { once: true });
+        window.addEventListener("resize", () => { if (fits()) resolve(); }, { signal });
+      });
+    });
+    await layout.selectOption("long");
+    await inlineCanvasVideo.evaluate(() => {
+      const bounded = () => innerHeight === 20_000 && document.scrollingElement!.scrollHeight > innerHeight;
+      if (bounded()) return;
+      return new Promise<void>((resolve, reject) => {
+        const signal = AbortSignal.timeout(3000);
+        signal.addEventListener("abort", () => reject(new Error(`Very long Canvas did not scroll at the inline ceiling: viewport=${innerHeight}`)), { once: true });
+        window.addEventListener("resize", () => { if (bounded()) resolve(); }, { signal });
+      });
+    });
     assert.deepEqual(errors, []);
-    console.log("PASS: Native Play advances Canvas and OpenUI videos inline and expanded, and expansion pauses the inline players.");
+    console.log("PASS: Native Play works inline and expanded, inactive Canvas playback stays paused, and inline sizing recovers within its ceiling.");
   } finally {
     await browser?.close();
     server.stop(true);

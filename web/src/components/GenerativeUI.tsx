@@ -64,13 +64,12 @@ function CanvasIframe({
       const d = ev.data as Record<string, unknown> | undefined;
       if (!d || d.channel !== channel || ev.source !== iframeRef.current?.contentWindow) return;
       if (!expanded && d.type === "fleet:resize" && typeof d.height === "number" && typeof d.viewportHeight === "number" && typeof d.viewportWidth === "number") {
-        const nextHeight = Math.max(140, Math.ceil(d.height));
+        const nextHeight = Math.min(20_000, Math.max(140, Math.ceil(d.height)));
         const previous = lastSize.current;
-        const grewWithViewport = previous && previous.viewportWidth === d.viewportWidth
-          && previous.viewportHeight !== d.viewportHeight && previous.height === d.viewportHeight
-          && nextHeight > d.viewportHeight;
+        const verticalResize = previous && previous.viewportWidth === d.viewportWidth && previous.viewportHeight !== d.viewportHeight;
         lastSize.current = { height: nextHeight, viewportHeight: d.viewportHeight, viewportWidth: d.viewportWidth };
-        setHeight((current) => current === null || grewWithViewport ? null : nextHeight);
+        setHeight((current) => verticalResize && nextHeight > d.viewportHeight
+          && (current === null || previous.height === d.viewportHeight) ? null : nextHeight);
         setReady(true);
       }
       if (d.type === "fleet:ready") {
@@ -79,7 +78,7 @@ function CanvasIframe({
         post({ type: "fleet:init-state", state: latestRef.current.uiState });
         post({ type: "fleet:annotate-mode", enabled: latestRef.current.annotateEnabled });
         post({ type: "fleet:pins", pins: latestRef.current.pins });
-        if (latestRef.current.inactive) post({ type: "fleet:pause-media" });
+        post({ type: "fleet:media-inactive", inactive: latestRef.current.inactive });
       }
       if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") latestRef.current.onStatePatch(d.patch as Record<string, unknown>);
       if (d.type === "fleet:pin-request") {
@@ -104,7 +103,7 @@ function CanvasIframe({
 
   useEffect(() => { post({ type: "fleet:annotate-mode", enabled: annotateEnabled }); }, [annotateEnabled]);
   useEffect(() => { post({ type: "fleet:pins", pins }); }, [pins]);
-  useEffect(() => { if (inactive) post({ type: "fleet:pause-media" }); }, [inactive]);
+  useEffect(() => { post({ type: "fleet:media-inactive", inactive }); }, [inactive]);
   useEffect(() => {
     const obs = new MutationObserver(() => post({ type: "fleet:theme", theme: currentTheme() }));
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
