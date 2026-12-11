@@ -142,11 +142,9 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   let annotateMode = false;
   const nativePlay = typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement.prototype.play : null;
   const nativePause = typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement.prototype.pause : null;
-  const shouldGateStartup = Boolean(channel && isInline && window.parent && window.parent !== window);
-  let mediaState = shouldGateStartup ? "pending" : "active";
+  let mediaState = channel && isInline && window.parent !== window ? "pending" : "active";
   const pendingPlays = [];
   const pendingAutoplays = [];
-  let startupTimer = 0;
   let pins = [];
   let pointerDown = null;
   let suppressNextClick = false;
@@ -160,7 +158,6 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   const settleMediaStartup = (inactive) => {
     if (mediaState !== "pending") return;
     mediaState = inactive ? "inactive" : "active";
-    if (startupTimer) { clearTimeout(startupTimer); startupTimer = 0; }
     const queued = pendingPlays.splice(0);
     const autoplays = pendingAutoplays.splice(0);
     if (mediaState === "inactive") {
@@ -401,10 +398,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     }
   });
 
-  if (shouldGateStartup) {
-    startupTimer = setTimeout(() => settleMediaStartup(false), 300);
-    post({ type: "fleet:media-startup" });
-  }
+  if (mediaState === "pending") post({ type: "fleet:media-startup" });
 
   window.addEventListener("scroll", renderPins, { passive: true });
   window.addEventListener("resize", () => { renderPins(); reportHeight(); });

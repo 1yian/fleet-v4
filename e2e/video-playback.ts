@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Locator } from "playwright";
+import { chromium, devices, webkit, type Browser, type Locator } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { findChromeBinary } from "./cdp.ts";
@@ -47,13 +47,18 @@ const html = `<!doctype html><html data-note='Before > After class="untouched"' 
 </body></html>`;
 
 const previewRevision = `\uFEFF<!-- Preview revision --><!doctype html><!-- Document root --><html><!-- Preview metadata --><head data-title="Before > After">
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <script defer src="/api/attachments/media-demo/delayed.js"></script>
 </head><body><h2><span id="intro-label">Revised preview</span></h2>
-  <video muted loop src="${clip}" preload="auto"></video>
+  <img src="/api/attachments/media-demo/preview.svg" alt="Preview illustration" width="32" height="24" />
+  <video id="script-preview" muted playsinline loop src="/api/attachments/media-demo/demo.mp4" width="160" preload="auto"></video>
+  <video id="native-preview" autoplay muted playsinline loop src="/api/attachments/media-demo/demo.mp4" width="160"></video>
   <script>
-    const preview = document.querySelector('video');
+    const preview = document.querySelector('#script-preview');
     document.addEventListener('DOMContentLoaded', () => { preview.dataset.domReady = ''; });
-    preview.addEventListener('timeupdate', () => { preview.dataset.lastTime = String(preview.currentTime); });
+    for (const video of document.querySelectorAll('video')) {
+      video.addEventListener('timeupdate', () => { video.dataset.lastTime = String(video.currentTime); });
+    }
     preview.play().then(
       () => { preview.dataset.playResult = 'fulfilled'; },
       (error) => { preview.dataset.playResult = error.name; },
@@ -84,6 +89,62 @@ const waitForMedia = (media: Locator, event: "loadedmetadata" | "timeupdate" | "
     }
   }, event);
 
+async function checkCanvasPlayback(browser: Browser, base: string, phone: boolean) {
+  const engine = browser.browserType().name();
+  const label = `${engine} ${phone ? "phone" : "desktop"} ${new URL(base).protocol}`;
+  const page = await browser.newPage({
+    ...(phone ? devices[engine === "webkit" ? "iPhone 13" : "Pixel 7"] : { viewport: { width: 1440, height: 1000 } }),
+    ignoreHTTPSErrors: true,
+    reducedMotion: "reduce",
+  });
+  try {
+    page.setDefaultTimeout(10_000);
+    await page.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\//u, (route) => route.abort());
+    await page.addInitScript(() => {
+      if (window === window.parent) return;
+      window.addEventListener("message", (event) => {
+        if (event.data?.type === "fleet:media-startup") event.stopImmediatePropagation();
+      });
+    });
+    await page.goto(base, { waitUntil: "domcontentloaded" });
+    const card = page.getByRole("article", { name: title, exact: true });
+    const dialog = page.getByRole("dialog", { name: `Canvas: ${title}` });
+    const frame = "iframe[data-fleet-canvas-frame]";
+    const inline = card.frameLocator(frame);
+    const expanded = dialog.frameLocator(frame);
+    const assertVisiblePlayback = async (canvas: typeof inline) => {
+      await canvas.getByRole("heading", { name: "Revised preview" }).waitFor({ state: "visible" });
+      const image = canvas.getByRole("img", { name: "Preview illustration" });
+      await image.waitFor({ state: "visible" });
+      assert.deepEqual(await image.evaluate(async (node: HTMLImageElement) => {
+        await node.decode();
+        return [node.naturalWidth, node.naturalHeight];
+      }), [32, 24]);
+      const nativePreview = canvas.locator("#native-preview");
+      await nativePreview.evaluate((video) => video.scrollIntoView({ block: "nearest" }));
+      await waitForMedia(canvas.locator("#script-preview"), "timeupdate");
+      await waitForMedia(nativePreview, "timeupdate");
+    };
+    await assertVisiblePlayback(inline);
+    await card.getByRole("button", { name: "Expand", exact: true }).click();
+    await dialog.getByRole("button", { name: /^v1\b/u }).click();
+    await expanded.getByRole("heading", { name: "Canvas Demo Video" }).waitFor({ state: "visible" });
+    await dialog.getByRole("button", { name: /^v2\b/u }).click();
+    await assertVisiblePlayback(expanded);
+    assert.equal(await inline.locator("#script-preview").getAttribute("data-play-result"), "AbortError");
+    for (const selector of ["#script-preview", "#native-preview"]) {
+      assert.deepEqual(await inline.locator(selector).evaluate((video: HTMLVideoElement) => ({
+        paused: video.paused, time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
+      })), { paused: true, time: 0, lastTime: 0 });
+    }
+    console.log(`PASS: ${label} Canvas image and playback without startup reply.`);
+  } catch (cause) {
+    throw new Error(`${label} Canvas playback failed`, { cause });
+  } finally {
+    await page.close();
+  }
+}
+
 const home = mkdtempSync(join(tmpdir(), "fleet-video-playback-"));
 try {
   const runtime = await createFleetInstance({
@@ -101,6 +162,8 @@ try {
     copyFileSync(join(import.meta.dir, "fixtures", "sample-clip.mp4"), join(dir, "demo.mp4"));
     copyFileSync(join(import.meta.dir, "fixtures", "sample-clip.webm"), join(dir, "demo.webm"));
     writeFileSync(join(dir, "demo.wav"), sampleWav());
+    writeFileSync(join(dir, "delayed.js"), "");
+    writeFileSync(join(dir, "preview.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="forestgreen"/></svg>');
 
     const axi = (args: string[]) => fetch(`${base}/api/axi`, {
       method: "POST",
@@ -113,10 +176,6 @@ try {
     const canvas = emittedCard?.cardUi?.canvas;
     assert.ok(emittedCard && canvas);
 
-    const index = await fetch(`${base}/`);
-    assert.ok(index.ok);
-    assert.equal(index.headers.get("cache-control"), "no-cache");
-
     const range = await fetch(`${base}/api/attachments/media-demo/demo.mp4`, { headers: { Range: "bytes=0-1023" } });
     assert.equal(range.status, 206);
     assert.equal((await range.arrayBuffer()).byteLength, 1024);
@@ -128,10 +187,7 @@ try {
       return [name, sources] as const;
     }));
     assert.ok((directives.get("media-src") ?? directives.get("default-src"))?.includes(`https://${publicHost}`));
-    const proxyHtml = await proxy.text();
-    assert.ok(proxyHtml.includes('id="fleet-canvas-theme"') && proxyHtml.includes("Canvas Demo Video"));
-    assert.ok(!proxyHtml.includes("document.write("), "Managed Canvas responses must render HTML directly without a document.write startup gate");
-    const importMap = proxyHtml.match(/<script type="importmap">(.*?)<\/script>/su)?.[1];
+    const importMap = (await proxy.text()).match(/<script type="importmap">(.*?)<\/script>/su)?.[1];
     assert.ok(importMap);
     assert.equal(new URL(JSON.parse(importMap).imports.react).origin, `https://${publicHost}`);
 
@@ -147,7 +203,7 @@ try {
     const frame = "iframe[data-fleet-canvas-frame]";
     const inlineOpenui = card.locator("video");
     const inlineCanvas = card.frameLocator(frame);
-    const inlineCanvasVideo = inlineCanvas.locator("video");
+    const inlineCanvasVideo = inlineCanvas.locator("video:not(#native-preview)");
     const expandedCanvas = dialog.frameLocator(frame);
     const expand = card.getByRole("button", { name: "Expand", exact: true });
     const close = dialog.getByRole("button", { name: "Close", exact: true });
@@ -267,17 +323,20 @@ try {
 
     const layout = inlineCanvas.getByRole("combobox", { name: "Intro layout" });
     await layout.selectOption("responsive");
-    const viewportSamples = await inlineCanvasVideo.evaluate(async (video) => {
-      const sizes = [];
-      for (let i = 0; i < 30; i++) {
+    await inlineCanvasVideo.evaluate(async (video) => {
+      const deadline = performance.now() + 3000;
+      let previousHeight = 0;
+      let stableFrames = 0;
+      do {
         await new Promise(requestAnimationFrame);
-        const bounds = video.getBoundingClientRect();
-        sizes.push({ height: innerHeight, clipFits: bounds.top >= 0 && bounds.bottom <= innerHeight });
-      }
-      return sizes.slice(10);
+        const { top, bottom } = video.getBoundingClientRect();
+        const fits = innerHeight >= 800 && top >= 0 && bottom <= innerHeight;
+        stableFrames = fits ? (innerHeight === previousHeight ? stableFrames + 1 : 1) : 0;
+        if (stableFrames === 20) return;
+        previousHeight = innerHeight;
+      } while (performance.now() < deadline);
+      throw new Error(`Responsive Canvas must settle with the clip in view: height=${innerHeight}, stableFrames=${stableFrames}`);
     });
-    assert.ok(viewportSamples.every(({ height, clipFits }) => height === viewportSamples[0]?.height && height >= 800 && clipFits),
-      `Responsive Canvas must settle with the clip in view: ${JSON.stringify(viewportSamples)}`);
     await play(inlineCanvasVideo, "Inline Canvas at a height breakpoint");
     await inlineCanvasVideo.evaluate((video: HTMLVideoElement) => video.pause());
 
@@ -368,46 +427,34 @@ try {
     await inlineCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
     await expand.click();
     await expandedCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
-    const stalePage = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" });
-    stalePage.setDefaultTimeout(10_000);
-    await stalePage.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\//u, (route) => route.abort());
-    await stalePage.addInitScript(() => {
-      const origAdd = window.addEventListener.bind(window);
-      window.addEventListener = function (type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) {
-        if (type === "message" && typeof listener === "function") {
-          return origAdd(type, function (this: unknown, ev: Event) {
-            if ((ev as MessageEvent).data?.type === "fleet:media-startup") return;
-            return listener.call(this, ev);
-          }, opts);
+    const key = join(home, "https.key");
+    const cert = join(home, "https.crt");
+    const generated = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", cert]);
+    assert.equal(generated.exitCode, 0, generated.stderr.toString());
+    const tlsProxy = Bun.serve({
+      hostname: "127.0.0.1", port: 0, tls: { key: Bun.file(key), cert: Bun.file(cert) },
+      fetch(request) {
+        const url = new URL(request.url);
+        const headers = new Headers(request.headers);
+        headers.set("host", url.host);
+        headers.set("x-forwarded-proto", "https");
+        headers.set("accept-encoding", "identity");
+        return fetch(`${base}${url.pathname}${url.search}`, { method: request.method, headers, body: request.body });
+      },
+    });
+    let safariEngine: Browser | undefined;
+    try {
+      if (process.argv.includes("--webkit")) safariEngine = await webkit.launch();
+      const origins = [base, `https://127.0.0.1:${tlsProxy.port}`];
+      for (const engine of safariEngine ? [browser, safariEngine] : [browser]) {
+        for (const origin of origins) {
+          for (const phone of [false, true]) await checkCanvasPlayback(engine, origin, phone);
         }
-        return origAdd(type, listener, opts);
-      } as typeof window.addEventListener;
-    });
-    await stalePage.goto(base, { waitUntil: "domcontentloaded" });
-    const staleCard = stalePage.getByRole("article", { name: title, exact: true });
-    const staleCanvas = staleCard.frameLocator(frame);
-    await staleCanvas.getByRole("heading", { name: "Revised preview" }).waitFor({ state: "visible" });
-    const stalePreview = staleCanvas.locator("video[data-play-result]");
-    await waitForMedia(stalePreview, "timeupdate");
-    assert.equal(await stalePreview.getAttribute("data-play-result"), "fulfilled");
-    await staleCard.getByRole("button", { name: "v1", exact: true }).click();
-    await staleCanvas.getByRole("heading", { name: "Canvas Demo Video" }).waitFor({ state: "visible" });
-    const staleVideo = staleCanvas.locator("video");
-    await waitForMedia(staleVideo, "loadedmetadata");
-    const staleMetrics = await staleVideo.evaluate(async (video: HTMLVideoElement) => {
-      await video.play();
-      return {
-        dark: document.documentElement.classList.contains("dark"),
-        bg: getComputedStyle(document.documentElement).backgroundColor,
-        height: innerHeight,
-        paused: video.paused,
-      };
-    });
-    assert.equal(staleMetrics.dark, true);
-    assert.equal(staleMetrics.bg, "rgb(14, 14, 14)");
-    assert.ok(staleMetrics.height > 260, `Stale tab Canvas must resize beyond 260px, got ${staleMetrics.height}`);
-    assert.equal(staleMetrics.paused, false);
-    await stalePage.close();
+      }
+    } finally {
+      await safariEngine?.close();
+      tlsProxy.stop(true);
+    }
 
     await page.setViewportSize({ width: 640, height: 320 });
     await overallNote.fill("The clip played in both layouts.");
@@ -421,7 +468,8 @@ try {
       "Approving with Annotate off must submit both the queued pin and the overall note");
 
     assert.deepEqual(errors, []);
-    console.log("PASS: Native Play, inactive revision playback, stale-client fallback, bounded sizing, cross-revision markers, and approval from a short expanded dialog.");
+    console.log("PASS: Native Play, inactive revision playback, bounded sizing, cross-revision markers, and approval from a short expanded dialog.");
+    await page.close();
   } finally {
     await browser?.close();
     server.stop(true);

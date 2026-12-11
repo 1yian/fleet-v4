@@ -90,6 +90,7 @@ function CanvasIframe({
       }
       if (d.type === "fleet:ready") {
         setReady(true);
+        post({ type: "fleet:media-inactive", inactive: latestRef.current.inactive });
         post({ type: "fleet:theme", theme: currentTheme() });
         post({ type: "fleet:init-state", state: latestRef.current.uiState });
         post({ type: "fleet:annotate-mode", enabled: latestRef.current.annotateEnabled });

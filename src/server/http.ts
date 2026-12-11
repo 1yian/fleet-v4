@@ -353,14 +353,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (privateRoute) return Response.json({ error: "Not found" }, { status: 404 });
         if (existsSync(webDistDir)) {
           const candidate = resolve(webDistDir, url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/u, ""));
-          if (candidate.startsWith(webDistDir) && existsSync(candidate)) {
-            const ext = extname(candidate);
-            const headers: Record<string, string> = { "Content-Type": MIME[ext] ?? "application/octet-stream" };
-            if (ext === ".html") headers["Cache-Control"] = "no-cache";
-            return new Response(Bun.file(candidate), { headers });
-          }
+          if (candidate.startsWith(webDistDir) && existsSync(candidate)) return new Response(Bun.file(candidate), { headers: { "Content-Type": MIME[extname(candidate)] ?? "application/octet-stream" } });
           const indexFile = join(webDistDir, "index.html");
-          if (existsSync(indexFile)) return new Response(Bun.file(indexFile), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
+          if (existsSync(indexFile)) return new Response(Bun.file(indexFile), { headers: { "Content-Type": "text/html; charset=utf-8" } });
         }
         return notFound();
       } catch (err) {
