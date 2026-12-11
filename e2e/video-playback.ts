@@ -48,7 +48,7 @@ const html = `<!doctype html><html data-note='Before > After class="untouched"' 
 
 const previewRevision = `\uFEFF<!-- Preview revision --><!doctype html><!-- Document root --><html><!-- Preview metadata --><head data-title="Before > After">
   <script defer src="/api/attachments/media-demo/delayed.js"></script>
-</head><body><h2>Revised preview</h2>
+</head><body><h2><span id="intro-label">Revised preview</span></h2>
   <video muted loop src="${clip}" preload="auto"></video>
   <script>
     const preview = document.querySelector('video');
@@ -335,8 +335,18 @@ try {
     } finally {
       delayed.resolve();
     }
+    await inlineCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
+    await expand.click();
+    await expandedCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
+    await page.setViewportSize({ width: 640, height: 320 });
+    await dialog.getByRole("button", { name: "Send 1 annotation", exact: true }).click({ trial: true });
+    await dialog.getByRole("button", { name: /^Approve\b/u }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.ok(runtime.cards.listEntries(emittedCard.id).some((entry) => entry.kind === "decision" && entry.meta?.actionId === "approve" && entry.text.includes("Review the intro")),
+      "Approving from the short expanded layout must submit the existing annotation");
+
     assert.deepEqual(errors, []);
-    console.log("PASS: Native Play works inline and expanded, revised inactive Canvas stays paused before load, and inline sizing recovers within its ceiling.");
+    console.log("PASS: Native Play, inactive revision playback, bounded sizing, cross-revision markers, and approval from a short expanded dialog.");
   } finally {
     await browser?.close();
     server.stop(true);

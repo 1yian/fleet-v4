@@ -189,13 +189,14 @@ export function GenerativeUI({
   const revisions = canvas?.revisions ?? [];
   const canAnnotate = Boolean(annotatable && (onAnnotationsChange || onIterate || onSendAnnotations || externalPinRequest));
   const numberedCanvasPins = useMemo(
-    () => pins.map((p, i) => ({ ...p, num: i + 1 })).filter((p) => p.source === "canvas" && (p.version === undefined || p.version === activeVersion)),
-    [pins, activeVersion],
+    () => pins.map((p, i) => ({ ...p, num: i + 1 })).filter((p) => p.source === "canvas"),
+    [pins],
   );
   const selectPin = (pin: CanvasAnnotation) => {
     setFocusedPinId(pin.id);
-    const target = numberedCanvasPins.find((p) => p.id === pin.id);
-    if (target?.selector) (expanded ? modalRevealPin : inlineRevealPin).current?.(target.selector);
+    if (pin.source === "canvas" && pin.selector && (pin.version === undefined || pin.version === activeVersion)) {
+      (expanded ? modalRevealPin : inlineRevealPin).current?.(pin.selector);
+    }
   };
   useImperativeHandle(selectPinRef, () => selectPin);
 
@@ -332,12 +333,12 @@ export function GenerativeUI({
             onFocusPin={setFocusedPinId}
           />
         </div>
-        <aside className="w-full lg:w-[380px] shrink-0 max-h-[42vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col min-h-0">
-          <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
+        <aside className="w-full lg:w-[380px] shrink-0 max-h-[42vh] lg:max-h-none overflow-y-auto border-t lg:border-t-0 lg:border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col min-h-0">
+          <div className="shrink-0 px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
             <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Annotations ({pins.length})</span>
             <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand)]">To {targetMateLabel}</span>
           </div>
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          <div className="flex-1 p-4 space-y-3">
             {pins.length === 0 && (
               <p className="text-[12.5px] text-[var(--text-muted)] leading-relaxed">
                 Click any screenshot, block, row, or diagram element - or highlight text - to stack annotations and send them together to {targetMateLabel}.
@@ -357,7 +358,7 @@ export function GenerativeUI({
               </div>
             )}
           </div>
-          <div className="p-4 border-t border-[var(--border-hairline)] space-y-2.5 bg-[var(--bg-surface)]">
+          <div className="shrink-0 p-4 border-t border-[var(--border-hairline)] space-y-2.5 bg-[var(--bg-surface)]">
             <textarea
               rows={2}
               aria-label="Overall feedback note"
