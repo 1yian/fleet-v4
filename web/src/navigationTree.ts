@@ -1,11 +1,11 @@
 import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
-import type { Card, Initiative, LaneConfig, RepoConfig } from "./types.ts";
+import type { Card, LaneConfig, RepoConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "initiativeId" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "branchFrom" | "createdBy" | "workerStatus" | "watch">;
+type TreeCard = Pick<Card, "id" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "branchFrom" | "createdBy" | "workerStatus" | "watch">;
 export interface Prerequisite { id: string; title: string; exists: boolean; problem?: "canceled" | "failed"; }
 export interface NavNode {
   key: string; title: string; card?: TreeCard; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
-  initiative?: Initiative; children: NavNode[]; cardCount: number; closedCount: number; status?: CardStatus;
+  children: NavNode[]; cardCount: number; closedCount: number; status?: CardStatus;
   prerequisites?: Prerequisite[]; rail?: { depth: number; through: readonly number[]; incoming?: "straight" | "branch" | "end"; outgoing: boolean };
 }
 
@@ -14,17 +14,13 @@ const rowRank = (n: NavNode) => (n.status === "running" ? 0 : n.status === "capt
 const compareCards = (a: NavNode, b: NavNode) => rowRank(a) - rowRank(b) || a.card!.createdAt - b.card!.createdAt || a.key.localeCompare(b.key);
 
 function orderRows(rows: NavNode[]): NavNode[] {
-  const owner = new Map<string, NavNode>(), best = new Map<NavNode, NavNode>();
+  const owner = new Map<string, NavNode>();
   const outgoing = new Map<NavNode, NavNode[]>(), incoming = new Map<NavNode, number>(), railChildren = new Map<NavNode, NavNode[]>();
   for (const row of rows) {
     outgoing.set(row, []); incoming.set(row, 0);
     if (row.card) owner.set(row.card.id, row);
-    for (const leaf of row.card ? [row] : row.children) {
-      const cur = best.get(row);
-      if (!cur || compareCards(leaf, cur) < 0) best.set(row, leaf);
-    }
   }
-  const sorted = rows.toSorted((a, b) => compareCards(best.get(a)!, best.get(b)!));
+  const sorted = rows.toSorted(compareCards);
   for (const row of sorted) {
     for (const { id } of row.prerequisites ?? []) {
       const parent = owner.get(id);
@@ -69,7 +65,7 @@ function orderWithHistory(rows: NavNode[]): NavNode[] {
 }
 
 export function navigationTree(
-  lanes: readonly LaneConfig[], cards: readonly TreeCard[], initiatives: readonly Initiative[],
+  lanes: readonly LaneConfig[], cards: readonly TreeCard[],
   repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed = false,
 ) {
   const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], cardCount: 0, closedCount: 0, ...extra });
@@ -86,7 +82,7 @@ export function navigationTree(
   for (const [child, parent] of parents) parent.children.push(child);
 
   const projectsByMate = new Map<NavNode, Map<string | null, NavNode>>();
-  const reposById = new Map(repos.map((r) => [r.id, r])), initById = new Map(initiatives.map((i) => [i.id, i]));
+  const reposById = new Map(repos.map((r) => [r.id, r]));
   const cardsById = new Map<string, TreeCard>();
   for (const c of cards) { const prev = cardsById.get(c.id); if (!prev || c.updatedAt >= prev.updatedAt) cardsById.set(c.id, c); }
   const now = Date.now(), laneIds = new Set(lanes.map((l) => l.id));
@@ -116,18 +112,7 @@ export function navigationTree(
     group.children.push(leaf);
   }
   for (const [mate, groups] of projectsByMate) {
-    for (const group of groups.values()) {
-      const nodes = new Map<string, NavNode>(), rows: NavNode[] = [];
-      for (const leaf of group.children) {
-        const c = leaf.card!, init = c.initiativeId ? initById.get(c.initiativeId) : undefined;
-        if (!init || init.mate !== c.mate) { rows.push(leaf); continue; }
-        let node = nodes.get(init.id);
-        if (!node) nodes.set(init.id, node = mk(`${group.key}:initiative:${init.id}`, init.title, { initiative: init }));
-        node.children.push(leaf);
-      }
-      for (const node of nodes.values()) rows.push(node.children.length >= 2 ? (node.children = orderWithHistory(node.children), node) : node.children[0]!);
-      group.children = orderWithHistory(rows);
-    }
+    for (const group of groups.values()) group.children = orderWithHistory(group.children);
     const projects = Array.from(groups.values()).filter((n) => n.project?.id !== null).sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
     mate.children = mate.children.concat(projects);
     const unassigned = groups.get(null);

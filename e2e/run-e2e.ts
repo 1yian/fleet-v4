@@ -492,6 +492,7 @@ async function run() {
       const oauthInit = clusterRes.initiatives.find((i) => i.title === "OAuth rollout") ?? clusterRes.initiatives[0];
       const groupedCount = oauthInit ? runtime.cards.list({ mate: "firstmate" }).filter((c) => c.initiativeId === oauthInit.id).length : 0;
       assert(oauthInit && groupedCount >= 2, "Dreaming must cluster OAuth cards");
+      assert(runtime.cards.assignCardInitiative(joinCard.id, oauthInit.id)?.initiativeId === oauthInit.id, "Verification card must join the OAuth initiative");
       runtime.cards.closeCard(depA.id, "Rotation implemented", "firstmate");
       assert(runtime.cards.get(joinCard.id)?.state === "waiting", "Join card must stay waiting");
       runtime.cards.closeCard(depB.id, "Middleware implemented", "firstmate");
@@ -566,7 +567,12 @@ async function run() {
 
     const [oauthInit, workerCardId] = await Promise.all([dagAndInitiativesPromise, repoAndWorkerPromise, lanesReadyPromise]);
     await page.clickText("aside button", "Engineering"); await page.waitForText("Lane configuration"); await page.waitForText("Ship clean, verified code"); await page.screenshot(join(SHOTS_DIR, "02c-lane-view.png"));
-    await page.waitForText(oauthInit.title); await page.clickText("aside button", "OAuth rollout verification"); await page.waitForText("Needs (2)"); await page.waitForSelector('select[aria-label="Card initiative"]'); await page.screenshot(join(SHOTS_DIR, "02d-initiatives-and-deps.png"));
+    await page.waitForText("OAuth rollout verification");
+    await page.clickText("aside button", "OAuth rollout verification");
+    await page.waitForText("Needs (2)");
+    await page.waitForSelector('select[aria-label="Card initiative"]');
+    assert(await page.eval<string>(`document.querySelector('select[aria-label="Card initiative"]')?.value ?? ""`) === oauthInit.id, "Card detail must keep initiative assignment");
+    await page.screenshot(join(SHOTS_DIR, "02d-initiatives-and-deps.png"));
     await page.clickText("aside button", "Inbox"); await page.waitForText("Needs you (1)"); await page.waitForText(decisionCard.title); await page.screenshot(join(SHOTS_DIR, "03-inbox.png"));
     for (const label of ["Not now", "In 1 hour"]) await page.clickText("button", label);
     await page.waitForText("Snoozed (1)");

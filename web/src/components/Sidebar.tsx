@@ -2,7 +2,7 @@ import { useContext, useEffect, useId, useRef, useState, type CSSProperties } fr
 import { Check, Ellipsis, House, Inbox, Moon, Plus, Repeat, Search, Settings, Sun, X } from "lucide-react";
 import { BoardCardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
-import type { Card, DiagnosticsReport, FleetPulse, HostConfig, Initiative, LaneConfig, RepoConfig } from "../types.ts";
+import type { Card, DiagnosticsReport, FleetPulse, HostConfig, LaneConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
@@ -15,9 +15,8 @@ interface Props {
   view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; lanes: LaneConfig[]; cards: Card[];
   repos: RepoConfig[]; hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
-  initiatives: Initiative[]; diagnostics?: DiagnosticsReport; theme: "dark" | "light";
+  diagnostics?: DiagnosticsReport; theme: "dark" | "light";
   onToggleTheme: () => void; onOpenPalette: () => void; onCreateLane: (name: string) => Promise<void>;
-  onRenameInitiative?: (id: string, title: string) => Promise<void>; onDeleteInitiative?: (id: string) => Promise<void>;
   onCollapse?: () => void; mobile?: boolean;
 }
 
@@ -93,7 +92,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
   return null;
 }
 
-export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, navigationPrefs, initiatives, diagnostics, theme, onToggleTheme, onOpenPalette, onCreateLane, onRenameInitiative, onDeleteInitiative, onCollapse, mobile = false }: Props) {
+export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, navigationPrefs, diagnostics, theme, onToggleTheme, onOpenPalette, onCreateLane, onCollapse, mobile = false }: Props) {
   const sidebarToggle = useSidebarToggleContext();
   const [addingLane, setAddingLane] = useState(false), [newLaneName, setNewLaneName] = useState("");
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
@@ -160,7 +159,7 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
               <input value={newLaneName} onChange={(e) => setNewLaneName(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setAddingLane(false); }} placeholder="Lane name..." className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
             </form>
           </Collapsible>
-          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} initiatives={initiatives} prefs={prefs} save={save} showClosed={showClosed} onRenameInitiative={onRenameInitiative} onDeleteInitiative={onDeleteInitiative} />
+          <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} prefs={prefs} save={save} showClosed={showClosed} />
         </div>
       </div>
 

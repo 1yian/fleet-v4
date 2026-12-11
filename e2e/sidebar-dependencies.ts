@@ -76,6 +76,8 @@ try {
       "manual",
     );
     assert(cleanupInit);
+    await Bun.sleep(5);
+    runtime.cards.assignCardInitiative(done2, cleanupInit.id, "manual");
 
     const standalone = await add("c-257", "Audit sidebar keyboard navigation");
 
@@ -85,13 +87,13 @@ try {
     await page.send("Network.setBlockedURLs", { urls: ["https://fonts.googleapis.com/*", "https://fonts.gstatic.com/*"] });
     await page.goto(`http://127.0.0.1:${server.port}`);
     const selector = (id: string) => `[data-card-id="${id}"]`;
-    const collapse = 'button[aria-label="Collapse initiative Export rollout"]';
-    const expand = 'button[aria-label="Expand initiative Export rollout"]';
+    const collapse = 'button[aria-label="Collapse project Demo app"]';
+    const expand = 'button[aria-label="Expand project Demo app"]';
     const shot = async (name: string) => { if (shots) await page!.screenshot(join(shots, `${baselineDist ? "before" : "after"}-${name}.png`)); };
     const assertBoard = async (scope: string, state: string, closedVisible = false) => {
       const result = await page!.eval(`(() => {
+        const nav = document.querySelector(${JSON.stringify(scope)} + ' nav[aria-label="Lane, project, and card hierarchy"]');
         const find = id => document.querySelector(${JSON.stringify(scope)} + ' [data-card-id="' + id + '"]');
-        const findInit = id => document.querySelector(${JSON.stringify(scope)} + ' [data-initiative-id="' + id + '"]');
         const dotCenter = button => {
           const circle = button.querySelector('svg circle'), point = new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value);
           return point.matrixTransform(circle.getScreenCTM());
@@ -124,32 +126,20 @@ try {
 
         const single = measureGroup(${JSON.stringify([approve, reviewer])});
         const chain = measureGroup(${JSON.stringify([step1, step2, step3])});
-
-        const initInfo = id => {
-          const el = findInit(id);
-          if (!el) return null;
-          const btn = el.querySelector('button[title]');
-          const svg = btn?.querySelector('svg');
-          const ul = el.querySelector('ul');
-          const dotX = btn ? dotCenter(btn).x : null;
-          return {
-            status: el.dataset.initiativeStatus ?? null,
-            ariaLabel: svg?.getAttribute('aria-label') ?? null,
-            dotX,
-            guideAligned: dotX !== null && ul ? Math.abs(ul.getBoundingClientRect().left + 0.5 - dotX) < 0.01 : null,
-          };
-        };
+        const projectList = find(${JSON.stringify(root)}).parentElement;
         const standaloneX = dotCenter(find(${JSON.stringify(standalone)}).querySelector('button[title]')).x;
-        const inits = {
-          export: initInfo(${JSON.stringify(exportInit.id)}),
-          routing: initInfo(${JSON.stringify(routingInit.id)}),
-          onboarding: initInfo(${JSON.stringify(onboardingInit.id)}),
-          cleanup: initInfo(${JSON.stringify(cleanupInit.id)}),
-        };
+        const navText = nav?.textContent ?? "";
 
         return {
+          projectOrder: Array.from(projectList.children, row => row.dataset.cardId),
+          noInitiativeUi: {
+            rows: document.querySelectorAll(${JSON.stringify(scope)} + ' [data-initiative-id]').length,
+            toggles: document.querySelectorAll(${JSON.stringify(scope)} + ' button[aria-label*="initiative"]').length,
+            actions: document.querySelectorAll(${JSON.stringify(scope)} + ' button[title="Rename initiative"], ' + ${JSON.stringify(scope)} + ' button[title^="Ungroup"]').length,
+            rollups: document.querySelectorAll(${JSON.stringify(scope)} + ' svg[aria-label^="Most urgent card:"]').length,
+            titlesAbsent: ${JSON.stringify([exportInit.title, routingInit.title, onboardingInit.title, cleanupInit.title])}.every(t => !navText.includes(t)),
+          },
           branch: {
-            order: Array.from(exp.rows[0].parentElement.children, row => row.dataset.cardId),
             offsets: exp.centers.map(dot => dot.x - exp.centers[0].x),
             trunk: exp.connects(0, 4),
             nested: exp.connects(1, 3) && !exp.vertical(4, 1),
@@ -165,36 +155,32 @@ try {
             cross: Array.from(find(${JSON.stringify(publish)}).querySelectorAll('button[aria-label^="Open prerequisite"]'), button => button.textContent),
           },
           single: {
-            order: Array.from(single.rows[0].parentElement.children, row => row.dataset.cardId),
             offsets: single.centers.map(dot => dot.x - single.centers[0].x),
             straight: single.connects(0, 1),
             noTicks: single.ticks.every(t => !t),
             noBadges: single.rows.every(row => !row.querySelector('button[aria-label^="Open prerequisite"]')),
           },
           chain: {
-            order: Array.from(chain.rows[0].parentElement.children, row => row.dataset.cardId),
             offsets: chain.centers.map(dot => dot.x - chain.centers[0].x),
             straight: chain.connects(0, 2),
             noTicks: chain.ticks.every(t => !t),
             noBadges: chain.rows.every(row => !row.querySelector('button[aria-label^="Open prerequisite"]')),
           },
-          initiatives: {
-            exportStatus: inits.export?.status,
-            exportLabel: inits.export?.ariaLabel,
-            routingStatus: inits.routing?.status,
-            routingLabel: inits.routing?.ariaLabel,
-            onboardingStatus: inits.onboarding?.status,
-            onboardingLabel: inits.onboarding?.ariaLabel,
-            cleanupStatus: inits.cleanup?.status ?? null,
-            cleanupLabel: inits.cleanup?.ariaLabel ?? null,
-            dotsAlignedWithSibling: [inits.export, inits.routing, inits.onboarding, ...(inits.cleanup ? [inits.cleanup] : [])].every(i => i && i.dotX === standaloneX),
-            guidesAlignedWithDots: [inits.export, inits.routing, inits.onboarding, ...(inits.cleanup ? [inits.cleanup] : [])].every(i => i && i.guideAligned === true),
-          },
+          rootDotsAligned: [exp.centers[0].x, single.centers[0].x, chain.centers[0].x].every(x => x === standaloneX),
         };
       })()`);
       assert.deepEqual(result, {
+        projectOrder: closedVisible
+          ? [approve, reviewer, step1, step2, step3, root, csv, download, verify, json, other, exporter, docs, standalone, done2, done1]
+          : [approve, reviewer, step1, step2, step3, root, csv, download, verify, json, other, exporter, docs, standalone],
+        noInitiativeUi: {
+          rows: 0,
+          toggles: 0,
+          actions: 0,
+          rollups: 0,
+          titlesAbsent: true,
+        },
         branch: {
-          order: [root, csv, download, verify, json, other, exporter, docs],
           offsets: [0, 16, 16, 16, 16, 0, 0, 0],
           trunk: true,
           nested: true,
@@ -206,31 +192,18 @@ try {
           cross: [root],
         },
         single: {
-          order: [approve, reviewer],
           offsets: [0, 0],
           straight: true,
           noTicks: true,
           noBadges: true,
         },
         chain: {
-          order: [step1, step2, step3],
           offsets: [0, 0, 0],
           straight: true,
           noTicks: true,
           noBadges: true,
         },
-        initiatives: {
-          exportStatus: "queued",
-          exportLabel: "Most urgent card: Queued",
-          routingStatus: "running",
-          routingLabel: "Most urgent card: Running",
-          onboardingStatus: "captain",
-          onboardingLabel: "Most urgent card: Waiting on captain",
-          cleanupStatus: closedVisible ? "done" : null,
-          cleanupLabel: closedVisible ? "Most urgent card: Done" : null,
-          dotsAlignedWithSibling: true,
-          guidesAlignedWithDots: true,
-        },
+        rootDotsAligned: true,
       }, state);
     };
     await page.waitForSelector(`aside ${selector(json)}`);
@@ -249,15 +222,24 @@ try {
     if (!baselineDist) {
       await assertBoard("aside", "selected prerequisite, hovered dependent");
       await page.clickSelector(`aside ${collapse}`);
-      await page.waitFor(`(() => { const group = document.querySelector(${JSON.stringify(expand)})?.parentElement.nextElementSibling; return group?.inert && group.getBoundingClientRect().height === 0; })()`, "collapsed initiative hides dependencies");
+      await page.waitFor(`(() => { const group = document.querySelector(${JSON.stringify(expand)})?.parentElement.nextElementSibling; return group?.inert && group.getBoundingClientRect().height === 0; })()`, "collapsed project hides cards");
       await shot("collapsed");
       await page.clickSelector(`aside ${expand}`);
-      await page.waitFor(`!document.querySelector('aside [data-card-id="${root}"]')?.closest("[inert]")`, "expanded initiative");
-      await assertBoard("aside", "reopened initiative");
+      await page.waitFor(`!document.querySelector('aside [data-card-id="${root}"]')?.closest("[inert]")`, "expanded project");
+      await assertBoard("aside", "reopened project");
+
+      await page.eval(`localStorage.setItem("fleet-navigation-v1", JSON.stringify({
+        ${JSON.stringify(`project:["firstmate","Demo app"]:initiative:${exportInit.id}`)}: false,
+        ${JSON.stringify(`initiative:${routingInit.id}`)}: false,
+      }))`);
+      await page.goto(`http://127.0.0.1:${server.port}`);
+      await page.waitForSelector(`aside ${selector(json)}`);
+      await page.waitFor(`!document.querySelector('aside [data-card-id="${root}"]')?.closest("[inert]")`, "stale prefs keep project expanded");
+      await assertBoard("aside", "stale collapsed initiative prefs are harmless");
 
       await page.clickSelector('aside button[aria-label="Workspace options"]');
       await page.clickSelector('aside button[role="menuitemcheckbox"]');
-      await page.waitForSelector(`aside [data-initiative-id="${cleanupInit.id}"]`);
+      await page.waitForSelector(`aside ${selector(done2)}`);
       await assertBoard("aside", "desktop with closed cards shown", true);
 
       await page.clickSelector('button[aria-label="Close sidebar"]');
@@ -282,7 +264,7 @@ try {
       await assertBoard("dialog[open]", "320px mobile", true);
       await page.clickSelector(`dialog[open] ${selector(json)} button[title]`);
       await page.waitFor('document.querySelector("main h1")?.innerText === "Build JSON export" && !document.querySelector("dialog[open]")', "dependent card opens from mobile navigation");
-      console.log("PASS: Initiative status rollups, flat single-successor chains, branching multi-successor rails, wrapped titles, and fallback badges verified across desktop and mobile navigation.");
+      console.log("PASS: Flat project cards without initiative groups, stale prefs safety, single-successor chains, branching rails, wrapped titles, and fallback badges verified across desktop and mobile navigation.");
     }
     assert.deepEqual(page.errors, [], "Browser errors");
   } finally {
