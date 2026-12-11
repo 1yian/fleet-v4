@@ -4,23 +4,21 @@ import type { Card } from "../types.ts";
 
 const ring = <circle cx="7" cy="7" r="5" />;
 const working = <>{ring}<path d="M7 2a5 5 0 0 0 0 10Z" fill="currentColor" stroke="none" /></>;
-const review = <><path d="M1.5 7C2.9 4.5 4.8 3.4 7 3.4S11.1 4.5 12.5 7C11.1 9.5 9.2 10.6 7 10.6S2.9 9.5 1.5 7Z" /><circle cx="7" cy="7" r="1.75" fill="currentColor" stroke="none" /></>;
 const attention = <>{ring}<circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none" /></>;
 const ready = <>{ring}<path d="m4.9 7 1.4 1.4 2.8-2.8" /></>;
 const complete = <><circle cx="7" cy="7" r="4.75" fill="currentColor" stroke="none" /><path d="m4.9 7 1.4 1.4 2.8-2.8" stroke="var(--bg-canvas)" /></>;
 const shapes: Record<CardStatus, ReactNode> = {
-  watching: <>{ring}<path d="M7 4v3l2 1" /></>, running: working, "in-review": review, "ready-to-merge": ready, "on-hold": ring, queued: ring, waiting: ring, held: attention,
+  watching: <>{ring}<path d="M7 4v3l2 1" /></>, running: working, "in-review": working, "ready-to-merge": ready, "on-hold": ring, queued: ring, waiting: ring, held: attention,
   captain: <circle cx="7" cy="7" r="5.75" fill="currentColor" stroke="none" />, snoozed: <path d="M7 1.75a3.5 3.5 0 0 0 5.25 5.25 5.25 5.25 0 1 1-5.25-5.25Z" />, done: complete,
   canceled: <>{ring}<path d="m3.5 10.5 7-7" /></>,
 };
 const tones: Partial<Record<CardStatus, string>> = {
-  running: "var(--warn-icon)", "in-review": "var(--info)", "ready-to-merge": "var(--ok)",
+  running: "var(--warn-icon)", "in-review": "var(--warn-icon)", "ready-to-merge": "var(--ok)",
   held: "var(--warn-icon)",
   captain: "var(--brand)",
 };
 const labelStyles: Partial<Record<CardStatus, { color: string; bg: string }>> = {
   captain: { color: "var(--brand)", bg: "var(--brand-soft)" },
-  "in-review": { color: "var(--info)", bg: "var(--info-soft)" },
   "ready-to-merge": { color: "var(--ok)", bg: "var(--ok-soft)" },
 };
 
