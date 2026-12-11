@@ -116,6 +116,8 @@ const FLEET_THEME_CSS = `<style id="fleet-canvas-theme">
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: var(--bg-canvas); color: var(--text-primary); font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
 body { padding: 16px; }
+html.fleet-inline, html.fleet-inline body { overflow: hidden !important; height: auto !important; min-height: 0 !important; max-height: none !important; }
+* { scrollbar-color: var(--border-strong) transparent; scrollbar-width: thin; }
 :where(.grid, .flex) > *, :where([style*="display: grid"], [style*="display:grid"], [style*="display: flex"], [style*="display:flex"]) > * { min-width: 0; }
 :where(p, h1, h2, h3, h4, li, td, th) { overflow-wrap: anywhere; }
 :where(img, svg, video, canvas) { max-width: 100%; height: auto; }
@@ -130,7 +132,9 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
 (function() {
   const params = new URLSearchParams(location.search);
   const channel = params.get("channel") || "";
+  const isInline = params.get("mode") !== "expanded";
   if (params.get("theme") === "dark") document.documentElement.classList.add("dark");
+  if (isInline) document.documentElement.classList.add("fleet-inline");
   let state = {};
   let annotateMode = true;
   let pins = [];
@@ -212,13 +216,17 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   };
 
   let lastHeight = 0;
+  let lastWidth = window.innerWidth;
   const reportHeight = () => {
+    if (!isInline) return;
     const rootEl = document.getElementById("fleet-canvas-root");
     if (rootEl && rootEl.childElementCount === 0) return;
+    const htmlH = document.documentElement ? Math.ceil(document.documentElement.getBoundingClientRect().height) : 0;
     const bodyH = document.body ? Math.ceil(document.body.getBoundingClientRect().height) : 0;
+    const bodyScrollH = document.body ? Math.ceil(document.body.scrollHeight) : 0;
     const rootH = rootEl ? Math.ceil(rootEl.getBoundingClientRect().height + 32) : 0;
-    const h = Math.max(120, bodyH, rootH);
-    if (h > 0 && Math.abs(h - lastHeight) > 2) { lastHeight = h; post({ type: "fleet:resize", height: h }); }
+    const h = Math.max(120, htmlH, bodyH, bodyScrollH, rootH);
+    if (h > 0 && h !== lastHeight) { lastHeight = h; post({ type: "fleet:resize", height: h }); }
   };
 
   const isOverlay = (el) => !el || el === ring || el === tag || (pinLayer && pinLayer.contains(el));
@@ -316,16 +324,28 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   });
 
   window.addEventListener("scroll", renderPins, { passive: true });
-  window.addEventListener("resize", () => { renderPins(); reportHeight(); });
+  window.addEventListener("resize", () => {
+    renderPins();
+    if (window.innerWidth !== lastWidth) {
+      lastWidth = window.innerWidth;
+      reportHeight();
+    }
+  });
   window.addEventListener("load", () => { ensureOverlays(); reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => { reportHeight(); renderPins(); });
     const startRo = () => {
+      if (document.documentElement) ro.observe(document.documentElement);
       if (document.body) ro.observe(document.body);
       const rootEl = document.getElementById("fleet-canvas-root");
       if (rootEl) ro.observe(rootEl);
+      reportHeight();
     };
     if (document.body) startRo(); else document.addEventListener("DOMContentLoaded", startRo);
+  } else if (document.body) {
+    reportHeight();
+  } else {
+    document.addEventListener("DOMContentLoaded", reportHeight);
   }
   window.__fleetReportHeight = reportHeight;
 })();
@@ -386,17 +406,27 @@ export class CanvasStore {
     return { revision: rev, source: readFileSync(p, "utf8") };
   }
 
-  async renderDocument(scopeId: string, version?: number, origin = ""): Promise<string | null> {
+  async renderDocument(
+    scopeId: string,
+    version?: number,
+    origin = "",
+    options?: { readonly theme?: "dark" | "light"; readonly mode?: "inline" | "expanded" },
+  ): Promise<string | null> {
     const found = this.readSource(scopeId, version);
     if (!found) return null;
     const { importMap } = await ensureCanvasSdk();
     const resolvedImports = Object.fromEntries(Object.entries(importMap).map(([k, v]) => [k, origin ? `${origin}${v}` : v]));
     const importMapTag = `<script type="importmap">${JSON.stringify({ imports: resolvedImports })}</script>`;
+    const htmlClasses = [
+      ...(options?.theme === "dark" ? ["dark"] : []),
+      ...(options?.mode !== "expanded" ? ["fleet-inline"] : []),
+    ];
+    const htmlClassAttr = htmlClasses.length ? ` class="${htmlClasses.join(" ")}"` : "";
     const { revision, source } = found;
     if (revision.kind === "tsx") {
       const entryUrl = `${origin}/api/canvas/${encodeURIComponent(this.safeScope(scopeId))}/${revision.version}/entry.js`;
       return `<!doctype html>
-<html>
+<html${htmlClassAttr}>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -436,7 +466,18 @@ try {
     }
     const injectHead = `${FLEET_THEME_CSS}\n${importMapTag}`;
     const hasDoctype = /^\s*<!doctype\s+html/iu.test(source);
-    let doc = hasDoctype ? source : `<!doctype html>\n<html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body>${source}</body></html>`;
+    let doc = hasDoctype ? source : `<!doctype html>\n<html${htmlClassAttr}><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body>${source}</body></html>`;
+    if (hasDoctype && htmlClasses.length) {
+      doc = doc.replace(/<html\b([^>]*)>/iu, (_m, attrs: string) => {
+        if (/\bclass\s*=\s*"([^"]*)"/iu.test(attrs)) {
+          return `<html${attrs.replace(/\bclass\s*=\s*"([^"]*)"/iu, (_cm, existing: string) => `class="${`${existing} ${htmlClasses.join(" ")}`.trim()}"`)}>`;
+        }
+        if (/\bclass\s*=\s*'([^']*)'/iu.test(attrs)) {
+          return `<html${attrs.replace(/\bclass\s*=\s*'([^']*)'/iu, (_cm, existing: string) => `class='${`${existing} ${htmlClasses.join(" ")}`.trim()}'`)}>`;
+        }
+        return `<html${attrs}${htmlClassAttr}>`;
+      });
+    }
     doc = /<\/head>/iu.test(doc) ? doc.replace(/<\/head>/iu, `${injectHead}\n</head>`) : `${injectHead}\n${doc}`;
     doc = /<\/body>/iu.test(doc) ? doc.replace(/<\/body>/iu, `${FLEET_BRIDGE_JS}\n</body>`) : `${doc}\n${FLEET_BRIDGE_JS}`;
     return doc;

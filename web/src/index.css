@@ -61,10 +61,10 @@ html, body, #root {
 code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; }
 .tabular-nums { font-variant-numeric: tabular-nums; }
 
-::-webkit-scrollbar { width: 7px; height: 7px; }
-::-webkit-scrollbar-track, ::-webkit-scrollbar-thumb { background: transparent; border-radius: 9999px; }
-*:hover::-webkit-scrollbar-thumb, *:focus-within::-webkit-scrollbar-thumb { background: var(--border-strong); }
-::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+:not(iframe)::-webkit-scrollbar { width: 7px; height: 7px; }
+:not(iframe)::-webkit-scrollbar-track, :not(iframe)::-webkit-scrollbar-thumb { background: transparent; border-radius: 9999px; }
+:not(iframe):hover::-webkit-scrollbar-thumb, :not(iframe):focus-within::-webkit-scrollbar-thumb { background: var(--border-strong); }
+:not(iframe)::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
 @keyframes pulse-soft { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.38; transform: scale(0.88); } }
 @keyframes fleet-shimmer { 0% { background-position: -120% top; } 70%, 100% { background-position: 260% top; } }
