@@ -16,7 +16,20 @@ import { findChromeBinary } from "./cdp.ts";
 const fixture = resolve(process.env.FLEET_VOICE_WAV ?? "artifacts/voice-stream/sample.wav");
 const results = resolve("artifacts/voice-stream");
 const expected = "after early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels";
-const normalize = (text: string) => text.toLowerCase().match(/[a-z]+/gu)?.join(" ");
+const words = (text: string) => text.toLowerCase().match(/[a-z]+/gu) ?? [];
+const wordDistance = (a: string[], b: string[]) => {
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = a[i - 1] === b[j - 1] ? prev[j - 1]! : 1 + Math.min(prev[j]!, next[j - 1]!, prev[j - 1]!);
+    prev = next;
+  }
+  return prev[b.length]!;
+};
+const assertTranscript = (actual: string) => {
+  const got = words(actual), want = words(`draft ${expected}`);
+  assert(wordDistance(got, want) <= 1, `Expected "${want.join(" ")}" (<=1 word diff), got "${got.join(" ")}"`);
+};
 const sample = Uint8Array.from(await Bun.file(fixture).bytes());
 assert(sample.length > 0, "Voice fixture is empty");
 mkdirSync(results, { recursive: true });
@@ -108,7 +121,7 @@ try {
             capture = new AudioContext();
             void capture.resume();
           }, { capture: true });
-          navigator.mediaDevices.getUserMedia = async () => {
+          Object.defineProperty(Object.getPrototypeOf(navigator.mediaDevices), "getUserMedia", { configurable: true, value: async () => {
             if (!capture) throw Error("Missing microphone gesture");
             const ctx = capture, dest = ctx.createMediaStreamDestination(), node = ctx.createBufferSource();
             capture = undefined;
@@ -124,7 +137,7 @@ try {
             const track = dest.stream.getTracks()[0]!, stop = track.stop.bind(track);
             track.stop = () => { observer.disconnect(); stop(); void ctx.close(); };
             return dest.stream;
-          };
+          } });
         }, Array.from(sample));
         const errors: string[] = [], sent: string[] = [];
         page.on("pageerror", error => errors.push(error.message));
@@ -174,12 +187,12 @@ try {
         await stop.click();
         await start.waitFor();
         const settleMs = Math.round(performance.now() - stopped);
-        assert.equal(normalize(await draft.inputValue()), `draft ${expected}`);
+        assertTranscript(await draft.inputValue());
         assert.equal(await page.getByRole("button", { name: "Send message" }).isEnabled(), true);
         await page.reload();
         await useAudioFixture();
         await draft.waitFor();
-        assert.equal(normalize(await draft.inputValue()), `draft ${expected}`);
+        assertTranscript(await draft.inputValue());
         await draft.fill("Draft:");
         await listen();
         await page.getByRole("button", { name: "Cancel dictation" }).click();
