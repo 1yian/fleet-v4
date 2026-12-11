@@ -35,7 +35,7 @@ if (import.meta.main) {
 
 export async function verifyMateRestart(root: string) {
   let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), baseUrl = "", chat = "";
-  const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { entered.resolve(); await release.promise; return new Response("Verified"); } });
+  const gate = Bun.serve({ idleTimeout: 60, hostname: "127.0.0.1", port: 0, async fetch() { entered.resolve(); await release.promise; return new Response("Verified"); } });
   const start = (graceMs = 600_000) => Bun.spawn([process.execPath, import.meta.path], { env: { ...process.env, HOME: root, FLEET_HOME: join(root, "restart-home"), PROOF_GATE: gate.url.href, PROOF_GRACE: String(graceMs) }, stdout: "pipe", stderr: "inherit" });
   let child = start(), timer: ReturnType<typeof setTimeout> | undefined;
   const ready = async () => {
@@ -111,6 +111,7 @@ export async function verifyMateRestart(root: string) {
       try {
         await page.goto(baseUrl);
         await page.clickText(`aside [data-card-id="${before.id}"] button[title]`, before.title);
+        await page.clickText('nav[aria-label="Card views"] button', "Summary");
         await page.waitFor('document.querySelector("main")?.innerText.includes("feat/drain-tools")', "card branch");
         await page.screenshot(process.env.BRANCH_SHOT);
       } finally { await page.close(); }
