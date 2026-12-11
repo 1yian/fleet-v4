@@ -103,7 +103,7 @@ try {
     assert.match(request.newCard.visualHash ?? "", /^[a-f0-9]{64}$/u);
     assert.equal(request.previousDecisions[0]?.visualHash, request.newCard.visualHash);
     assert.deepEqual(request.previousDecisions.map(({ cardId, state, summary }) => ({ cardId, state, summary })), [{ cardId: card.id, state, summary }]);
-    assert(request.previousDecisions[0]!.visualText.includes(visible));
+    assert(request.previousDecisions[0]!.visualText!.includes(visible));
     assert(!JSON.stringify(request).includes(hidden));
   }
 
