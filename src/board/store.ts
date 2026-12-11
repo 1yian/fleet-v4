@@ -1,3 +1,4 @@
+import type { RepeatQuestion } from "../decisions/repeat.ts";
 import { TriggerStore } from "./triggers.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -34,7 +35,7 @@ CREATE TABLE IF NOT EXISTS cards (
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cards_state_holder ON cards(state, holder);
-CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, card_id TEXT NOT NULL, by TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, internal INTEGER NOT NULL DEFAULT 0, meta_json TEXT, created_at INTEGER NOT NULL, FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, card_id TEXT NOT NULL, by TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, internal INTEGER NOT NULL DEFAULT 0, meta_json TEXT, repeat_question_json TEXT, created_at INTEGER NOT NULL, FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS idx_entries_card ON entries(card_id, created_at);
 CREATE TABLE IF NOT EXISTS mate_inbox (seq INTEGER PRIMARY KEY, mate TEXT NOT NULL, note TEXT NOT NULL, batch INTEGER, quiet INTEGER NOT NULL DEFAULT 0, terminal INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_mate_inbox ON mate_inbox(mate, seq);
@@ -88,6 +89,7 @@ export class CardStore {
     addCol("cards", "watch_json", "TEXT");
     addCol("cards", "merge_approval", "INTEGER");
     addCol("cards", "captain_msg_id", "INTEGER");
+    addCol("entries", "repeat_question_json", "TEXT");
     addCol("mate_inbox", "quiet", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "terminal", "INTEGER NOT NULL DEFAULT 0");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_cards_initiative ON cards(initiative_id)");
@@ -376,9 +378,9 @@ export class CardStore {
     return updated;
   }
 
-  addEntry(cardId: string, input: { readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null }, wake?: { readonly mate: string; readonly note: string; readonly quiet?: boolean; readonly terminal?: boolean } | null): Entry {
+  addEntry(cardId: string, input: { readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null; readonly repeatQuestion?: RepeatQuestion }, wake?: { readonly mate: string; readonly note: string; readonly quiet?: boolean; readonly terminal?: boolean } | null): Entry {
     const now = Date.now(), id = `e-${now.toString(36)}-${randomUUID().slice(0, 6)}`;
-    this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, input.meta ? JSON.stringify(input.meta) : null, now);
+    this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, repeat_question_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, input.meta ? JSON.stringify(input.meta) : null, input.repeatQuestion ? JSON.stringify(input.repeatQuestion) : null, now);
     this.db.query("UPDATE cards SET updated_at = ? WHERE id = ?").run(now, cardId);
     const entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
     const card = this.get(cardId);
@@ -409,19 +411,13 @@ export class CardStore {
         for (const n of card.needs) ids.add(n);
       }
     } else if (cardId) return [];
-    const origin = "COALESCE(json_extract(e.meta_json, '$.repeatQuestion.cardId'), e.card_id)";
     const scope = ids.size ? `AND e.card_id IN (${[...ids].map(() => "?").join(",")})` : "";
-    return (this.db.query(`SELECT ${origin} AS question_card_id, c.title, c.state, c.search_description, c.card_ui_json, c.pr_url, c.branch_name, e.text, e.meta_json
-      FROM entries e JOIN cards c ON c.id = ${origin}
+    return (this.db.query(`SELECT c.state, e.text, e.repeat_question_json
+      FROM entries e JOIN cards c ON c.id = json_extract(e.repeat_question_json, '$.cardId')
       WHERE e.by = 'captain' AND e.kind IN ('decision', 'answer') ${scope} ${cardApproval ? "AND c.id = e.card_id" : ""}
-      ORDER BY e.created_at DESC, e.rowid DESC LIMIT 15`).all(...ids) as Row[]).map((r) => {
-      const question = parseJson<{ repeatQuestion?: { title: string; summary: string; visualText: string; cardApproval: boolean; prUrl: string | null; branch: string | null } }>(r.meta_json, {}).repeatQuestion;
-      return {
-        cardId: r.question_card_id as string, state: r.state as CardState, title: question?.title ?? r.title as string,
-        summary: question?.summary ?? parseJson<CardUiPayload | null>(r.card_ui_json, null)?.summary ?? r.search_description as string,
-        decision: r.text as string, visualText: question?.visualText ?? "", cardApproval: question?.cardApproval ?? false,
-        prUrl: question ? question.prUrl : r.pr_url as string | null, branch: question ? question.branch : r.branch_name as string | null,
-      };
+      ORDER BY e.created_at DESC, e.rowid DESC LIMIT 15`).all(...ids) as Row[]).flatMap((row) => {
+      const question = parseJson<RepeatQuestion | null>(row.repeat_question_json, null);
+      return question ? [{ ...question, state: row.state as CardState, decision: row.text as string }] : [];
     });
   }
 

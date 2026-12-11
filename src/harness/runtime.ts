@@ -23,7 +23,7 @@ import {
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
 import { validateOpenUi } from "../ui/openuiSpec.ts";
-import { decisionVisualText, isCardApproval } from "../decisions/repeat.ts";
+import { decisionVisualText, isCardApproval, visualExcerpt } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -1070,8 +1070,8 @@ export class FleetRuntime {
     const visualText = this.scrub(decisionVisualText(visual?.openui ?? card?.cardUi?.openui, canvas));
     return {
       cardId: card?.id ?? null, prUrl: card?.prUrl ?? null, branch: card?.branchName ?? null,
-      title: this.scrub(title), summary: this.scrub(summary), visualText,
-      cardApproval: isCardApproval(title, summary, choices, visualText),
+      title: this.scrub(title.trim()), summary: this.scrub(summary), ...visualExcerpt(visualText),
+      cardApproval: isCardApproval([title, summary, visualText, ...choices.map((action) => action.label)]),
     };
   }
 
@@ -1168,8 +1168,8 @@ export class FleetRuntime {
     const declining = action?.effect === "decline" || action?.declines;
     const routeToDependents = waitingDeps.length > 0 && !declining;
     const repeatQuestion = this.repeatQuestion(card, card.title, card.cardUi?.summary ?? card.searchDescription, actions);
-    const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, repeatQuestion };
-    const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision }, routeToDependents ? null : undefined);
+    const decision = { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind };
+    const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: decision, repeatQuestion }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
     if (card.cardUi) this.cards.updateCardUi(cardId, { actions: [] });
     const resumeOrHold = (reason: string) => {
@@ -1181,7 +1181,7 @@ export class FleetRuntime {
       } else this.cards.hold(cardId, card.mate, { reason: stamped, by: "captain", initiatedBy: card.mate });
     };
     if (declining) { if (standalone) this.cards.cancelCard(cardId, `Declined by captain: ${summary}`, "captain"); else resumeOrHold(`Captain declined: ${summary}`); return this.cards.get(cardId); }
-    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: this.stampAnchor(`Captain answered (${cardId} - ${card.title}): ${summary}`), meta: decision }, null); };
+    const propagate = () => { for (const dep of waitingDeps) this.cards.addEntry(dep.id, { by: "captain", kind: "decision", text: this.stampAnchor(`Captain answered (${cardId} - ${card.title}): ${summary}`), meta: decision, repeatQuestion }, null); };
     if (action?.effect === "approve" && standalone) { propagate(); this.cards.closeCard(cardId, `Approved by captain: ${summary}.`, "captain"); return this.cards.get(cardId); }
     if (standalone && waitingDeps.length > 0) { propagate(); this.cards.closeCard(cardId, `Captain answered: ${summary}`, "captain"); return this.cards.get(cardId); }
     resumeOrHold(`Captain answered: ${summary}`);
