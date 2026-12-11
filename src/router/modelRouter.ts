@@ -147,16 +147,14 @@ export class ModelRouter {
     for (const base of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), piVertexProvider(dirname(authPath))]) {
       const builtins = base.getModels();
       const chatById = new Map(builtins.map((model) => [model.id, model]));
-      for (const { id, api, baseUrl, name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens, compat, promptCache, samplingParams, samplingParamsByThinkingLevel } of catalog.getProvider(base.id)?.getModels() ?? []) {
-        const existing = builtins.find((model) => model.id === id);
-        const transport = (existing ? [existing] : builtins).find((model) => model.api === api && model.baseUrl === baseUrl);
+      for (const { id, api, baseUrl, name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens, compat, promptCache } of catalog.getProvider(base.id)?.getModels() ?? []) {
+        if (chatById.has(id)) continue;
+        const endpoint = baseUrl.replace(/\/+$/u, "");
+        const transport = builtins.find((model) => model.api === api && model.baseUrl.replace(/\/+$/u, "") === endpoint);
         if (!transport) continue;
         chatById.set(id, {
-          ...existing, provider: base.id, id, api: transport.api, baseUrl: transport.baseUrl,
-          name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens,
-          compat: compat ?? existing?.compat, promptCache: promptCache ?? existing?.promptCache,
-          samplingParams: samplingParams ?? existing?.samplingParams,
-          samplingParamsByThinkingLevel: samplingParamsByThinkingLevel ?? existing?.samplingParamsByThinkingLevel,
+          provider: base.id, id, api: transport.api, baseUrl: transport.baseUrl,
+          name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens, compat, promptCache,
         });
       }
       const chatModels = [...chatById.values()];

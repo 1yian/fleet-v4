@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isModelType } from "@earendil-works/pi-ai";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
@@ -19,11 +20,11 @@ try {
   const credential = { type: "oauth" as const, access: "fixture", refresh: "fixture", expires: Date.now() + 600_000 };
   await Bun.write(piAuthPath, JSON.stringify({ "openai-codex": credential }));
   const catalogEntry = {
-    id: astra, name: title, provider: "openai-codex", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api",
+    id: astra, name: title, provider: "openai-codex", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api/",
     reasoning: true, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 400_000, maxTokens: 32_768,
     headers: { "X-Catalog-Probe": "fixture" },
     compat: { supportsMidConvoSystemMessages: true, supportsToolSearch: true },
-    promptCache: { short: 300 }, samplingParams: { temperature: 0.25 }, samplingParamsByThinkingLevel: { low: { top_p: 0.5 } },
+    promptCache: { short: 300 }, samplingParams: { store: true }, samplingParamsByThinkingLevel: { low: { model: "catalog-probe" } },
   };
   const gateway = "https://catalog.example.invalid";
   await Bun.write(join(home, "models-store.json"), JSON.stringify({ "openai-codex": {
@@ -34,7 +35,10 @@ try {
     ],
   } }));
   await Bun.write(modelsPath, JSON.stringify({ providers: {
-    "openai-codex": { models: [{ id: "gpt-6.2-astra", name: "Incompatible Deep Override", api: "openai-responses", baseUrl: gateway }] },
+    "openai-codex": { models: [
+      { id: "gpt-6.2-astra", name: "Compatible Deep Override" },
+      { id: "gpt-6.2-sol", name: "Incompatible Sol Override", api: "openai-responses", baseUrl: gateway },
+    ] },
     anthropic: { models: [{ id: "unsigned-catalog-probe", name: "Unsigned Catalog Probe" }] },
   } }));
   for (const key of Object.keys(process.env)) if (key.startsWith("ANTHROPIC_")) delete process.env[key];
@@ -49,7 +53,7 @@ try {
   await page.waitForSelector(quick);
   await page.clickText(`${quick} button`, "Edit");
   await page.clickText(`${quick} button`, "Add model");
-  for (const probe of ["Unsigned Catalog Probe", "Gateway Catalog Probe", "Unsupported Catalog Probe", "Incompatible Deep Override"]) {
+  for (const probe of ["Unsigned Catalog Probe", "Gateway Catalog Probe", "Unsupported Catalog Probe", "Compatible Deep Override", "Incompatible Sol Override"]) {
     await page.fill(search, probe);
     await page.waitForText("No connected models match");
     await page.fill(search, "Astra");
@@ -75,7 +79,7 @@ try {
   runtime.router.didSignIn("openai-codex-2");
   for (const account of ["openai-codex", "openai-codex-2"]) {
     for (const models of [runtime.router.models.getModels(account), runtime.router.models.getAllModels(account)]) {
-      for (const id of [astra, "gpt-6.2-astra"]) {
+      for (const id of [astra, "gpt-6.2-astra", "gpt-6.2-sol"]) {
         const model = models.find((entry) => entry.id === id);
         assert.equal(model?.provider, account);
         assert.equal(model?.api, "openai-codex-responses");
@@ -84,10 +88,18 @@ try {
       }
       assert.ok(!models.some((model) => model.id === "gateway-catalog-probe" || model.id === "unsupported-catalog-probe"));
       const native = models.find((model) => model.id === astra);
-      assert.deepEqual(native?.compat, { supportsMidConvoSystemMessages: true, supportsToolSearch: true });
-      assert.deepEqual(native?.promptCache, { short: 300 });
-      assert.deepEqual(native?.samplingParams, { temperature: 0.25 });
-      assert.deepEqual(native?.samplingParamsByThinkingLevel, { low: { top_p: 0.5 } });
+      assert.ok(native && isModelType(native, "chat"));
+      assert.deepEqual(native.compat, { supportsMidConvoSystemMessages: true, supportsToolSearch: true });
+      assert.deepEqual(native.promptCache, { short: 300 });
+      assert.equal(native.samplingParams, undefined);
+      assert.equal(native.samplingParamsByThinkingLevel, undefined);
+      const deep = models.find((model) => model.id === "gpt-6.2-astra");
+      assert.ok(deep && isModelType(deep, "chat"));
+      assert.equal(deep.name, "GPT-6.2 Astra");
+      assert.equal(deep.reasoning, true);
+      assert.deepEqual(deep.input, ["text", "image"]);
+      assert.equal(deep.cost.input, 8);
+      assert.equal(deep.cost.output, 40);
     }
   }
   assert.deepEqual(page.errors, []);
