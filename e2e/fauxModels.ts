@@ -45,7 +45,7 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
           fauxToolCall("write", { path: "src/math.test.ts", content: 'import { expect, test } from "bun:test";\nimport { add, multiply } from "./math.ts";\ntest("add works", () => {\n  expect(add(2, 3)).toBe(5);\n});\ntest("multiply works", () => {\n  expect(multiply(3, 4)).toBe(12);\n});\n' }),
         ], { stopReason: "toolUse" });
       } else if (toolResults <= 2) {
-        msg = fauxAssistantMessage([fauxToolCall("bash", { command: `bun test && ${workerCommit} && fleet-worker report --status in-review --summary "Tests passed; landing to main" && managed="$(git rev-parse --git-common-dir)/.." && ! git push "$managed" HEAD:main && git -C "$managed" merge --ff-only "$(git rev-parse HEAD)" && echo 'Multiply verification and merge completed'` })], { stopReason: "toolUse" });
+        msg = fauxAssistantMessage([fauxToolCall("bash", { command: `bun test && ${workerCommit} && fleet-worker report --status in-review --summary "Tests passed; landing to main" && managed="$(git rev-parse --git-common-dir)/.." && git -C "$managed" merge --ff-only "$(git rev-parse HEAD)" && echo 'Multiply verification and merge completed'` })], { stopReason: "toolUse" });
       } else if (!lastToolResult.includes("Multiply verification and merge completed")) {
         msg = fauxAssistantMessage(`Multiply verification or merge failed: ${lastToolResult}`);
       } else {

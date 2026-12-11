@@ -1760,12 +1760,14 @@ export class FleetRuntime {
       if (!placed) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
       const moved = !!placed.branchName && !placed.worktreePath, settled = await this.settleRename(placed.id) ?? placed; card = settled; workspace = settled;
       const host = this.configStore.getHost(card.host), repo = this.configStore.executionRepo(canonical, host.id), home = this.homeHost(canonical);
-      if (home.sshTarget && this.configStore.isManagedRepo(canonical)) await protectManagedCheckout(home, canonical.path);
+      const managed = this.configStore.isManagedRepo(canonical);
+      if (home.sshTarget && managed) await protectManagedCheckout(home, canonical.path);
       if (host.id !== home.id) await initializeReplica({ host, path: repo.path }, { host: home, path: canonical.path });
       let { worktreePath, branchName } = card;
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         renew(WORKER_TOOL_LEASE_MS, true);
-        await fetchOriginBase(canonical, home).catch(() => {});
+        const refresh = await fetchOriginBase(canonical, home, managed);
+        if (!refresh.ok) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(refresh.reason)}` });
         const parent = card.branchFrom ? await this.settleRename(card.branchFrom).catch(() => undefined) : null;
         if (parent === undefined) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); return; }
         if (card.branchFrom && !parent?.branchName) throw Error("Parent branch is unavailable.");
