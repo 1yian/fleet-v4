@@ -142,8 +142,8 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   let annotateMode = false;
   const nativePlay = typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement.prototype.play : null;
   const nativePause = typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement.prototype.pause : null;
-  const shouldGateStartup = Boolean(channel && isInline && params.get("mediaGate") === "1" && window.parent !== window);
-  let mediaState = shouldGateStartup ? "pending" : "active";
+  const managedInline = Boolean(channel && isInline && window.parent !== window);
+  let mediaState = managedInline && params.get("mediaGate") === "1" ? "pending" : "active";
   const pendingPlays = [];
   const pendingAutoplays = [];
   let pins = [];
@@ -399,7 +399,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     }
   });
 
-  if (shouldGateStartup) post({ type: "fleet:media-startup" });
+  if (managedInline) post({ type: "fleet:media-startup" });
 
   window.addEventListener("scroll", renderPins, { passive: true });
   window.addEventListener("resize", () => { renderPins(); reportHeight(); });

@@ -54,6 +54,7 @@ const previewRevision = `\uFEFF<!-- Preview revision --><!doctype html><!-- Docu
   <button type="button" id="play-preview">Play preview</button>
   <video id="script-preview" muted playsinline loop src="/api/attachments/media-demo/demo.mp4" width="160" preload="auto"></video>
   <video id="native-preview" autoplay muted playsinline loop src="/api/attachments/media-demo/demo.mp4" width="160"></video>
+  <video id="manual-preview" controls muted playsinline loop src="/api/attachments/media-demo/demo.mp4" width="240" preload="metadata"></video>
   <script>
     const preview = document.querySelector('#script-preview');
     document.querySelector('#play-preview').addEventListener('click', () => preview.play());
@@ -111,7 +112,7 @@ const revealMedia = async (page: Page, media: Locator) => {
   return box;
 };
 
-const assertPaintedColor = async (page: Page, media: Locator, rgb: number[], label: string, minimumFraction = 0.75) => {
+const assertPaintedColor = async (page: Page, media: Locator, rgb: number[], label: string, inset = 0) => {
   const deadline = performance.now() + 3000;
   let fraction: number;
   do {
@@ -121,7 +122,7 @@ const assertPaintedColor = async (page: Page, media: Locator, rgb: number[], lab
     const screenshot = webkitCapture
       ? await media.screenshot({ scale: "css", timeout: 3000 })
       : await page.screenshot({ scale: "css", timeout: 3000 });
-    fraction = await page.evaluate(async ({ png, rgb, box }) => {
+    fraction = await page.evaluate(async ({ png, rgb, box, inset }) => {
       const capture = new Image();
       capture.src = `data:image/png;base64,${png}`;
       await capture.decode();
@@ -130,14 +131,16 @@ const assertPaintedColor = async (page: Page, media: Locator, rgb: number[], lab
       surface.height = box ? Math.ceil(box.height) : capture.height;
       const ctx = surface.getContext("2d")!;
       ctx.drawImage(capture, box ? -Math.round(box.x) : 0, box ? -Math.round(box.y) : 0);
-      const { data } = ctx.getImageData(0, 0, surface.width, surface.height);
+      const x = Math.floor(surface.width * inset);
+      const y = Math.floor(surface.height * inset);
+      const { data } = ctx.getImageData(x, y, surface.width - 2 * x, surface.height - 2 * y);
       let matching = 0;
       for (let i = 0; i < data.length; i += 4) {
         if (rgb.every((value, channel) => Math.abs(data[i + channel]! - value) < 12)) matching++;
       }
       return matching / (data.length / 4);
-    }, { png: screenshot.toString("base64"), rgb, box: webkitCapture ? null : box });
-    if (fraction > minimumFraction) return;
+    }, { png: screenshot.toString("base64"), rgb, box: webkitCapture ? null : box, inset });
+    if (fraction > 0.75) return;
   } while (performance.now() < deadline);
   assert.fail(`Expected painted ${label}, got ${fraction * 100}% fixture-colored pixels`);
 };
@@ -145,12 +148,12 @@ const assertPaintedColor = async (page: Page, media: Locator, rgb: number[], lab
 const assertPaintedPlayback = async (page: Page, video: Locator, label: string) => {
   await revealMedia(page, video);
   await waitForMedia(video, "timeupdate");
-  await assertPaintedColor(page, video, [28, 39, 59], label, 0.6);
+  await assertPaintedColor(page, video, [28, 39, 59], label, 0.3);
 };
 
-async function checkCanvasPlayback(browser: Browser, base: string, phone: boolean, legacyParent = false) {
+async function checkCanvasPlayback(browser: Browser, base: string, phone: boolean, parent: "updated" | "silent legacy" | "responsive legacy" = "updated") {
   const engine = browser.browserType().name();
-  const label = `${engine} ${phone ? "phone" : "desktop"} ${new URL(base).protocol}${legacyParent ? " with a silent legacy parent" : ""}`;
+  const label = `${engine} ${phone ? "phone" : "desktop"} ${new URL(base).protocol} ${parent} parent`;
   const page = await browser.newPage({
     ...(phone ? devices[engine === "webkit" ? "iPhone 13" : "Pixel 7"] : { viewport: { width: 1440, height: 1000 } }),
     ignoreHTTPSErrors: true,
@@ -159,21 +162,22 @@ async function checkCanvasPlayback(browser: Browser, base: string, phone: boolea
   try {
     page.setDefaultTimeout(10_000);
     await page.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\//u, (route) => route.abort());
-    if (legacyParent) {
+    if (parent !== "updated") {
       await page.route((url) => url.pathname.startsWith("/api/canvas/") && url.searchParams.has("mediaGate"), (route) => {
         const url = new URL(route.request().url());
         url.searchParams.delete("mediaGate");
         return route.fulfill({ status: 302, headers: { location: url.href } });
       });
     }
-    await page.addInitScript((legacy) => {
+    await page.addInitScript((parent) => {
       if (window === window.parent) return;
       window.addEventListener("message", (event) => {
-        if (event.data?.type === "fleet:media-startup" || (legacy && event.data?.type === "fleet:media-inactive")) {
+        if ((parent !== "responsive legacy" && event.data?.type === "fleet:media-startup")
+          || (parent !== "updated" && event.data?.type === "fleet:media-inactive")) {
           event.stopImmediatePropagation();
         }
       });
-    }, legacyParent);
+    }, parent);
     await page.goto(base, { waitUntil: "domcontentloaded" });
     const card = page.getByRole("article", { name: title, exact: true });
     const dialog = page.getByRole("dialog", { name: `Canvas: ${title}` });
@@ -192,44 +196,54 @@ async function checkCanvasPlayback(browser: Browser, base: string, phone: boolea
       await assertPaintedPlayback(page, canvas.locator("#script-preview"), "script-started video");
       await assertPaintedPlayback(page, canvas.locator("#native-preview"), "native autoplay video");
     };
-    const assertCustomPlay = async (canvas: typeof inline) => {
-      const video = canvas.locator("#script-preview");
-      await video.evaluate((node: HTMLVideoElement) => { node.pause(); node.currentTime = 0; });
-      await canvas.getByRole("button", { name: "Play preview" }).click();
-      await assertPaintedPlayback(page, video, "custom Play video");
+    const assertManualPlay = async (video: Locator, activate: () => Promise<void>, label: string) => {
+      const initial = await video.evaluate((node: HTMLVideoElement) => {
+        node.pause();
+        node.currentTime = 0;
+        return { paused: node.paused, time: node.currentTime };
+      });
+      assert.deepEqual(initial, { paused: true, time: 0 });
+      await activate();
+      await assertPaintedPlayback(page, video, label).catch((cause) => {
+        throw new Error(`${label} did not visibly advance after activation`, { cause });
+      });
     };
-    const assertNativePlay = async (canvas: typeof inline) => {
-      await canvas.getByRole("heading", { name: "Canvas Demo Video" }).waitFor({ state: "visible" });
-      const video = canvas.locator("video");
-      await video.evaluate((node: HTMLVideoElement) => { node.loop = true; });
-      await waitForMedia(video, "loadedmetadata");
-      await video.press("Space");
-      await assertPaintedPlayback(page, video, "native controls video");
+    const assertView = async (canvas: typeof inline, view: string) => {
+      await assertVisiblePlayback(canvas);
+      const playButton = canvas.getByRole("button", { name: "Play preview" });
+      await assertManualPlay(canvas.locator("#script-preview"), () => playButton.press("Enter"), `${view} custom Play video`);
+      const nativeVideo = canvas.locator("#manual-preview");
+      await waitForMedia(nativeVideo, "loadedmetadata");
+      await assertManualPlay(nativeVideo, async () => {
+        if (engine === "webkit") {
+          if (phone) await nativeVideo.tap();
+          else await nativeVideo.click();
+          await page.mouse.move(0, 0);
+        } else {
+          await nativeVideo.press("Space");
+          await nativeVideo.blur();
+        }
+      }, `${view} native controls video`);
     };
-    await assertVisiblePlayback(inline);
-    if (legacyParent) {
-      await assertCustomPlay(inline);
-      await card.getByRole("button", { name: "v1", exact: true }).click();
-      await assertNativePlay(inline);
-      await card.getByRole("button", { name: "v2", exact: true }).click();
-    }
+    await assertView(inline, "collapsed");
     await card.getByRole("button", { name: "Expand", exact: true }).click();
     await dialog.getByRole("button", { name: /^v1\b/u }).click();
-    if (legacyParent) await assertNativePlay(expanded);
-    else await expanded.getByRole("heading", { name: "Canvas Demo Video" }).waitFor({ state: "visible" });
+    await expanded.getByRole("heading", { name: "Canvas Demo Video" }).waitFor({ state: "visible" });
     await dialog.getByRole("button", { name: /^v2\b/u }).click();
-    await assertVisiblePlayback(expanded);
-    if (legacyParent) {
-      await assertCustomPlay(expanded);
-    } else {
+    await assertView(expanded, "expanded");
+    if (parent === "updated") {
       assert.equal(await inline.locator("#script-preview").getAttribute("data-play-result"), "AbortError");
+    }
+    if (parent !== "silent legacy") {
       for (const selector of ["#script-preview", "#native-preview"]) {
-        assert.deepEqual(await inline.locator(selector).evaluate((video: HTMLVideoElement) => ({
+        const hidden = await inline.locator(selector).evaluate((video: HTMLVideoElement) => ({
           paused: video.paused, time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
-        })), { paused: true, time: 0, lastTime: 0 });
+        }));
+        if (parent === "updated") assert.deepEqual(hidden, { paused: true, time: 0, lastTime: 0 });
+        else assert.equal(hidden.paused, true, `${selector} must stop behind the dialog after the legacy parent replies`);
       }
     }
-    console.log(`PASS: ${label} Canvas image and playback without startup reply.`);
+    console.log(`PASS: ${label} Canvas image, autoplay, and manual playback in both views.`);
   } catch (cause) {
     throw new Error(`${label} Canvas playback failed`, { cause });
   } finally {
@@ -295,7 +309,7 @@ try {
     const frame = "iframe[data-fleet-canvas-frame]";
     const inlineOpenui = card.locator("video");
     const inlineCanvas = card.frameLocator(frame);
-    const inlineCanvasVideo = inlineCanvas.locator("video:not(#native-preview)");
+    const inlineCanvasVideo = inlineCanvas.locator("video:not(#native-preview, #manual-preview)");
     const expandedCanvas = dialog.frameLocator(frame);
     const expand = card.getByRole("button", { name: "Expand", exact: true });
     const close = dialog.getByRole("button", { name: "Close", exact: true });
@@ -533,7 +547,8 @@ try {
     let safariEngine: Browser | undefined;
     try {
       if (process.argv.includes("--webkit")) safariEngine = await webkit.launch();
-      await checkCanvasPlayback(browser, base, false, true);
+      await checkCanvasPlayback(browser, base, false, "silent legacy");
+      await checkCanvasPlayback(browser, base, false, "responsive legacy");
       const origins = [base, `https://127.0.0.1:${tlsProxy.port}`];
       for (const engine of safariEngine ? [browser, safariEngine] : [browser]) {
         for (const origin of origins) {
