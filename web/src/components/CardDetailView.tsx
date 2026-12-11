@@ -232,7 +232,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   const handleSend = useCallback(async (text: string, attachments?: string[]) => {
     setError(null);
     const res = await api.sendCardMessage(cardId, text, attachments);
-    setCard(res.card);
+    if (res) setCard(res.card);
     await onRefresh();
   }, [cardId, onRefresh]);
 

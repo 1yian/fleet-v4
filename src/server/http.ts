@@ -17,6 +17,7 @@ import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } 
 import { voiceService } from "./voice.ts";
 
 const CHAT_PAGE_SIZE = 16;
+const validChatClientId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{32}$/u.test(id);
 function chatDecisions(runtime: FleetRuntime, history: ReturnType<FleetRuntime["getChatHistory"]>, start: number, end: number, mateId: string, includeOpen = false) {
   const firstMate = mateId === "firstmate";
   const previousReplyTs = firstMate ? previousChatReplyTs(history, start) : undefined;
@@ -187,10 +188,15 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const { previousReplyTs, captainDecisions } = chatDecisions(runtime, history, start, end, id);
       return json({ mateId: id, messages, captainDecisions, previousReplyTs, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
     }],
+    ["GET", /^\/api\/chats\/([^/]+)\/messages\/receipt\/([0-9a-f]{32})$/u, ({ m }) => {
+      const stored = runtime.getChatHistory(dec(m)).some((message) => message.clientId === m[2] && message.delivery !== "failed");
+      return json({ stored });
+    }],
     ["POST", /^\/api\/chats\/([^/]+)\/messages$/u, async ({ req, m }) => {
-      const { text, whenBusy, attachments } = await readJson<{ text?: string; attachments?: string[]; whenBusy?: "steer" | "followUp" }>(req);
+      const { text, whenBusy, attachments, clientId } = await readJson<{ text?: string; attachments?: string[]; whenBusy?: "steer" | "followUp"; clientId?: string }>(req);
       if (whenBusy !== undefined && whenBusy !== "steer" && whenBusy !== "followUp") return json({ error: "Invalid whenBusy mode" }, 400);
-      return json({ message: await runtime.sendChatMessage(dec(m), text ?? "", whenBusy, resolveAttachments(attachments)) });
+      if (clientId !== undefined && !validChatClientId(clientId)) return json({ error: "Invalid chat client ID" }, 400);
+      return json({ message: await runtime.sendChatMessage(dec(m), text ?? "", whenBusy, resolveAttachments(attachments), clientId) });
     }],
     ["POST", /^\/api\/chats\/([^/]+)\/stop$/u, async ({ m }) => { await runtime.stopChat(dec(m)); return json({ ok: true }); }],
     ["DELETE", /^\/api\/chats\/([^/]+)\/messages\/([^/]+)$/u, async ({ m }) => json({ withdrawn: await runtime.withdrawChat(dec(m, 1), dec(m, 2)) })],
@@ -222,10 +228,12 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const diff = card.worktreePath ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", runtime.configStore.getHost(card.host ?? repo?.cloneHostId)) : null;
       return m[2] === "diff" ? json({ diff }) : json({ ...sum(), workerLogs: runtime.getWorkerLogs(id), diff });
     }],
+    ["GET", /^\/api\/cards\/([^/]+)\/messages\/receipt\/([0-9a-f]{32})$/u, async ({ m }) => json({ stored: await runtime.hasCardChatReceipt(dec(m), m[2]!) })],
     ["POST", /^\/api\/cards\/([^/]+)\/messages$/u, async ({ req, m }) => {
       const id = dec(m); if (!runtime.cards.get(id)) return notFound("Card not found");
-      const { text, attachments } = await readJson<{ text?: string; attachments?: string[] }>(req);
-      return json(await runtime.sendCardMessage(id, text ?? "", resolveAttachments(attachments)));
+      const { text, attachments, clientId } = await readJson<{ text?: string; attachments?: string[]; clientId?: string }>(req);
+      if (clientId !== undefined && !validChatClientId(clientId)) return json({ error: "Invalid chat client ID" }, 400);
+      return json(await runtime.sendCardMessage(id, text ?? "", resolveAttachments(attachments), clientId));
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/stop$/u, async ({ m }) => { await runtime.stopCardWorker(dec(m)); return json({ ok: true }); }],
     ["POST", /^\/api\/cards\/([^/]+)\/reply$/u, async ({ req, m }) => {

@@ -69,6 +69,7 @@ export interface ChatMessage {
   readonly fleetWake?: FleetWake;
   readonly cardReply?: CardReplyMeta;
   readonly archived?: boolean;
+  readonly clientId?: string;
   readonly attachments?: Attachment[]; readonly awaitingReply?: string; readonly delivery?: BusyMode | "withdrawn" | "failed";
   readonly id: string; readonly mateId: string; readonly role: "user" | "assistant" | "system"; readonly text: string;
   readonly ts: number; readonly startedAt?: number; readonly model?: string; readonly thinking?: string; readonly durationMs?: number;
@@ -139,7 +140,7 @@ export class FleetRuntime {
   private readonly activeWorkers = new Map<string, Promise<void>>(); private readonly deferredCleanup = new Set<string>();
   private readonly inFlightWorkerTools = new Map<string, Set<string>>();
   private readonly workerCheckpoints = new Map<string, () => void>(); private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
-  private readonly activeWorkerInputs = new Map<string, (text: string, attachments?: Attachment[]) => Promise<void>>();
+  private readonly activeWorkerInputs = new Map<string, (text: string, attachments?: Attachment[], clientId?: string) => Promise<void>>();
   private readonly cardChatTurns = new Map<string, { ready: Promise<Conversation>; pending: number; stopping: boolean }>();
   private readonly workerLeaseRenewers = new Map<string, (leaseMs: number, immediate?: boolean) => void>();
   private readonly workerLogByCard = new Map<string, ChatMessage[]>(); private readonly dreamerAlerts = new Map<string, string[]>();
@@ -768,12 +769,12 @@ export class FleetRuntime {
     this.archiveChat(mateId, "user", updated.text);
   }
 
-  async sendChatMessage(mateId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[]): Promise<ChatMessage> {
+  async sendChatMessage(mateId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[], clientId?: string): Promise<ChatMessage> {
     if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
     const text = attachedText(rawText, attachments ?? []); if (!text) throw new Error("Empty message.");
-    if (text === "/compact") return this.compactMate(mateId); if (text === "/dream") return this.dreamMate(mateId);
+    if (text === "/compact") return this.compactMate(mateId, clientId); if (text === "/dream") return this.dreamMate(mateId, clientId);
     const inbox = this.captainInboxes.get(mateId), id = `captain-${crypto.randomUUID()}`;
-    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, ts: this.nextChatTs(mateId), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
+    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, clientId, ts: this.nextChatTs(mateId), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
     if (!inbox) { this.archiveChat(mateId, "user", text); return this.mateTurns.run(mateId, () => this.runMateTurn(mateId, msg)); }
     try { await inbox.submit(id, text, whenBusy); } catch (e) { if (this.stopped) return msg; this.updateDelivery(mateId, id, "failed"); throw e; }
     return msg;
@@ -1075,18 +1076,18 @@ export class FleetRuntime {
     return folded;
   }
 
-  compactMate = (mateId: string): Promise<ChatMessage> => this.mateTurns.run(mateId, async () => {
+  compactMate = (mateId: string, clientId?: string): Promise<ChatMessage> => this.mateTurns.run(mateId, async () => {
     const folded = await this.performMateCompaction(mateId, "manual");
     this.scheduleMateDream(mateId);
-    return this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-sys`, mateId, role: "system", text: `Folded ${folded.foldedCount}/${folded.totalRecords} messages into OptChat tree and refreshed memory.`, ts: Date.now() });
+    return this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-sys`, mateId, role: "system", clientId, text: `Folded ${folded.foldedCount}/${folded.totalRecords} messages into OptChat tree and refreshed memory.`, ts: Date.now() });
   });
 
-  async dreamMate(mateId: string): Promise<ChatMessage> {
+  async dreamMate(mateId: string, clientId?: string): Promise<ChatMessage> {
     const scope = mateId === "firstmate" ? "global" : mateId, dreamerCharter = this.configStore.getCharter("dreamer");
     this.dreaming.resetMateCounters(mateId);
     const [res, clustered] = await Promise.all([this.dreaming.synthesizeRollout(scope, this.dreaming.buildRolloutExcerpt(mateId, this.conversationHistory(mateId).slice(-30)), dreamerCharter), this.dreaming.clusterInitiatives(mateId)]);
     const convId = this.mateConversations.get(mateId); if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
-    return this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-sys`, mateId, role: "system", text: `Memory updated (${scope}): ${res.changesSummary}${clustered.created || clustered.assigned ? ` Grouped ${clustered.assigned} card(s) across ${clustered.initiatives.length} initiative(s).` : ""}`, ts: Date.now() });
+    return this.appendChatMessage(mateId, { id: `m-${Date.now().toString(36)}-sys`, mateId, role: "system", clientId, text: `Memory updated (${scope}): ${res.changesSummary}${clustered.created || clustered.assigned ? ` Grouped ${clustered.assigned} card(s) across ${clustered.initiatives.length} initiative(s).` : ""}`, ts: Date.now() });
   }
 
   private recordDreamerHistory(kind: "heartbeat" | "daily", saved: { readonly checkpoint: { readonly content: string }; readonly wakeFirstMate: boolean; readonly wakeSummary: string }, startedAt: Date) {
@@ -1560,8 +1561,16 @@ export class FleetRuntime {
     return dispatchCaptainMsgId;
   }
 
-  private submitCardInput(conv: Conversation, content: string, whenIdle?: "reject") {
-    return conv.submit({ type: "input", content, requestId: `captain-${crypto.randomUUID()}`, whenBusy: "steer", whenIdle }, BACKGROUND_CONTEXT);
+  async hasCardChatReceipt(cardId: string, clientId: string): Promise<boolean> {
+    if (this.cards.listEntries(cardId).some((entry) => entry.kind === "reply" && entry.by === "captain" && entry.meta?.chatClientId === clientId)) return true;
+    const convId = this.cards.get(cardId)?.conversationId;
+    if (!convId) return false;
+    const submission = await this.harness.commit((tx) => tx.submissionByRequest(Number(convId) as ConversationId, `captain-${clientId}`), BACKGROUND_CONTEXT);
+    return submission?.type === "input" && (submission.status !== "unanswered" || submission.entry !== undefined || submission.reason === "aborted");
+  }
+
+  private submitCardInput(conv: Conversation, content: string, whenIdle?: "reject", clientId?: string) {
+    return conv.submit({ type: "input", content, requestId: `captain-${clientId ?? crypto.randomUUID()}`, whenBusy: "steer", whenIdle }, BACKGROUND_CONTEXT);
   }
 
   private async trackCardInput(cardId: string, text: string, submission: Promise<Submission>, attachments?: Attachment[]) {
@@ -1573,7 +1582,7 @@ export class FleetRuntime {
     }
   }
 
-  private async sendCardFollowUp(cardId: string, convId: string, text: string, attachments?: Attachment[]) {
+  private async sendCardFollowUp(cardId: string, convId: string, text: string, attachments?: Attachment[], clientId?: string) {
     let turn = this.cardChatTurns.get(convId);
     if (!turn) {
       const ready = Promise.resolve().then(async () => {
@@ -1592,7 +1601,7 @@ export class FleetRuntime {
     owner.pending++;
     const submission = owner.ready.then((conv) => {
       if (this.stopped || owner.stopping) throw new InvalidCardAction("The conversation is stopping. Retry in a moment.");
-      return this.submitCardInput(conv, text);
+      return this.submitCardInput(conv, text, undefined, clientId);
     });
     const settled = this.trackCardInput(cardId, text, submission, attachments).catch(() => {}).finally(() => {
       this.backgroundTicks.delete(settled);
@@ -1614,7 +1623,7 @@ export class FleetRuntime {
     }
   }
 
-  async sendCardMessage(cardId: string, rawText: string, attachments?: Attachment[]): Promise<{ readonly card: Card }> {
+  async sendCardMessage(cardId: string, rawText: string, attachments?: Attachment[], clientId?: string): Promise<{ readonly card: Card }> {
     if (this.stopped || this.draining) throw new InvalidCardAction("Fleet is restarting. Retry after reconnecting.");
     const card = this.cards.get(cardId);
     if (!card) throw new InvalidCardAction("Card not found");
@@ -1624,12 +1633,12 @@ export class FleetRuntime {
     if (this.activeWorkers.has(cardId) || card.state === "running") {
       const submit = this.activeWorkerInputs.get(cardId);
       if (!submit) throw new InvalidCardAction("The worker is transitioning. Retry in a moment.");
-      await submit(text, attachments);
+      await submit(text, attachments, clientId);
     } else if (card.conversationId && (closed || !isWorkerCard)) {
-      await this.sendCardFollowUp(cardId, card.conversationId, text, attachments);
+      await this.sendCardFollowUp(cardId, card.conversationId, text, attachments, clientId);
     } else {
       const forWorker = isWorkerCard && !closed;
-      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: forWorker || attachments?.length ? { attachments, ...(forWorker ? { cardChat: true } : {}) } : null }, forWorker ? null : undefined);
+      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: forWorker || attachments?.length || clientId ? { attachments, chatClientId: clientId, ...(forWorker ? { cardChat: true } : {}) } : null }, forWorker ? null : undefined);
       if (forWorker && !this.cards.unmetNeeds(card.needs).length) {
         const latest = card.state === "held" ? latestWorkerReport(this.cards.listEntries(cardId, false), card.epoch) : undefined;
         const stopped = latest?.report.status === "stopped" && card.holder === card.mate && card.holder !== "captain" && !card.cardUi?.actions.length && !card.snoozeUntil && !card.watch;
@@ -1896,11 +1905,11 @@ export class FleetRuntime {
         if (!pending) this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
         const primary = pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId, ...(source ? { entry: { kind: "fleet.card-chat", data: source } } : {}) }, BACKGROUND_CONTEXT);
         const steering = new Set<Promise<void>>();
-        const submit = async (text: string, attachments?: Attachment[]) => {
+        const submit = async (text: string, attachments?: Attachment[], clientId?: string) => {
           const input = await remoteAttachmentRefs(host, text);
           if (!stillRunning() || this.activeWorkerInputs.get(card.id) !== submit) throw new InvalidCardAction("The worker is transitioning. Retry in a moment.");
           renew(WORKER_ACTIVE_LEASE_MS, true);
-          const submission = this.submitCardInput(conv, input, "reject");
+          const submission = this.submitCardInput(conv, input, "reject", clientId);
           const finished = this.trackCardInput(card.id, text, submission, attachments).catch(() => {}).finally(() => steering.delete(finished));
           steering.add(finished);
           await submission;
