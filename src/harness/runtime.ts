@@ -1767,20 +1767,34 @@ export class FleetRuntime {
       stopMonitor = monitorWorker(async () => `${await progressSignature(host, worktreePath)}:${latestWorkerReport(this.cards.listEntries(card.id), card.epoch)?.entry.id ?? ""}`, () => {
         if (stillRunning()) this.cards.enqueueSystemWake(card.mate, "worker.no_progress", `${card.id}: no observed file changes, commits or reports for 30 minutes. Worker is still running.`, { cardId: card.id }, { terminal: false });
       });
+      const readPrompt = () => {
+        const handoff = this.workerHandoff(card.id);
+        let prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff);
+        if (prompt === null) return [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n");
+        const archive = this.captainArchive();
+        const answer = this.cardAnswerAnchor(handoff, archive), anchor = answer ?? this.captainAnchorId(archive);
+        if (answer !== null) {
+          const text = archive[answer]!.text;
+          const body = text.slice(text.indexOf("\n") + 1);
+          if (!prompt.includes(body)) prompt += `\n\n${text}`;
+        }
+        return anchor === null ? prompt : (step ? prompt : this.stampAnchor(prompt, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`;
+      };
       while (stillRunning()) {
         const startedAt = Date.now(), pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
         let content = workerNudge;
-        if (!step || step === restartResumeStep) {
-          const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(this.workerHandoff(card.id));
-          const localPrompt = prompt ?? [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n");
-          content = await remoteAttachmentRefs(host, localPrompt);
-          if (prompt !== null) {
-            const archive = this.captainArchive();
-            const anchor = this.cardAnswerAnchor(this.workerHandoff(card.id), archive) ?? this.captainAnchorId(archive);
-            if (anchor !== null) content = (step ? content : this.stampAnchor(content, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`;
-          }
+        if (!pending && (!step || step === restartResumeStep)) {
+          let prepared: string, current = readPrompt();
+          do {
+            prepared = current;
+            content = await remoteAttachmentRefs(host, prepared);
+            if (!stillRunning()) return;
+            current = readPrompt();
+          } while (current !== prepared);
         }
-        this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
+        if (!stillRunning()) return;
+        if (!step || step === restartResumeStep) this.cards.markWorkerPromptSubmitted(card);
+        if (!pending) this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
         const settled = await (pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
         let replyText = "", thinkingText = "";
         if (settled.status === "done" && settled.type === "input") {

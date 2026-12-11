@@ -61,18 +61,38 @@ async function verifyFluidPlacement() {
   mkdirSync(bin, { recursive: true }); mkdirSync(join(src, "node_modules"), { recursive: true });
   writeFileSync(join(src, "README.md"), "placement\n"); writeFileSync(join(src, "node_modules", "cached.txt"), "ok\n");
   fixture.init(src); commit(src, "README.md", "init");
-  writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\nexec /bin/sh -c "$1"\n`);
+  const uploadRelease = Promise.withResolvers<void>(), workerRelease = Promise.withResolvers<void>();
+  let uploading = false, executing = false;
+  const handoffGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    if (new URL(req.url).pathname === "/upload") { uploading = true; await uploadRelease.promise; }
+    else { executing = true; await workerRelease.promise; }
+    return new Response("ok");
+  } });
+  const handoffUrl = `http://127.0.0.1:${handoffGate.port}`;
+  writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\ncase "$1" in *before-upload.txt*) curl -fsS ${handoffUrl}/upload >/dev/null || exit 1 ;; esac\nexec /bin/sh -c "$1"\n`);
   chmodSync(join(bin, "ssh"), 0o755); process.env["PATH"] = `${bin}:${prevPath}`;
   const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), gateHits = 0;
   const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { gateHits++; entered.resolve(); await release.promise; return new Response("ok"); } });
   let restarted: Awaited<ReturnType<typeof createFleetInstance>> | null = null, restartedServer: ReturnType<typeof startFleetHttpServer> | null = null;
-  let nextPlacement = "";
+  let nextPlacement = "", remotePrompt = "", remoteZoom = "";
+  const originalHandoff = "Remote handoff before upload", correctedHandoff = "Use the corrected remote handoff instead", lateReply = "Keep this running-card note on the card";
   try {
     installFauxE2eProviders(runtime.router.models, {
       workerCommit,
-      scenario: (user, tools) => {
+      scenario: (user, tools, ctx) => {
+        if (user.includes(originalHandoff) || user.includes(correctedHandoff)) {
+          remotePrompt = user;
+          if (tools === 0) {
+            const id = Number(/call captain_zoom\((\d+), 1\) before acting/u.exec(user)?.[1] ?? -1);
+            return fauxAssistantMessage([fauxToolCall("captain_zoom", { id, n: 1 })], { stopReason: "toolUse" });
+          }
+          if (tools > 1) return fauxAssistantMessage("Finished the staged correction.");
+          remoteZoom = ctx.lastToolResult;
+          const path = /^- (\S+\/corrected-upload\.txt) \(/mu.exec(user)?.[1] ?? "";
+          return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${handoffUrl}/worker && test "$(cat ${shellQuote(path)})" = "corrected file bytes" && fleet-worker report --status done --summary "Used the staged correction"` })], { stopReason: "toolUse" });
+        }
         if (user.includes("Hold tool across offline restart") && tools === 0)
           return fauxAssistantMessage([fauxToolCall("bash", { command: `echo offline-edit >> README.md && curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
         if (user.includes("Card #") && tools === 0)
@@ -124,6 +144,40 @@ async function verifyFluidPlacement() {
     const child = await runPlaced("Child work", { branchFrom: parent.id });
     assert(child.host === "peer" && child.state === "held" && child.worktreePath!.startsWith(`${remote}/`) && fixture.git(child.worktreePath!, "rev-parse", "HEAD") === parentHead, `Child did not complete and report on idle peer: host=${child.host} state=${child.state}`);
     runtime.cards.cancelCard(blocker.id, "done", "captain");
+    const handoffCard = await runPlaced("Remote attachment handoff");
+    assert(handoffCard.host === "peer" && handoffCard.state === "held", "Attachment scenario must start with a held remote card");
+    const origin = `http://127.0.0.1:${server.port}`;
+    const upload = async (name: string, text: string) => {
+      const form = new FormData(); form.set("file", new File([text], name, { type: "text/plain" }));
+      const res = await fetch(`${origin}/api/attachments`, { method: "POST", headers: { Origin: origin }, body: form });
+      assert(res.status === 201, `Upload failed: ${res.status}`);
+      return await res.json() as { id: string; path: string };
+    };
+    const beforeFile = await upload("before-upload.txt", "obsolete file bytes"), correctedFile = await upload("corrected-upload.txt", "corrected file bytes");
+    const reply = async (text: string, attachments?: string[]) => {
+      const res = await fetch(`${origin}/api/cards/${handoffCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, attachments }) });
+      assert(res.ok, `Card reply failed: ${res.status}`);
+      return (await res.json() as { entry: Entry }).entry;
+    };
+    assert((await runtime.executeAxi(token, ["return", handoffCard.id, "--summary", `${originalHandoff}\n\nAttached files:\n- ${beforeFile.path} (text/plain)`])).exitCode === 0, "Remote handoff return failed");
+    const remoteRun = runtime.runWorkerCard(runtime.cards.claimCard(handoffCard.id)!);
+    try {
+      await until(() => uploading, "original attachment upload").catch(() => {
+        throw new Error(`Original attachment upload did not start: ${JSON.stringify(runtime.cards.listEntries(handoffCard.id).slice(-5))} ${remotePrompt}`);
+      });
+      const correction = await reply(correctedHandoff, [correctedFile.id]);
+      const anchor = correction.meta?.answerAnchor;
+      assert(typeof anchor === "number", "Reply during upload must receive an exact archive anchor");
+      uploadRelease.resolve();
+      await until(() => executing, "worker execution after upload");
+      assert(remotePrompt.includes(correctedHandoff) && !remotePrompt.includes(originalHandoff) && !remotePrompt.includes(correctedFile.path), `Worker received stale or unstaged handoff: ${remotePrompt}`);
+      assert(remoteZoom.includes(`${anchor}+1|user: From card ${handoffCard.id} · ${handoffCard.title}\n${correctedHandoff}`), `Worker did not zoom the correction: ${remoteZoom}`);
+      const lastArchiveId = runtime.optchat.latestId("firstmate");
+      const lateEntry = await reply(lateReply);
+      assert(lateEntry.text === lateReply && lateEntry.meta?.answerAnchor === undefined && runtime.optchat.latestId("firstmate") === lastArchiveId, "Post-submission reply must stay on the card, not in OptChat");
+    } finally { uploadRelease.resolve(); workerRelease.resolve(); await remoteRun; }
+    assert(runtime.cards.listEntries(handoffCard.id).some((entry) => readReport(entry)?.status === "done" && entry.text === "Used the staged correction"), "Remote worker could not read the staged correction bytes");
+    console.log("PASS: Reply during SSH upload replaces the handoff, stages the corrected file, and binds exact zoom; a post-submit reply stays on the card.");
     runtime.configStore.upsertHost({ ...runtime.configStore.getHost("peer"), sshTarget: "offline.test" });
     nextPlacement = "";
     runtime.cards.queue(child.id);
@@ -175,7 +229,7 @@ async function verifyFluidPlacement() {
     const finalChild = restarted.cards.get(child.id)!;
     assert(finalChild.state === "held" && finalChild.host === child.host && finalChild.worktreePath === child.worktreePath && finalChild.conversationId === child.conversationId && gateHits === 0 && offlineWorkerCalls === 0, "Worker must resume once on its original host and restore uncommitted edits after offline restart");
     console.log("PASS: Classifier placement, offline exclusion, remote SSH env/shim/startup/cache, cross-machine parent HEAD & pinned return after offline retry and restart.");
-  } finally { release.resolve(); gate.stop(true); server.stop(true); restartedServer?.stop(true); process.env["PATH"] = prevPath; await runtime.stop().catch(() => {}); try { runtime.cards.close(); } catch {} await restarted?.stop().catch(() => {}); try { restarted?.cards.close(); } catch {} }
+  } finally { uploadRelease.resolve(); workerRelease.resolve(); handoffGate.stop(true); release.resolve(); gate.stop(true); server.stop(true); restartedServer?.stop(true); process.env["PATH"] = prevPath; await runtime.stop().catch(() => {}); try { runtime.cards.close(); } catch {} await restarted?.stop().catch(() => {}); try { restarted?.cards.close(); } catch {} }
 }
 
 async function verifyJarvisCore() {

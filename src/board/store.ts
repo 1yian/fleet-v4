@@ -395,7 +395,7 @@ export class CardStore {
     const card = this.get(cardId);
     const captainCard = wake === undefined && !entry.internal && entry.by === "captain" && card
       && (entry.kind === "decision" || ((entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain"
-        && (card.holder !== "worker" || card.state === "queued" || card.state === "watching" || card.state === "running")))
+        && (card.holder !== "worker" || card.state === "queued" || card.state === "watching" || (card.state === "running" && !this.hasSubmittedWorkerPrompt(card)))))
       ? card
       : null;
     const targetMate = captainCard && (entry.kind === "decision" ? captainCard.mate : captainCard.holder !== "worker" ? captainCard.holder : null);
@@ -413,6 +413,14 @@ export class CardStore {
       this.emit("card.entry", cardId, { entry }, autoWake);
     }
     return entry;
+  }
+
+  private hasSubmittedWorkerPrompt(card: Card): boolean {
+    return Boolean(this.db.query("SELECT 1 FROM entries WHERE card_id = ? AND internal = 1 AND json_extract(meta_json, '$.workerPromptEpoch') = ? LIMIT 1").get(card.id, card.epoch));
+  }
+
+  markWorkerPromptSubmitted(card: Card) {
+    if (!this.hasSubmittedWorkerPrompt(card)) this.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: "Worker prompt submitted.", meta: { workerPromptEpoch: card.epoch } });
   }
 
   bindRecoveredAnswer(entryId: string, answerAnchor: number) {
