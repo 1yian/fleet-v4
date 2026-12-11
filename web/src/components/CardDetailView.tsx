@@ -118,7 +118,8 @@ function entryMessages(card: Card, entries: readonly EntryRecord[]): ChatMessage
   const out: ChatMessage[] = [];
   for (const e of entries) {
     if (e.internal || !e.text.trim()) continue;
-    if (e.by === "captain" && (e.kind === "reply" || e.kind === "decision" || e.kind === "answer")) out.push({ id: e.id, mateId: card.mate, role: "user", text: e.text, ts: e.createdAt, attachments: e.meta?.attachments as Attachment[] | undefined });
+    const delivery = e.meta?.cardChatDelivery;
+    if (e.by === "captain" && (e.kind === "reply" || e.kind === "decision" || e.kind === "answer")) out.push({ id: e.id, mateId: card.mate, role: "user", text: e.text, ts: e.createdAt, attachments: e.meta?.attachments as Attachment[] | undefined, delivery: delivery === "withdrawn" || delivery === "failed" ? delivery : undefined });
     else if (e.kind === "reply" || e.kind === "report") {
       const report = e.kind === "report" && e.meta && typeof e.meta.report === "object" && e.meta.report !== null ? e.meta.report as { pr?: unknown } : null;
       const pr = typeof report?.pr === "string" ? report.pr : null;
@@ -145,7 +146,7 @@ function mergeCardMessages(card: Card, entries: readonly EntryRecord[], rows: re
   for (const text of assistant.values()) mirrored.add(`assistant:${normalize(text)}`);
   const brief = normalize(card.body);
   const inTrace = rows.some((row) => row.role === "user" && !byId.has(row.id) && normalize(row.text).includes(brief));
-  const messages = [...chat.map((row) => byId.get(row.id) ?? row), ...board.filter((row) => !traceIds.has(row.id) && !mirrored.delete(`${row.role}:${normalize(row.text)}`))];
+  const messages = [...chat.map((row) => byId.get(row.id) ?? row), ...board.filter((row) => !traceIds.has(row.id) && (row.delivery || !mirrored.delete(`${row.role}:${normalize(row.text)}`)))];
   if (brief && !inTrace) messages.push({ id: `${card.id}-brief`, mateId: card.mate, role: "user", text: card.body, ts: card.createdAt });
   return messages.sort((a, b) => a.ts - b.ts);
 }
@@ -218,10 +219,14 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   const loadEarlier = useCallback(async () => {
     if (earlier === null || !conversationId) return;
     const rev = revision.current;
-    const page = await api.getWorkerTrace(cardId, earlier);
-    if (rev !== revision.current || page.conversationId !== conversationId) return;
-    setEarlier(page.earlier);
-    setRows((prev) => [...page.messages, ...prev]);
+    try {
+      const page = await api.getWorkerTrace(cardId, earlier);
+      if (rev !== revision.current || page.conversationId !== conversationId) return;
+      setEarlier(page.earlier);
+      setRows((prev) => [...page.messages, ...prev]);
+    } catch (err) {
+      if (rev === revision.current) throw err;
+    }
   }, [cardId, conversationId, earlier]);
 
   const handleSend = useCallback(async (text: string, attachments?: string[]) => {

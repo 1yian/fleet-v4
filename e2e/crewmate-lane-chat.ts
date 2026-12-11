@@ -21,7 +21,9 @@ execFileSync("git", ["add", "."], { cwd: repoPath });
 execFileSync("git", ["commit", "-m", "init"], { cwd: repoPath });
 
 let holdEntered = false;
-const holdRelease = Promise.withResolvers<void>();
+let holdRelease = Promise.withResolvers<void>();
+const traceSecret = "sample-private-trace-value";
+const tracePath = `./${"x".repeat(60)}${traceSecret}/README.md`;
 const auditPr = "https://github.com/fleet-test/demo-app/pull/7";
 const gateServer = Bun.serve({
   hostname: "127.0.0.1",
@@ -72,7 +74,7 @@ try {
           if (round === 0) {
             return fauxAssistantMessage([
               fauxThinking("Inspecting README.md."),
-              fauxToolCall("read", { path: "README.md" }),
+              fauxToolCall("read", { path: tracePath }),
             ], { stopReason: "toolUse" });
           }
           if (round === 1) {
@@ -107,6 +109,7 @@ try {
   server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   const baseUrl = `http://127.0.0.1:${server.port}`;
   await runtime.start();
+  runtime.secretStore.set("global", "TRACE_SAMPLE", traceSecret);
   await runtime.addOrCloneRepo({ id: "demo-app", name: "Demo App", source: repoPath, useDirectPath: true });
 
   const prerequisite = runtime.cards.create({ mate: "frontend", title: "Pending prerequisite", body: "Wait for approval." });
@@ -134,6 +137,12 @@ try {
   });
   await waitUntil(() => runtime!.cards.get(finishedCard.id)?.state === "held", "finished card held");
   runtime.cards.closeCard(finishedCard.id, "README verified", "frontend");
+  const trace = await fetch(`${baseUrl}/api/cards/${finishedCard.id}/trace?through=${Number.MAX_SAFE_INTEGER}`);
+  assert.equal(trace.status, 200);
+  const { messages: auditTrace } = await trace.json() as { messages: { tools?: { summary: string }[] }[] };
+  const readSummary = auditTrace.flatMap((message) => message.tools ?? []).find((tool) => tool.summary.startsWith("Read ./"))?.summary;
+  assert(readSummary?.includes("[REDACTED:"), "The trace must mask a secret crossing the summary cutoff");
+  assert(!readSummary?.includes("sample-pri"), "The historical trace must not include the secret fragment");
 
   const runningCard = await runtime.dispatchCard({
     mate: "frontend",
@@ -183,6 +192,21 @@ try {
   await page.clickText('main header [role="menu"] button', /^\s*Cancel card\s*$/u);
   await page.waitFor('document.querySelector("main header")?.innerText?.includes("Canceled")', "Canceled via ... menu");
   await page.waitForText("Canceled: Canceled by captain");
+
+  holdEntered = false;
+  holdRelease = Promise.withResolvers<void>();
+  const stoppedCard = await runtime.dispatchCard({ mate: "frontend", project: "demo-app", title: "Live voice fixes - stop", body: "Live voice fixes while testing Stop." });
+  await waitUntil(() => holdEntered, "second worker to reach HTTP gate");
+  await page.clickSelector(`aside [data-card-id="${stoppedCard.id}"] button[title]`);
+  await page.waitForSelector('button[aria-label="Stop"]');
+  const withdrawnText = "Only apply this if the guard finishes";
+  await page.fill(`textarea[placeholder="Message ${stoppedCard.id}..."]`, withdrawnText);
+  await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
+  await page.waitFor(`performance.getEntriesByName(location.origin + ${JSON.stringify(`/api/cards/${stoppedCard.id}/messages`)}).some(entry => entry.responseStatus === 200)`, "second worker admitted the steer while its guard was blocked");
+  await page.clickSelector('button[aria-label="Stop"]');
+  await page.waitForText(withdrawnText);
+  await page.waitForText("Withdrawn");
+  holdRelease.resolve();
 
   await page.clickSelector(`aside [data-card-id="${finishedCard.id}"] button[title]`);
   await page.waitFor(`document.querySelector("main header h1")?.textContent === ${JSON.stringify(finishedCard.title)}`, "Finished crewmate header");

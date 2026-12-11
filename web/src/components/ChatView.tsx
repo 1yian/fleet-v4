@@ -344,12 +344,14 @@ export function ChatView(p: ChatProps) {
     const follow = () => { if (!pinned.current) return; vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; };
     follow(); const ro = new ResizeObserver(follow); ro.observe(vp); ro.observe(content); return () => ro.disconnect();
   }, [isEmpty]);
-  const { hasEarlier, onEarlier, mateId } = p;
-  const loadEarlier = useCallback(() => {
-    if (!hasEarlier || !onEarlier || loadingEarlier.current) return;
+  const { hasEarlier, onEarlier, mateId, historyHead } = p;
+  const [failedPage, setFailedPage] = useState<{ load: ChatProps["onEarlier"]; head?: string }>();
+  const earlierFailed = hasEarlier && failedPage?.load === onEarlier && failedPage?.head === historyHead && failedPage !== undefined;
+  const loadEarlier = useCallback((retry = false) => {
+    if (!hasEarlier || !onEarlier || loadingEarlier.current || (earlierFailed && !retry)) return;
     loadingEarlier.current = true;
-    void onEarlier(mateId).catch(() => {}).finally(() => { loadingEarlier.current = false; });
-  }, [hasEarlier, onEarlier, mateId]);
+    void onEarlier(mateId).then(() => setFailedPage(undefined), () => setFailedPage({ load: onEarlier, head: historyHead })).finally(() => { loadingEarlier.current = false; });
+  }, [hasEarlier, onEarlier, mateId, historyHead, earlierFailed]);
   useEffect(() => {
     const vp = scrollRef.current, content = contentRef.current;
     if (!hasEarlier || !vp || !content) return;
@@ -410,6 +412,7 @@ export function ChatView(p: ChatProps) {
         setShowScrollBottom(!pinned.current);
       }} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
+          {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
             <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
             <MateReply streamKey={streamKey} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />

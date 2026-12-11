@@ -178,8 +178,8 @@ export function monitorWorker(sample: () => Promise<string>, flag: () => void, i
 type Owner = { cardId: string; conversationId: string; mateId: string };
 export type WorkerUpdate = Owner & { reset: boolean; earlier: number | null; serverTime: number; messages: ChatMessage[]; stream: LiveStreamState };
 
-export function summarizeToolCall(name: string, args: Record<string, unknown>): string {
-  const s = (k: string) => (typeof args[k] === "string" ? args[k] : "");
+export function summarizeToolCall(name: string, args: Record<string, unknown>, scrub: (text: string) => string): string {
+  const s = (k: string) => (typeof args[k] === "string" ? scrub(args[k]) : "");
   if (name === "bash") {
     const cmd = s("command").trim().split("\n")[0];
     if (cmd) return `$ ${cmd.slice(0, 88)}`;
@@ -188,9 +188,9 @@ export function summarizeToolCall(name: string, args: Record<string, unknown>): 
     return "Run shell command";
   }
   if (name === "read" || name === "write" || name === "edit") return `${name[0]!.toUpperCase()}${name.slice(1)} ${s("path") ? s("path").slice(0, 72) : "file"}`;
-  if (name === "zoom") return args["id"] !== undefined ? `Zoom history #${String(args["id"])}` : "Browse history";
-  if (name === "captain_zoom") return args["id"] !== undefined ? `Captain zoom #${String(args["id"])}` : "Browse captain chat";
-  return name === "codemode" ? "Run codemode script" : name === "web_fetch" ? (s("url") ? `Fetch ${s("url").slice(0, 72)}` : "Fetch web page") : name.replaceAll("_", " ");
+  if (name === "zoom") return args["id"] !== undefined ? `Zoom history #${scrub(String(args["id"]))}` : "Browse history";
+  if (name === "captain_zoom") return args["id"] !== undefined ? `Captain zoom #${scrub(String(args["id"]))}` : "Browse captain chat";
+  return name === "codemode" ? "Run codemode script" : name === "web_fetch" ? (s("url") ? `Fetch ${s("url").slice(0, 72)}` : "Fetch web page") : scrub(name).replaceAll("_", " ");
 }
 
 function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): ChatMessage[] {
@@ -214,7 +214,7 @@ function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): C
     if (b.type !== "toolCall") return [];
     const shell = b.name === "bash" && typeof b.arguments.command === "string" ? clean(b.arguments.command) : undefined;
     const input = shell ?? clean(JSON.stringify(b.arguments, (_, v: unknown) => (typeof v === "string" ? clean(v) : v), 2));
-    const summary = clean(summarizeToolCall(b.name, shell === undefined ? b.arguments : { ...b.arguments, command: shell }));
+    const summary = summarizeToolCall(b.name, b.arguments, clean);
     return [{ ...part, tools: [{ id: b.id, name: clean(b.name), summary, input, output: "", status: "running", startedAt: msg.timestamp + (msg.durationMs ?? 0) }] }];
   });
 }
@@ -239,7 +239,7 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
         if (b.type !== "toolCall") continue;
         const shell = b.name === "bash" && typeof b.arguments.command === "string" ? scrubber.scrubText(b.arguments.command) : undefined;
         callMeta.set(b.id, {
-          summary: scrubber.scrubText(summarizeToolCall(b.name, shell === undefined ? b.arguments : { ...b.arguments, command: shell })),
+          summary: summarizeToolCall(b.name, b.arguments, (text) => scrubber.scrubText(text)),
           input: shell ?? scrubber.scrubText(JSON.stringify(b.arguments, (_, v: unknown) => (typeof v === "string" ? scrubber.scrubText(v) : v), 2)),
           startedAt: msg.timestamp + (msg.durationMs ?? 0),
         });
