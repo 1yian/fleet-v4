@@ -176,9 +176,14 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     }
   };
 
+  const canPlayMedia = () => {
+    if (mediaState === "pending" && navigator.userActivation?.hasBeenActive) settleMediaStartup(false);
+    return mediaState === "active";
+  };
+
   if (nativePlay && nativePause) {
     HTMLMediaElement.prototype.play = function () {
-      if (mediaState === "active") return nativePlay.call(this);
+      if (canPlayMedia()) return nativePlay.call(this);
       if (mediaState === "inactive") {
         pauseNative(this);
         return Promise.reject(abortPlayError());
@@ -406,13 +411,9 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   document.addEventListener("DOMContentLoaded", () => { reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
   document.addEventListener("play", (ev) => {
     const media = ev.target;
-    if (!(media instanceof HTMLMediaElement)) return;
-    if (mediaState === "inactive") {
-      pauseNative(media);
-    } else if (mediaState === "pending") {
-      pauseNative(media);
-      if (!pendingAutoplays.includes(media)) pendingAutoplays.push(media);
-    }
+    if (!(media instanceof HTMLMediaElement) || canPlayMedia()) return;
+    pauseNative(media);
+    if (mediaState === "pending" && !pendingAutoplays.includes(media)) pendingAutoplays.push(media);
   }, true);
   document.addEventListener("loadedmetadata", () => { reportHeight(); renderPins(); }, true);
   if (typeof ResizeObserver !== "undefined") {

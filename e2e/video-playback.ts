@@ -51,10 +51,12 @@ const previewRevision = `\uFEFF<!-- Preview revision --><!doctype html><!-- Docu
   <script defer src="/api/attachments/media-demo/delayed.js"></script>
 </head><body><h2><span id="intro-label">Revised preview</span></h2>
   <img src="/api/attachments/media-demo/preview.svg" alt="Preview illustration" width="32" height="24" />
+  <button type="button" id="play-preview">Play preview</button>
   <video id="script-preview" muted playsinline loop src="/api/attachments/media-demo/demo.mp4" width="160" preload="auto"></video>
   <video id="native-preview" autoplay muted playsinline loop src="/api/attachments/media-demo/demo.mp4" width="160"></video>
   <script>
     const preview = document.querySelector('#script-preview');
+    document.querySelector('#play-preview').addEventListener('click', () => preview.play());
     document.addEventListener('DOMContentLoaded', () => { preview.dataset.domReady = ''; });
     for (const video of document.querySelectorAll('video')) {
       video.addEventListener('timeupdate', () => { video.dataset.lastTime = String(video.currentTime); });
@@ -89,9 +91,18 @@ const waitForMedia = (media: Locator, event: "loadedmetadata" | "timeupdate" | "
     }
   }, event);
 
-async function checkCanvasPlayback(browser: Browser, base: string, phone: boolean) {
+const clickNativePlay = async (video: Locator) => {
+  await waitForMedia(video, "loadedmetadata");
+  const rect = await video.boundingBox();
+  assert.ok(rect);
+  const position = { x: 24, y: rect.height - 48 };
+  await video.hover({ position });
+  await video.click({ position });
+};
+
+async function checkCanvasPlayback(browser: Browser, base: string, phone: boolean, silentParent = false) {
   const engine = browser.browserType().name();
-  const label = `${engine} ${phone ? "phone" : "desktop"} ${new URL(base).protocol}`;
+  const label = `${engine} ${phone ? "phone" : "desktop"} ${new URL(base).protocol}${silentParent ? " with no activity messages" : ""}`;
   const page = await browser.newPage({
     ...(phone ? devices[engine === "webkit" ? "iPhone 13" : "Pixel 7"] : { viewport: { width: 1440, height: 1000 } }),
     ignoreHTTPSErrors: true,
@@ -100,19 +111,21 @@ async function checkCanvasPlayback(browser: Browser, base: string, phone: boolea
   try {
     page.setDefaultTimeout(10_000);
     await page.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\//u, (route) => route.abort());
-    await page.addInitScript(() => {
+    await page.addInitScript((silent) => {
       if (window === window.parent) return;
       window.addEventListener("message", (event) => {
-        if (event.data?.type === "fleet:media-startup") event.stopImmediatePropagation();
+        if (event.data?.type === "fleet:media-startup" || (silent && event.data?.type === "fleet:media-inactive")) {
+          event.stopImmediatePropagation();
+        }
       });
-    });
+    }, silentParent);
     await page.goto(base, { waitUntil: "domcontentloaded" });
     const card = page.getByRole("article", { name: title, exact: true });
     const dialog = page.getByRole("dialog", { name: `Canvas: ${title}` });
     const frame = "iframe[data-fleet-canvas-frame]";
     const inline = card.frameLocator(frame);
     const expanded = dialog.frameLocator(frame);
-    const assertVisiblePlayback = async (canvas: typeof inline) => {
+    const assertPaintedImage = async (canvas: typeof inline) => {
       await canvas.getByRole("heading", { name: "Revised preview" }).waitFor({ state: "visible" });
       const image = canvas.getByRole("img", { name: "Preview illustration" });
       await image.waitFor({ state: "visible" });
@@ -120,22 +133,66 @@ async function checkCanvasPlayback(browser: Browser, base: string, phone: boolea
         await node.decode();
         return [node.naturalWidth, node.naturalHeight];
       }), [32, 24]);
+      const paintedFraction = (png: string) => page.evaluate(async (png) => {
+        const capture = new Image();
+        capture.src = `data:image/png;base64,${png}`;
+        await capture.decode();
+        const surface = document.createElement("canvas");
+        surface.width = capture.width;
+        surface.height = capture.height;
+        const ctx = surface.getContext("2d")!;
+        ctx.drawImage(capture, 0, 0);
+        const { data } = ctx.getImageData(0, 0, surface.width, surface.height);
+        let green = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (Math.abs(data[i]! - 34) < 10 && Math.abs(data[i + 1]! - 139) < 10 && Math.abs(data[i + 2]! - 34) < 10) green++;
+        }
+        return green / (data.length / 4);
+      }, png);
+      const deadline = performance.now() + 3000;
+      let fraction: number;
+      do {
+        await image.evaluate((node) => node.scrollIntoView({ block: "center", inline: "center" }));
+        const screenshot = await image.screenshot({ timeout: 3000 });
+        fraction = await paintedFraction(screenshot.toString("base64"));
+        if (fraction > 0.75) return;
+      } while (performance.now() < deadline);
+      assert.fail(`Expected painted forest-green illustration, got ${fraction * 100}% green pixels`);
+    };
+    const assertVisiblePlayback = async (canvas: typeof inline) => {
+      await assertPaintedImage(canvas);
       const nativePreview = canvas.locator("#native-preview");
       await nativePreview.evaluate((video) => video.scrollIntoView({ block: "nearest" }));
       await waitForMedia(canvas.locator("#script-preview"), "timeupdate");
       await waitForMedia(nativePreview, "timeupdate");
     };
-    await assertVisiblePlayback(inline);
+    if (silentParent) await assertPaintedImage(inline);
+    else await assertVisiblePlayback(inline);
     await card.getByRole("button", { name: "Expand", exact: true }).click();
     await dialog.getByRole("button", { name: /^v1\b/u }).click();
     await expanded.getByRole("heading", { name: "Canvas Demo Video" }).waitFor({ state: "visible" });
     await dialog.getByRole("button", { name: /^v2\b/u }).click();
     await assertVisiblePlayback(expanded);
-    assert.equal(await inline.locator("#script-preview").getAttribute("data-play-result"), "AbortError");
+    if (!silentParent) assert.equal(await inline.locator("#script-preview").getAttribute("data-play-result"), "AbortError");
     for (const selector of ["#script-preview", "#native-preview"]) {
       assert.deepEqual(await inline.locator(selector).evaluate((video: HTMLVideoElement) => ({
         paused: video.paused, time: video.currentTime, lastTime: Number(video.dataset.lastTime ?? 0),
       })), { paused: true, time: 0, lastTime: 0 });
+    }
+    if (silentParent) {
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await inline.getByRole("button", { name: "Play preview" }).click();
+      await waitForMedia(inline.locator("#script-preview"), "timeupdate");
+      await card.getByRole("button", { name: "v1", exact: true }).click();
+      const nativeControls = inline.locator("video");
+      await clickNativePlay(nativeControls);
+      await waitForMedia(nativeControls, "timeupdate").catch(async (cause) => {
+        const state = await nativeControls.evaluate(() => ({
+          activated: navigator.userActivation.hasBeenActive,
+          focused: document.hasFocus(),
+        }));
+        throw new Error(`Native Play with no activity messages: ${JSON.stringify(state)}`, { cause });
+      });
     }
     console.log(`PASS: ${label} Canvas image and playback without startup reply.`);
   } catch (cause) {
@@ -211,12 +268,7 @@ try {
 
     const play = async (video: Locator, label: string) => {
       await video.evaluate((node: HTMLVideoElement) => { node.loop = true; });
-      await waitForMedia(video, "loadedmetadata");
-      const rect = await video.boundingBox();
-      assert.ok(rect);
-      const position = { x: 24, y: rect.height - 48 };
-      await video.hover({ position });
-      await video.click({ position });
+      await clickNativePlay(video);
       await waitForMedia(video, "timeupdate").catch((error) => {
         throw new Error(`${label}: native Play did not advance`, { cause: error });
       });
@@ -445,6 +497,7 @@ try {
     let safariEngine: Browser | undefined;
     try {
       if (process.argv.includes("--webkit")) safariEngine = await webkit.launch();
+      await checkCanvasPlayback(browser, base, false, true);
       const origins = [base, `https://127.0.0.1:${tlsProxy.port}`];
       for (const engine of safariEngine ? [browser, safariEngine] : [browser]) {
         for (const origin of origins) {
