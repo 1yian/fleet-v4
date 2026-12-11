@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { fetchOriginBase, initializeReplica } from "../src/runner/worktree.ts";
@@ -65,5 +65,16 @@ try {
   await initializeReplica({ host, path: cache }, canonical);
   assert.equal(git(cache, "remote", "get-url", "--push", "--all", "origin"), "https://example.invalid/source");
   assert.equal(git(cache, "config", "--local", "--name-only", "--list").split("\n").includes("remote.origin.pushurl"), false);
-  console.log("PASS: Fleet rejects direct pushes, preserves both upstreams without credentials, reports the stale checkout, and fast-forwards the clean checkout.");
+  git(replica, "fetch", "origin", "main");
+  assert.equal(git(replica, "rev-parse", "origin/main"), landed);
+  git(live, "remote", "remove", "origin");
+  const freshReplica = join(fixture.root, "fresh-replica");
+  for (const path of [replica, freshReplica]) {
+    await assert.rejects(initializeReplica({ host, path }, canonical), /has no origin remote/u);
+  }
+  assert.equal(existsSync(freshReplica), false);
+  assert.deepEqual(git(replica, "remote", "get-url", "--all", "origin").split("\n"), [upstream, mirror]);
+  assert.deepEqual(git(replica, "remote", "get-url", "--push", "--all", "origin").split("\n"), [upstream, mirror]);
+  assert.equal(git(replica, "rev-parse", "origin/main"), landed);
+  console.log("PASS: Fleet protects managed checkouts, syncs replicas without copying credentials, and preserves replicas when canonical origin is missing.");
 } finally { await fleet.stop(); fleet.cards.close(); fixture.close(); }

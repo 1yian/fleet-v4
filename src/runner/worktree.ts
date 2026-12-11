@@ -114,31 +114,29 @@ export function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
     const dstExpr = resolveRemotePathExpr(dstPath);
     const remotes = await gitHost(from.host, from.path, ["remote"]);
     if (!remotes.ok) throw Error(`Cannot inspect canonical remotes on ${from.host.id}`);
-    let sync = "if git remote get-url origin >/dev/null 2>&1; then git remote remove origin; fi";
-    if (originConfigured(remotes.stdout)) {
-      const getUrls = async (push: boolean) => {
-        const result = await gitHost(from.host, from.path, ["remote", "get-url", "--all", ...(push ? ["--push"] : []), "origin"]);
-        const urls = result.stdout.replace(/\n$/u, "").split("\n").map(replicaUrl);
-        if (!result.ok || urls.some(url => !url || /^[\w+-]+::/u.test(url) || /^https?:\/\/.*[?#]/iu.test(url))) {
-          throw Error(`Cannot mirror canonical upstream on ${from.host.id}; use host-local Git authentication.`);
-        }
-        return urls;
-      };
-      const [fetchUrls, pushUrls, pushOverride] = await Promise.all([
-        getUrls(false), getUrls(true), gitHost(from.host, from.path, ["config", "--get-all", "remote.origin.pushurl"]),
-      ]);
-      if (!pushOverride.ok && pushOverride.exitCode !== 1) throw Error(`Cannot inspect canonical push configuration on ${from.host.id}`);
-      const syncList = (key: string, urls: string[]) => {
-        const config = "git config --local", first = urls[0];
-        const write = first === undefined ? `${config} --unset-all ${key}` : [`${config} --replace-all ${key} ${shellQuote(first)}`, ...urls.slice(1).map(url => `${config} --add ${key} ${shellQuote(url)}`)].join("; ");
-        return `if [ "$(${config} --get-all ${key})" != ${shellQuote(urls.join("\n"))} ]; then ${write}; fi`;
-      };
-      sync = [
-        syncList("remote.origin.url", fetchUrls),
-        `if ! git config --local --get-all remote.origin.fetch >/dev/null; then git config --local --add remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; fi`,
-        syncList("remote.origin.pushurl", pushOverride.ok || fetchUrls.length !== pushUrls.length || fetchUrls.some((url, i) => url !== pushUrls[i]) ? pushUrls : []),
-      ].join("; ");
-    }
+    if (!originConfigured(remotes.stdout)) throw Error(`Canonical checkout on ${from.host.id} has no origin remote`);
+    const getUrls = async (push: boolean) => {
+      const result = await gitHost(from.host, from.path, ["remote", "get-url", "--all", ...(push ? ["--push"] : []), "origin"]);
+      const urls = result.stdout.replace(/\n$/u, "").split("\n").map(replicaUrl);
+      if (!result.ok || urls.some(url => !url || /^[\w+-]+::/u.test(url) || /^https?:\/\/.*[?#]/iu.test(url))) {
+        throw Error(`Cannot mirror canonical upstream on ${from.host.id}; use host-local Git authentication.`);
+      }
+      return urls;
+    };
+    const [fetchUrls, pushUrls, pushOverride] = await Promise.all([
+      getUrls(false), getUrls(true), gitHost(from.host, from.path, ["config", "--get-all", "remote.origin.pushurl"]),
+    ]);
+    if (!pushOverride.ok && pushOverride.exitCode !== 1) throw Error(`Cannot inspect canonical push configuration on ${from.host.id}`);
+    const syncList = (key: string, urls: string[]) => {
+      const config = "git config --local", first = urls[0];
+      const write = first === undefined ? `${config} --unset-all ${key}` : [`${config} --replace-all ${key} ${shellQuote(first)}`, ...urls.slice(1).map(url => `${config} --add ${key} ${shellQuote(url)}`)].join("; ");
+      return `if [ "$(${config} --get-all ${key})" != ${shellQuote(urls.join("\n"))} ]; then ${write}; fi`;
+    };
+    const sync = [
+      syncList("remote.origin.url", fetchUrls),
+      `if ! git config --local --get-all remote.origin.fetch >/dev/null; then git config --local --add remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; fi`,
+      syncList("remote.origin.pushurl", pushOverride.ok || fetchUrls.length !== pushUrls.length || fetchUrls.some((url, i) => url !== pushUrls[i]) ? pushUrls : []),
+    ].join("; ");
     const result = await runOnHost(to.host, `set -e; p=${dstExpr}; if ! test -d "$p/.git"; then git init -b fleet-cache "$p"; fi; cd "$p"; ${sync}`, { timeoutMs: 60_000 });
     if (!result.ok) throw Error(`Cannot initialize replica on ${to.host.id}`);
   });
