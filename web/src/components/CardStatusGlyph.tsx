@@ -10,7 +10,7 @@ const ready = <>{ring}<path d="m4.9 7 1.4 1.4 2.8-2.8" /></>;
 const complete = <><circle cx="7" cy="7" r="4.75" fill="currentColor" stroke="none" /><path d="m4.9 7 1.4 1.4 2.8-2.8" stroke="var(--bg-canvas)" /></>;
 const shapes: Record<CardStatus, ReactNode> = {
   watching: <>{ring}<path d="M7 4v3l2 1" /></>, running: working, "in-review": review, "ready-to-merge": ready, "on-hold": ring, queued: ring, waiting: ring, held: attention,
-  captain: <circle cx="7" cy="7" r="5.75" fill="currentColor" stroke="none" />, snoozed: ring, done: complete,
+  captain: <circle cx="7" cy="7" r="5.75" fill="currentColor" stroke="none" />, snoozed: <path d="M7 1.75a3.5 3.5 0 0 0 5.25 5.25 5.25 5.25 0 1 1-5.25-5.25Z" />, done: complete,
   canceled: <>{ring}<path d="m3.5 10.5 7-7" /></>,
 };
 const tones: Partial<Record<CardStatus, string>> = {
