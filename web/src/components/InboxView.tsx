@@ -37,12 +37,6 @@ function formatUpdatedAgo(updatedAt: number, now: number): string {
   return hrs === 1 ? "Updated 1 hour ago" : `Updated ${hrs} hours ago`;
 }
 
-function formatSnoozeUntil(snoozeUntil: number | null): string {
-  if (snoozeUntil === null) return "Parked";
-  const d = new Date(snoozeUntil);
-  return `Snoozed until ${d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
-}
-
 function rowSummary(card: Card): string {
   const uiSummary = card.cardUi?.summary?.trim();
   if (uiSummary) return uiSummary;
@@ -209,12 +203,6 @@ function InboxRow({
           {!isExpanded && chipCount > 0 && (
             <div className="mt-1.5">
               <CountChip count={chipCount} />
-            </div>
-          )}
-          {snoozedTab && (
-            <div className="mt-1.5 inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
-              <Moon aria-hidden className="h-3 w-3 shrink-0" />
-              <span>{formatSnoozeUntil(card.snoozeUntil)}</span>
             </div>
           )}
         </div>
