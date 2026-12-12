@@ -113,11 +113,9 @@ function InboxRow({
 }) {
   const headingId = useId();
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null), [mounted, setMounted] = useState(false), [feedbackPending, setFeedbackPending] = useState(false);
-  const actionsRef = useRef<HTMLDivElement>(null), opRef = useRef(0);
+  const actionsRef = useRef<HTMLDivElement>(null), snoozeTriggerRef = useRef<HTMLButtonElement>(null), menuTriggerRef = useRef<HTMLButtonElement>(null);
   const snoozePresence = usePresence(openPopover === "snooze", 150);
   const menuPresence = usePresence(openPopover === "menu", 150);
-
-  useEffect(() => { setBusy(false); }, [snoozedTab]);
 
   useEffect(() => {
     if (!openPopover) return;
@@ -125,7 +123,9 @@ function InboxRow({
       if (actionsRef.current && !actionsRef.current.contains(e.target as Node)) onTogglePopover(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onTogglePopover(null);
+      if (e.key !== "Escape") return;
+      if (actionsRef.current?.contains(document.activeElement)) (openPopover === "snooze" && snoozeTriggerRef.current ? snoozeTriggerRef.current : menuTriggerRef.current)?.focus();
+      onTogglePopover(null);
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -148,15 +148,14 @@ function InboxRow({
 
   const run = async (action: () => Promise<void>, failure: string) => {
     if (busy) return;
-    const op = ++opRef.current;
     setBusy(true);
     setActionError(null);
     try {
       await action();
     } catch (err) {
-      if (opRef.current === op) setActionError(err instanceof Error && err.message ? err.message : failure);
+      setActionError(err instanceof Error && err.message ? err.message : failure);
     } finally {
-      if (opRef.current === op) setBusy(false);
+      setBusy(false);
     }
   };
 
@@ -246,6 +245,7 @@ function InboxRow({
 
               <div className="inline-flex items-center gap-0.5">
                 <button
+                  ref={snoozeTriggerRef}
                   type="button"
                   disabled={busy}
                   title={snoozedTab ? "Bring back now" : "Not now"}
@@ -262,6 +262,7 @@ function InboxRow({
                 </button>
 
                 <button
+                  ref={menuTriggerRef}
                   type="button"
                   disabled={busy}
                   title="More actions"
@@ -277,6 +278,7 @@ function InboxRow({
               {snoozePresence.mounted && (
                 <div
                   data-state={snoozePresence.state}
+                  inert={openPopover !== "snooze"}
                   className="fleet-popover absolute right-0 top-10 z-30 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5"
                   style={{ boxShadow: "var(--shadow-popover)" }}
                 >
@@ -297,6 +299,7 @@ function InboxRow({
               {menuPresence.mounted && (
                 <div
                   data-state={menuPresence.state}
+                  inert={openPopover !== "menu"}
                   className="fleet-popover absolute right-0 top-10 z-30 w-52 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5"
                   style={{ boxShadow: "var(--shadow-popover)" }}
                 >
@@ -315,7 +318,10 @@ function InboxRow({
                     disabled={busy}
                     onClick={() => {
                       if (snoozedTab) void runUnsnooze();
-                      else onTogglePopover("snooze");
+                      else {
+                        snoozeTriggerRef.current?.focus();
+                        onTogglePopover("snooze");
+                      }
                     }}
                     className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                   >

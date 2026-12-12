@@ -251,7 +251,8 @@ try {
   await page.goto(baseUrl);
   await openInbox(page, false);
 
-  const initialCount = runtime.cards.listInbox("active").length;
+  const activeFixtureTitles = ["Paste VinSolutions Connect Event secret", visualCard.title, "Choose rollout channel for Friday", "Pick the release window", secondaryOnlyTitle, inPlaceTitle, escalatedCard.title, unclassifiedTitle];
+  const initialCount = activeFixtureTitles.length;
   const headline = page.getByRole("heading", { level: 2 });
   await headline.getByText(`${initialCount} cards`, { exact: true }).waitFor();
   await headline.getByText("1 snoozed", { exact: true }).waitFor();
@@ -300,11 +301,29 @@ try {
   const menuButtons = await quickRow.locator(".fleet-popover button").allInnerTexts();
   assert.deepEqual(menuButtons.map((s) => s.trim()), ["Details", "Snooze"], "Overflow menu contains only Details and Snooze");
   await quickRow.getByRole("button", { name: "Snooze", exact: true }).click();
+  const dismissedItem = quickRow.getByRole("button", { name: "In 1 hour", exact: true });
+  await dismissedItem.focus();
+  await page.keyboard.press("Escape");
+  assert.equal(await quickRow.getByRole("button", { name: "Not now", exact: true }).evaluate((n) => n === document.activeElement), true, "Dismissing a popover with Escape returns focus to its trigger");
+  assert.equal(await quickRow.locator(".fleet-popover:not([inert])").count(), 0, "A dismissed popover is inert while it fades out");
+  const quickCardId = runtime.cards.listInbox("active").find((c) => c.title === "Choose rollout channel for Friday")!.id;
+  let releaseSnooze!: () => void;
+  const snoozeGate = new Promise<void>((resolve) => { releaseSnooze = resolve; });
+  await page.route("**/api/cards/*/snooze", async (route) => { await snoozeGate; await route.continue(); });
+  await quickRow.getByRole("button", { name: "Not now", exact: true }).click();
   await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).click();
+  runtime.cards.snooze(quickCardId, Date.now() + 7_200_000, "Deferred from another tab");
   await page.getByRole("tab", { name: "Snoozed (2)" }).waitFor();
   await page.getByRole("tab", { name: "Snoozed (2)" }).click();
-  await page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true }).getByRole("button", { name: "Bring back now", exact: true }).click();
+  const quickBringBack = page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true }).getByRole("button", { name: "Bring back now", exact: true });
+  await page.waitForTimeout(300);
+  assert.equal(await quickBringBack.isDisabled(), true, "An unrelated live snooze must not release a row whose own snooze request is still in flight");
+  releaseSnooze();
+  await quickBringBack.click();
+  await page.unroute("**/api/cards/*/snooze");
+  await page.getByRole("tab", { name: `Needs you (${initialCount})` }).waitFor();
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
+  assert.equal(runtime.cards.get(quickCardId)?.snoozeUntil ?? null, null, "Bring back now must be the last write after the delayed snooze settles");
 
   await page.route("**/api/cards/*/resolve", (route) => route.abort());
   await quickRow.getByRole("button", { name: "Use canary", exact: true }).click();

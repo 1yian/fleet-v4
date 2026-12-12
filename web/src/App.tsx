@@ -144,8 +144,8 @@ export function App() {
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
   const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => { await api.resolveCard(cardId, payload); await refreshBootstrap(); };
-  const handleSnoozeCard = async (cardId: string, durationMs: number | null, reason: string) => { await api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }); await refreshBootstrap(); };
-  const handleUnsnoozeCard = async (cardId: string) => { await api.unsnoozeCard(cardId); await refreshBootstrap(); };
+  const handleSnoozeCard = async (cardId: string, durationMs: number | null, reason: string) => { await api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }); void refreshBootstrap(); };
+  const handleUnsnoozeCard = async (cardId: string) => { await api.unsnoozeCard(cardId); void refreshBootstrap(); };
   const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => { await api.patchCardUiState(cardId, patch); };
   const handleCreateLane = async (name: string) => {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
