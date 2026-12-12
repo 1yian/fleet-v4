@@ -770,7 +770,7 @@ try {
   await waitUntil(() => deliveredState(lagCard.id, "production"), "The visible saved value is the delivered value");
   const twoTitle = "Confirm the two-field target", twoLabel = "Confirm two fields";
   const twoCard = fixture.runtime.cards.create({ mate: "firstmate", title: twoTitle, body: "Confirm the two-field target.", state: "held", holder: "captain", cardUi: {
-    actions: [{ id: "confirm", label: twoLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: { $target: "staging", $window: "early" },
+    actions: [{ id: "confirm", label: twoLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {},
     openui: '$target = "staging"\n$window = "early"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target"), SegmentedControl($window, ["early", "late"], "Window")])',
   } });
   await openDetail(twoTitle, twoLabel);
@@ -983,8 +983,8 @@ try {
         && chat.some((message) => message.id === `${id}-a` && message.role === "assistant");
     }, `missing decision ${cardId} reaches First Mate and gets a visible acknowledgement after restart`);
   }
-  assert(fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${recoveredAnswers.at(-1)!.id}-a` && m.text === stopOrigAck), "The restarted acknowledgement is bound to the stopped decision");
-  assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${recoveredAnswers.at(-2)!.id}-a` && m.text === stopOrigAck), "The other pending acknowledgement is not answered with the wrong decision's reply");
+  assert(fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${recoveredAnswers.find((answer) => answer.cardId === stopOrigCard.id)!.id}-a` && m.text === stopOrigAck), "The restarted acknowledgement is bound to the stopped decision");
+  assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${recoveredAnswers.find((answer) => answer.cardId === stopCard.id)!.id}-a` && m.text === stopOrigAck), "The other pending acknowledgement is not answered with the wrong decision's reply");
   assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith("Captain message from card ") && text.includes(stopOrigTitle)).length, 1, "The stopped decision is never replayed");
   const recoveredTitle = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === blockedOrdinary.id)?.cardReply?.title;
   assert.equal(recoveredTitle, "Select a maintenance window");

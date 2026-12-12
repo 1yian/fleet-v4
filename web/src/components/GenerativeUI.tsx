@@ -1,7 +1,7 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Expand, RefreshCw, Send, X } from "lucide-react";
-import { Renderer } from "@openuidev/react-lang";
+import { Renderer, createParser } from "@openuidev/react-lang";
 import type { CanvasAnnotation, CanvasMeta, CardAction } from "../types.ts";
 import { fleetOpenUiLibrary } from "./openuiLibrary.tsx";
 import { AnnotateToggle, AnnotationsTray, useDomAnnotator, usePinComposer, useReview, type PendingPin, type Review } from "./annotationSurface.tsx";
@@ -214,8 +214,9 @@ export function Visuals({
     if (expanded || hidden) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
   }, [expanded, hidden]);
 
-  const shownState = useRef(uiState);
-  shownState.current = uiState;
+  const declaredState = useMemo(() => openui ? createParser(fleetOpenUiLibrary.toJSONSchema()).parse(openui).stateDeclarations ?? {} : {}, [openui]);
+  const shownState = useRef({ ...declaredState, ...uiState });
+  shownState.current = { ...declaredState, ...uiState };
   const onResolve = decision?.onResolve;
   const canSendFeedback = Boolean(onResolve || onIterate);
   const canAnnotate = annotatable && canSendFeedback;

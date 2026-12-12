@@ -986,8 +986,9 @@ export class FleetRuntime {
       inbox.open(conv);
       let first = await settle(initial);
       const wasNotProcessed = async (settled: typeof first) => {
-        if (!isDecision || savedAck || settled.type !== "input" || settled.status !== "unanswered" || settled.reason === "aborted") return false;
+        if (!isDecision || savedAck || settled.type !== "input" || settled.status !== "unanswered") return false;
         if (settled.entry === undefined) return true;
+        if (settled.reason === "aborted") return false;
         const rejection = /^(?:HTTP )?(?:401|402|403|429)(?:\s|:|$)/u;
         if (settled.reason !== "model_error" || typeof settled.detail !== "string" || !rejection.test(settled.detail)) return false;
         return conv.commit(async (tx) => {
@@ -1011,7 +1012,7 @@ export class FleetRuntime {
       let pendingDecision = !this.stopped && await wasNotProcessed(first);
       if (savedAck) {
         first = await retryAck(first);
-      } else if (resumeNote && pendingDecision) {
+      } else if (resumeNote && pendingDecision && !(first.status === "unanswered" && first.reason === "aborted" && !persistedAttempts.has(first))) {
         first = await settle(await submitInput(saveDecisionRetry()));
         pendingDecision = !this.stopped && await wasNotProcessed(first);
       } else if (resumeNote && !isDecision && first.status === "unanswered" && first.reason !== "aborted" && !this.stopped) {
