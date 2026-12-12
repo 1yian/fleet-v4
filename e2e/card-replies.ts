@@ -793,6 +793,47 @@ try {
   await page.eval(`window.heldReads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
   await page.clickText("main article button", twoLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${twoCard.id} `) && text.includes('"$target":"production"') && text.includes('"$window":"late"')), "Both saved fields are delivered");
+  const defaultsTitle = "Confirm the default target", defaultsLabel = "Confirm defaults";
+  const defaultsCard = fixture.runtime.cards.create({ mate: "firstmate", title: defaultsTitle, body: "Confirm the default target.", state: "held", holder: "captain", cardUi: {
+    actions: [{ id: "confirm", label: defaultsLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {},
+    openui: '$target = "staging"\n$window = "early"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target"), SegmentedControl($window, ["early", "late"], "Window")])',
+  } });
+  await openDetail(defaultsTitle, defaultsLabel);
+  assert.equal(await targetIsActive("staging"), true, "The declared default is visible");
+  await page.clickText("main article button", defaultsLabel);
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${defaultsCard.id} `) && text.includes('"$target":"staging"') && text.includes('"$window":"early"')), "Visible defaults are delivered with an unchanged confirmation");
+  const hydTitle = "Confirm the mixed form", hydLabel = "Confirm mixed form";
+  const hydCard = fixture.runtime.cards.create({ mate: "firstmate", title: hydTitle, body: "Confirm the mixed form.", state: "held", holder: "captain", cardUi: {
+    actions: [{ id: "confirm", label: hydLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {},
+    openui: '$window = "early"\nroot = Col([TextInput("", "Note"), SegmentedControl($window, ["early", "late"], "Window")])',
+  } });
+  await openDetail(hydTitle, hydLabel);
+  await page.eval(`(() => {
+    window.nativeFetch ??= window.fetch;
+    const send = window.nativeFetch;
+    window.heldReads = [];
+    window.bodies = [];
+    window.fetch = (url, init) => {
+      const path = new URL(String(url), location.href).pathname, parts = path.split("/");
+      if (init && init.method === "PATCH" && path.endsWith("/ui-state")) window.bodies.push(JSON.parse(init.body));
+      const read = (!init || !init.method || init.method === "GET") && (path === "/api/bootstrap" || (parts[2] === "cards" && (parts.length === 4 || (parts.length === 5 && parts[4] === "summary"))));
+      return read ? new Promise((resolve) => { window.heldReads.push(() => send(url, init).then(resolve)); }) : send(url, init);
+    };
+  })()`);
+  await page.fill('main article label input[type="text"]', "typed here");
+  await page.waitFor(`window.bodies.length >= 1`, "The typed note is saved");
+  const typedPatch = await page.eval<Record<string, unknown>>(`window.bodies[0].patch`);
+  const noteKey = Object.keys(typedPatch).find((key) => !key.startsWith("$"))!;
+  const typedValue = typedPatch[noteKey];
+  const otherValue = typedValue && typeof typedValue === "object" ? { ...(typedValue as object), value: "from the other tab" } : "from the other tab";
+  assert.equal((await patchForm(hydCard.id, { [noteKey]: otherValue, $window: "late" }, hydCard.cardUi?.promptId)).status, 200);
+  const patchesBeforeRefresh = await page.eval<number>(`window.bodies.length`);
+  await Bun.sleep(300);
+  await page.eval(`window.heldReads.splice(0).forEach((release) => release())`);
+  await Bun.sleep(1500);
+  assert.equal(await page.eval<number>(`window.bodies.length`), patchesBeforeRefresh, "Refreshing a tab never saves renderer hydration as an edit");
+  assert.equal(fixture.runtime.cards.get(hydCard.id)?.cardUi?.uiState["$window"], "late", "The other tab's bound field survives this tab's refresh");
+  await page.eval(`window.fetch = window.nativeFetch;`);
   const pinVersionCard = fixture.runtime.cards.create({ mate: "firstmate", title: "Review the older revision", body: "Review the revision.", state: "held", holder: "captain", cardUi: { summary: "Review the revision.", actions: [], uiState: {} } });
   assert.equal((await resolveCard(pinVersionCard.id, { promptId: pinVersionCard.cardUi?.promptId, annotations: [{ id: "pin-old", source: "canvas", version: 1, targetLabel: "Chart", selector: "#legend", comment: "Wrong axis" }] })).status, 200);
   const pinVersionText = fixture.runtime.cards.listEntries(pinVersionCard.id).find((entry) => entry.kind === "decision")?.text ?? "";

@@ -77,6 +77,12 @@ function SearchableTableView({ columns, rows, searchable, caption }: Schema<"Tab
 
 type Schema<Name extends FleetOpenUiName> = (typeof FLEET_OPENUI_SCHEMAS)[Name]["props"];
 type Renderer<Name extends FleetOpenUiName> = DefinedComponent<Schema<Name>>["component"];
+export const userEdit = { active: false };
+const edit = (apply: () => void) => {
+  userEdit.active = true;
+  try { apply(); } finally { userEdit.active = false; }
+};
+
 const renderers: { [Name in FleetOpenUiName]: Renderer<Name> } = {
   Col: ({ props, renderNode, bindSource }) => (
     <div {...bindSource?.()} className={`flex flex-col min-w-0 ${ALIGN_MAP[props.align ?? "stretch"] ?? "items-stretch"}`} style={{ gap: (props.gap ?? 3) * 4 }}>
@@ -375,7 +381,7 @@ const renderers: { [Name in FleetOpenUiName]: Renderer<Name> } = {
           {props.options.map((opt) => {
             const active = selected === opt.id || (!selected && Boolean(opt.recommended));
             return (
-              <button key={opt.id} type="button" onClick={() => field.setValue(opt.id)} className={`rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer ${active ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]"}`}>
+              <button key={opt.id} type="button" onClick={() => edit(() => field.setValue(opt.id))} className={`rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer ${active ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]"}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[var(--text-primary)]">{opt.label}</span>
                   <div className="flex items-center gap-1.5">
@@ -401,7 +407,7 @@ const renderers: { [Name in FleetOpenUiName]: Renderer<Name> } = {
         {props.label && <span className="text-xs font-medium text-[var(--text-secondary)]">{props.label}</span>}
         <div className="inline-flex rounded-lg bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-hairline)]">
           {props.options.map((opt) => (
-            <button key={opt} type="button" onClick={() => field.setValue(opt)} className={segmentClass(val === opt)}>
+            <button key={opt} type="button" onClick={() => edit(() => field.setValue(opt))} className={segmentClass(val === opt)}>
               {opt}
             </button>
           ))}
@@ -415,7 +421,7 @@ const renderers: { [Name in FleetOpenUiName]: Renderer<Name> } = {
     const checked = Boolean(field.value);
     return (
       <label {...bindSource?.()} className="flex items-start gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-2 cursor-pointer hover:border-[var(--border-strong)]">
-        <input type="checkbox" checked={checked} onChange={(e) => field.setValue(e.target.checked)} className="mt-0.5 accent-[var(--brand)]" />
+        <input type="checkbox" checked={checked} onChange={(e) => edit(() => field.setValue(e.target.checked))} className="mt-0.5 accent-[var(--brand)]" />
         <span className="min-w-0">
           <span className="block text-[12.5px] font-medium text-[var(--text-primary)]">{props.label}</span>
           {props.description && <span className="block text-[11.5px] text-[var(--text-secondary)]">{props.description}</span>}
@@ -433,7 +439,7 @@ const renderers: { [Name in FleetOpenUiName]: Renderer<Name> } = {
           <span className="font-medium text-[var(--text-secondary)]">{props.label ?? "Value"}</span>
           <span className="font-mono text-[var(--text-primary)] tabular-nums">{val}{props.unit ? ` ${props.unit}` : ""}</span>
         </div>
-        <input type="range" min={props.min} max={props.max} step={props.step ?? 1} value={val} onChange={(e) => field.setValue(Number(e.target.value))} className="w-full accent-[var(--brand)] cursor-pointer" />
+        <input type="range" min={props.min} max={props.max} step={props.step ?? 1} value={val} onChange={(e) => edit(() => field.setValue(Number(e.target.value)))} className="w-full accent-[var(--brand)] cursor-pointer" />
       </div>
     );
   },
@@ -444,7 +450,7 @@ const renderers: { [Name in FleetOpenUiName]: Renderer<Name> } = {
     return (
       <label {...bindSource?.()} className="flex flex-col gap-1 text-xs">
         {props.label && <span className="font-medium text-[var(--text-secondary)]">{props.label}</span>}
-        <select value={val} onChange={(e) => field.setValue(e.target.value)} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]">
+        <select value={val} onChange={(e) => edit(() => field.setValue(e.target.value))} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]">
           {props.options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
         </select>
       </label>
@@ -457,7 +463,7 @@ const renderers: { [Name in FleetOpenUiName]: Renderer<Name> } = {
     return (
       <label {...bindSource?.()} className="flex flex-col gap-1 text-xs">
         {props.label && <span className="font-medium text-[var(--text-secondary)]">{props.label}</span>}
-        <input type="text" value={val} placeholder={props.placeholder} onChange={(e) => field.setValue(e.target.value)} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]" />
+        <input type="text" value={val} placeholder={props.placeholder} onChange={(e) => edit(() => field.setValue(e.target.value))} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]" />
       </label>
     );
   },

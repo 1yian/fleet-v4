@@ -24,7 +24,7 @@ import { decisionActions } from "../board/decisionActions.ts";
 import { quickResolveAction } from "../board/quickResolve.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
-import { validateOpenUi } from "../ui/openuiSpec.ts";
+import { openUiDeclaredState, validateOpenUi } from "../ui/openuiSpec.ts";
 import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -956,16 +956,17 @@ export class FleetRuntime {
       }, BACKGROUND_CONTEXT);
       detachActivity = obs.detach;
       activeRunFirst = (obs.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
-      const ackPrompt = cardReply
-        ? `The captain's card reply needs a visible acknowledgement. It concerns card ${cardReply.id} (${cardReply.title}), reference ${requestId}: ${JSON.stringify(text.slice(0, 1000))}. Without repeating the work, tell the captain briefly what you did about that reply and what happens next. If you took no action, say so.`
-        : "The captain's card reply needs a visible acknowledgement. Without repeating the work, tell the captain briefly what you did and what happens next. If you took no action, say so.";
-      const submitAck = (id: string) => conv.submit({ type: "input", content: ackPrompt, requestId: id }, BACKGROUND_CONTEXT);
+      const ackPrompt = () => `The captain's card reply needs a visible acknowledgement. It concerns card ${cardReply!.id} (${cardReply!.title}), reference ${requestId}: ${JSON.stringify(text.slice(0, 1000))}. Without repeating the work, tell the captain briefly what you did about that reply and what happens next. If you took no action, say so.`;
+      const submitAck = (id: string) => conv.submit({ type: "input", content: ackPrompt(), requestId: id }, BACKGROUND_CONTEXT);
       const retryPrefix = `${requestId}-ack-retry`;
       const savedAck = isDecision && resumeNote && input.awaitingReply?.startsWith(`${retryPrefix}-`) ? input.awaitingReply : undefined;
-      const priorOutcome = async (submission: Submission) => { const record = await submission.status(BACKGROUND_CONTEXT); return record.status === "done" || record.status === "unanswered"; };
+      const terminalBefore = async (id: string) => {
+        const record = await conv.commit((tx) => tx.submissionByRequest(conv.id, id), BACKGROUND_CONTEXT);
+        return record?.type === "input" && (record.status === "done" || record.status === "unanswered");
+      };
       const persistedAttempts = new WeakSet<object>();
-      const settle = async (submission: Submission) => {
-        const persisted = await priorOutcome(submission), settled = await waitForMateInput(submission);
+      const settle = async (id: string, submit: () => Promise<Submission>) => {
+        const persisted = await terminalBefore(id), settled = await waitForMateInput(await submit());
         if (persisted) persistedAttempts.add(settled);
         return settled;
       };
@@ -976,15 +977,17 @@ export class FleetRuntime {
         const row = replyRow();
         if (row) this.appendChatMessage(mateId, { ...row, awaitingReply: id });
         if (settled.reason === "aborted" && !persistedAttempts.has(settled)) throw new Error("Card acknowledgement stopped");
-        const retried = await settle(await submitAck(id));
+        const retried = await settle(id, () => submitAck(id));
         if (retried.status === "unanswered" && !this.stopped) throw new Error(`Card acknowledgement ${retried.reason === "aborted" ? "stopped" : `not delivered (${retried.reason})`}`);
         return retried;
       };
       const submitInput = (id: string) => conv.submit({ type: "input", content: prompt, requestId: id, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
-      const attemptAck = async (id: string) => retryAck(await settle(await submitAck(id)));
-      const initial = await (savedAck ? submitAck(savedAck) : submitInput(input.awaitingReply ?? requestId));
+      const attemptAck = async (id: string) => retryAck(await settle(id, () => submitAck(id)));
+      const initialId = savedAck ?? input.awaitingReply ?? requestId, initialPersisted = await terminalBefore(initialId);
+      const initial = await (savedAck ? submitAck(savedAck) : submitInput(initialId));
       inbox.open(conv);
-      let first = await settle(initial);
+      let first = await waitForMateInput(initial);
+      if (initialPersisted) persistedAttempts.add(first);
       const wasNotProcessed = async (settled: typeof first) => {
         if (!isDecision || savedAck || settled.type !== "input" || settled.status !== "unanswered") return false;
         if (settled.entry === undefined) return true;
@@ -1013,7 +1016,8 @@ export class FleetRuntime {
       if (savedAck) {
         first = await retryAck(first);
       } else if (resumeNote && pendingDecision && !(first.status === "unanswered" && first.reason === "aborted" && !persistedAttempts.has(first))) {
-        first = await settle(await submitInput(saveDecisionRetry()));
+        const decisionRetryId = saveDecisionRetry();
+        first = await settle(decisionRetryId, () => submitInput(decisionRetryId));
         pendingDecision = !this.stopped && await wasNotProcessed(first);
       } else if (resumeNote && !isDecision && first.status === "unanswered" && first.reason !== "aborted" && !this.stopped) {
         const retryId = `${requestId}-resume-${crypto.randomUUID()}`;
@@ -1425,7 +1429,7 @@ export class FleetRuntime {
     const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
     const reply = attachedText(input.reply ?? "", attachments);
     if (selectedLabel === undefined && !secretSaved && !reply && !annotations.length && !Object.keys(input.uiState ?? {}).length) throw new InvalidCardAction("Decision text or selection required");
-    const uiState = { ...cardUi.uiState, ...input.uiState };
+    const uiState = { ...(cardUi.openui ? openUiDeclaredState(cardUi.openui) : {}), ...cardUi.uiState, ...input.uiState };
     const feedback = this.formatFeedbackBody(card, { reply, annotations });
     const decisionKind = selectedLabel === undefined ? "decided" : "picked";
     const label = selectedLabel ?? (annotations.length ? `Annotations (${annotations.length})` : undefined);

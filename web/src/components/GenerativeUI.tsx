@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Expand, RefreshCw, Send, X } from "lucide-react";
 import { Renderer, createParser } from "@openuidev/react-lang";
 import type { CanvasAnnotation, CanvasMeta, CardAction } from "../types.ts";
-import { fleetOpenUiLibrary } from "./openuiLibrary.tsx";
+import { fleetOpenUiLibrary, userEdit } from "./openuiLibrary.tsx";
 import { AnnotateToggle, AnnotationsTray, useDomAnnotator, usePinComposer, useReview, type PendingPin, type Review } from "./annotationSurface.tsx";
 
 type UiState = Record<string, unknown>;
@@ -263,8 +263,11 @@ export function Visuals({
               library={fleetOpenUiLibrary}
               initialState={uiState}
               onStateUpdate={(nextState) => {
+                if (!userEdit.active) return;
                 const edited = Object.fromEntries(Object.entries(nextState).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(shownState.current[key])));
-                if (Object.keys(edited).length) onStateChange(edited);
+                if (!Object.keys(edited).length) return;
+                shownState.current = { ...shownState.current, ...edited };
+                onStateChange(edited);
               }}
             />
           </div>
