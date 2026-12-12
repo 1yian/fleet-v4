@@ -4,55 +4,87 @@ import { Expand, RefreshCw, Send, X } from "lucide-react";
 import { Renderer } from "@openuidev/react-lang";
 import type { CanvasAnnotation, CanvasMeta, CardAction } from "../types.ts";
 import { fleetOpenUiLibrary } from "./openuiLibrary.tsx";
-import {
-  AnnotateToggle,
-  AnnotationsTray,
-  DomAnnotationOverlay,
-  PinComposer,
-  useDomAnnotator,
-  type PendingPin,
-} from "./annotationSurface.tsx";
+import { AnnotateToggle, AnnotationsTray, useDomAnnotator, usePinComposer, useReview, type PendingPin, type Review } from "./annotationSurface.tsx";
+
+type UiState = Record<string, unknown>;
+type StateProps = { uiState: UiState; onStateChange: (patch: UiState) => void };
 
 interface Props {
-  selectPinRef?: Ref<(pin: CanvasAnnotation) => void>;
   openui?: string;
   canvas?: CanvasMeta;
-  uiState?: Record<string, unknown>;
-  onStateChange?: (patch: Record<string, unknown>) => void;
-  annotations?: CanvasAnnotation[];
-  onAnnotationsChange?: (next: CanvasAnnotation[]) => void;
   annotatable?: boolean;
-  annotateMode?: boolean;
-  onAnnotateModeChange?: (next: boolean) => void;
-  frameless?: boolean;
-  expanded?: boolean;
-  hidden?: boolean;
-  onExpandedChange?: (next: boolean) => void;
-  selectedVersion?: number;
-  onSelectVersion?: (v: number) => void;
-  onPinRequest?: (pin: PendingPin) => void;
-  focusedPinId?: string | null;
-  onFocusPin?: (id: string) => void;
   targetMateLabel?: string;
   title?: string;
-  actions?: readonly CardAction[];
-  onSendAnnotations?: (payload: { annotations: CanvasAnnotation[]; reply?: string; uiState: Record<string, unknown> }) => Promise<void>;
-  onIterate?: (payload: { annotations: CanvasAnnotation[]; reply?: string; uiState: Record<string, unknown> }) => Promise<void>;
-  onApproveAction?: (actionId: string, payload: { annotations: CanvasAnnotation[]; reply?: string; uiState: Record<string, unknown> }) => Promise<void>;
+  onIterate?: (payload: { annotations: CanvasAnnotation[]; reply?: string; uiState: UiState }) => Promise<void>;
+}
+
+interface Decision {
+  actions: readonly CardAction[];
+  onResolve?: (actionId: string | undefined, note: string) => Promise<void>;
+  onPinRequest: (pin: PendingPin) => void;
+  onAnnotateModeChange: (next: boolean) => void;
+}
+
+export function RevisionButtons({ review, modal = false }: { review: Review; modal?: boolean }) {
+  const size = modal ? "px-2 text-[11.5px] shrink-0" : "px-1.5 text-[11px]";
+  return review.revisions.map(({ version, summary }) => (
+    <button key={version} type="button" onClick={() => review.setVersion(version)}
+      className={`rounded py-0.5 font-mono cursor-pointer ${size} ${review.activeVersion === version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"}`}>
+      v{version}{modal && summary ? <span className="hidden sm:inline">{` · ${summary.length > 28 ? `${summary.slice(0, 27).trimEnd()}...` : summary}`}</span> : null}
+    </button>
+  ));
+}
+
+const approve: CardAction = { id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" };
+const decline: CardAction = { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" };
+const primary = "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]";
+const secondary = "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]";
+const danger = "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]";
+const buttonBase = "inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-center leading-snug font-medium cursor-pointer";
+const modalButton = `${buttonBase} px-3 text-[12.5px] disabled:opacity-40`;
+
+export function DecisionButtons({ actions, busy, count, onAction, todo, modal, showSend = count > 0 }: {
+  actions: readonly CardAction[];
+  busy: boolean;
+  count: number;
+  onAction: (id?: string) => Promise<void>;
+  todo?: boolean;
+  modal?: boolean;
+  showSend?: boolean;
+}) {
+  const options = actions.length || todo ? actions : modal ? [approve] : [approve, decline];
+  const base = modal ? modalButton : `fleet-press min-h-[44px] sm:min-h-0 max-w-full ${buttonBase} px-3.5 text-[13.5px] disabled:opacity-50`;
+  const send = showSend && (
+    <button type="button" disabled={busy} onClick={() => void onAction()} className={`${base} ${modal ? "w-full" : ""} ${primary}`}>
+      <Send className="h-3.5 w-3.5 shrink-0" />
+      <span>{count ? `Send ${count} annotation${count === 1 ? "" : "s"}` : "Send decision"}</span>
+    </button>
+  );
+  const buttons = options.map((action) => {
+    const isPrimary = !count && (action.isDefault || action.style === "primary");
+    const tone = isPrimary ? primary : action.style === "danger" || action.declines ? danger : secondary;
+    return (
+      <button key={`${action.id}:${isPrimary ? "primary" : "secondary"}`} type="button" disabled={busy}
+        onClick={() => void onAction(action.id)} className={`${base} ${modal ? "flex-auto min-w-0 max-w-full" : ""} [overflow-wrap:anywhere] ${tone}`}>
+        <span className="min-w-0">{action.label}</span>
+        {count > 0 && <span className={`shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 leading-none font-semibold text-[var(--brand)] tabular-nums ${modal ? "text-[10.5px]" : "text-[11px]"}`}>+{count}</span>}
+      </button>
+    );
+  });
+  return <>{send}{modal ? <div className="flex flex-wrap items-stretch gap-2">{buttons}</div> : buttons}</>;
 }
 
 const currentTheme = () => (typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light");
 
-function CanvasIframe({
-  canvas, version, channel, annotateEnabled, pins, uiState, expanded, inactive,
-  onPinRequest, onPinFocus, onStatePatch, revealPinRef,
-}: {
-  revealPinRef: Ref<(selector: string) => void>;
+function CanvasIframe(props: StateProps & {
   canvas: CanvasMeta; version: number; channel: string; annotateEnabled: boolean;
   pins: Array<CanvasAnnotation & { num: number }>;
-  uiState: Record<string, unknown>; expanded: boolean; inactive: boolean;
-  onPinRequest: (pin: PendingPin) => void; onPinFocus: (id: string) => void; onStatePatch: (patch: Record<string, unknown>) => void;
+  expanded: boolean; inactive: boolean;
+  revealPinRef: Ref<(selector: string) => void>;
+  onPinRequest: (pin: PendingPin) => void;
+  onPinFocus: (id: string) => void;
 }) {
+  const { canvas, version, channel, annotateEnabled, pins, expanded, inactive, revealPinRef } = props;
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number | null>(260);
   const sizing = useRef<{ pending?: { height: number; from: string; width: number }; rejected?: string }>({});
@@ -60,8 +92,8 @@ function CanvasIframe({
   const [initialTheme] = useState(currentTheme);
   const mode = expanded ? "expanded" : "inline";
   const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}&mediaGate=1`;
-  const latestRef = useRef({ annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch });
-  latestRef.current = { annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch };
+  const latestRef = useRef(props);
+  latestRef.current = props;
 
   const post = (msg: Record<string, unknown>) => { iframeRef.current?.contentWindow?.postMessage({ ...msg, channel }, "*"); };
   useImperativeHandle(revealPinRef, () => (selector: string) => post({ type: "fleet:scroll-pin", selector }), [channel]);
@@ -70,7 +102,8 @@ function CanvasIframe({
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | undefined;
       if (!d || d.channel !== channel || ev.source !== iframeRef.current?.contentWindow) return;
-      if (d.type === "fleet:media-startup") post({ type: "fleet:media-startup", inactive: latestRef.current.inactive });
+      const latest = latestRef.current;
+      if (d.type === "fleet:media-startup") post({ type: "fleet:media-startup", inactive: latest.inactive });
       if (!expanded && d.type === "fleet:resize" && typeof d.height === "number" && typeof d.viewportHeight === "number" && typeof d.viewportWidth === "number") {
         const { viewportHeight, viewportWidth } = d;
         const nextHeight = Math.min(20_000, Math.max(140, Math.ceil(d.height)));
@@ -91,20 +124,20 @@ function CanvasIframe({
       }
       if (d.type === "fleet:ready") {
         setReady(true);
-        post({ type: "fleet:media-inactive", inactive: latestRef.current.inactive });
+        post({ type: "fleet:media-inactive", inactive: latest.inactive });
         post({ type: "fleet:theme", theme: currentTheme() });
-        post({ type: "fleet:init-state", state: latestRef.current.uiState });
-        post({ type: "fleet:annotate-mode", enabled: latestRef.current.annotateEnabled });
-        post({ type: "fleet:pins", pins: latestRef.current.pins });
+        post({ type: "fleet:init-state", state: latest.uiState });
+        post({ type: "fleet:annotate-mode", enabled: latest.annotateEnabled });
+        post({ type: "fleet:pins", pins: latest.pins });
       }
-      if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") latestRef.current.onStatePatch(d.patch as Record<string, unknown>);
-      if (!latestRef.current.annotateEnabled) return;
+      if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") latest.onStateChange(d.patch as UiState);
+      if (!latest.annotateEnabled) return;
       if (d.type === "fleet:pin-request") {
         const rect = iframeRef.current?.getBoundingClientRect();
         const anchor = rect && typeof d.clientX === "number" && typeof d.clientY === "number"
           ? { x: rect.left + d.clientX, y: rect.top + d.clientY }
           : rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
-        latestRef.current.onPinRequest({
+        latest.onPinRequest({
           source: "canvas",
           version,
           targetLabel: String(d.targetLabel || "Canvas"),
@@ -113,7 +146,7 @@ function CanvasIframe({
           anchor,
         });
       }
-      if (d.type === "fleet:pin-focus" && typeof d.id === "string") latestRef.current.onPinFocus(d.id);
+      if (d.type === "fleet:pin-focus" && typeof d.id === "string") latest.onPinFocus(d.id);
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
@@ -148,129 +181,61 @@ function CanvasIframe({
   );
 }
 
-export function GenerativeUI({
-  openui, canvas, uiState = {}, onStateChange, annotations: controlledPins, onAnnotationsChange,
-  annotatable = true, annotateMode: controlledAnnotateMode, onAnnotateModeChange,
-  frameless = false, expanded: controlledExpanded, hidden = false, onExpandedChange,
-  selectedVersion: controlledVersion, onSelectVersion, onPinRequest: externalPinRequest,
-  focusedPinId: externalFocusedPinId, onFocusPin: externalFocusPin,
-  targetMateLabel = "First Mate", title, actions, onSendAnnotations, onIterate, onApproveAction, selectPinRef,
-}: Props) {
-  const baseChannel = useId();
-  const [localState, setLocalState] = useState<Record<string, unknown>>(uiState);
-  const [localPins, setLocalPins] = useState<CanvasAnnotation[]>([]);
-  const [localAnnotateMode, setLocalAnnotateMode] = useState(false);
-  const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
-  const [pinDraft, setPinDraft] = useState("");
-  const [localFocusedPinId, setLocalFocusedPinId] = useState<string | null>(null);
-  const [localExpanded, setLocalExpanded] = useState(false);
-  const [generalReply, setGeneralReply] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
-  const [localVersion, setLocalVersion] = useState<number | undefined>(canvas?.version);
-  const inlineRootRef = useRef<HTMLDivElement>(null);
-  const modalRootRef = useRef<HTMLDivElement>(null);
-  const inlineVisualsRef = useRef<HTMLDivElement>(null);
-  const inlineRevealPin = useRef<(selector: string) => void>(null);
-  const modalRevealPin = useRef<(selector: string) => void>(null);
-
-  useEffect(() => { if (canvas?.version) setLocalVersion(canvas.version); }, [canvas?.version]);
-
-  const pins = controlledPins ?? localPins;
-  const setPins = (next: CanvasAnnotation[]) => { if (onAnnotationsChange) onAnnotationsChange(next); else setLocalPins(next); };
-  const expanded = controlledExpanded ?? localExpanded;
-  useEffect(() => {
-    if (expanded || hidden) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
-  }, [expanded, hidden]);
-  const setExpanded = (next: boolean) => { if (onExpandedChange) onExpandedChange(next); else setLocalExpanded(next); };
-  const activeVersion = controlledVersion ?? localVersion ?? canvas?.version ?? 1;
-  const setVersion = (v: number) => { if (onSelectVersion) onSelectVersion(v); else setLocalVersion(v); };
-  const focusedPinId = externalFocusedPinId !== undefined ? externalFocusedPinId : localFocusedPinId;
-  const setFocusedPinId = (id: string) => { if (externalFocusPin) externalFocusPin(id); else setLocalFocusedPinId(id); };
-
+export function GenerativeUI({ uiState = {}, onStateChange, ...props }: Props & Partial<StateProps>) {
+  const review = useReview(props.canvas);
+  const [localState, setLocalState] = useState(uiState);
   const mergedState = useMemo(() => ({ ...uiState, ...localState }), [uiState, localState]);
-  const handleStatePatch = (patch: Record<string, unknown>) => {
+  const patchState = (patch: UiState) => {
     setLocalState((prev) => ({ ...prev, ...patch }));
     onStateChange?.(patch);
   };
+  return <Visuals {...props} review={review} uiState={mergedState} onStateChange={patchState} />;
+}
 
-  const revisions = canvas?.revisions ?? [];
-  const canAnnotate = Boolean(annotatable && (onAnnotationsChange || onIterate || onSendAnnotations || externalPinRequest));
-  const annotateMode = controlledAnnotateMode ?? localAnnotateMode;
-  const setAnnotateMode = (next: boolean) => {
-    if (onAnnotateModeChange) onAnnotateModeChange(next);
-    else setLocalAnnotateMode(next);
-  };
+export function Visuals({
+  openui, canvas, uiState, onStateChange, annotatable = true, hidden = false,
+  targetMateLabel = "First Mate", title, onIterate, decision, review,
+}: Omit<Props, "onIterate"> & StateProps & { review: Review; hidden?: boolean } & (
+  | { decision: Decision; onIterate?: undefined }
+  | { decision?: undefined; onIterate?: Props["onIterate"] }
+)) {
+  const baseChannel = useId();
+  const { pins, setPins, setFocusedPinId, inlineRevealPin, modalRevealPin, annotateMode, expanded, setExpanded, activeVersion } = review;
+  const { composer, requestPin, cancelPin } = usePinComposer(review);
+  const [generalReply, setGeneralReply] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
+  const inlineVisualsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (expanded || hidden) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
+  }, [expanded, hidden]);
+
+  const onResolve = decision?.onResolve;
+  const canSendFeedback = Boolean(onResolve || onIterate);
+  const canAnnotate = annotatable && canSendFeedback;
   const annotateActive = canAnnotate && annotateMode;
-  useLayoutEffect(() => {
-    if (!annotateActive) {
-      setPendingPin(null);
-      setPinDraft("");
-    }
-  }, [annotateActive]);
+  const toggle = canAnnotate && <AnnotateToggle enabled={annotateMode} onChange={decision?.onAnnotateModeChange ?? review.setAnnotateMode} />;
+  useLayoutEffect(() => { if (!annotateActive) cancelPin(); }, [annotateActive]);
   const numberedCanvasPins = useMemo(
     () => pins.map((p, i) => ({ ...p, num: i + 1 })).filter((p) => p.source === "canvas"),
     [pins],
   );
-  const selectPin = (pin: CanvasAnnotation) => {
-    setFocusedPinId(pin.id);
-    if (pin.source === "canvas" && pin.selector && (pin.version === undefined || pin.version === activeVersion)) {
-      (expanded ? modalRevealPin : inlineRevealPin).current?.(pin.selector);
-    }
-  };
-  useImperativeHandle(selectPinRef, () => selectPin);
+  const handlePinRequest = !expanded && decision ? decision.onPinRequest : requestPin;
+  const inlineAnnotator = useDomAnnotator(review, annotateActive && !decision && !expanded, "openui", handlePinRequest);
+  const modalAnnotator = useDomAnnotator(review, annotateActive && expanded && !hidden, "openui", handlePinRequest);
 
-  const handlePinRequest = (pin: PendingPin) => {
-    if (!expanded && externalPinRequest) {
-      externalPinRequest(pin);
-      return;
-    }
-    setPendingPin(pin);
-    setPinDraft("");
-  };
-
-  const inlineAnnotator = useDomAnnotator({
-    rootRef: inlineRootRef,
-    enabled: annotateActive && !frameless && !expanded,
-    defaultSource: "openui",
-    onPinRequest: handlePinRequest,
-  });
-
-  const modalAnnotator = useDomAnnotator({
-    rootRef: modalRootRef,
-    enabled: annotateActive && expanded && !hidden,
-    defaultSource: "openui",
-    onPinRequest: handlePinRequest,
-  });
-
-  const commitPin = () => {
-    const comment = pinDraft.trim();
-    if (!pendingPin || !comment) return;
-    const next: CanvasAnnotation = {
-      id: `pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      source: pendingPin.source,
-      ...(pendingPin.version ? { version: pendingPin.version } : {}),
-      targetLabel: pendingPin.targetLabel,
-      ...(pendingPin.selector ? { selector: pendingPin.selector } : {}),
-      ...(pendingPin.quote ? { quote: pendingPin.quote } : {}),
-      comment,
-    };
-    setPins([...pins, next]);
-    setPendingPin(null);
-    setPinDraft("");
-    setFocusedPinId(next.id);
-  };
-
-  const runSubmit = async (kind: "decision" | "iterate") => {
-    const fn = kind === "decision" ? (onSendAnnotations ?? onIterate) : onIterate;
-    if (!fn || busy || (!pins.length && !generalReply.trim())) return;
+  const hasFeedback = pins.length > 0 || !!generalReply.trim();
+  const submit = async (actionId?: string) => {
+    if (busy || (actionId === undefined && !hasFeedback)) return;
     setBusy(true);
     setFeedbackSent(null);
     try {
-      await fn({ annotations: pins, reply: generalReply.trim() || undefined, uiState: mergedState });
+      const note = generalReply.trim();
+      if (onResolve) await onResolve(actionId, note);
+      else if (onIterate) await onIterate({ annotations: pins, reply: note || undefined, uiState });
       setPins([]);
       setGeneralReply("");
-      if (kind === "decision" && onSendAnnotations) setExpanded(false);
+      if (onResolve) setExpanded(false);
       else setFeedbackSent(`Sent feedback to ${targetMateLabel}.`);
     } finally { setBusy(false); }
   };
@@ -291,8 +256,8 @@ export function GenerativeUI({
             <Renderer
               response={openui}
               library={fleetOpenUiLibrary}
-              initialState={mergedState}
-              onStateUpdate={(nextState) => handleStatePatch(nextState)}
+              initialState={uiState}
+              onStateUpdate={onStateChange}
             />
           </div>
         )}
@@ -305,13 +270,13 @@ export function GenerativeUI({
               channel={`${baseChannel}-${fullscreen ? "full" : "inline"}`}
               annotateEnabled={annotateActive && !inactive}
               pins={annotateActive ? numberedCanvasPins : []}
-              uiState={mergedState}
+              uiState={uiState}
               expanded={fullscreen}
               inactive={inactive}
               onPinRequest={handlePinRequest}
               onPinFocus={setFocusedPinId}
               revealPinRef={fullscreen ? modalRevealPin : inlineRevealPin}
-              onStatePatch={handleStatePatch}
+              onStateChange={onStateChange}
             />
           </div>
         )}
@@ -319,34 +284,21 @@ export function GenerativeUI({
     );
   };
 
-  const modalActions = actions?.length
-    ? actions
-    : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }];
-
-  const hasInteractiveState = Object.keys(mergedState).length > 0;
+  const hasInteractiveState = Object.keys(uiState).length > 0;
   const showAnnotationDetails = annotateActive || pins.length > 0;
-  const canSendFeedback = Boolean(onSendAnnotations || onIterate || onApproveAction);
 
   const modal = expanded && !hidden && typeof document !== "undefined" && createPortal(
     <div role="dialog" aria-modal="true" aria-label={title ? `Canvas: ${title}` : "Fleet Interactive Canvas"} className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-chrome)]">
       <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 sm:px-5 py-2.5 min-h-14 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
         <div className="flex items-center gap-2.5 min-w-0 flex-1 basis-[180px]">
           <h2 className="text-[14.5px] font-semibold text-[var(--text-primary)] truncate">{title || "Review Canvas"}</h2>
-          {revisions.length > 0 && (
-            <div className="inline-flex items-center gap-1 overflow-x-auto">
-              {revisions.map((r) => (
-                <button key={r.version} type="button" onClick={() => setVersion(r.version)} className={`rounded px-2 py-0.5 text-[11.5px] font-mono cursor-pointer shrink-0 ${activeVersion === r.version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"}`}>
-                  v{r.version}{r.summary ? <span className="hidden sm:inline">{` · ${r.summary.length > 28 ? `${r.summary.slice(0, 27).trimEnd()}...` : r.summary}`}</span> : null}
-                </button>
-              ))}
-            </div>
+          {review.revisions.length > 0 && (
+            <div className="inline-flex items-center gap-1 overflow-x-auto"><RevisionButtons review={review} modal /></div>
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {annotateActive && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
-          {canAnnotate && (
-            <AnnotateToggle enabled={annotateMode} onChange={setAnnotateMode} />
-          )}
+          {toggle}
           <button type="button" onClick={() => setExpanded(false)} className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
             <X className="h-4 w-4" /> Close
           </button>
@@ -354,17 +306,9 @@ export function GenerativeUI({
       </header>
 
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        <div ref={modalRootRef} {...modalAnnotator.handlers} className="relative flex-1 min-w-0 min-h-0 overflow-auto p-3 sm:p-5 bg-[var(--bg-canvas)]">
+        <div {...modalAnnotator.bindings} className="relative flex-1 min-w-0 min-h-0 overflow-auto p-3 sm:p-5 bg-[var(--bg-canvas)]">
           {renderVisualBlocks(true)}
-          {annotateActive && (
-            <DomAnnotationOverlay
-              rootRef={modalRootRef}
-              hoverBox={modalAnnotator.hoverBox}
-              pins={pins}
-              focusedPinId={focusedPinId}
-              onFocusPin={setFocusedPinId}
-            />
-          )}
+          {annotateActive && modalAnnotator.overlay}
         </div>
         {(showAnnotationDetails || hasInteractiveState || canSendFeedback) && (
           <aside className="w-full lg:w-[380px] shrink-0 max-h-[42vh] lg:max-h-none overflow-y-auto border-t lg:border-t-0 lg:border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex flex-col min-h-0">
@@ -381,17 +325,11 @@ export function GenerativeUI({
                     Click any screenshot, block, row, or diagram element - or highlight text - to stack annotations and send them together to {targetMateLabel}.
                   </p>
                 )}
-                <AnnotationsTray
-                  pins={pins}
-                  focusedPinId={focusedPinId}
-                  onFocusPin={selectPin}
-                  onRemovePin={(id) => setPins(pins.filter((p) => p.id !== id))}
-                  onClearAll={() => setPins([])}
-                />
+                <AnnotationsTray review={review} />
                 {hasInteractiveState && (
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
                     <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1">Interactive state</div>
-                    <pre className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-all">{JSON.stringify(mergedState, null, 2)}</pre>
+                    <pre className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-all">{JSON.stringify(uiState, null, 2)}</pre>
                   </div>
                 )}
               </div>
@@ -408,42 +346,13 @@ export function GenerativeUI({
                 />
                 {feedbackSent && <div className="text-[12px] text-[var(--ok)]">{feedbackSent}</div>}
                 <div className="flex flex-col gap-2">
-                  {onSendAnnotations && (pins.length > 0 || generalReply.trim()) && (
-                    <button type="button" disabled={busy} onClick={() => void runSubmit("decision")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40 cursor-pointer">
-                      <Send className="h-3.5 w-3.5 shrink-0" /> <span>{pins.length > 0 ? `Send ${pins.length} annotation${pins.length === 1 ? "" : "s"}` : "Send decision"}</span>
-                    </button>
+                  {decision && onResolve && (
+                    <DecisionButtons modal actions={decision.actions} busy={busy} count={pins.length} showSend={hasFeedback} onAction={submit} />
                   )}
-                  {!onSendAnnotations && onIterate && (
-                    <button type="button" disabled={busy || (!pins.length && !generalReply.trim())} onClick={() => void runSubmit("iterate")} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer">
+                  {onIterate && (
+                    <button type="button" disabled={busy || !hasFeedback} onClick={() => void submit()} className={`${modalButton} w-full ${secondary}`}>
                       <RefreshCw className="h-3.5 w-3.5 shrink-0" /> <span>Send to {targetMateLabel}</span>
                     </button>
-                  )}
-                  {onApproveAction && (
-                    <div className="flex flex-wrap items-stretch gap-2">
-                      {modalActions.map((act) => {
-                        const isPrimary = pins.length === 0 && (act.isDefault || act.style === "primary");
-                        return (
-                          <button
-                            key={`${act.id}:${isPrimary ? "primary" : "secondary"}`}
-                            type="button"
-                            disabled={busy}
-                            onClick={async () => {
-                              setBusy(true);
-                              try {
-                                await onApproveAction(act.id, { annotations: pins, reply: generalReply.trim() || undefined, uiState: mergedState });
-                                setPins([]);
-                                setGeneralReply("");
-                                setExpanded(false);
-                              } finally { setBusy(false); }
-                            }}
-                            className={`flex-auto min-w-0 max-w-full inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-center text-[12.5px] leading-snug font-medium [overflow-wrap:anywhere] disabled:opacity-40 cursor-pointer ${isPrimary ? "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : act.style === "danger" || act.declines ? "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
-                          >
-                            <span className="min-w-0">{act.label}</span>
-                            {pins.length > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[10.5px] leading-none font-semibold text-[var(--brand)] tabular-nums">+{pins.length}</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
                   )}
                 </div>
               </div>
@@ -455,79 +364,40 @@ export function GenerativeUI({
     document.body,
   );
 
-  const activePinComposer = annotateActive && pendingPin && (
-    <PinComposer
-      pendingPin={pendingPin}
-      pinNumber={pins.length + 1}
-      draft={pinDraft}
-      onDraftChange={setPinDraft}
-      onCommit={commitPin}
-      onCancel={() => { setPendingPin(null); setPinDraft(""); }}
-    />
-  );
-
-  if (frameless) {
-    return (
-      <>
-        {renderVisualBlocks(false)}
-        {modal}
-        {activePinComposer}
-      </>
-    );
-  }
+  if (decision) return <>{renderVisualBlocks(false)}{modal}{annotateActive && composer}</>;
 
   return (
     <div className="space-y-2.5">
       <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/40">
           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-            {revisions.length > 0 && revisions.map((r) => (
-              <button key={r.version} type="button" onClick={() => setVersion(r.version)} className={`rounded px-1.5 py-0.5 text-[11px] font-mono cursor-pointer ${activeVersion === r.version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"}`}>
-                v{r.version}
-              </button>
-            ))}
+            <RevisionButtons review={review} />
             {annotateActive && <span className="text-[11.5px] text-[var(--text-muted)] truncate">Click anything to annotate</span>}
           </div>
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-            {canAnnotate && (
-              <AnnotateToggle enabled={annotateMode} onChange={setAnnotateMode} />
-            )}
+            {toggle}
             <button type="button" onClick={() => setExpanded(true)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer shrink-0">
               <Expand className="h-3.5 w-3.5" /> Expand
             </button>
           </div>
         </div>
-        <div ref={inlineRootRef} {...inlineAnnotator.handlers} className={`relative ${canvas && !openui ? "" : "p-4"}`}>
+        <div {...inlineAnnotator.bindings} className={`relative ${canvas && !openui ? "" : "p-4"}`}>
           {renderVisualBlocks(false)}
-          {annotateActive && (
-            <DomAnnotationOverlay
-              rootRef={inlineRootRef}
-              hoverBox={inlineAnnotator.hoverBox}
-              pins={pins}
-              focusedPinId={focusedPinId}
-              onFocusPin={setFocusedPinId}
-            />
-          )}
+          {annotateActive && inlineAnnotator.overlay}
         </div>
       </div>
 
-      {activePinComposer}
+      {annotateActive && composer}
 
       {canAnnotate && !expanded && (
-        <AnnotationsTray
-          pins={pins}
-          focusedPinId={focusedPinId}
-          onFocusPin={selectPin}
-          onRemovePin={(id) => setPins(pins.filter((p) => p.id !== id))}
-          onClearAll={() => setPins([])}
-        />
+        <AnnotationsTray review={review} />
       )}
 
       {onIterate && (pins.length > 0 || feedbackSent) && !expanded && (
         <div data-fleet-pin-ui className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-3 py-2">
           <span className="text-[12px] text-[var(--text-secondary)]">{feedbackSent ?? `${pins.length} annotation${pins.length === 1 ? "" : "s"} queued for ${targetMateLabel}`}</span>
           {pins.length > 0 && (
-            <button type="button" disabled={busy} onClick={() => void runSubmit("iterate")} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-bg)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer">
+            <button type="button" disabled={busy} onClick={() => void submit()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-bg)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer">
               <Send className="h-3.5 w-3.5" /> Send {pins.length} annotation{pins.length === 1 ? "" : "s"} to {targetMateLabel}
             </button>
           )}

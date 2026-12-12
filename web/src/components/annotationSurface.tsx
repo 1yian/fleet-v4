@@ -2,83 +2,59 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { createPortal } from "react-dom";
 import { Check, Pin, Trash2, X } from "lucide-react";
 import { readSourceTarget } from "@openuidev/react-lang";
-import type { CanvasAnnotation } from "../types.ts";
+import type { CanvasAnnotation, CanvasMeta } from "../types.ts";
 
-export interface PendingPin {
-  source: "canvas" | "openui" | "card";
-  version?: number;
-  targetLabel: string;
-  selector?: string;
-  quote?: string;
-  anchor?: { x: number; y: number };
+type Point = { x: number; y: number };
+export type PendingPin = Omit<CanvasAnnotation, "id" | "comment"> & { anchor?: Point };
+type HoverBox = Pick<DOMRect, "left" | "top" | "width" | "height">;
+type SurfaceEvent = React.MouseEvent<HTMLDivElement>;
+
+export function useReview(canvas?: CanvasMeta) {
+  const [pins, setPins] = useState<CanvasAnnotation[]>([]);
+  const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
+  const [annotateMode, setAnnotateMode] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [version, setVersion] = useState(canvas?.version);
+  const inlineRevealPin = useRef<(selector: string) => void>(null);
+  const modalRevealPin = useRef<(selector: string) => void>(null);
+  useEffect(() => { if (canvas?.version) setVersion(canvas.version); }, [canvas?.version]);
+
+  const activeVersion = version ?? canvas?.version ?? 1;
+  const selectPin = (pin: CanvasAnnotation) => {
+    setFocusedPinId(pin.id);
+    if (pin.source === "canvas" && pin.selector && (pin.version === undefined || pin.version === activeVersion)) {
+      (expanded ? modalRevealPin : inlineRevealPin).current?.(pin.selector);
+    }
+  };
+  return {
+    pins, setPins, focusedPinId, setFocusedPinId, selectPin, inlineRevealPin, modalRevealPin,
+    annotateMode, setAnnotateMode, expanded, setExpanded, activeVersion, setVersion, revisions: canvas?.revisions ?? [],
+  };
 }
 
-export interface HoverBox {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  label: string;
-}
+export type Review = ReturnType<typeof useReview>;
 
-const INTERACTIVE_SELECTOR = [
-  "button",
-  "a[href]",
-  "input",
-  "select",
-  "textarea",
-  "option",
-  "optgroup",
-  "label",
-  "summary",
-  "video",
-  "audio",
-  "[contenteditable]:not([contenteditable='false'])",
-  "[data-fleet-no-annotate]",
-  "[data-fleet-pin-ui]",
-].join(",");
-
-const INTERACTIVE_ROLE_SELECTOR = [
-  "[role='button']",
-  "[role='checkbox']",
-  "[role='combobox']",
-  "[role='menuitem']",
-  "[role='menuitemcheckbox']",
-  "[role='menuitemradio']",
-  "[role='option']",
-  "[role='radio']",
-  "[role='switch']",
-  "[role='tab']",
-  "[role='slider']",
-  "[role='treeitem']",
-].join(",");
-
+const INTERACTIVE = `
+  button, a[href], input, select, textarea, option, optgroup, label, summary, video, audio,
+  [contenteditable]:not([contenteditable='false']), [data-fleet-no-annotate], [data-fleet-pin-ui],
+  [role=button], [role=checkbox], [role=combobox], [role=menuitem], [role=menuitemcheckbox],
+  [role=menuitemradio], [role=option], [role=radio], [role=switch], [role=tab], [role=slider], [role=treeitem]`;
 const SVG_INNER = new Set(["path", "circle", "rect", "line", "polyline", "polygon", "ellipse", "g", "text", "tspan", "defs", "use"]);
 const INLINE_TAGS = new Set(["span", "strong", "em", "code", "b", "i", "small", "mark", "abbr", "time"]);
 
-export function isInteractiveControl(el: Element | null): boolean {
-  if (!el || !el.closest) return false;
-  if (el.closest(INTERACTIVE_SELECTOR)) return true;
-  return Boolean(el.closest(INTERACTIVE_ROLE_SELECTOR));
-}
-
-export function pickAnnotatableElement(target: Element | null, root: HTMLElement | null): Element | null {
-  if (!target || !root || !root.contains(target) || target === root) return null;
-  if (target.closest("[data-fleet-pin-ui], [data-fleet-canvas-frame]")) return null;
-  let el: Element | null = target;
-  if (SVG_INNER.has(el.tagName.toLowerCase())) {
-    el = el.closest("figure, svg") ?? el;
-  }
-  while (el && el !== root && INLINE_TAGS.has(el.tagName.toLowerCase())) {
-    const parent: HTMLElement | null = el.parentElement;
-    if (!parent || parent === root || isInteractiveControl(parent)) break;
+function pickTarget({ target, currentTarget: root }: SurfaceEvent, allowControls = false) {
+  if (!(target instanceof Element) || target === root || !root.contains(target)) return null;
+  if (target.closest("[data-fleet-pin-ui], [data-fleet-canvas-frame]") || (!allowControls && target.closest(INTERACTIVE))) return null;
+  let el = SVG_INNER.has(target.tagName.toLowerCase()) ? target.closest("figure, svg") ?? target : target;
+  while (el !== root && INLINE_TAGS.has(el.tagName.toLowerCase())) {
+    const parent = el.parentElement;
+    if (!parent || parent === root || parent.closest(INTERACTIVE)) break;
     el = parent;
   }
-  if (!el || el === root) return null;
-  return el;
+  return el === root ? null : el;
 }
 
-export function domCssPath(el: Element, root: HTMLElement): string {
+function domCssPath(el: Element, root: HTMLElement): string {
   const parts: string[] = [];
   let cur: Element | null = el;
   while (cur && cur !== root && parts.length < 7) {
@@ -96,8 +72,11 @@ export function domCssPath(el: Element, root: HTMLElement): string {
   return parts.join(" > ");
 }
 
-export function domTargetLabel(el: Element | null, fallback: string): string {
-  if (!el) return fallback;
+function elementText(el: Element) {
+  return ((el instanceof HTMLElement ? el.innerText : el.textContent) ?? "").replace(/\s+/gu, " ").trim();
+}
+
+function domTargetLabel(el: Element, fallback: string): string {
   const sec = el.closest("[data-section]")?.getAttribute("data-section");
   if (el.tagName.toLowerCase() === "img") {
     const alt = el.getAttribute("alt")?.trim();
@@ -105,159 +84,99 @@ export function domTargetLabel(el: Element | null, fallback: string): string {
   }
   const figcaption = el.closest("figure")?.querySelector("figcaption")?.textContent?.replace(/\s+/gu, " ").trim();
   if (figcaption) return figcaption.slice(0, 60);
-  const rawText = (el instanceof HTMLElement ? el.innerText : el.textContent) ?? "";
-  const txt = rawText.replace(/\s+/gu, " ").trim().slice(0, 64);
+  const txt = elementText(el).slice(0, 64);
   if (sec && txt && sec !== txt && !sec.includes(txt)) return `${sec} · ${txt.slice(0, 36)}`;
   return sec || txt || fallback;
 }
 
-export function useDomAnnotator({
-  rootRef,
-  enabled,
-  defaultSource,
-  onPinRequest,
-}: {
-  rootRef: RefObject<HTMLDivElement | null>;
-  enabled: boolean;
-  defaultSource: "openui" | "card";
-  onPinRequest: (pin: PendingPin) => void;
-}) {
+export function useDomAnnotator(review: Review, enabled: boolean, defaultSource: "openui" | "card", onPinRequest: (pin: PendingPin) => void) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const [hoverBox, setHoverBox] = useState<HoverBox | null>(null);
-  const downRef = useRef<{ x: number; y: number } | null>(null);
+  const downRef = useRef<Point | null>(null);
   const suppressClickRef = useRef(false);
 
   useEffect(() => {
     if (!enabled) setHoverBox(null);
   }, [enabled]);
 
-  const resolvePin = (el: Element, quote?: string, anchor?: { x: number; y: number }): PendingPin => {
-    const root = rootRef.current;
-    const openUiContainer = el.closest("[data-fleet-openui]") as HTMLElement | null;
-    const inOpenUi = Boolean(openUiContainer);
-    const src = inOpenUi ? readSourceTarget(el, openUiContainer) : null;
-    const label = domTargetLabel(src?.element ?? el, src?.id ?? (inOpenUi ? "Visual block" : "Card section"));
-    const selector = root ? domCssPath(el, root) : src?.id;
-    const rawText = (el instanceof HTMLElement ? el.innerText : el.textContent) ?? "";
-    const textSnippet = quote || rawText.replace(/\s+/gu, " ").trim().slice(0, 140);
-    return {
-      source: inOpenUi ? "openui" : defaultSource,
-      targetLabel: label,
-      selector: selector || undefined,
-      quote: textSnippet || undefined,
+  const request = (el: Element, root: HTMLElement, anchor: Point, quote?: string) => {
+    const openui = el.closest("[data-fleet-openui]");
+    const src = openui && readSourceTarget(el, openui);
+    onPinRequest({
+      source: openui ? "openui" : defaultSource,
+      targetLabel: domTargetLabel(src?.element ?? el, src?.id ?? (openui ? "Visual block" : "Card section")),
+      selector: domCssPath(el, root) || undefined,
+      quote: quote || elementText(el).slice(0, 140) || undefined,
       anchor,
-    };
-  };
-
-  const onPointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
-    if (!enabled) return;
-    downRef.current = { x: ev.clientX, y: ev.clientY };
-  };
-
-  const onMouseMove = (ev: React.MouseEvent<HTMLDivElement>) => {
-    if (!enabled) return;
-    const root = rootRef.current;
-    const raw = ev.target as Element | null;
-    if (!root || !raw || (!ev.altKey && isInteractiveControl(raw))) {
-      setHoverBox((prev) => (prev ? null : prev));
-      return;
-    }
-    const el = pickAnnotatableElement(raw, root);
-    if (!el) {
-      setHoverBox((prev) => (prev ? null : prev));
-      return;
-    }
-    const rootRect = root.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0 || (r.width > rootRect.width * 0.98 && r.height > rootRect.height * 0.95)) {
-      setHoverBox((prev) => (prev ? null : prev));
-      return;
-    }
-    const label = domTargetLabel(el, "Click to annotate");
-    setHoverBox({
-      left: r.left - rootRect.left,
-      top: r.top - rootRect.top,
-      width: r.width,
-      height: r.height,
-      label,
     });
   };
 
-  const onMouseLeave = () => {
-    setHoverBox((prev) => (prev ? null : prev));
+  const onPointerDown = (ev: SurfaceEvent) => { downRef.current = { x: ev.clientX, y: ev.clientY }; };
+  const onMouseLeave = () => setHoverBox(null);
+  const onMouseMove = (ev: SurfaceEvent) => {
+    const el = pickTarget(ev, ev.altKey);
+    if (!el) return onMouseLeave();
+    const root = ev.currentTarget.getBoundingClientRect();
+    const { left, top, width, height } = el.getBoundingClientRect();
+    if (!width || !height || (width > root.width * 0.98 && height > root.height * 0.95)) return onMouseLeave();
+    setHoverBox({ left: left - root.left, top: top - root.top, width, height });
   };
 
-  const onMouseUp = (ev: React.MouseEvent<HTMLDivElement>) => {
-    if (!enabled) return;
-    const selObj = window.getSelection();
-    const sel = selObj?.toString().trim() || "";
-    if (sel.length < 2) return;
-    const root = rootRef.current;
-    const raw = ev.target as Element | null;
-    if (!root || !raw || isInteractiveControl(raw)) return;
-    const el = pickAnnotatableElement(raw, root);
+  const onMouseUp = (ev: SurfaceEvent) => {
+    const selection = window.getSelection();
+    const quote = selection?.toString().trim();
+    if (!quote || quote.length < 2) return;
+    const el = pickTarget(ev);
     if (!el) return;
     suppressClickRef.current = true;
     window.setTimeout(() => { suppressClickRef.current = false; }, 0);
-    const rect = selObj && selObj.rangeCount > 0 ? selObj.getRangeAt(0).getBoundingClientRect() : null;
+    const rect = selection?.rangeCount ? selection.getRangeAt(0).getBoundingClientRect() : null;
     const anchor = rect && rect.width > 0 ? { x: rect.right, y: rect.bottom } : { x: ev.clientX, y: ev.clientY };
-    onPinRequest(resolvePin(el, sel.slice(0, 180), anchor));
+    request(el, ev.currentTarget, anchor, quote.slice(0, 180));
   };
 
-  const onClickCapture = (ev: React.MouseEvent<HTMLDivElement>) => {
+  const onClickCapture = (ev: SurfaceEvent) => {
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
     }
-    if (!enabled) return;
-    const root = rootRef.current;
-    const raw = ev.target as Element | null;
-    if (!root || !raw) return;
-    if (!ev.altKey && isInteractiveControl(raw)) return;
-    const el = pickAnnotatableElement(raw, root);
+    const el = pickTarget(ev, ev.altKey);
     if (!el) return;
     const down = downRef.current;
-    const moved = down ? Math.hypot(ev.clientX - down.x, ev.clientY - down.y) : 0;
-    const sel = window.getSelection()?.toString().trim() || "";
-    if (moved > 6 && sel.length < 2) return;
+    const quote = window.getSelection()?.toString().trim() || "";
+    if (down && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 6 && quote.length < 2) return;
     ev.preventDefault();
     ev.stopPropagation();
     const rect = el.getBoundingClientRect();
     const x = ev.clientX || rect.left + rect.width / 2;
     const y = ev.clientY || rect.top + rect.height / 2;
-    onPinRequest(resolvePin(el, sel || undefined, { x, y }));
+    request(el, ev.currentTarget, { x, y }, quote);
   };
 
-  return {
-    hoverBox,
-    handlers: enabled ? { onPointerDown, onMouseMove, onMouseLeave, onMouseUp, onClickCapture } : {},
-  };
+  const handlers = enabled ? { onPointerDown, onMouseMove, onMouseLeave, onMouseUp, onClickCapture } : {};
+  const overlay = <DomAnnotationOverlay review={review} rootRef={rootRef} hoverBox={hoverBox} />;
+  return { bindings: { ref: rootRef, ...handlers }, overlay };
 }
 
-export function DomAnnotationOverlay({
-  rootRef,
-  hoverBox,
-  pins,
-  focusedPinId,
-  onFocusPin,
-}: {
+function DomAnnotationOverlay({ review, rootRef, hoverBox }: {
+  review: Review;
   rootRef: RefObject<HTMLDivElement | null>;
   hoverBox: HoverBox | null;
-  pins: readonly CanvasAnnotation[];
-  focusedPinId: string | null;
-  onFocusPin: (id: string) => void;
 }) {
-  const [dots, setDots] = useState<Array<{ id: string; num: number; left: number; top: number; label: string }>>([]);
+  const { pins, focusedPinId, setFocusedPinId } = review;
+  type Dot = { id: string; num: number; left: number; top: number; label: string };
+  const [dots, setDots] = useState<Dot[]>([]);
 
   useEffect(() => {
     const compute = () => {
       const root = rootRef.current;
       if (!root) { setDots([]); return; }
       const rootRect = root.getBoundingClientRect();
-      const next: Array<{ id: string; num: number; left: number; top: number; label: string }> = [];
+      const next: Dot[] = [];
       pins.forEach((pin, idx) => {
         if (pin.source === "canvas" || !pin.selector) return;
-        let el: Element | null = null;
-        try { el = root.querySelector(pin.selector); } catch { el = null; }
+        let el: Element | null;
+        try { el = root.querySelector(pin.selector); } catch { return; }
         if (!el) return;
         const r = el.getBoundingClientRect();
         if (r.width === 0 && r.height === 0) return;
@@ -287,7 +206,7 @@ export function DomAnnotationOverlay({
           aria-hidden="true"
           data-fleet-pin-ui
           className="pointer-events-none absolute z-20 rounded-lg border border-dashed border-[var(--brand)] bg-[var(--brand-soft)]/50 transition-all duration-75"
-          style={{ left: hoverBox.left, top: hoverBox.top, width: hoverBox.width, height: hoverBox.height }}
+          style={hoverBox}
         />
       )}
       {dots.map((d) => (
@@ -297,7 +216,7 @@ export function DomAnnotationOverlay({
           data-fleet-pin-ui
           title={d.label}
           aria-label={`Annotation ${d.num}: ${d.label}`}
-          onClick={(e) => { e.stopPropagation(); onFocusPin(d.id); }}
+          onClick={(e) => { e.stopPropagation(); setFocusedPinId(d.id); }}
           className={`absolute z-30 grid h-5 w-5 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-[var(--bg-surface)] text-[10.5px] font-bold shadow cursor-pointer transition-transform hover:scale-110 ${focusedPinId === d.id ? "bg-[var(--brand)] text-white ring-2 ring-[var(--text-primary)]/70 scale-110" : "bg-[var(--brand)] text-white"}`}
           style={{ left: d.left, top: d.top }}
         >
@@ -308,14 +227,41 @@ export function DomAnnotationOverlay({
   );
 }
 
-export function PinComposer({
-  pendingPin,
-  pinNumber,
-  draft,
-  onDraftChange,
-  onCommit,
-  onCancel,
-}: {
+function popoverOffset(anchor: number, size: number, viewport: number) {
+  const limit = viewport - size - 12;
+  const preferred = anchor + 14;
+  return Math.max(12, Math.min(limit, preferred > limit ? anchor - size - 14 : preferred));
+}
+
+export function usePinComposer(review: Review) {
+  const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
+  const [draft, setDraft] = useState("");
+  const requestPin = (pin: PendingPin | null) => {
+    setPendingPin(pin);
+    setDraft("");
+  };
+  const cancelPin = () => requestPin(null);
+  const commitPin = () => {
+    const comment = draft.trim();
+    if (!pendingPin || !comment) return;
+    const { source, version, targetLabel, selector, quote } = pendingPin;
+    const pin: CanvasAnnotation = {
+      id: `pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      source, ...(version ? { version } : {}), targetLabel,
+      ...(selector ? { selector } : {}), ...(quote ? { quote } : {}), comment,
+    };
+    review.setPins((pins) => [...pins, pin]);
+    cancelPin();
+    review.setFocusedPinId(pin.id);
+  };
+  const composer = pendingPin && (
+    <PinComposer pendingPin={pendingPin} pinNumber={review.pins.length + 1} draft={draft}
+      onDraftChange={setDraft} onCommit={commitPin} onCancel={cancelPin} />
+  );
+  return { composer, requestPin, cancelPin };
+}
+
+function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, onCancel }: {
   pendingPin: PendingPin;
   pinNumber: number;
   draft: string;
@@ -333,18 +279,11 @@ export function PinComposer({
   useLayoutEffect(() => {
     const el = cardRef.current;
     if (!el || typeof window === "undefined") return;
-    const pad = 12;
-    const offset = 14;
-    const r = el.getBoundingClientRect();
-    const ax = pendingPin.anchor?.x ?? window.innerWidth / 2;
-    const ay = pendingPin.anchor?.y ?? window.innerHeight / 2;
-    let left = ax + offset;
-    if (left + r.width > window.innerWidth - pad) left = ax - r.width - offset;
-    left = Math.max(pad, Math.min(window.innerWidth - r.width - pad, left));
-    let top = ay + offset;
-    if (top + r.height > window.innerHeight - pad) top = ay - r.height - offset;
-    top = Math.max(pad, Math.min(window.innerHeight - r.height - pad, top));
-    setPos({ left, top });
+    const { width, height } = el.getBoundingClientRect();
+    setPos({
+      left: popoverOffset(pendingPin.anchor?.x ?? window.innerWidth / 2, width, window.innerWidth),
+      top: popoverOffset(pendingPin.anchor?.y ?? window.innerHeight / 2, height, window.innerHeight),
+    });
   }, [pendingPin.anchor?.x, pendingPin.anchor?.y, pendingPin.targetLabel, pendingPin.quote]);
 
   useEffect(() => {
@@ -441,32 +380,21 @@ export function AnnotateToggle({
   );
 }
 
-export function AnnotationsTray({
-  pins,
-  focusedPinId,
-  onFocusPin,
-  onRemovePin,
-  onClearAll,
-}: {
-  pins: readonly CanvasAnnotation[];
-  focusedPinId: string | null;
-  onFocusPin: (pin: CanvasAnnotation) => void;
-  onRemovePin: (id: string) => void;
-  onClearAll?: () => void;
-}) {
+export function AnnotationsTray({ review }: { review: Review }) {
+  const { pins, setPins, focusedPinId, selectPin } = review;
   if (pins.length === 0) return null;
   return (
     <div data-fleet-pin-ui className="space-y-1.5">
-      {onClearAll && pins.length > 1 && (
+      {pins.length > 1 && (
         <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)] px-0.5">
           <span>{pins.length} annotations ready to send together</span>
-          <button type="button" onClick={onClearAll} className="hover:text-[var(--text-primary)] underline underline-offset-2 cursor-pointer">Clear all</button>
+          <button type="button" onClick={() => setPins([])} className="hover:text-[var(--text-primary)] underline underline-offset-2 cursor-pointer">Clear all</button>
         </div>
       )}
       {pins.map((pin, idx) => (
         <div
           key={pin.id}
-          onClick={() => onFocusPin(pin)}
+          onClick={() => selectPin(pin)}
           className={`flex items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-[12px] cursor-pointer transition-colors ${focusedPinId === pin.id ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"}`}
         >
           <div className="flex items-start gap-2 min-w-0">
@@ -477,7 +405,7 @@ export function AnnotationsTray({
               {pin.quote && <div className="text-[11px] text-[var(--text-muted)] mt-0.5 line-clamp-1 italic">"{pin.quote}"</div>}
             </div>
           </div>
-          <button type="button" aria-label={`Remove pin ${idx + 1}`} onClick={(e) => { e.stopPropagation(); onRemovePin(pin.id); }} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"><Trash2 className="h-3.5 w-3.5" /></button>
+          <button type="button" aria-label={`Remove pin ${idx + 1}`} onClick={(e) => { e.stopPropagation(); setPins((prev) => prev.filter((p) => p.id !== pin.id)); }} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"><Trash2 className="h-3.5 w-3.5" /></button>
         </div>
       ))}
     </div>
