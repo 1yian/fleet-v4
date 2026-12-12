@@ -228,7 +228,9 @@ export class FleetRuntime {
   discoverPeers = (): DiscoveredPeer[] => this.diagnostics.discoverPeers();
   discoverReposOnHost = (hostId?: string, searchPath?: string): Promise<DiscoveredRepo[]> => discoverGitReposOnHost(this.configStore.getHost(hostId), searchPath ? [searchPath] : undefined);
   async probeHostById(hostId: string, bootstrap = false): Promise<HostProbeResult> {
-    const observation = this.diagnostics.observe(hostId), host = this.configStore.getHost(hostId), connection = bootstrap ? await bootstrapRemoteHost(host) : await probeHost(host);
+    const host = this.configStore.get().hosts.find((h) => h.id === hostId);
+    if (!host) throw Error(`Unknown machine '${hostId}'.`);
+    const observation = this.diagnostics.observe(hostId), connection = bootstrap ? await bootstrapRemoteHost(host) : await probeHost(host);
     const superseded = () => new Error(`Machine ${hostId} changed while it was being checked. Run the check again.`);
     if (observation.signature !== this.diagnostics.signatureOf(hostId)) throw superseded();
     const probe = await probeReview(this.configStore, host, connection, bootstrap, () => observation.signature === this.diagnostics.signatureOf(hostId));
@@ -1256,8 +1258,7 @@ export class FleetRuntime {
     const titled = input.title?.trim() ? { title: input.title.trim(), searchDescription: input.body.replaceAll(/\s+/gu, " ").trim().slice(0, 100) } : await generateCardTitle(this.router, input.body);
     const captainMsgId = this.captainAnchorId();
     const card = this.cards.create({ mate: input.mate, title: titled.title, searchDescription: titled.searchDescription, body: this.scrub(input.body), project: input.project ?? null, host: null, initiativeId: input.initiativeId ?? null, branchFrom: input.branchFrom ?? null, needs: input.needs ?? [], createdBy: input.createdBy ?? input.mate, captainMsgId });
-    const repo = card.project && this.configStore.getRepo(card.project);
-    return repo && card.state === "queued" ? (await this.placeWorker(card, repo))?.card ?? this.cards.get(card.id)! : card;
+    return card;
   }
 
   private async handleToolDispatch(convId: string, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }, fallbackMateId: string): Promise<ActionReply> {

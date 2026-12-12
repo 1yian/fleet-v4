@@ -108,6 +108,10 @@ try {
   assert.equal(git(project, "remote", "get-url", "no-mistakes"), gate);
   assert.equal(git(project, "rev-parse", "refs/remotes/no-mistakes/keep"), git(project, "rev-parse", "HEAD"));
   assert.equal(git(project, "config", "remote.no-mistakes.tagOpt"), "--no-tags");
+  const remotesBefore = git(project, "remote", "-v");
+  const ghost = await cli("host", "bootstrap", "ghost");
+  assert.notEqual(ghost.code, 0); assert.match(ghost.output, /Unknown machine 'ghost'/);
+  assert.equal(git(project, "remote", "-v"), remotesBefore);
   writeFileSync(join(review, "axi-unavailable"), "");
   const unavailable = await install();
   assert.notEqual(unavailable.code, 0); assert.match(unavailable.output, /no-mistakes axi status/);
