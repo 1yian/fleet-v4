@@ -24,6 +24,7 @@ interface Decision {
   actions: readonly CardAction[];
   onResolve?: (actionId?: string) => Promise<void>;
   locked?: boolean;
+  todo?: boolean;
   onPinRequest: (pin: PendingPin) => void;
   onAnnotateModeChange: (next: boolean) => void;
 }
@@ -359,7 +360,7 @@ export function Visuals({
                 {feedbackSent && <div className="text-[12px] text-[var(--ok)]">{feedbackSent}</div>}
                 <div className="flex flex-col gap-2">
                   {decision && onResolve && (
-                    <DecisionButtons modal actions={decision.actions} busy={busy || !!decision.locked} count={pins.length} showSend={hasFeedback} onAction={submit} />
+                    <DecisionButtons modal todo={decision.todo} actions={decision.actions} busy={busy || !!decision.locked} count={pins.length} showSend={hasFeedback} onAction={submit} />
                   )}
                   {onIterate && (
                     <button type="button" disabled={busy || !hasFeedback} onClick={() => void submit()} className={`${modalButton} w-full ${secondary}`}>

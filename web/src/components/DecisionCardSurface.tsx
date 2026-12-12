@@ -187,7 +187,6 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               openui={card.cardUi?.openui}
               canvas={card.cardUi?.canvas}
               uiState={formState}
-              stateControlled
               reply={reply}
               onReplyChange={(next) => composer.setDraft(next)}
               onStateChange={editForm}
@@ -195,7 +194,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               targetMateLabel={targetMateLabel}
               title={card.title}
               decision={{
-                actions: card.cardUi?.actions ?? [], locked: viewingHistory, onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
+                actions: card.cardUi?.actions ?? [], locked: viewingHistory, todo: !!todo, onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
                 onResolve: isCaptainHeld ? handleAction : undefined,
               }}
             />
