@@ -2030,7 +2030,7 @@ export class FleetRuntime {
           };
           try {
             if (moved && !superseded()) await restoreCheckpointCommit(host, prov.worktreePath, prov.branchName);
-            if (superseded() || !await this.saveManagedBranch({ ...card, worktreePath: prov.worktreePath, branchName: prov.branchName }, checkpointTarget) || superseded()) { abandon(false); return; }
+            if (superseded() || (!moved && !await this.saveManagedBranch({ ...card, worktreePath: prov.worktreePath, branchName: prov.branchName }, checkpointTarget)) || superseded()) { abandon(false); return; }
           } catch (err) {
             if (superseded()) { abandon(false); return; }
             persist();

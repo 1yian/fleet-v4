@@ -82,7 +82,7 @@ async function verifyFluidPlacement() {
   let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), gateHits = 0;
   const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { gateHits++; entered.resolve(); await release.promise; return new Response("ok"); } });
   let restarted: Awaited<ReturnType<typeof createFleetInstance>> | null = null, restartedServer: ReturnType<typeof startFleetHttpServer> | null = null;
-  let nextPlacement = "", remotePrompt = "", remoteZoom = "";
+  let nextPlacement = "", remotePrompt = "", remoteZoom = "", movedCheck = "";
   const originalHandoff = "Remote handoff before upload", correctedHandoff = "Use the corrected remote handoff instead", lateReply = "Keep this running-card note on the card";
   try {
     installFauxE2eProviders(runtime.router.models, {
@@ -102,7 +102,7 @@ async function verifyFluidPlacement() {
         if (user.includes("Hold tool across offline restart") && tools === 0)
           return fauxAssistantMessage([fauxToolCall("bash", { command: `echo offline-edit >> README.md && curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
         if (user.includes("Card #") && tools === 0)
-          return fauxAssistantMessage([fauxToolCall("bash", { command: `test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && git rev-parse --abbrev-ref HEAD > done.txt && ${workerCommit} && no-mistakes axi run --intent fixture && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
+          return fauxAssistantMessage([fauxToolCall("bash", { command: `${user.includes("Moved checkpoint recovery") ? movedCheck : ""}test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && git rev-parse --abbrev-ref HEAD > done.txt && ${workerCommit} && no-mistakes axi run --intent fixture && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
       },
     });
     const prevDecide = runtime.decisions.decide.bind(runtime.decisions);
@@ -142,6 +142,22 @@ async function verifyFluidPlacement() {
     console.log("PASS: Jev routes ordinary, visual, trivial and hard cards to default, visual, quick and deep; low confidence uses default; fleet models lists Visual & Background.");
     assert(parent.host === local.id && parent.state === "held", `Offline peer received work or report failed: host=${parent.host} state=${parent.state}`);
     const parentHead = fixture.git(parent.worktreePath!, "rev-parse", "HEAD");
+    const moved = await runPlaced("Moved checkpoint recovery"), movedPath = moved.worktreePath!, movedBranch = moved.branchName!;
+    writeFileSync(join(movedPath, "wip.txt"), "checkpoint only\n");
+    fixture.git(movedPath, "add", "-A"); fixture.git(movedPath, "commit", "-qm", `WIP: checkpoint ${movedBranch}`);
+    const wip = fixture.git(movedPath, "rev-parse", "HEAD");
+    fixture.git(repo.path, "update-ref", `refs/fleet-managed/${moved.id}`, wip);
+    fixture.git(repo.path, "worktree", "remove", "--force", movedPath);
+    runtime.cards.updateExecution(moved.id, { worktreePath: null, conversationId: null });
+    movedCheck = `test "$(git -C ${shellQuote(repo.path)} rev-parse refs/fleet-managed/${moved.id})" = ${shellQuote(wip)} && test -f wip.txt && git status --porcelain | grep -q wip.txt && touch moved-ok.txt && `;
+    runtime.cards.queue(moved.id);
+    const reclaimed = runtime.cards.claimCard(moved.id);
+    assert(reclaimed, "Moved card could not be claimed");
+    await runtime.runWorkerCard(reclaimed);
+    const recovered = runtime.cards.get(moved.id)!;
+    movedCheck = "";
+    assert(recovered.state === "held" && !!recovered.worktreePath && readFileSync(join(recovered.worktreePath, "wip.txt"), "utf8") === "checkpoint only\n" && existsSync(join(recovered.worktreePath, "moved-ok.txt")), `Moved card did not recover its checkpoint-only edit: state=${recovered.state}`);
+    console.log("PASS: A moved card keeps its WIP checkpoint snapshot until the restored worktree is published, and the edit survives the handoff.");
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remote, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     const boot = await runtime.bootstrapHostById("peer");
     assert(!boot.error, boot.error ?? "Review bootstrap failed");
