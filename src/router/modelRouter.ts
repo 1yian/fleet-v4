@@ -4,7 +4,8 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import type { Api, Credential, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { createModels, getSupportedThinkingLevels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
+import { createModels, getSupportedThinkingLevels, isModelType, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { googleVertexProvider } from "@earendil-works/pi-ai/providers/google-vertex";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
@@ -129,13 +130,42 @@ export class ModelRouter {
 
   get useTypeSafe() { return this.overrides["background"]?.useTypeSafe !== false; }
 
-  constructor(config: FleetConfig) {
+  static async create(config: FleetConfig): Promise<ModelRouter> {
+    const authPath = expandHome(config.piAuthPath), modelsPath = join(dirname(authPath), "models.json");
+    const modelsStorePath = join(dirname(authPath), "models-store.json");
+    const accounts = new AccountStore(authPath, expandHome(config.dataDir));
+    const catalog = await ModelRuntime.create({ credentials: accounts, modelsPath, modelsStorePath, allowModelNetwork: false, refreshOnCreate: existsSync(modelsStorePath) });
+    return new ModelRouter(config, accounts, catalog);
+  }
+
+  private constructor(config: FleetConfig, accounts: AccountStore, catalog: ModelRuntime) {
     const authPath = expandHome(config.piAuthPath);
-    this.accounts = new AccountStore(authPath, expandHome(config.dataDir));
+    this.accounts = accounts;
     this.models = createModels({ credentials: this.accounts });
     this.multiPassPath = join(dirname(authPath), "multi-pass.json");
     this.piTiersPath = expandHome(config.piTiersPath);
-    for (const p of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), piVertexProvider(dirname(authPath))]) { this.providerTemplates.set(p.id, p); this.models.setProvider(this.observe(p)); }
+    for (const base of [piClaudeTransport(anthropicProvider(), dirname(authPath)), openaiCodexProvider(), opencodeProvider(), typesafeProvider(), xaiProvider(), piVertexProvider(dirname(authPath))]) {
+      const builtins = base.getModels();
+      const chatById = new Map(builtins.map((model) => [model.id, model]));
+      for (const { id, api, baseUrl, name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens, compat, promptCache } of catalog.getProvider(base.id)?.getModels() ?? []) {
+        if (chatById.has(id)) continue;
+        const endpoint = baseUrl.replace(/\/+$/u, "");
+        const transport = builtins.find((model) => model.api === api && model.baseUrl.replace(/\/+$/u, "") === endpoint);
+        if (!transport) continue;
+        chatById.set(id, {
+          provider: base.id, id, api: transport.api, baseUrl: transport.baseUrl,
+          name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens, compat, promptCache,
+        });
+      }
+      const chatModels = [...chatById.values()];
+      const provider: Provider = {
+        ...base,
+        getModels: () => chatModels,
+        getAllModels: () => [...chatModels, ...(base.getAllModels?.() ?? []).filter((model) => !isModelType(model, "chat"))],
+      };
+      this.providerTemplates.set(provider.id, provider);
+      this.models.setProvider(this.observe(provider));
+    }
     this.syncProviders();
     this.piTiersSig = piTiersSignature(this.piTiersPath);
     const loaded = readPiTiers(this.piTiersPath);
