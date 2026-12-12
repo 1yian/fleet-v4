@@ -183,10 +183,7 @@ export class FleetRuntime {
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private deployHost(repo: RepoConfig): HostConfig | undefined {
     const id = repo.cloneHostId ?? repo.hostId;
-    const registered = this.configStore.get().hosts.find(host => host.id === id);
-    if (registered) return registered;
-    const local = this.configStore.getLocalHost();
-    return !id || id === local.id ? local : undefined;
+    return id ? this.configStore.get().hosts.find(host => host.id === id) : this.configStore.getLocalHost();
   }
   private cardHost = (card: Card, repo: RepoConfig) => this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
   private captainArchive(): readonly OptChatEntry[] {

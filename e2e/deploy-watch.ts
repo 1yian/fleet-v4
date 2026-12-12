@@ -173,21 +173,27 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
 
         rmSync(join(repo.path, "unhealthy"), { force: true });
         const configured = app.runtime.configStore.getRepo(repo.id)!;
-        app.runtime.configStore.upsertRepo({ ...configured, cloneHostId: "removed-release-host" });
+        const local = app.runtime.configStore.getLocalHost(), hosts = app.runtime.configStore.get().hosts;
+        assert.equal(configured.cloneHostId, local.id);
+        app.runtime.configStore.upsertHost({ ...local, sshTarget: "release-host.test" });
+        assert(app.runtime.configStore.deleteHost(local.id));
         try {
-          const missing = await axiHttp(workerToken, ["report", "--status", "watching", "--summary", "Substitute machine cannot confirm recovery", "--evidence", "Local checks pass"]);
-          assert.equal(missing.status, 422, missing.text);
-          assert.match(missing.text, /Deployment machine unavailable for fresh verification/u);
-          assert.equal(app.runtime.cards.get(task.id)?.state, "running");
-        } finally { app.runtime.configStore.upsertRepo(configured); }
-        if (mode === "transient-elapsed") {
-          const hosts = app.runtime.configStore.get().hosts;
-          app.runtime.configStore.update({ hosts: [] });
-          try {
-            const close = await axiHttp(workerToken, ["report", "--status", "done", "--summary", "Recovered on implicit local host", "--evidence", "Live SHA, health, and smoke pass"]);
+          for (const status of mode === "transient-elapsed" ? ["watching", "done"] : ["watching"]) {
+            const missing = await axiHttp(workerToken, ["report", "--status", status, "--summary", "Substitute machine cannot confirm recovery", "--evidence", "Local checks pass"]);
+            assert.equal(missing.status, 422, missing.text);
+            assert.match(missing.text, /Deployment machine unavailable for fresh verification/u);
+            assert.equal(app.runtime.cards.get(task.id)?.state, "running");
+          }
+          if (mode === "transient-elapsed") {
+            app.runtime.configStore.upsertRepo({ ...configured, cloneHostId: undefined, hostId: "" });
+            const close = await axiHttp(workerToken, ["report", "--status", "done", "--summary", "Recovered with no host named", "--evidence", "Live SHA, health, and smoke pass"]);
             assert.equal(close.status, 200, close.text);
-          } finally { app.runtime.configStore.update({ hosts }); }
-        } else await app.runtime.runWorkerCard(claimed);
+          }
+        } finally {
+          app.runtime.configStore.update({ hosts });
+          app.runtime.configStore.upsertRepo(configured);
+        }
+        if (mode === "transient") await app.runtime.runWorkerCard(claimed);
         const recovered = app.runtime.cards.get(task.id)!;
         assert.equal(recovered.conversationId, ready.conversationId);
         assert.equal(recovered.watch?.endsAt, originalEndsAt);
@@ -284,9 +290,7 @@ exec /bin/sh -c "$2"
     process.env["PATH"] = `${bin}:${path}`;
     try {
       fixture.git(source, "switch", "-c", "production");
-      app.runtime.configStore.update({ hosts: [] });
       const { repo: fleet } = await app.runtime.addOrCloneRepo({ id: "release-service", source, baseBranch: "production" });
-      app.runtime.configStore.upsertHost(maverick);
       fixture.git(source, "switch", "main");
       const { repo: other } = await app.runtime.addOrCloneRepo({ id: "replica-release", source });
       fixture.git(source, "switch", "-c", "publisher");
@@ -342,8 +346,8 @@ exec /bin/sh -c "$2"
         const trackingBefore = fixture.git(live, "rev-parse", `origin/${base}`);
         const registered = app.runtime.configStore.getRepo(project.id)!;
         if (mode === "deleted-host") {
-          app.runtime.configStore.upsertHost({ ...maverick, id: "release-host", sshTarget: "release-host.test", fleetHome: home });
-          app.runtime.configStore.upsertRepo({ ...registered, cloneHostId: "release-host" });
+          assert.equal(registered.cloneHostId, maverick.id);
+          app.runtime.configStore.upsertHost({ ...maverick, sshTarget: "release-host.test", fleetHome: home });
         }
         writeFileSync(deployedFile, before);
         const refHook = join(live, ".git", "hooks", "reference-transaction");
@@ -363,10 +367,13 @@ done
         const offline = `${source}-offline`, reply = join(fixture.root, "merge-reply");
         const disconnect = mode === "fetch-failure" ? `mv ${shellQuote(source)} ${shellQuote(offline)} && ` : "";
         const capture = mode === "fetch-failure" ? ` > ${shellQuote(reply)} && cat ${shellQuote(reply)}` : "";
-        const removeHost = mode === "deleted-host" ? `curl -fsS -X DELETE ${shellQuote(`${app.server.url.href}api/hosts/release-host`)} >/dev/null && ` : "";
+        const removeHost = mode === "deleted-host" ? `curl -fsS -X DELETE ${shellQuote(`${app.server.url.href}api/hosts/${encodeURIComponent(maverick.id)}`)} >/dev/null && ` : "";
         publishViaOrigin = `git push origin ${shellQuote(`HEAD:${base}`)} && test "$(git -C ${shellQuote(live)} rev-parse ${shellQuote(base)})" = ${before} && ${disconnect}${removeHost}fleet-worker report --status merged --commit "$(git rev-parse HEAD)" --summary "Merged via origin"${capture}`;
         await mate("return", task.id, "--approve", "--summary", "Publish via origin");
-        if (mode === "clean") app.runtime.configStore.update({ hosts: hosts.filter(host => host.sshTarget) });
+        if (mode === "clean") {
+          app.runtime.configStore.upsertRepo({ ...registered, cloneHostId: undefined, hostId: "" });
+          app.runtime.configStore.update({ hosts: hosts.filter(host => host.sshTarget) });
+        }
         const completed = Promise.withResolvers<void>();
         const unsubscribe = app.runtime.bus.subscribe((event) => {
           if (event.type === "card.entry" && event.data.cardId === task.id && app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:"))) completed.resolve();
@@ -385,7 +392,6 @@ done
           deployment?.close();
           unsubscribe();
           if (existsSync(offline)) renameSync(offline, source);
-          if (mode === "deleted-host") app.runtime.configStore.upsertRepo(registered);
         }
         const upstream = fixture.git(source, "rev-parse", base);
         assert.notEqual(upstream, before);
@@ -399,18 +405,16 @@ done
           assert(app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:") && /does not appear to be a git repository/u.test(e.text)), "Expected Git's failed fetch on the accepted report's card");
         } else if (mode === "deleted-host") {
           assert.equal(fixture.git(live, "rev-parse", `origin/${base}`), trackingBefore, "A deleted clone host must not cause a local fetch");
-          assert(app.runtime.cards.listEntries(task.id).some(e => e.text === "Base checkout not updated: Clone host 'release-host' is not registered."));
+          assert(app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:") && e.text.endsWith("is not registered.")));
           fixture.git(live, "fetch", source, base);
           writeFileSync(deployedFile, upstream);
-          app.runtime.configStore.upsertRepo({ ...registered, cloneHostId: "release-host" });
-          try {
-            await app.runtime.checkDeployments();
-            const pending = app.runtime.cards.get(task.id)!;
-            assert.equal(pending.state, "watching");
-            assert.equal(pending.watch?.reason, "pending");
-            assert.equal(pending.watch?.live, null);
-            assert.equal(pending.watch?.evidence, "Deployment machine unavailable");
-          } finally { app.runtime.configStore.upsertRepo(registered); }
+          await app.runtime.checkDeployments();
+          const pending = app.runtime.cards.get(task.id)!;
+          assert.equal(pending.state, "watching");
+          assert.equal(pending.watch?.reason, "pending");
+          assert.equal(pending.watch?.live, null);
+          assert.equal(pending.watch?.evidence, "Deployment machine unavailable");
+          app.runtime.configStore.update({ hosts });
         } else if (mode === "dirty") {
           assert.equal(readFileSync(join(live, "releases"), "utf8"), "local edit");
           assert(app.runtime.cards.listEntries(task.id).some(e => e.text.includes("is dirty; left unchanged")));
@@ -430,9 +434,10 @@ done
           assert.equal(landed.watch?.live, upstream);
           assert.match(landed.watch?.evidence ?? "", /Smoke ok/u);
           app.runtime.configStore.update({ hosts });
+          app.runtime.configStore.upsertRepo(registered);
         }
       }
-      console.log("PASS: An opted-in P620 merge deploys and verifies the configured branch on the implicit local host without a Maverick task; legacy and watch-only projects do not trigger it. Dirty and switched checkouts, a failed fetch, and a deleted clone host leave the release unchanged. A substitute checkout cannot verify landing or recovery.");
+      console.log("PASS: An opted-in P620 merge deploys and verifies the configured branch locally when no clone host is named; legacy and watch-only projects do not trigger it. Dirty and switched checkouts, a failed fetch, and a deleted SSH host leave the release unchanged. A colliding local hostname cannot verify landing or recovery.");
     } finally { process.env["PATH"] = path; }
   } finally { await app.stop(); fixture.close(); }
 }
