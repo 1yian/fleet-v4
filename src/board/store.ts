@@ -124,8 +124,8 @@ export class CardStore {
   private nextId() { const c = `c-${++this.counter}`; return this.db.query("SELECT 1 FROM cards WHERE id = ?").get(c) ? `c-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}` : c; }
 
   private patchCard(id: string, cols: Record<string, string | number | null>): Card | null {
-    const entries = [...Object.entries(cols), ["updated_at", Date.now()] as const];
-    this.db.query(`UPDATE cards SET ${entries.map(([k]) => `${k} = ?`).join(", ")} WHERE id = ?`).run(...entries.map(([, v]) => v), id);
+    const entries = Object.entries(cols);
+    this.db.query(`UPDATE cards SET ${[...entries.map(([k]) => `${k} = ?`), "updated_at = MAX(?, updated_at + 1)"].join(", ")} WHERE id = ?`).run(...entries.map(([, v]) => v), Date.now(), id);
     return this.get(id);
   }
 

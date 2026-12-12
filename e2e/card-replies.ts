@@ -911,13 +911,33 @@ try {
   const stateSource = (key: string) => `<p>revision</p><script>setTimeout(() => window.fleetCanvas?.setState({ ${key}: "from-${key}" }), 600)</script>`;
   fixture.runtime.cards.updateCardUi(stateCard.id, { canvas: fixture.runtime.canvas.save(stateCard.id, { kind: "html", source: stateSource("oldRevision") }) });
   fixture.runtime.cards.updateCardUi(stateCard.id, { canvas: fixture.runtime.canvas.save(stateCard.id, { kind: "html", source: stateSource("latestRevision") }) });
+  await page.eval(`(() => {
+    window.nativeFetch ??= window.fetch;
+    const send = window.nativeFetch;
+    window.patchAttempts = [];
+    window.stateMessages = [];
+    window.fetch = (url, init) => { if (init && init.method === "PATCH" && String(url).endsWith("/ui-state")) window.patchAttempts.push(JSON.parse(init.body).patch); return send(url, init); };
+    window.addEventListener("message", (event) => { if (event.data && event.data.type === "fleet:state") window.stateMessages.push(event.data.patch); });
+  })()`);
   await openDetail(stateTitle, stateLabel);
   await waitUntil(() => fixture!.runtime.cards.get(stateCard.id)?.cardUi?.uiState["latestRevision"] === "from-latestRevision", "The current Canvas saves its form state");
-  await page.eval(`window.stateMessages = []; window.addEventListener("message", (event) => { if (event.data && event.data.type === "fleet:state") window.stateMessages.push(event.data.patch); })`);
+  assert.equal(await page.eval<boolean>(`window.patchAttempts.some((patch) => "latestRevision" in patch)`), true, "The current revision's edit is sent from the browser");
   await page.clickText("main article button", "v1");
   await page.waitFor(`window.stateMessages.some((patch) => "oldRevision" in patch)`, "The earlier revision emits its real state message");
-  await page.eval(`fetch("/api/cards/${stateCard.id}").then((response) => response.json())`);
+  assert.equal(await page.eval<boolean>(`window.patchAttempts.some((patch) => "oldRevision" in patch)`), false, "An earlier revision of a decision sends no state save");
   assert.equal(fixture.runtime.cards.get(stateCard.id)?.cardUi?.uiState["oldRevision"], undefined, "An earlier Canvas revision cannot write into the active prompt");
+  const plainTitle = "Review the ordinary canvas";
+  const plainCard = fixture.runtime.cards.create({ mate: "firstmate", title: plainTitle, body: "Review the ordinary canvas.", state: "held", holder: "firstmate", cardUi: { actions: [], uiState: {} } });
+  fixture.runtime.cards.updateCardUi(plainCard.id, { canvas: fixture.runtime.canvas.save(plainCard.id, { kind: "html", source: stateSource("oldRevision") }) });
+  fixture.runtime.cards.updateCardUi(plainCard.id, { canvas: fixture.runtime.canvas.save(plainCard.id, { kind: "html", source: stateSource("latestRevision") }) });
+  await page.eval(`window.patchAttempts = []; window.stateMessages = [];`);
+  await page.clickText(`aside [data-card-id="${plainCard.id}"] button[title]`, plainTitle);
+  await waitUntil(() => fixture!.runtime.cards.get(plainCard.id)?.cardUi?.uiState["latestRevision"] === "from-latestRevision", "An ordinary card saves the current Canvas state");
+  await page.clickText("main button", "v1");
+  await page.waitFor(`window.stateMessages.some((patch) => "oldRevision" in patch)`, "The ordinary card's earlier revision emits its real state message");
+  await waitUntil(() => fixture!.runtime.cards.get(plainCard.id)?.cardUi?.uiState["oldRevision"] === "from-oldRevision", "An earlier revision of an ordinary card still persists its edit");
+  assert.equal(await page.eval<boolean>(`window.patchAttempts.some((patch) => "oldRevision" in patch)`), true, "The ordinary edit is sent from the browser");
+  await page.eval(`window.fetch = window.nativeFetch;`);
   const secretHistTitle = "Save the revised secret", secretHistCard = fixture.runtime.cards.create({ mate: "firstmate", title: secretHistTitle, body: "Save the secret.", state: "held", holder: "captain", cardUi: {
     actions: [], uiState: {}, todo: { steps: ["Paste the key"], secretRequest: { scope: "global", name: "HISTORY_SECRET_KEY" } },
   } });
