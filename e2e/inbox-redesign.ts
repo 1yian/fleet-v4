@@ -198,10 +198,13 @@ try {
   await openInbox(page, false);
 
   const initialCount = runtime.cards.listInbox("active").length;
-  await page.getByRole("heading", { level: 2 }).getByRole("button", { name: `${initialCount} cards`, exact: true }).waitFor();
-  await page.getByRole("heading", { level: 2 }).getByRole("button", { name: "1 snoozed", exact: true }).waitFor();
+  const headline = page.getByRole("heading", { level: 2 });
+  await headline.getByText(`${initialCount} cards`, { exact: true }).waitFor();
+  await headline.getByText("1 snoozed", { exact: true }).waitFor();
+  assert.equal(await headline.getByRole("button").count(), 0, "Headline counts are text, not second tab controls");
 
   const pillIcon = (title: string) => page.getByRole("article", { name: title, exact: true }).locator("[data-row-icon]");
+  const glyphByIcon: Record<string, string> = { approve: "lucide-check", reply: "lucide-message-circle", view: "lucide-eye", task: "lucide-list-checks" };
   const expectedIcons: Array<[string, string]> = [
     ["Paste VinSolutions Connect Event secret", "view"],
     [approveCard.title, "task"],
@@ -210,21 +213,27 @@ try {
     [escalatedCard.title, "reply"],
   ];
   for (const [title, icon] of expectedIcons) {
-    assert.equal(await pillIcon(title).getAttribute("data-row-icon"), icon, `Pill of "${title}" must render the icon Jev returned`);
+    const glyphClass = (await pillIcon(title).getAttribute("class")) ?? "";
+    assert(glyphClass.split(/\s+/u).includes(glyphByIcon[icon]!), `Pill of "${title}" must draw the ${glyphByIcon[icon]} glyph for Jev's "${icon}" answer, got "${glyphClass}"`);
   }
   assert.equal(await pillIcon(unclassifiedTitle).count(), 0, "A row Jev could not classify must render no pill icon");
 
+  await page.route("**/api/bootstrap", (route) => route.abort());
   await page.getByRole("button", { name: /^Updated /u }).click();
+  await page.getByRole("button", { name: "Refresh failed - retry", exact: true }).waitFor();
+  await page.unroute("**/api/bootstrap");
+  await page.getByRole("button", { name: "Refresh failed - retry", exact: true }).click();
+  await page.getByRole("button", { name: /^Updated /u }).waitFor();
 
   await page.getByRole("button", { name: "Show less", exact: true }).click();
   assert.equal(await page.locator("main article").count(), 0, "Show less collapses the Inbox list");
   await page.getByRole("button", { name: `Show ${initialCount} cards`, exact: true }).click();
   assert.equal(await page.locator("main article").count(), initialCount, "Show N cards restores the Inbox list");
 
-  await page.getByRole("heading", { level: 2 }).getByRole("button", { name: "1 snoozed", exact: true }).click();
+  await page.getByRole("tab", { name: "Snoozed (1)" }).click();
   await page.getByRole("article", { name: snoozedCard.title, exact: true }).waitFor();
   assert.equal(await pillIcon(snoozedCard.title).count(), 0, "A snoozed row's Open pill must not reuse the stored action icon");
-  await page.getByRole("heading", { level: 2 }).getByRole("button", { name: `${initialCount} cards`, exact: true }).click();
+  await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
 
   const replyRow = page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true });
   await replyRow.getByRole("button", { name: "Not now", exact: true }).click();
@@ -251,6 +260,19 @@ try {
   await escRow.getByLabel("Decision reply").waitFor();
   await escRow.getByRole("button", { name: "Approve", exact: true }).click();
   await page.getByRole("tab", { name: `Needs you (${initialCount - 2})` }).waitFor();
+
+  const pinRow = page.getByRole("article", { name: approveCard.title, exact: true });
+  await pinRow.locator("h3").click();
+  await pinRow.getByRole("switch", { name: "Annotate", exact: true }).click();
+  await pinRow.locator("[data-fleet-openui] h3").click();
+  await page.getByRole("textbox", { name: "Annotation comment" }).fill("Pin that must survive a collapse");
+  await page.getByRole("button", { name: "Add pin", exact: true }).click();
+  await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
+  await pinRow.getByRole("button", { name: "Close", exact: true }).click();
+  await pinRow.getByRole("button", { name: "Approve", exact: true }).click();
+  await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
+  assert.equal(runtime.cards.get(approveCard.id)?.holder, "captain", "A collapsed pill click with an unsent annotation must not resolve the card");
+  await pinRow.getByRole("button", { name: "Close", exact: true }).click();
 
   const draftRow = page.getByRole("article", { name: unclassifiedTitle, exact: true });
   await draftRow.locator("h3").click();

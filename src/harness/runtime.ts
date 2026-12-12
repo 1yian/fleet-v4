@@ -19,7 +19,7 @@ import { primaryCardAction } from "../board/cardActions.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
-  type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type InboxRowIcon, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
+  type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
 } from "../board/types.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
@@ -475,14 +475,8 @@ export class FleetRuntime {
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
         const text = this.scrub(summary?.trim() || card.cardUi?.summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.title);
-        const withSummary = (c: Card): CardUiPayload => ({ ...(c.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: c.cardUi?.uiState ?? {} });
-        const iconInput = this.inboxIconInput(card.title, withSummary(card), false);
-        const rowIcon = await this.pickInboxRowIcon(iconInput);
-        const live = this.cards.get(id);
-        if (live?.state !== "held" || live.holder !== mate) throw new Error("Only the current holder may route this hold.");
-        const liveUi = withSummary(live);
-        const iconCurrent = JSON.stringify(this.inboxIconInput(live.title, liveUi, false)) === JSON.stringify(iconInput);
-        return this.cards.hold(id, "captain", { cardUi: { ...liveUi, rowIcon: iconCurrent ? rowIcon : undefined }, reason: text, by: mate })!;
+        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: card.cardUi?.uiState ?? {}, rowIcon: undefined }, reason: text, by: mate })!;
+        return (await this.attachRowIcon(id)) ?? held;
       },
       emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", args, p.mateId),
       closeCard: (p, cardId, result) => {
@@ -1189,19 +1183,25 @@ export class FleetRuntime {
     };
   }
 
-  private inboxIconInput(title: string, ui: CardUiPayload, hasVisual: boolean) {
+  private inboxIconInput(card: Card) {
+    const ui = card.cardUi;
+    if (!ui) return null;
     return {
-      title: this.scrub(title),
+      title: this.scrub(card.title),
       summary: this.scrub(ui.summary?.trim() || ui.todo?.steps.join(" ") || ""),
       primaryAction: this.scrub(primaryCardAction(ui)?.label ?? "Open"),
-      hasVisual: hasVisual || Boolean(ui.openui || ui.canvas),
+      hasVisual: Boolean(ui.openui || ui.canvas),
       hasTodo: Boolean(ui.todo),
     };
   }
 
-  private async pickInboxRowIcon(input: Parameters<DecisionLayer["classifyInboxRowIcon"]>[0]): Promise<InboxRowIcon | undefined> {
-    const ans = await this.decisions.classifyInboxRowIcon(input);
-    return ans.outcome === "answered" ? ans.value : undefined;
+  private async attachRowIcon(cardId: string): Promise<Card | null> {
+    const card = this.cards.get(cardId), input = card && this.inboxIconInput(card);
+    if (!input) return card;
+    const answer = await this.decisions.classifyInboxRowIcon(input);
+    const live = this.cards.get(cardId);
+    if (answer.outcome !== "answered" || live?.state !== "held" || live.holder !== "captain" || JSON.stringify(this.inboxIconInput(live)) !== JSON.stringify(input)) return live;
+    return this.cards.updateCardUi(cardId, { rowIcon: answer.value }) ?? live;
   }
 
   private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary?: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly todo?: CardTodo; readonly visual?: VisualInput; readonly forceAsk?: boolean }, mateId: string): Promise<ActionReply> {
@@ -1263,44 +1263,34 @@ export class FleetRuntime {
         return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`);
       }
     }
-    const { existing } = targets;
-    const baseUi = proposedUi(existing);
+    const { existing, blockedCards, blockedTargets } = targets;
+    const cardUi = proposedUi(existing);
     if (existing?.state === "done" || existing?.state === "canceled") return fail(`Card ${existing.id} is already closed.`);
     if (args.project !== undefined && !this.configStore.getRepo(args.project)) return fail(`Unknown project '${args.project}'.`);
     if (args.project && existing?.project && existing.project !== args.project) return fail(`Card ${existing.id} already belongs to project '${existing.project}'.`);
     if (args.initiativeId !== undefined && (existing || this.cards.getInitiative(args.initiativeId)?.mate !== mateId)) return fail(existing ? "Use fleet initiative to change an existing card's initiative." : `Initiative ${args.initiativeId} not found for ${mateId}.`);
     if (existing && (existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain"))) return fail("The card must be held by First Mate before emitting.");
-    if (baseUi.openui !== undefined) { const err = validateOpenUi(baseUi.openui); if (err) return fail(err); }
+    if (cardUi.openui !== undefined) { const err = validateOpenUi(cardUi.openui); if (err) return fail(err); }
     if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
-    const hasCanvas = (card: Card | null) => Boolean(cleanCanvas || card?.cardUi?.canvas);
-    const iconInput = this.inboxIconInput(title, baseUi, hasCanvas(existing));
-    const rowIcon = await this.pickInboxRowIcon(iconInput);
-    const liveAfterIcon = readTargets();
-    if (typeof liveAfterIcon === "string") return fail(liveAfterIcon);
-    const liveExisting = liveAfterIcon.existing;
-    if (liveExisting?.state === "done" || liveExisting?.state === "canceled") return fail(`Card ${liveExisting.id} is already closed.`);
-    if (liveExisting && (liveExisting.state !== "held" || (liveExisting.holder !== mateId && liveExisting.holder !== "captain"))) return fail("The card must be held by First Mate before emitting.");
-    const liveUi = proposedUi(liveExisting);
-    const iconCurrent = JSON.stringify(this.inboxIconInput(title, liveUi, hasCanvas(liveExisting))) === JSON.stringify(iconInput);
-    const cardUi: CardUiPayload = { ...liveUi, ...(rowIcon && iconCurrent ? { rowIcon } : {}) };
     const related = [...new Set([...blockIds, ...referencedCards(`${args.title}\n${bodyText}`).filter((id) => id !== targetCardId)])].flatMap((id) => this.cards.get(id) ?? []);
     const linkedProjects = [...new Set(related.map((c) => c.project).filter((p): p is string => Boolean(p)))];
     const linkedInits = [...new Set(related.map((c) => c.initiativeId).filter((i): i is string => Boolean(i)))];
-    const project = args.project ?? liveExisting?.project ?? (linkedProjects.length === 1 ? linkedProjects[0]! : null);
-    const initiativeId = args.initiativeId ?? (liveExisting ? liveExisting.initiativeId : (linkedInits.length === 1 ? linkedInits[0]! : null));
+    const project = args.project ?? existing?.project ?? (linkedProjects.length === 1 ? linkedProjects[0]! : null);
+    const initiativeId = args.initiativeId ?? (existing ? existing.initiativeId : (linkedInits.length === 1 ? linkedInits[0]! : null));
     let card: Card;
-    if (liveExisting) {
-      if (project && !liveExisting.project) this.cards.assignCardProject(liveExisting.id, project);
-      const savedCanvas = cleanCanvas ? this.canvas.save(liveExisting.id, cleanCanvas) : liveExisting.cardUi?.canvas;
-      card = this.cards.hold(liveExisting.id, "captain", { cardUi: { ...cardUi, ...(savedCanvas ? { canvas: savedCanvas } : {}) }, title, searchDescription, reason: bodyText, by: mateId, emitted: true })!;
+    if (existing) {
+      if (project && !existing.project) this.cards.assignCardProject(existing.id, project);
+      const savedCanvas = cleanCanvas ? this.canvas.save(existing.id, cleanCanvas) : existing.cardUi?.canvas;
+      card = this.cards.hold(existing.id, "captain", { cardUi: { ...cardUi, ...(savedCanvas ? { canvas: savedCanvas } : {}) }, title, searchDescription, reason: bodyText, by: mateId, emitted: true })!;
     } else {
-      card = this.cards.create({ mate: mateId, title, searchDescription, body: bodyText, state: "held", holder: "captain", project, initiativeId, cardUi, createdBy: mateId, kindSource: "mate:emit", repeatTargets: liveAfterIcon.blockedTargets, captainMsgId: this.captainAnchorId() });
+      card = this.cards.create({ mate: mateId, title, searchDescription, body: bodyText, state: "held", holder: "captain", project, initiativeId, cardUi, createdBy: mateId, kindSource: "mate:emit", repeatTargets: blockedTargets, captainMsgId: this.captainAnchorId() });
       if (cleanCanvas) {
         const savedCanvas = this.canvas.save(card.id, cleanCanvas);
         card = this.cards.updateCardUi(card.id, { canvas: savedCanvas }) ?? card;
       }
-      for (const b of liveAfterIcon.blockedCards) this.cards.addNeeds(b.id, [card.id]);
+      for (const b of blockedCards) this.cards.addNeeds(b.id, [card.id]);
     }
+    card = (await this.attachRowIcon(card.id)) ?? card;
     return { status: "surfaced", card: card.id, holder: card.holder, title: card.title, ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}), message: `Surfaced ${cleanTodo ? "to-do" : "decision"} card ${card.id} ("${card.title}") to captain Inbox.` };
   }
 

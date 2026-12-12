@@ -127,7 +127,7 @@ function InboxRow({
   }, [openPopover, onTogglePopover]);
 
   const { draft } = useComposerDraft(`card:${card.id}`);
-  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading;
+  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.annotations?.length || !!draft.uploading;
   const primary = primaryCardAction(card.cardUi);
   const secondary = cardActionList(card.cardUi).filter((a) => a.id !== primary?.id);
   const openOnly = snoozedTab || !primary;
@@ -146,7 +146,6 @@ function InboxRow({
         promptId: card.cardUi?.promptId,
         actionId,
         mode: "resolve",
-        uiState: card.cardUi?.uiState ?? {},
       });
     } finally {
       setBusy(false);
@@ -351,6 +350,7 @@ export function InboxView({
   inbox,
   snoozed,
   updatedAt,
+  refreshFailed,
   onRefresh,
   onResolve,
   onSnooze,
@@ -361,6 +361,7 @@ export function InboxView({
   inbox: Card[];
   snoozed: Card[];
   updatedAt: number;
+  refreshFailed: boolean;
   onRefresh: () => Promise<void>;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -422,13 +423,7 @@ export function InboxView({
                   {snoozed.length > 0 && (
                     <>
                       , with{" "}
-                      <button
-                        type="button"
-                        onClick={() => switchTab("snoozed")}
-                        className="inline p-0 border-0 bg-transparent font-inherit text-[var(--inbox-accent)] hover:opacity-80 transition-opacity cursor-pointer"
-                      >
-                        {snoozed.length} snoozed
-                      </button>
+                      <span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span>
                     </>
                   )}
                   .
@@ -436,23 +431,11 @@ export function InboxView({
               ) : (
                 <>
                   You have{" "}
-                  <button
-                    type="button"
-                    onClick={() => switchTab("active")}
-                    className="inline p-0 border-0 bg-transparent font-inherit text-[var(--inbox-accent)] hover:opacity-80 transition-opacity cursor-pointer"
-                  >
-                    {inbox.length} {inbox.length === 1 ? "card" : "cards"}
-                  </button>
+                  <span className="text-[var(--inbox-accent)]">{inbox.length} {inbox.length === 1 ? "card" : "cards"}</span>
                   {snoozed.length > 0 && (
                     <>
                       {" "}and{" "}
-                      <button
-                        type="button"
-                        onClick={() => switchTab("snoozed")}
-                        className="inline p-0 border-0 bg-transparent font-inherit text-[var(--inbox-accent)] hover:opacity-80 transition-opacity cursor-pointer"
-                      >
-                        {snoozed.length} snoozed
-                      </button>
+                      <span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span>
                     </>
                   )}
                   <br className="hidden sm:inline" />
@@ -467,7 +450,7 @@ export function InboxView({
               onClick={() => void handleRefresh()}
               className="fleet-press self-start sm:self-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--inbox-refresh-bg)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] cursor-pointer"
             >
-              <span>{formatUpdatedAgo(updatedAt, now)}</span>
+              <span>{refreshFailed ? "Refresh failed - retry" : formatUpdatedAgo(updatedAt, now)}</span>
               <RefreshCw aria-hidden className={`h-3 w-3 shrink-0 ${refreshing ? "animate-spin" : ""}`} />
             </button>
           </div>

@@ -25,6 +25,8 @@ interface Props {
   onOpenCard?: (cardId: string) => void;
 }
 
+const NO_ANNOTATIONS: CanvasAnnotation[] = [];
+
 export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; reason: string }> = [
   { label: "In 1 hour", durationMs: () => 3600_000, reason: "Deferred 1 hour" },
   { label: "Later today (+3h)", durationMs: () => 3 * 3600_000, reason: "Deferred 3 hours" },
@@ -34,11 +36,10 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
 ];
 
 export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
-  const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
+  const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply, setAnnotations } = composer, annotations = draft.annotations ?? NO_ANNOTATIONS, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
-  const [annotations, setAnnotations] = useState<CanvasAnnotation[]>([]);
   const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
   const [pinDraft, setPinDraft] = useState("");
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
@@ -91,7 +92,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
       ...(pendingPin.quote ? { quote: pendingPin.quote } : {}),
       comment,
     };
-    setAnnotations((prev) => [...prev, next]);
+    setAnnotations([...annotations, next]);
     setPendingPin(null);
     setPinDraft("");
     setFocusedPinId(next.id);
@@ -111,10 +112,10 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
         uiState: override?.uiState ?? localUiState,
         ...(pins.length ? { annotations: pins } : {}),
       });
-      setAnnotations([]);
       setPendingPin(null);
       setPinDraft("");
-      if (!compact && !override) setReply("", draft, { files: [] });
+      if (!compact && !override) setReply("", draft, { files: [], annotations: [] });
+      else setAnnotations([]);
     } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
@@ -304,7 +305,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
               if (selectVisualPin.current) selectVisualPin.current(p);
               else setFocusedPinId(p.id);
             }}
-            onRemovePin={(id) => setAnnotations((prev) => prev.filter((p) => p.id !== id))}
+            onRemovePin={(id) => setAnnotations(annotations.filter((p) => p.id !== id))}
             onClearAll={() => setAnnotations([])}
           />
         )}

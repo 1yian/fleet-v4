@@ -52,7 +52,7 @@ export function App() {
   const navigationPrefs = useNavigationPrefs(), [chatHistory, setChatHistory] = useState<Record<string, ChatTranscript>>({});
   const oldest = useRef<Record<string, string>>({}), [hasEarlier, setHasEarlier] = useState<Record<string, boolean>>({});
   const activeView = useRef(view); activeView.current = view;
-  const patches = useRef<LiveBusEvent[] | null>(null), [refreshTick, setRefreshTick] = useState(0), [boardUpdatedAt, setBoardUpdatedAt] = useState(Date.now), [charterRevision, setCharterRevision] = useState(0);
+  const patches = useRef<LiveBusEvent[] | null>(null), [refreshTick, setRefreshTick] = useState(0), [boardUpdatedAt, setBoardUpdatedAt] = useState(Date.now), [boardRefreshFailed, setBoardRefreshFailed] = useState(false), [charterRevision, setCharterRevision] = useState(0);
 
   const snapshotRequest = useRef(0);
   const refreshBootstrap = useCallback(async () => {
@@ -60,8 +60,8 @@ export function App() {
     try {
       const b = await api.bootstrap();
       if (reqId !== snapshotRequest.current) return;
-      setData((patches.current ?? []).reduce(patchBoard, b)); patches.current = null; setError(null); setRefreshTick((t) => t + 1); setBoardUpdatedAt(Date.now());
-    } catch (err) { if (reqId === snapshotRequest.current) { patches.current = null; setError(err instanceof Error ? err.message : String(err)); } }
+      setData((patches.current ?? []).reduce(patchBoard, b)); patches.current = null; setError(null); setRefreshTick((t) => t + 1); setBoardUpdatedAt(Date.now()); setBoardRefreshFailed(false);
+    } catch (err) { if (reqId === snapshotRequest.current) { patches.current = null; setBoardRefreshFailed(true); setError(err instanceof Error ? err.message : String(err)); } }
   }, []);
 
   const chatRequests = useRef<Record<string, number>>({});
@@ -197,7 +197,7 @@ export function App() {
             <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
               {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} previousReplyTs={chatHistory[activeMateId]?.previousReplyTs} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments) => handleSendChat(activeMateId, text, attachments)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
-              {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} updatedAt={boardUpdatedAt} onRefresh={refreshBootstrap} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
+              {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} updatedAt={boardUpdatedAt} refreshFailed={boardRefreshFailed} onRefresh={refreshBootstrap} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "routines" && <RoutinesView routines={data.triggers} lanes={data.config.lanes} />}
               {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} cardId={view.cardId} refreshTick={refreshTick} onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={openCard} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onOpenLane={(laneId) => selectView({ kind: "chat", mateId: laneId })} onToggleTheme={setTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
