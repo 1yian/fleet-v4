@@ -8,7 +8,7 @@ import { displayText } from "../../../src/attachments.ts";
 import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
 import { VoiceMic, type VoiceMicHandle, type VoicePhase } from "./VoiceMic.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { CanvasAnnotation, CaptainAnswer, CaptainDecision, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, StructuredAction, VisualPayload } from "../types.ts";
+import type { CanvasAnnotation, CaptainAnswer, CaptainDecision, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, StructuredAction } from "../types.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
@@ -18,7 +18,7 @@ import { bindInlineDecisions, placeDecisions, type ResolvedDecision } from "../i
 interface ChatProps {
   mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; captainDecisions?: CaptainDecision[]; previousReplyTs?: number; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
   streamKey?: string; composerKey?: `chat:${string}` | `card:${string}`; onStop?: () => void;
-  header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: Array<{ ts: number; element: ReactElement }>;
+  header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
   onSend: (text: string, attachments?: string[]) => Promise<void>;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
@@ -30,7 +30,7 @@ interface ChatProps {
   onOpenSettings?: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
   onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
 }
-export type FleetNav = Partial<Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">>;
+type FleetNav = Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">;
 type DecisionHandlers = Pick<ChatProps, "onResolveCard" | "onSnoozeCard" | "onUnsnoozeCard" | "onCardUiState" | "onOpenCard">;
 type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
 const renderDecisionCard = (d: ResolvedDecision, h: DecisionHandlers) => (
@@ -52,7 +52,7 @@ function MarkdownDiv({ node, children, ...props }: React.ComponentProps<"div"> &
   return decision && context ? <div className="fleet-inline-decision py-1">{renderDecisionCard(decision, context.handlers)}</div> : <div {...props}>{children}</div>;
 }
 
-export const MarkdownProse = memo(function MarkdownProse({ text, streaming = false, placement, decisionHandlers }: { text: string; streaming?: boolean; placement?: ReturnType<typeof placeDecisions>; decisionHandlers?: DecisionHandlers }) {
+const MarkdownProse = memo(function MarkdownProse({ text, streaming = false, placement, decisionHandlers }: { text: string; streaming?: boolean; placement?: ReturnType<typeof placeDecisions>; decisionHandlers?: DecisionHandlers }) {
   if (streaming) return <div className="fleet-prose whitespace-pre-wrap break-words">{text}<span className="fleet-streaming-dot" aria-hidden="true" /></div>;
   return <MarkdownDecisions.Provider value={placement && decisionHandlers ? { placements: placement.placements, handlers: decisionHandlers } : null}><div className="fleet-prose"><ReactMarkdown remarkPlugins={placement ? [remarkGfm, placement.plugin] : [remarkGfm]} components={{
     div: MarkdownDiv,
@@ -87,9 +87,9 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
 }
 
 const ActivityChoices = createContext<Set<number> | null>(null);
-export function ActivityTranscript({ children }: { children: React.ReactNode }) { const [choices] = useState(() => new Set<number>()); return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>; }
+function ActivityTranscript({ children }: { children: React.ReactNode }) { const [choices] = useState(() => new Set<number>()); return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>; }
 
-export function ActivityDrawer({ thinking, thinkingActive, tools = [], hiddenSummaries, durationMs, startedAt, live, now = Date.now }: { thinking?: string; thinkingActive?: boolean; tools?: ChatToolTrace[]; hiddenSummaries?: ReadonlySet<string>; durationMs?: number; startedAt?: number; live?: boolean; now?: () => number }) {
+function ActivityDrawer({ thinking, thinkingActive, tools = [], hiddenSummaries, durationMs, startedAt, live, now = Date.now }: { thinking?: string; thinkingActive?: boolean; tools?: ChatToolTrace[]; hiddenSummaries?: ReadonlySet<string>; durationMs?: number; startedAt?: number; live?: boolean; now?: () => number }) {
   const choices = useContext(ActivityChoices), [open, setOpen] = useState(() => startedAt !== undefined && !!choices?.has(startedAt)), [elapsed, setElapsed] = useState(0), boxRef = useRef<HTMLDivElement>(null);
   const hasThinking = Boolean(thinking?.trim()), hasTools = tools.length > 0;
   useEffect(() => { if (!live || !startedAt) return; const tick = () => setElapsed(Math.max(0, now() - startedAt)); tick(); const t = window.setInterval(tick, 250); return () => window.clearInterval(t); }, [live, startedAt, now]);
@@ -118,7 +118,7 @@ function splitTools(tools: ChatToolTrace[] = []) {
   return { fleet, other, hiddenSummaries };
 }
 
-export function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTool & FleetNav) {
+function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTool & FleetNav) {
   const [open, setOpen] = useState(false);
   return <div className="my-2.5">
     <div className="flex flex-wrap items-center gap-1.5">
@@ -145,6 +145,20 @@ function formatChatAnnotations(annotations: CanvasAnnotation[], reply?: string, 
   return lines.join("\n");
 }
 
+function chatVisual({ openui, canvas, uiState }: NonNullable<ChatMessage["ui"]>, mateName?: string, onSend?: ChatProps["onSend"], onStateChange?: (p: Record<string, unknown>) => void, partId?: string) {
+  const prefix = partId === undefined ? "" : partId + "/";
+  return <GenerativeUI
+    key={partId}
+    openui={openui}
+    canvas={canvas}
+    uiState={prefix ? Object.fromEntries(Object.entries(uiState ?? {}).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), v])) : uiState}
+    onStateChange={(patch) => onStateChange?.(prefix ? Object.fromEntries(Object.entries(patch).map(([k, v]) => [prefix + k, v])) : patch)}
+    annotatable={Boolean(onSend)}
+    targetMateLabel={mateName ?? "First Mate"}
+    onIterate={onSend ? async ({ annotations, reply, uiState }) => { await onSend(formatChatAnnotations(annotations, reply, uiState)); } : undefined}
+  />;
+}
+
 function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateName, onSend, inlineDecisions, decisionHandlers }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean; mateName?: string; onSend?: ChatProps["onSend"]; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers }) {
   const refs = new Set(blocks.flatMap((b) => (b.type === "tools" ? [b.callId] : []))), anchor = (t: ChatToolTrace) => t.parentCallId ?? t.id, chips = (tools: FleetTool[]) => tools.map((f) => <FleetToolChips key={f.tool.id} {...f} {...nav} />);
   const renderedDecisions = new Set<number>();
@@ -157,33 +171,23 @@ function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateNa
     }) : undefined;
     return <MarkdownProse key={key} text={rawText} streaming={streaming} placement={placement} decisionHandlers={decisionHandlers} />;
   };
-  const renderVisual = (partId: string, payload: VisualPayload) => (
-    <GenerativeUI
-      key={partId}
-      openui={payload.openui}
-      canvas={payload.canvas}
-      uiState={Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(partId + "/")).map(([k, v]) => [k.slice(partId.length + 1), v]))}
-      onStateChange={(p) => patch?.(Object.fromEntries(Object.entries(p).map(([k, v]) => [partId + "/" + k, v])))}
-      annotatable={Boolean(onSend)}
-      targetMateLabel={mateName ?? "First Mate"}
-      onIterate={onSend ? async ({ annotations, reply, uiState }) => { await onSend(formatChatAnnotations(annotations, reply, uiState)); } : undefined}
-    />
-  );
   return <div className="space-y-3">
     {chips(fleet.filter(({ tool }) => !refs.has(anchor(tool))))}
     {blocks.map((b, i) => b.type === "tools" ? (() => { const t = fleet.filter(({ tool }) => anchor(tool) === b.callId); return t.length ? <div key={b.callId}>{chips(t)}</div> : null; })()
-      : b.type === "visual" ? renderVisual(b.partId, b.payload)
+      : b.type === "visual" ? chatVisual({ ...b.payload, uiState: state }, mateName, onSend, patch, b.partId)
       : b.type === "text" ? renderProse(b.text, b.partId ?? i) : null)}
     {text ? renderProse(text, "tail", live) : null}
   </div>;
 }
+
+const summaryStyle = "-mx-1.5 flex min-w-0 cursor-pointer list-none flex-nowrap items-center gap-x-1 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-muted)] sm:py-0.5 [&::-webkit-details-marker]:hidden";
 
 function FleetWakeRow({ msg, wake, mateName, enter }: { msg: ChatMessage; wake: NonNullable<ChatMessage["fleetWake"]>; mateName: string; enter: string }) {
   const status = wake.status === "screening" ? "Screening" : wake.status === "pending" ? "Delivering" : wake.status === "skipped" ? "Skipped" : `Delivered to ${mateName}`;
   const firstNote = msg.text.split("\n", 1)[0]?.replace(/^- /u, "");
   return <div className={`space-y-1 ${enter}`}>
     <details data-fleet-wake className="group/wake text-[11.5px] leading-5 text-[var(--text-muted)]/80">
-      <summary className="-mx-1.5 flex min-w-0 cursor-pointer list-none flex-nowrap items-center gap-x-1 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-muted)] group-open/wake:text-[var(--text-muted)] sm:py-0.5 [&::-webkit-details-marker]:hidden">
+      <summary className={`${summaryStyle} group-open/wake:text-[var(--text-muted)]`}>
         <ChevronRight aria-hidden="true" className="mr-0.5 size-3 shrink-0 opacity-65 transition-transform duration-150 group-open/wake:rotate-90" />
         <span className="shrink-0">Fleet wake</span>
         <span className="shrink-0 before:mr-1 before:content-['·'] before:opacity-60">{status}</span>
@@ -199,13 +203,6 @@ function FleetWakeRow({ msg, wake, mateName, enter }: { msg: ChatMessage; wake: 
   </div>;
 }
 
-function cardDecisionDisplay(msg: ChatMessage) {
-  if (!msg.cardReply?.kind) return null;
-  const body = displayText(msg.text, msg.attachments ?? []);
-  const label = msg.cardReply.kind === "picked" ? "You picked:" : "You decided:";
-  return { label, body };
-}
-
 const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
   ? (m.id.endsWith("-card") && !!m.cardId && m.text.startsWith(`Dispatched ${m.cardId}: `)) || m.text.startsWith("Background board update for ")
   : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
@@ -217,44 +214,29 @@ const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOp
     return <div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div>;
   }
   if (msg.role === "user") {
-    const decision = cardDecisionDisplay(msg);
-    const body = decision ? decision.body : displayText(msg.text, msg.attachments ?? []);
+    const reply = msg.cardReply;
+    const body = displayText(msg.text, msg.attachments ?? []);
     return <div className={`group flex flex-col items-end ${enter}`}>
       <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">
-        {decision ? (
-          <>
-            <div><span className="font-medium text-[var(--text-secondary)]">{decision.label}</span>{body ? ` ${body}` : ""}</div>
-            <AttachmentChips files={msg.attachments} />
-            <div className="mt-1 whitespace-normal text-[11.5px] leading-snug text-[var(--text-muted)] [overflow-wrap:anywhere]">
-              <span className="font-mono">{msg.cardReply!.id}</span> · {msg.cardReply!.title}
-            </div>
-          </>
-        ) : (
-          <>
-            {msg.cardReply && <div className="mb-1 text-[11.5px] font-medium leading-snug text-[var(--text-secondary)]">From card {msg.cardReply.id} · {msg.cardReply.title}</div>}
-            {body}<AttachmentChips files={msg.attachments} />
-          </>
-        )}
+        {reply && !reply.kind && <div className="mb-1 text-[11.5px] font-medium leading-snug text-[var(--text-secondary)]">From card {reply.id} · {reply.title}</div>}
+        {reply?.kind
+          ? <div><span className="font-medium text-[var(--text-secondary)]">{reply.kind === "picked" ? "You picked:" : "You decided:"}</span>{body ? ` ${body}` : ""}</div>
+          : body}
+        <AttachmentChips files={msg.attachments} />
+        {reply?.kind && <div className="mt-1 whitespace-normal text-[11.5px] leading-snug text-[var(--text-muted)] [overflow-wrap:anywhere]">
+          <span className="font-mono">{reply.id}</span> · {reply.title}
+        </div>}
       </div>
-      {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{(msg.delivery === "steer" || msg.delivery === "followUp") && <button type="button" className="ml-2 underline" onClick={() => void api.withdrawChat(msg.mateId, msg.id)}>Remove</button>}</small>}
+      {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{isPendingDelivery(msg) && <button type="button" className="ml-2 underline" onClick={() => void api.withdrawChat(msg.mateId, msg.id)}>Remove</button>}</small>}
       <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
     </div>;
   }
   const copy = msgCopyText(msg), time = fmtTime(msg.ts);
+  const patch = (p: Record<string, unknown>) => void onChatUiState?.(msg.id, p);
   const { fleet, other, hiddenSummaries } = splitTools(msg.tools);
   return <div className={`group space-y-3 ${enter}`}>
-    <div><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} /><TurnContent fleet={fleet} blocks={msg.turnContent} state={msg.ui?.uiState} patch={(p) => void onChatUiState?.(msg.id, p)} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} mateName={mateName} onSend={onSend} inlineDecisions={inlineDecisions} decisionHandlers={decisionHandlers} /></div>
-    {(msg.ui?.openui || msg.ui?.canvas) && (
-      <GenerativeUI
-        openui={msg.ui.openui}
-        canvas={msg.ui.canvas}
-        uiState={msg.ui.uiState}
-        onStateChange={(p) => void onChatUiState?.(msg.id, p)}
-        annotatable={Boolean(onSend)}
-        targetMateLabel={mateName}
-        onIterate={onSend ? async ({ annotations, reply, uiState }) => { await onSend(formatChatAnnotations(annotations, reply, uiState)); } : undefined}
-      />
-    )}
+    <div><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} /><TurnContent fleet={fleet} blocks={msg.turnContent} state={msg.ui?.uiState} patch={patch} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} mateName={mateName} onSend={onSend} inlineDecisions={inlineDecisions} decisionHandlers={decisionHandlers} /></div>
+    {(msg.ui?.openui || msg.ui?.canvas) && chatVisual(msg.ui, mateName, onSend, patch)}
     {copy && <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}><CopyButton text={copy} label="Copy response" compact />{time && <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">{time}</span>}</div>}
   </div>;
 });
@@ -264,7 +246,7 @@ function FleetActivityGroup({ messages, children }: { messages: ChatMessage[]; c
   const label = wakes.length ? `${wakes.length} Fleet ${wakes.length === 1 ? "wake" : "wakes"} · ${skipped} skipped` : "Background activity";
   const time = chatTime.formatRange(messages[0]!.ts, messages.at(-1)!.ts).replace(/\s*\u2013\s*/gu, "-");
   return <details data-fleet-activity className="group/activity text-[11.5px] leading-5 text-[var(--text-muted)]/80">
-    <summary className="-mx-1.5 flex min-w-0 cursor-pointer list-none flex-nowrap items-center gap-x-1 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-muted)] group-open/activity:text-[var(--text-muted)] sm:py-0.5 [&::-webkit-details-marker]:hidden">
+    <summary className={`${summaryStyle} group-open/activity:text-[var(--text-muted)]`}>
       <ChevronRight aria-hidden="true" className="mr-0.5 size-3 shrink-0 opacity-65 transition-transform duration-150 group-open/activity:rotate-90" />
       <span className="min-w-0 truncate">{label}</span>
       <span className="ml-auto shrink-0 pl-1.5 text-[11px] tabular-nums opacity-85">{time}</span>
@@ -273,7 +255,7 @@ function FleetActivityGroup({ messages, children }: { messages: ChatMessage[]; c
   </details>;
 }
 
-type DecisionRow = { ts: number; element: React.ReactElement };
+type DecisionRow = { ts: number; element: ReactElement };
 const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, mateId, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string } & Pick<ChatProps, "mateId" | "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
   const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
   const render = (msg: ChatMessage) => <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} inlineDecisions={inlineByMessage.get(msg.id)} decisionHandlers={decisionHandlers} {...rest} />;
@@ -299,8 +281,6 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
   return output;
 });
 
-const composerAction = (busy: boolean, text: string, trigger: "button" | "enter" | "escape" = "button") => trigger === "escape" ? (busy ? "stop" : "none") : text.trim() ? "send" : busy && trigger === "button" ? "stop" : "none";
-
 function MateReply({ streamKey, ...nav }: { streamKey: string } & FleetNav) {
   const s = useMateStream(streamKey, (state) => state);
   if (!s?.busy) return null;
@@ -314,8 +294,9 @@ function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: Return
   const dictating = voice !== "idle", voiceSend = voice === "recording", input = draft.text;
   const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => { textarea.current = el; restoreCursor(el); }, [restoreCursor]);
   useEffect(() => { const el = textarea.current; if (!el || CSS.supports("field-sizing", "content")) return; el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; }, [input]);
-  const content = draft.files?.length ? "attachment" : draft.text;
-  const action = voiceSend ? "send" : composerAction(chat.busy, dictating ? "" : content), stopping = action === "stop";
+  const trimmed = input.trim();
+  const canSend = voiceSend || (!dictating && (!!trimmed || !!draft.files?.length));
+  const stopping = chat.busy && !canSend;
   const submit = async (text: string, files: string[] | undefined, restore: () => void) => {
     setSendError(undefined); onSubmit();
     try { await chat.onSend(text, files); } catch (err) {
@@ -326,19 +307,17 @@ function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: Return
   return <form onSubmit={(e) => {
     e.preventDefault();
     if (voiceSend) { voiceMic.current?.send(); return; }
-    if (dictating) return;
-    const trimmed = draft.text.trim();
-    if ((!trimmed && !draft.files?.length) || draft.uploading || !setDraft("", draft, { files: [], error: undefined })) return;
+    if (!canSend || draft.uploading || !setDraft("", draft, { files: [], error: undefined })) return;
     void submit(trimmed, draft.files?.map(f => f.id), () => restoreFailedSend(draft));
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
     {sendError && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError}</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
-    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (voiceSend || (!dictating && composerAction(chat.busy, content, "enter") === "send")) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={`Message ${chat.label}`} placeholder={`Message ${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
+    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={`Message ${chat.label}`} placeholder={`Message ${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
       <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={text => void submit(text, undefined, () => composer.appendTranscript(text))} /></div>
       {voiceSend && chat.busy && <button type="button" onClick={stopChat} aria-label="Stop reply" title="Stop reply (Esc)" className="fleet-press grid size-11 sm:size-9 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"><span aria-hidden="true" className="size-3 rounded-[2px] bg-current" /></button>}
-      <button type={stopping ? "button" : "submit"} onClick={stopping ? stopChat : undefined} disabled={action === "none" || (!voiceSend && !stopping && !!draft.uploading)} aria-label={stopping ? "Stop" : voiceSend ? "Send dictated message" : "Send message"} aria-keyshortcuts={stopping ? "Escape" : "Enter"} title={stopping ? "Stop (Esc)" : voiceSend ? "Stop recording and send (Enter)" : chat.busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"} className="fleet-press grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer">
+      <button type={stopping ? "button" : "submit"} onClick={stopping ? stopChat : undefined} disabled={!stopping && !voiceSend && (!canSend || !!draft.uploading)} aria-label={stopping ? "Stop" : voiceSend ? "Send dictated message" : "Send message"} aria-keyshortcuts={stopping ? "Escape" : "Enter"} title={stopping ? "Stop (Esc)" : voiceSend ? "Stop recording and send (Enter)" : chat.busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"} className="fleet-press grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer">
         <ArrowUp aria-hidden="true" className={`col-start-1 row-start-1 h-4.5 w-4.5 transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-0" : "opacity-100"}`} />
         <span aria-hidden="true" className={`col-start-1 row-start-1 h-3 w-3 rounded-[2px] bg-current transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-100" : "opacity-0"}`} />
       </button>
@@ -401,7 +380,7 @@ export function ChatView(p: ChatProps) {
   const defaultStop = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
   const stopChat = p.onStop ?? defaultStop;
   useEffect(() => {
-    if (composerAction(busy, "", "escape") !== "stop") return;
+    if (!busy) return;
     const onKeyDown = (e: KeyboardEvent) => { if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || (e.target !== document.body && !(e.target instanceof Node && chatRef.current?.contains(e.target)))) return; e.preventDefault(); stopChat(); };
     window.addEventListener("keydown", onKeyDown); return () => window.removeEventListener("keydown", onKeyDown);
   }, [busy, stopChat]);
@@ -434,7 +413,7 @@ export function ChatView(p: ChatProps) {
             {isFirstMate ? (
               projectCount === 0
                 ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">No projects connected yet. Tell me a repo name or URL to clone one in, or <button type="button" onClick={() => p.onOpenSettings?.("projects")} className="text-[var(--text-primary)] underline underline-offset-4 hover:text-[var(--brand)] transition-colors cursor-pointer">configure in Settings</button>.</p>
-                : <p className="text-[14.5px] text-[var(--text-muted)]">{projectCount} {projectCount === 1 ? "project" : "projects"} across {machineCount} {machineCount === 1 ? "machine" : "machines"}.</p>
+                : <p className="text-[14.5px] text-[var(--text-muted)]">{projectLabel} across {machineLabel}.</p>
             ) : (
               <p className="text-[14.5px] text-[var(--text-muted)]">Start a conversation with {p.mateName}.</p>
             )}
