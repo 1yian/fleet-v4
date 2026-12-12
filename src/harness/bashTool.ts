@@ -23,16 +23,9 @@ const EXIT_STDIO_GRACE_MS = 150;
 const MAX_JOBS_PER_CONV = 16;
 const EXITED_JOB_TTL_MS = 10 * 60_000;
 
-export interface BashPolicyConfig {
-  readonly defaultTimeoutSeconds: number;
-  readonly maxTimeoutSeconds: number;
-  readonly idleYieldSeconds: number;
-  readonly anthropicCacheYieldSeconds: number;
-  readonly otherCacheYieldSeconds: number;
-  readonly leaseReserveSeconds: number;
-}
+export type BashPolicyConfig = Readonly<typeof DEFAULT_BASH_POLICY>;
 
-export const DEFAULT_BASH_POLICY: BashPolicyConfig = {
+export const DEFAULT_BASH_POLICY = {
   defaultTimeoutSeconds: DEFAULT_BASH_TIMEOUT_SECONDS,
   maxTimeoutSeconds: MAX_BASH_TIMEOUT_SECONDS,
   idleYieldSeconds: DEFAULT_IDLE_YIELD_SECONDS,
@@ -119,21 +112,11 @@ function resolveLocalBash(): string {
   return Bun.which("bash") ?? "/bin/sh";
 }
 
-function isAnthropicProvider(provider: string | undefined): boolean {
-  if (!provider) return false;
-  const lower = provider.toLowerCase();
-  return lower.includes("anthropic") || lower.includes("claude");
-}
-
-function validatePositiveSeconds(value: number | undefined, label: string, maxSeconds: number): void {
+function validateSeconds(value: number | undefined, label: "timeout" | "wait", maxSeconds: number): void {
   if (value === undefined) return;
-  if (!Number.isFinite(value) || value <= 0) throw new Error(`Invalid ${label}: must be a finite positive number of seconds`);
-  if (value > maxSeconds) throw new Error(`Invalid ${label}: maximum is ${maxSeconds} seconds`);
-}
-
-function validateNonNegativeSeconds(value: number | undefined, label: string, maxSeconds: number): void {
-  if (value === undefined) return;
-  if (!Number.isFinite(value) || value < 0) throw new Error(`Invalid ${label}: must be a finite non-negative number of seconds`);
+  if (!Number.isFinite(value) || value < 0 || (label === "timeout" && value === 0)) {
+    throw new Error(`Invalid ${label}: must be a finite ${label === "timeout" ? "positive" : "non-negative"} number of seconds`);
+  }
   if (value > maxSeconds) throw new Error(`Invalid ${label}: maximum is ${maxSeconds} seconds`);
 }
 
@@ -145,25 +128,22 @@ export function resolveBashPolicy(input: {
   readonly config?: Partial<BashPolicyConfig>;
 }): ResolvedBashPlan {
   const cfg: BashPolicyConfig = { ...DEFAULT_BASH_POLICY, ...input.config };
-  validatePositiveSeconds(input.explicitTimeout, "timeout", cfg.maxTimeoutSeconds);
-  validateNonNegativeSeconds(input.explicitWait, "wait", cfg.maxTimeoutSeconds);
+  validateSeconds(input.explicitTimeout, "timeout", cfg.maxTimeoutSeconds);
+  validateSeconds(input.explicitWait, "wait", cfg.maxTimeoutSeconds);
 
   const hardTimeoutSeconds = input.explicitTimeout ?? cfg.defaultTimeoutSeconds;
-  const cacheYieldSeconds = isAnthropicProvider(input.provider) ? cfg.anthropicCacheYieldSeconds : cfg.otherCacheYieldSeconds;
-  const desiredWait = input.explicitWait !== undefined ? Math.min(input.explicitWait, cacheYieldSeconds) : cacheYieldSeconds;
-  let waitSliceSeconds = desiredWait;
-  let waitSliceReason: ResolvedBashPlan["waitSliceReason"] =
-    input.explicitWait !== undefined && input.explicitWait < cacheYieldSeconds ? "wait_slice" : "cache_window";
-  let clampedByLease = false;
+  const provider = input.provider?.toLowerCase();
+  const cache = provider?.includes("anthropic") || provider?.includes("claude") ? cfg.anthropicCacheYieldSeconds : cfg.otherCacheYieldSeconds;
+  const wait = input.explicitWait ?? cache;
+  let waitSliceSeconds = Math.min(wait, cache);
+  let waitSliceReason: ResolvedBashPlan["waitSliceReason"] = wait < cache ? "wait_slice" : "cache_window";
 
   if (input.remainingLeaseMs !== undefined && Number.isFinite(input.remainingLeaseMs)) {
-    const remainingSec = Math.max(0.05, input.remainingLeaseMs / 1000);
-    const reserve = Math.min(cfg.leaseReserveSeconds, remainingSec / 3);
-    const leaseBudget = Math.max(0.05, remainingSec - reserve);
-    if (waitSliceSeconds > leaseBudget) {
-      waitSliceSeconds = leaseBudget;
+    const remaining = Math.max(0.05, input.remainingLeaseMs / 1000);
+    const budget = Math.max(0.05, remaining - Math.min(cfg.leaseReserveSeconds, remaining / 3));
+    if (waitSliceSeconds > budget) {
+      waitSliceSeconds = budget;
       waitSliceReason = "lease_budget";
-      clampedByLease = true;
     }
   }
 
@@ -171,14 +151,13 @@ export function resolveBashPolicy(input: {
   const idleCandidate = shouldIdleYield && cfg.idleYieldSeconds > 0 ? cfg.idleYieldSeconds : null;
   const idleYieldSeconds = idleCandidate !== null && idleCandidate < Math.min(hardTimeoutSeconds, waitSliceSeconds) ? idleCandidate : null;
 
-  return { hardTimeoutSeconds, waitSliceSeconds, waitSliceReason, idleYieldSeconds, clampedByLease };
+  return { hardTimeoutSeconds, waitSliceSeconds, waitSliceReason, idleYieldSeconds, clampedByLease: waitSliceReason === "lease_budget" };
 }
 
 class TailBuffer {
   private chunks: string[] = [];
   private bytes = 0;
   private lines = 0;
-  truncated = false;
 
   push(text: string): void {
     if (!text) return;
@@ -189,20 +168,15 @@ class TailBuffer {
       const removed = this.chunks.shift()!;
       this.bytes -= Buffer.byteLength(removed, "utf8");
       for (let i = removed.indexOf("\n"); i !== -1; i = removed.indexOf("\n", i + 1)) this.lines--;
-      this.truncated = true;
     }
     if (this.chunks.length === 1 && this.bytes > DEFAULT_MAX_BYTES) {
-      const only = this.chunks[0]!;
-      const buf = Buffer.from(only, "utf8");
-      this.chunks[0] = buf.subarray(Math.max(0, buf.byteLength - DEFAULT_MAX_BYTES)).toString("utf8");
+      this.chunks[0] = Buffer.from(this.chunks[0]!).subarray(-DEFAULT_MAX_BYTES).toString();
       this.bytes = Buffer.byteLength(this.chunks[0], "utf8");
-      this.truncated = true;
     }
   }
 
   drain(): string {
-    if (!this.chunks.length) return "";
-    const out = this.chunks.join("");
+    const out = this.peek();
     this.chunks = [];
     this.bytes = 0;
     this.lines = 0;
@@ -220,12 +194,9 @@ interface Waiter {
 }
 
 class ShellJob {
-  readonly id: string;
-  readonly convId: string;
-  readonly command: string;
   readonly isRemote: boolean;
-  readonly startedAt: number;
-  lastOutputAt: number;
+  readonly startedAt = Date.now();
+  lastOutputAt = this.startedAt;
   hardDeadlineAt: number;
   status: "running" | "exited" | "timed_out" | "killed" = "running";
   exitCode: number | null = null;
@@ -235,9 +206,9 @@ class ShellJob {
   spawnError: Error | undefined;
   pipesHeldOpenAfterExit = false;
 
-  private child: ChildProcess | null = null;
-  private hardTimer: ReturnType<typeof setTimeout> | null = null;
-  private exitGraceTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly child?: ChildProcess;
+  private hardTimer?: ReturnType<typeof setTimeout>;
+  private exitGraceTimer?: ReturnType<typeof setTimeout>;
   private waiter: Waiter | null = null;
   private readonly unread = new TailBuffer();
   private readonly recentTail = new TailBuffer();
@@ -245,56 +216,24 @@ class ShellJob {
   private spillStream: WriteStream | null = null;
   private spillBytes = 0;
   private spillLines = 0;
-  private settled = false;
-  private exited = false;
-  private stdoutEnded = false;
-  private stderrEnded = false;
-  private rawExitCode: number | null = null;
-  private rawExitSignal: NodeJS.Signals | null = null;
-  private exitResolvers: Array<() => void> = [];
-  private onProgress?: () => void;
+  private readonly exit = Promise.withResolvers<void>();
+  onProgress?: () => void;
 
-  constructor(opts: {
-    readonly id: string;
-    readonly convId: string;
-    readonly command: string;
-    readonly execCtx: BashExecutionContext;
-    readonly hardTimeoutSeconds: number;
-  }) {
-    this.id = opts.id;
-    this.convId = opts.convId;
-    this.command = opts.command;
-    this.isRemote = Boolean(opts.execCtx.sshHost?.sshTarget);
-    this.startedAt = Date.now();
-    this.lastOutputAt = this.startedAt;
-    this.hardDeadlineAt = this.startedAt + Math.round(opts.hardTimeoutSeconds * 1000);
-    this.onProgress = opts.execCtx.onProgress;
+  constructor(readonly id: string, command: string, ctx: BashExecutionContext, hardTimeoutSeconds: number) {
+    const { sshHost, cwd } = ctx;
+    this.isRemote = Boolean(sshHost?.sshTarget);
+    this.hardDeadlineAt = this.startedAt + Math.round(hardTimeoutSeconds * 1000);
+    this.onProgress = ctx.onProgress;
 
-    const mergedEnv: Record<string, string> = { ...NON_INTERACTIVE_ENV_DEFAULTS, ...opts.execCtx.env };
-    let program: string;
-    let args: string[];
-    let spawnCwd: string | undefined;
-    let spawnEnv: NodeJS.ProcessEnv;
-
-    if (opts.execCtx.sshHost?.sshTarget) {
-      const shimsExpr = `${resolveRemotePathExpr(opts.execCtx.sshHost.fleetHome)}/shims/worker`;
-      const wrapped = `export PATH=${shimsExpr}:"$PATH"; ${opts.command}`;
-      const inv = buildHostShellInvocation(opts.execCtx.sshHost, wrapped, { cwd: opts.execCtx.cwd, env: mergedEnv });
-      program = inv.argv[0]!;
-      args = inv.argv.slice(1);
-      spawnCwd = undefined;
-      spawnEnv = process.env;
-    } else {
-      program = resolveLocalBash();
-      args = ["-c", opts.command];
-      spawnCwd = opts.execCtx.cwd;
-      spawnEnv = mergedEnv;
-    }
+    const env = { ...NON_INTERACTIVE_ENV_DEFAULTS, ...ctx.env };
+    const inv = sshHost?.sshTarget
+      ? buildHostShellInvocation(sshHost, `export PATH=${resolveRemotePathExpr(sshHost.fleetHome)}/shims/worker:"$PATH"; ${command}`, { cwd, env })
+      : { argv: [resolveLocalBash(), "-c", command], cwd, env };
 
     try {
-      this.child = spawn(program, args, {
-        cwd: spawnCwd,
-        env: spawnEnv,
+      this.child = spawn(inv.argv[0]!, inv.argv.slice(1), {
+        cwd: inv.cwd,
+        env: inv.env,
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
@@ -318,30 +257,34 @@ class ShellJob {
       else this.unread.push(text);
     };
 
-    this.child.stdout?.on("data", onData);
-    this.child.stderr?.on("data", onData);
-    this.child.stdout?.once("end", () => { this.stdoutEnded = true; this.maybeFinalizeAfterExit(); });
-    this.child.stderr?.once("end", () => { this.stderrEnded = true; this.maybeFinalizeAfterExit(); });
+    let openPipes = 2;
+    let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    for (const stream of [this.child.stdout, this.child.stderr]) {
+      stream?.on("data", onData);
+      stream?.once("end", () => {
+        if (--openPipes === 0 && exited) this.finishProcess(exited.code, exited.signal);
+      });
+    }
     this.child.once("error", (err) => {
       this.spawnError = err;
       this.finishProcess(1, null);
     });
     this.child.once("exit", (code, signal) => {
-      this.exited = true;
-      this.rawExitCode = code;
-      this.rawExitSignal = signal;
-      this.maybeFinalizeAfterExit();
-      if (!this.settled && !this.exitGraceTimer) {
+      exited = { code, signal };
+      if (!openPipes) this.finishProcess(code, signal);
+      else if (!this.settled) {
         this.exitGraceTimer = setTimeout(() => {
-          this.pipesHeldOpenAfterExit = !this.stdoutEnded || !this.stderrEnded;
-          this.finishProcess(this.rawExitCode, this.rawExitSignal);
+          this.pipesHeldOpenAfterExit = openPipes > 0;
+          this.finishProcess(code, signal);
         }, EXIT_STDIO_GRACE_MS);
       }
     });
     this.child.once("close", (code, signal) => {
-      this.finishProcess(code ?? this.rawExitCode, signal ?? this.rawExitSignal);
+      this.finishProcess(code ?? exited?.code ?? null, signal ?? exited?.signal ?? null);
     });
   }
+
+  private get settled() { return this.exitedAt !== null; }
 
   get pid(): number | undefined {
     return this.child?.pid;
@@ -363,10 +306,6 @@ class ShellJob {
     return Math.max(0, (Date.now() - this.lastOutputAt) / 1000);
   }
 
-  setProgressCallback(cb?: () => void): void {
-    this.onProgress = cb;
-  }
-
   updateHardDeadline(timeoutSecondsFromNow: number): void {
     if (this.status !== "running") return;
     this.hardDeadlineAt = Date.now() + Math.round(timeoutSecondsFromNow * 1000);
@@ -374,7 +313,7 @@ class ShellJob {
   }
 
   private armHardTimer(): void {
-    if (this.hardTimer) clearTimeout(this.hardTimer);
+    clearTimeout(this.hardTimer);
     const delayMs = Math.max(1, this.hardDeadlineAt - Date.now());
     this.hardTimer = setTimeout(() => {
       if (this.settled || this.status !== "running") return;
@@ -404,28 +343,19 @@ class ShellJob {
     this.spillStream.write(buf);
   }
 
-  private maybeFinalizeAfterExit(): void {
-    if (this.exited && this.stdoutEnded && this.stderrEnded) {
-      this.finishProcess(this.rawExitCode, this.rawExitSignal);
-    }
-  }
-
   private finishProcess(code: number | null, signal: NodeJS.Signals | null): void {
     if (this.settled) return;
-    this.settled = true;
-    if (this.hardTimer) { clearTimeout(this.hardTimer); this.hardTimer = null; }
-    if (this.exitGraceTimer) { clearTimeout(this.exitGraceTimer); this.exitGraceTimer = null; }
+    clearTimeout(this.hardTimer);
+    clearTimeout(this.exitGraceTimer);
     if (this.spillStream) {
       try { this.spillStream.end(); } catch {}
       this.spillStream = null;
     }
     this.exitedAt = Date.now();
-    const resolvedExit = code ?? (signal ? 128 + (osConstants.signals[signal] ?? 0) : 1);
-    this.exitCode = resolvedExit;
+    this.exitCode = code ?? (signal ? 128 + (osConstants.signals[signal] ?? 0) : 1);
     if (this.status === "running") this.status = "exited";
     this.waiter?.onExit();
-    for (const resolve of this.exitResolvers) resolve();
-    this.exitResolvers = [];
+    this.exit.resolve();
   }
 
   flushUnread(onChunk: (text: string) => void): void {
@@ -434,18 +364,11 @@ class ShellJob {
   }
 
   async kill(reason: "killed" | "aborted" = "killed"): Promise<void> {
-    if (!this.settled) {
-      if (this.status === "running") this.status = reason === "killed" ? "killed" : "exited";
-      if (this.child?.pid) killProcessGroup(this.child.pid);
-      await Promise.race([
-        new Promise<void>((resolve) => {
-          if (this.settled) resolve();
-          else this.exitResolvers.push(resolve);
-        }),
-        new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
-      ]);
-      if (!this.settled) this.finishProcess(null, "SIGKILL");
-    }
+    if (this.settled) return;
+    if (this.status === "running") this.status = reason === "killed" ? "killed" : "exited";
+    if (this.child?.pid) killProcessGroup(this.child.pid);
+    await Promise.race([this.exit.promise, Bun.sleep(2_000)]);
+    if (!this.settled) this.finishProcess(null, "SIGKILL");
   }
 
   async waitForSlice(opts: {
@@ -529,7 +452,7 @@ export class ShellJobManager {
       throw new Error(`Too many active background bash jobs (${runningCount}). Wait on or kill an existing jobId first.`);
     }
     const id = `bg-${++this.seq}`;
-    const job = new ShellJob({ id, convId, command, execCtx, hardTimeoutSeconds });
+    const job = new ShellJob(id, command, execCtx, hardTimeoutSeconds);
     map.set(id, job);
     return job;
   }
@@ -556,19 +479,6 @@ export class ShellJobManager {
   async killAll(): Promise<void> {
     const convIds = [...this.byConv.keys()];
     await Promise.allSettled(convIds.map((id) => this.killConversation(id)));
-  }
-
-  activeJobCount(convId?: string): number {
-    if (convId !== undefined) {
-      const map = this.byConv.get(convId);
-      if (!map) return 0;
-      let count = 0;
-      for (const j of map.values()) if (j.status === "running") count++;
-      return count;
-    }
-    let total = 0;
-    for (const map of this.byConv.values()) for (const j of map.values()) if (j.status === "running") total++;
-    return total;
   }
 }
 
@@ -691,7 +601,7 @@ export function createFleetBashTool(opts: {
         const found = opts.jobs.get(convId, args.jobId!.trim());
         if (!found) throw new Error(`Unknown or expired bash jobId: ${args.jobId}`);
         job = found;
-        job.setProgressCallback(execCtx.onProgress);
+        job.onProgress = execCtx.onProgress;
         if (args.kill) {
           await job.kill("killed");
           job.flushUnread((chunk) => api.output(chunk));
