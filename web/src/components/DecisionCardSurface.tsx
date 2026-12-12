@@ -49,7 +49,6 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
   const [annotating, setAnnotating] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<number | undefined>(card.cardUi?.canvas?.version);
-  const bodyRef = useRef<HTMLDivElement>(null);
   const selectVisualPin = useRef<(pin: CanvasAnnotation) => void>(null);
   const snoozePresence = usePresence(showSnooze, 150);
 
@@ -77,12 +76,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
     }
   };
 
-  const domAnnotator = useDomAnnotator({
-    rootRef: bodyRef,
-    enabled: annotateActive && !expanded && !hidden,
-    defaultSource: "card",
-    onPinRequest: (pin) => { setPendingPin(pin); setPinDraft(""); },
-  });
+  const domAnnotator = useDomAnnotator(annotateActive && !expanded && !hidden, "card", (pin) => { setPendingPin(pin); setPinDraft(""); });
 
   const feedbackPending = annotations.length > 0 || !!pendingPin;
   useEffect(() => { onFeedbackPendingChange?.(feedbackPending); }, [feedbackPending, onFeedbackPendingChange]);
@@ -214,7 +208,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
       )}
 
       <div className={embedded ? "space-y-4" : "p-5 space-y-4"}>
-        <div ref={bodyRef} {...domAnnotator.handlers} className="relative space-y-4">
+        <div {...domAnnotator.bindings} className="relative space-y-4">
           {showVisual ? (
             <GenerativeUI
               frameless
@@ -287,8 +281,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
 
           {annotateActive && !expanded && (
             <DomAnnotationOverlay
-              rootRef={bodyRef}
-              hoverBox={domAnnotator.hoverBox}
+              {...domAnnotator.overlay}
               pins={annotations}
               focusedPinId={focusedPinId}
               onFocusPin={setFocusedPinId}

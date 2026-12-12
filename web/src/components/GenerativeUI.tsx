@@ -168,8 +168,6 @@ export function GenerativeUI({
   const [busy, setBusy] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
   const [localVersion, setLocalVersion] = useState<number | undefined>(canvas?.version);
-  const inlineRootRef = useRef<HTMLDivElement>(null);
-  const modalRootRef = useRef<HTMLDivElement>(null);
   const inlineVisualsRef = useRef<HTMLDivElement>(null);
   const inlineRevealPin = useRef<(selector: string) => void>(null);
   const modalRevealPin = useRef<(selector: string) => void>(null);
@@ -229,19 +227,9 @@ export function GenerativeUI({
     setPinDraft("");
   };
 
-  const inlineAnnotator = useDomAnnotator({
-    rootRef: inlineRootRef,
-    enabled: annotateActive && !frameless && !expanded,
-    defaultSource: "openui",
-    onPinRequest: handlePinRequest,
-  });
+  const inlineAnnotator = useDomAnnotator(annotateActive && !frameless && !expanded, "openui", handlePinRequest);
 
-  const modalAnnotator = useDomAnnotator({
-    rootRef: modalRootRef,
-    enabled: annotateActive && expanded && !hidden,
-    defaultSource: "openui",
-    onPinRequest: handlePinRequest,
-  });
+  const modalAnnotator = useDomAnnotator(annotateActive && expanded && !hidden, "openui", handlePinRequest);
 
   const commitPin = () => {
     const comment = pinDraft.trim();
@@ -354,12 +342,11 @@ export function GenerativeUI({
       </header>
 
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        <div ref={modalRootRef} {...modalAnnotator.handlers} className="relative flex-1 min-w-0 min-h-0 overflow-auto p-3 sm:p-5 bg-[var(--bg-canvas)]">
+        <div {...modalAnnotator.bindings} className="relative flex-1 min-w-0 min-h-0 overflow-auto p-3 sm:p-5 bg-[var(--bg-canvas)]">
           {renderVisualBlocks(true)}
           {annotateActive && (
             <DomAnnotationOverlay
-              rootRef={modalRootRef}
-              hoverBox={modalAnnotator.hoverBox}
+              {...modalAnnotator.overlay}
               pins={pins}
               focusedPinId={focusedPinId}
               onFocusPin={setFocusedPinId}
@@ -497,12 +484,11 @@ export function GenerativeUI({
             </button>
           </div>
         </div>
-        <div ref={inlineRootRef} {...inlineAnnotator.handlers} className={`relative ${canvas && !openui ? "" : "p-4"}`}>
+        <div {...inlineAnnotator.bindings} className={`relative ${canvas && !openui ? "" : "p-4"}`}>
           {renderVisualBlocks(false)}
           {annotateActive && (
             <DomAnnotationOverlay
-              rootRef={inlineRootRef}
-              hoverBox={inlineAnnotator.hoverBox}
+              {...inlineAnnotator.overlay}
               pins={pins}
               focusedPinId={focusedPinId}
               onFocusPin={setFocusedPinId}
