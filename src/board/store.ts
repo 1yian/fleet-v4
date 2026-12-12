@@ -385,7 +385,8 @@ export class CardStore {
   updateCardUi(id: string, patch: Partial<CardUiPayload>): Card | null {
     const card = this.get(id);
     if (!card) return null;
-    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch });
+    const rotatesPrompt = patch.openui !== undefined && patch.openui !== card.cardUi?.openui && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
+    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: {} } : {}) });
     const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
     this.emit("card.updated", id, { card: updated });
     return updated;

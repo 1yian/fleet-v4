@@ -802,6 +802,41 @@ try {
   assert.equal(await targetIsActive("staging"), true, "The declared default is visible");
   await page.clickText("main article button", defaultsLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${defaultsCard.id} `) && text.includes('"$target":"staging"') && text.includes('"$window":"early"')), "Visible defaults are delivered with an unchanged confirmation");
+  const revTitle = "Confirm the revised form", revLabel = "Confirm revised form";
+  const revCard = fixture.runtime.cards.create({ mate: "firstmate", title: revTitle, body: "Confirm the revised form.", state: "held", holder: "captain", cardUi: {
+    actions: [{ id: "confirm", label: revLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {},
+    openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',
+  } });
+  const revPrompt = revCard.cardUi?.promptId;
+  assert.equal(fixture.runtime.cards.updateCardUi(revCard.id, { rowIcon: undefined })?.cardUi?.promptId, revPrompt, "A presentation-only update keeps the prompt");
+  const revised = fixture.runtime.cards.updateCardUi(revCard.id, { openui: '$target = "production"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])' })!;
+  assert.notEqual(revised.cardUi?.promptId, revPrompt, "Replacing the form of an open decision starts a new prompt");
+  assert.equal((await patchForm(revCard.id, { $target: "staging" }, revPrompt)).status, 400, "An old tab cannot save into the replacement form");
+  assert.equal((await resolveCard(revCard.id, { promptId: revPrompt, actionId: "confirm" })).status, 400, "An old tab cannot confirm the replacement form");
+  assert.equal((await resolveCard(revCard.id, { promptId: revised.cardUi?.promptId, actionId: "confirm" })).status, 200);
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${revCard.id} `) && text.includes('"$target":"production"')), "The replacement form's confirmation carries its own default");
+  const modalTitle = "Review the modal actions", modalTodoTitle = "Finish the modal checklist";
+  fixture.runtime.cards.create({ mate: "firstmate", title: modalTitle, body: "Review the modal actions.", state: "held", holder: "captain", cardUi: {
+    actions: [], uiState: {}, openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',
+  } });
+  fixture.runtime.cards.create({ mate: "firstmate", title: modalTodoTitle, body: "Finish the checklist.", state: "held", holder: "captain", cardUi: {
+    actions: [], uiState: {}, todo: { steps: ["Rotate the key"] }, openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',
+  } });
+  const modalButtons = async (title: string) => {
+    await page!.clickText(nav, "Inbox");
+    await page!.clickText("main article h3", title);
+    await page!.clickText("main article button", "Inspect");
+    await page!.waitForText("Expand");
+    await page!.clickText("main article button", "Expand");
+    await page!.waitForSelector('[role="dialog"]');
+    const labels = await page!.eval<string[]>(`Array.from(document.querySelectorAll('[role="dialog"] button')).map((b) => b.innerText.trim())`);
+    await page!.clickText('[role="dialog"] button', "Close");
+    return labels;
+  };
+  const approveLabels = await modalButtons(modalTitle);
+  assert(approveLabels.includes("Approve") && !approveLabels.includes("Decline"), `An action-less decision offers only the eligible Approve in the expanded visual: ${approveLabels.join(", ")}`);
+  const todoLabels = await modalButtons(modalTodoTitle);
+  assert(!todoLabels.includes("Approve") && !todoLabels.includes("Decline"), `An action-less to-do offers no synthetic decision in the expanded visual: ${todoLabels.join(", ")}`);
   const hydTitle = "Confirm the mixed form", hydLabel = "Confirm mixed form";
   const hydCard = fixture.runtime.cards.create({ mate: "firstmate", title: hydTitle, body: "Confirm the mixed form.", state: "held", holder: "captain", cardUi: {
     actions: [{ id: "confirm", label: hydLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {},
@@ -905,7 +940,7 @@ try {
   }
   assert.deepEqual(fixture.runtime.cards.listEntries(todo.id).filter((entry) => entry.by === "captain").map((entry) => entry.kind), ["reply"]);
   assert.equal((await resolveCard(todo.id, { reply: todoAnswer })).status, 200);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${todo.id} `) && text.endsWith(todoAnswer)), "First Mate receives the standalone to-do reply");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${todo.id} `) && text.endsWith(todoAnswer) && text.includes("1. Read the release notes")), "First Mate receives the standalone to-do reply with its displayed checklist");
 
   const blockedOrdinary = fixture.runtime.cards.create({ mate: "firstmate", title: "Select a maintenance window", body: "Choose when to pause traffic.", state: "held", holder: "captain",
     cardUi: { actions: [{ id: "midnight", label: "Pause at midnight", effect: "reply", style: "primary", isDefault: true, declines: false }], uiState: {} } });

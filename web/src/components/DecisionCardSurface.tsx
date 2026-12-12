@@ -190,7 +190,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               targetMateLabel={targetMateLabel}
               title={card.title}
               decision={{
-                actions, onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
+                actions: card.cardUi?.actions ?? [], onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
                 onResolve: isCaptainHeld ? handleAction : undefined,
               }}
             />

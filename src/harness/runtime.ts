@@ -1442,7 +1442,7 @@ export class FleetRuntime {
       text: this.scrub(summary),
       meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), actionId: input.actionId, annotations, decisionKind, chatClientId: input.clientId, ...(todo ? { todo: true } : {}) },
       repeatQuestion,
-    }, uiState, this.scrub((todo ? cardUi.summary?.trim() : (cardUi.summary || card.body)) ?? ""));
+    }, uiState, this.scrub((todo ? [cardUi.summary?.trim(), ...todo.steps.map((step, i) => `${i + 1}. ${step}`)].filter(Boolean).join("\n") : (cardUi.summary || card.body)) ?? ""));
     if (!this.draining && !this.stopped && this.harness) {
       const row = this.projectCaptainDecision(entry);
       if (row) this.queueCardReply(row);
