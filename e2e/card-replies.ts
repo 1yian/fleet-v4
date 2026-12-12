@@ -913,8 +913,10 @@ try {
   fixture.runtime.cards.updateCardUi(stateCard.id, { canvas: fixture.runtime.canvas.save(stateCard.id, { kind: "html", source: stateSource("latestRevision") }) });
   await openDetail(stateTitle, stateLabel);
   await waitUntil(() => fixture!.runtime.cards.get(stateCard.id)?.cardUi?.uiState["latestRevision"] === "from-latestRevision", "The current Canvas saves its form state");
+  await page.eval(`window.stateMessages = []; window.addEventListener("message", (event) => { if (event.data && event.data.type === "fleet:state") window.stateMessages.push(event.data.patch); })`);
   await page.clickText("main article button", "v1");
-  await Bun.sleep(2500);
+  await page.waitFor(`window.stateMessages.some((patch) => "oldRevision" in patch)`, "The earlier revision emits its real state message");
+  await page.eval(`fetch("/api/cards/${stateCard.id}").then((response) => response.json())`);
   assert.equal(fixture.runtime.cards.get(stateCard.id)?.cardUi?.uiState["oldRevision"], undefined, "An earlier Canvas revision cannot write into the active prompt");
   const secretHistTitle = "Save the revised secret", secretHistCard = fixture.runtime.cards.create({ mate: "firstmate", title: secretHistTitle, body: "Save the secret.", state: "held", holder: "captain", cardUi: {
     actions: [], uiState: {}, todo: { steps: ["Paste the key"], secretRequest: { scope: "global", name: "HISTORY_SECRET_KEY" } },

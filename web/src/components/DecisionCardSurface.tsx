@@ -43,6 +43,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
     ...formEdits,
   }), [card.cardUi?.uiState, card.updatedAt, draft.saved, formEdits]);
   const editForm = (patch: Record<string, unknown>) => {
+    if (viewingHistory) return;
     const id = nextFormEditId();
     composer.patch((d) => ({ edits: { ...d.edits, ...Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, { value, id }])) } }));
     void composer.enqueue(() => onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined)).then((saved) => composer.patch((d) => {
