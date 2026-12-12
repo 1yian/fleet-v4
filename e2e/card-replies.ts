@@ -938,6 +938,16 @@ try {
   await waitUntil(() => fixture!.runtime.cards.get(plainCard.id)?.cardUi?.uiState["oldRevision"] === "from-oldRevision", "An earlier revision of an ordinary card still persists its edit");
   assert.equal(await page.eval<boolean>(`window.patchAttempts.some((patch) => "oldRevision" in patch)`), true, "The ordinary edit is sent from the browser");
   await page.eval(`window.fetch = window.nativeFetch;`);
+  const clockCard = fixture.runtime.cards.create({ mate: "firstmate", title: "Order the card clock", body: "Order the card clock.", state: "held", holder: "firstmate", cardUi: { actions: [], uiState: {} } });
+  let clock = fixture.runtime.cards.get(clockCard.id)!.updatedAt;
+  for (let i = 0; i < 40; i++) {
+    for (const step of [() => fixture!.runtime.cards.updateUiState(clockCard.id, { tick: i }), () => fixture!.runtime.cards.addEntry(clockCard.id, { by: "captain", kind: "reply", text: `note ${i}` }), () => fixture!.runtime.cards.updateUiState(clockCard.id, { tock: i })]) {
+      step();
+      const next = fixture.runtime.cards.get(clockCard.id)!.updatedAt;
+      assert(next > clock, `The card clock only moves forward across writers (${clock} -> ${next})`);
+      clock = next;
+    }
+  }
   const secretHistTitle = "Save the revised secret", secretHistCard = fixture.runtime.cards.create({ mate: "firstmate", title: secretHistTitle, body: "Save the secret.", state: "held", holder: "captain", cardUi: {
     actions: [], uiState: {}, todo: { steps: ["Paste the key"], secretRequest: { scope: "global", name: "HISTORY_SECRET_KEY" } },
   } });

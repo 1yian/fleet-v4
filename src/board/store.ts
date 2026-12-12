@@ -232,7 +232,7 @@ export class CardStore {
   deleteInitiative(id: string): boolean {
     return this.db.transaction(() => {
       if (!this.getInitiative(id)) return false;
-      this.db.query("UPDATE cards SET initiative_id = NULL, initiative_source = 'auto', updated_at = ? WHERE initiative_id = ?").run(Date.now(), id);
+      this.db.query("UPDATE cards SET initiative_id = NULL, initiative_source = 'auto', updated_at = MAX(?, updated_at + 1) WHERE initiative_id = ?").run(Date.now(), id);
       this.db.query("DELETE FROM initiatives WHERE id = ?").run(id);
       this.emit("initiative.deleted", null, { initiativeId: id });
       return true;
@@ -260,7 +260,7 @@ export class CardStore {
       for (const init of this.listInitiatives(mate)) {
         const cards = this.list({ mate: init.mate, initiativeId: init.id });
         if (cards.length < 2 && cards.every((c) => c.initiativeSource !== "manual")) {
-          if (cards.length) this.db.query("UPDATE cards SET initiative_id = NULL, updated_at = ? WHERE initiative_id = ?").run(Date.now(), init.id);
+          if (cards.length) this.db.query("UPDATE cards SET initiative_id = NULL, updated_at = MAX(?, updated_at + 1) WHERE initiative_id = ?").run(Date.now(), init.id);
           this.db.query("DELETE FROM initiatives WHERE id = ?").run(init.id);
           this.emit("initiative.deleted", null, { initiativeId: init.id });
           removed.push(init.id);
@@ -443,7 +443,7 @@ export class CardStore {
   addEntry(cardId: string, input: { readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null; readonly repeatQuestion?: RepeatQuestion }, wake?: { readonly mate: string; readonly note: string; readonly quiet?: boolean; readonly terminal?: boolean } | null): Entry {
     const now = Date.now(), id = `e-${now.toString(36)}-${randomUUID().slice(0, 6)}`;
     this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, repeat_question_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, input.meta ? JSON.stringify(input.meta) : null, input.repeatQuestion ? JSON.stringify(input.repeatQuestion) : null, now);
-    this.db.query("UPDATE cards SET updated_at = ? WHERE id = ?").run(now, cardId);
+    this.db.query("UPDATE cards SET updated_at = MAX(?, updated_at + 1) WHERE id = ?").run(now, cardId);
     let entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
     const card = this.get(cardId);
     const captainCard = wake === undefined && !entry.internal && entry.by === "captain" && card
@@ -544,13 +544,13 @@ export class CardStore {
 
   claimCard(id: string, leaseMs = WORKER_ACTIVE_LEASE_MS): Card | null {
     const now = Date.now();
-    if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
+    if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
     const card = this.get(id)!;
     this.emit("card.claimed", card.id, { card, hostId: card.host });
     return card;
   }
 
-  renewLease = (id: string, leaseMs = WORKER_ACTIVE_LEASE_MS) => this.db.query("UPDATE cards SET lease_until = ?, updated_at = ? WHERE id = ? AND state = 'running'").run(Date.now() + leaseMs, Date.now(), id).changes > 0;
+  renewLease = (id: string, leaseMs = WORKER_ACTIVE_LEASE_MS) => this.db.query("UPDATE cards SET lease_until = ?, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'running'").run(Date.now() + leaseMs, Date.now(), id).changes > 0;
   listExpiredRunning = (now = Date.now()): Card[] => (this.db.query(`${CARD_SELECT} WHERE c.state = 'running' AND c.lease_until IS NOT NULL AND c.lease_until <= ?`).all(now) as Row[]).map((r) => this.mapCard(r));
 
   suspendWorker(id: string, epoch: number, summary?: string) {
