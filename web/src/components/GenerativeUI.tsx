@@ -195,7 +195,10 @@ export function GenerativeUI({ uiState = {}, onStateChange, ...props }: Props & 
 export function Visuals({
   openui, canvas, uiState, onStateChange, annotatable = true, hidden = false,
   targetMateLabel = "First Mate", title, onIterate, decision, review,
-}: Props & StateProps & { review: Review; decision?: Decision; hidden?: boolean }) {
+}: Omit<Props, "onIterate"> & StateProps & { review: Review; hidden?: boolean } & (
+  | { decision: Decision; onIterate?: undefined }
+  | { decision?: undefined; onIterate?: Props["onIterate"] }
+)) {
   const baseChannel = useId();
   const { pins, setPins, setFocusedPinId, inlineRevealPin, modalRevealPin, annotateMode, expanded, setExpanded, activeVersion } = review;
   const { composer, requestPin, cancelPin } = usePinComposer(review);
