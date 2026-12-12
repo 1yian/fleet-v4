@@ -24,7 +24,7 @@ interface Decision {
   actions: readonly CardAction[];
   onResolve?: (actionId?: string) => Promise<void>;
   locked?: boolean;
-  todo?: boolean;
+  error?: string | null;
   onPinRequest: (pin: PendingPin) => void;
   onAnnotateModeChange: (next: boolean) => void;
 }
@@ -39,24 +39,20 @@ export function RevisionButtons({ review, modal = false }: { review: Review; mod
   ));
 }
 
-const approve: CardAction = { id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" };
-const decline: CardAction = { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" };
 const primary = "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]";
 const secondary = "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]";
 const danger = "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]";
 const buttonBase = "inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-center leading-snug font-medium cursor-pointer";
 const modalButton = `${buttonBase} px-3 text-[12.5px] disabled:opacity-40`;
 
-export function DecisionButtons({ actions, busy, count, onAction, todo, modal, showSend = count > 0 }: {
+export function DecisionButtons({ actions, busy, count, onAction, modal, showSend = count > 0 }: {
   actions: readonly CardAction[];
   busy: boolean;
   count: number;
   onAction: (id?: string) => Promise<void>;
-  todo?: boolean;
   modal?: boolean;
   showSend?: boolean;
 }) {
-  const options = actions.length || todo ? actions : modal ? [approve] : [approve, decline];
   const base = modal ? modalButton : `fleet-press min-h-[44px] sm:min-h-0 max-w-full ${buttonBase} px-3.5 text-[13.5px] disabled:opacity-50`;
   const send = showSend && (
     <button type="button" disabled={busy} onClick={() => void onAction()} className={`${base} ${modal ? "w-full" : ""} ${primary}`}>
@@ -64,7 +60,7 @@ export function DecisionButtons({ actions, busy, count, onAction, todo, modal, s
       <span>{count ? `Send ${count} annotation${count === 1 ? "" : "s"}` : "Send decision"}</span>
     </button>
   );
-  const buttons = options.map((action) => {
+  const buttons = actions.map((action) => {
     const isPrimary = !count && (action.isDefault || action.style === "primary");
     const tone = isPrimary ? primary : action.style === "danger" || action.declines ? danger : secondary;
     return (
@@ -358,9 +354,10 @@ export function Visuals({
                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] resize-none"
                 />
                 {feedbackSent && <div className="text-[12px] text-[var(--ok)]">{feedbackSent}</div>}
+                {decision?.error && <div role="alert" className="text-[12px] text-[var(--danger)]">{decision.error}</div>}
                 <div className="flex flex-col gap-2">
                   {decision && onResolve && (
-                    <DecisionButtons modal todo={decision.todo} actions={decision.actions} busy={busy || !!decision.locked} count={pins.length} showSend={hasFeedback} onAction={submit} />
+                    <DecisionButtons modal actions={decision.actions} busy={busy || !!decision.locked} count={pins.length} showSend={hasFeedback} onAction={submit} />
                   )}
                   {onIterate && (
                     <button type="button" disabled={busy || !hasFeedback} onClick={() => void submit()} className={`${modalButton} w-full ${secondary}`}>

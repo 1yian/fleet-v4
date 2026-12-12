@@ -83,9 +83,11 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const feedbackPending = annotations.length > 0 || !!pinComposer;
   useEffect(() => { onFeedbackPendingChange?.(feedbackPending); }, [feedbackPending, onFeedbackPendingChange]);
 
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const handleAction = async (actionId?: string) => {
     if (busy || viewingHistory || draft.uploading) return;
     setBusy(true);
+    setSubmitError(null);
     try {
       await onResolve(card.id, {
         promptId: card.cardUi?.promptId,
@@ -99,6 +101,8 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
       cancelPin();
       composer.patch(() => ({ text: "", files: [], pins: undefined }));
       setExpanded(false);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Could not send the decision. Reload the card and try again.");
     } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
@@ -194,7 +198,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               targetMateLabel={targetMateLabel}
               title={card.title}
               decision={{
-                actions: card.cardUi?.actions ?? [], locked: viewingHistory, todo: !!todo, onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
+                actions: decisionActions(card.cardUi, true), locked: viewingHistory, error: submitError, onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
                 onResolve: isCaptainHeld ? handleAction : undefined,
               }}
             />
@@ -315,9 +319,10 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
 
         {isCaptainHeld && (
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+            {submitError && <p role="alert" className="text-[12.5px] text-[var(--danger)] m-0">{submitError}</p>}
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-stretch gap-2 flex-wrap min-w-0 max-w-full">
-                <DecisionButtons actions={actions} todo={!!todo} busy={busy || viewingHistory} count={annotations.length} onAction={handleAction} />
+                <DecisionButtons actions={actions} busy={busy || viewingHistory} count={annotations.length} onAction={handleAction} />
               </div>
               <div className="flex items-center gap-3 ml-auto">
                 {annotateActive && annotations.length === 0 && !secretRequest && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}

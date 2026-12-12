@@ -958,6 +958,27 @@ try {
   assert.equal(await page.eval<boolean>(`Array.from(document.querySelectorAll("main article button")).find((b) => b.innerText.includes("Save secret"))?.disabled ?? true`), false, "Saving is available on the latest revision");
   await page.clickText("main article button", "v1");
   assert.equal(await page.eval<boolean>(`Array.from(document.querySelectorAll("main article button")).find((b) => b.innerText.includes("Save secret"))?.disabled ?? false`), true, "Saving a secret is disabled on an earlier revision");
+  const staleTitle = "Confirm the replaced prompt", staleLabel = "Confirm replaced prompt";
+  const staleProgram = (value: string) => `$target = "${value}"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])`;
+  const staleCard = fixture.runtime.cards.create({ mate: "firstmate", title: staleTitle, body: "Confirm the replaced prompt.", state: "held", holder: "captain", cardUi: {
+    actions: [{ id: "confirm", label: staleLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {}, openui: staleProgram("staging"),
+  } });
+  await openDetail(staleTitle, staleLabel);
+  await page.eval(`(() => {
+    window.nativeFetch ??= window.fetch;
+    const send = window.nativeFetch;
+    window.heldReads = [];
+    window.fetch = (url, init) => {
+      const path = new URL(String(url), location.href).pathname, parts = path.split("/");
+      const read = (!init || !init.method || init.method === "GET") && (path === "/api/bootstrap" || (parts[2] === "cards" && (parts.length === 4 || (parts.length === 5 && parts[4] === "summary"))));
+      return read ? new Promise((resolve) => { window.heldReads.push(() => send(url, init).then(resolve)); }) : send(url, init);
+    };
+  })()`);
+  fixture.runtime.cards.updateCardUi(staleCard.id, { openui: staleProgram("production") });
+  await page.clickText("main article button", staleLabel);
+  await page.waitForText("no longer active");
+  assert.equal(fixture.runtime.cards.listEntries(staleCard.id).some((entry) => entry.kind === "decision"), false, "The stale confirmation was rejected");
+  await page.eval(`window.heldReads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
   const modalTitle = "Review the modal actions", modalTodoTitle = "Finish the modal checklist";
   fixture.runtime.cards.create({ mate: "firstmate", title: modalTitle, body: "Review the modal actions.", state: "held", holder: "captain", cardUi: {
     actions: [], uiState: {}, openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',
