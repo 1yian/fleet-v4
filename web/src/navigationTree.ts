@@ -1,7 +1,7 @@
 import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
 import type { Card, LaneConfig, RepoConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "runningSince" | "createdAt" | "updatedAt" | "branchFrom" | "createdBy" | "workerStatus" | "watch">;
+type TreeCard = Pick<Card, "id" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "createdAt" | "updatedAt" | "branchFrom" | "createdBy" | "workerStatus" | "watch">;
 export interface Prerequisite { id: string; title: string; exists: boolean; problem?: "canceled" | "failed"; }
 export interface NavNode {
   key: string; title: string; card?: TreeCard; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
