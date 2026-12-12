@@ -10,7 +10,6 @@ import { InboxView } from "./components/InboxView.tsx";
 import { RoutinesView } from "./components/RoutinesView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
 import { BoardCardStatus, boardCardStatus } from "./cardStatus.ts";
-import { discardSecretDraftsExcept } from "./composerDrafts.ts";
 import { publishStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/ui.tsx";
@@ -80,7 +79,6 @@ export function App() {
 
   useEffect(() => { document.documentElement.classList.toggle("dark", theme === "dark"); localStorage.setItem("fleet-theme", theme); }, [theme]);
   useEffect(() => { void refreshBootstrap(); }, [refreshBootstrap]);
-  useEffect(() => { if (data) discardSecretDraftsExcept([...data.inbox, ...data.snoozed]); }, [data?.inbox, data?.snoozed]);
   const loadEarlier = useCallback(async (mateId: string) => {
     const before = oldest.current[mateId]; if (!before) return;
     const res = await api.getChat(mateId, { before });
@@ -145,32 +143,10 @@ export function App() {
     try { await api.sendChat(mateId, text, "steer", attachments); } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
-  const pendingCardUiPatches = useRef(new Map<string, Promise<void>>()), failedCardUiPatches = useRef(new Map<string, Record<string, unknown>>());
-  const handleCardUiState = async (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => {
-    const key = `${cardId}:${promptId ?? ""}`;
-    const prev = pendingCardUiPatches.current.get(key) ?? Promise.resolve();
-    const next = prev.catch(() => {}).then(() => api.patchCardUiState(cardId, promptId, patch)).then(() => {});
-    pendingCardUiPatches.current.set(key, next);
-    try {
-      await next;
-      const failed = failedCardUiPatches.current.get(key);
-      if (failed) {
-        const unsaved = Object.fromEntries(Object.entries(failed).filter(([field]) => !(field in patch)));
-        if (Object.keys(unsaved).length) failedCardUiPatches.current.set(key, unsaved); else failedCardUiPatches.current.delete(key);
-      }
-    } catch (err) { failedCardUiPatches.current.set(key, { ...failedCardUiPatches.current.get(key), ...patch }); throw err; } finally { if (pendingCardUiPatches.current.get(key) === next) pendingCardUiPatches.current.delete(key); }
-  };
-  const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => {
-    const key = `${cardId}:${payload.promptId ?? ""}`;
-    await pendingCardUiPatches.current.get(key)?.catch(() => {});
-    const unsaved = failedCardUiPatches.current.get(key);
-    if (unsaved && !Object.entries(unsaved).every(([field, value]) => JSON.stringify(payload.uiState?.[field]) === JSON.stringify(value))) throw new Error("A change to this card was not saved. Open the card and apply it again.");
-    await api.resolveCard(cardId, payload);
-    failedCardUiPatches.current.delete(key);
-    await refreshBootstrap();
-  };
+  const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => { await api.resolveCard(cardId, payload); await refreshBootstrap(); };
   const handleSnoozeCard = async (cardId: string, durationMs: number | null, reason: string) => { await api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }); await refreshBootstrap(); };
   const handleUnsnoozeCard = async (cardId: string) => { await api.unsnoozeCard(cardId); await refreshBootstrap(); };
+  const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => { await api.patchCardUiState(cardId, patch); };
   const handleCreateLane = async (name: string) => {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     if (!id) return;

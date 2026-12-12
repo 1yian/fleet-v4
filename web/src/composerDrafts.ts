@@ -1,14 +1,8 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { Attachment } from "../../src/attachments.ts";
-import type { CanvasAnnotation } from "../../src/board/types.ts";
-import type { Card } from "./types.ts";
-import type { PendingPin } from "./components/annotationSurface.tsx";
 
-export type DraftKey = `${"chat" | "card" | "pin" | "secret"}:${string}`;
-export const annotationDraftKey = (cardId: string, promptId?: string): DraftKey => `pin:${cardId}:${promptId ?? ""}`;
-export const secretDraftKey = (cardId: string, promptId?: string): DraftKey => `secret:${cardId}:${promptId ?? ""}`;
-const persistsKey = (key: DraftKey) => key.startsWith("chat:") || key.startsWith("card:");
-type Draft = { readonly text: string; files?: Attachment[]; annotations?: CanvasAnnotation[]; pin?: PendingPin; uploading?: number; error?: string };
+export type DraftKey = `${"chat" | "card"}:${string}`;
+type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string };
 type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
 const storageKey = (key: DraftKey) => `fleet-composer-draft:${key}`;
 const storageKinds = ["sessionStorage", "localStorage"] as const;
@@ -21,13 +15,11 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
     let entry = entries.get(key);
     if (!entry) {
       let text = "", files: Attachment[] | undefined;
-      if (persistsKey(key)) {
-        for (const kind of storageKinds) {
-          try {
-            const s = getStorage(kind), saved = s.getItem(storageKey(key)), raw = s.getItem(`${storageKey(key)}:files`);
-            if (saved !== null || raw !== null) { text = saved ?? ""; files = raw ? JSON.parse(raw) : undefined; break; }
-          } catch {}
-        }
+      for (const kind of storageKinds) {
+        try {
+          const s = getStorage(kind), saved = s.getItem(storageKey(key)), raw = s.getItem(`${storageKey(key)}:files`);
+          if (saved !== null || raw !== null) { text = saved ?? ""; files = raw ? JSON.parse(raw) : undefined; break; }
+        } catch {}
       }
       entries.set(key, entry = { draft: { text, files }, listeners: new Set() });
     }
@@ -35,7 +27,6 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
   };
   const flush = (key: DraftKey, entry: Entry) => {
     clearTimeout(entry.timer); entry.timer = undefined;
-    if (!persistsKey(key)) return;
     for (const kind of storageKinds) {
       try {
         const s = getStorage(kind);
@@ -58,21 +49,12 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
       for (const l of entry.listeners) l();
       return next;
     },
-    discardExcept(prefix: string, keep: ReadonlySet<DraftKey>) {
-      for (const [key, entry] of entries) {
-        if (!key.startsWith(prefix) || keep.has(key)) continue;
-        clearTimeout(entry.timer); entry.timer = undefined; entry.draft = { text: "" };
-        if (entry.listeners.size) for (const l of entry.listeners) l(); else entries.delete(key);
-      }
-    },
     flushPending() { for (const [k, e] of entries) if (e.timer !== undefined) flush(k, e); },
   };
 }
 
 const store = createDraftStore((kind) => window[kind]);
 if (typeof window !== "undefined") window.addEventListener("pagehide", store.flushPending);
-
-export const discardSecretDraftsExcept = (cards: readonly Card[]) => store.discardExcept("secret:", new Set(cards.filter((c) => c.cardUi?.todo?.secretRequest).map((c) => secretDraftKey(c.id, c.cardUi?.promptId))));
 
 export function useComposerDraft(key: DraftKey) {
   const subscribe = useCallback((l: () => void) => store.subscribe(key, l), [key]);
@@ -100,5 +82,5 @@ export function useComposerDraft(key: DraftKey) {
     text: [sent.text, current.text].filter(Boolean).join("\n\n"),
     files: Array.from(new Map([...(sent.files ?? []), ...(current.files ?? [])].map((file) => [file.id, file])).values()),
   }));
-  return { draft, setDraft, setAnnotations: (annotations: CanvasAnnotation[]) => update(() => ({ annotations })), setPin: (pin?: PendingPin) => update(() => ({ pin })), restoreCursor, restoreFailedSend, upload, appendTranscript: (text: string) => update((d) => ({ text: d.text && !/\s$/u.test(d.text) ? `${d.text} ${text}` : d.text + text })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
+  return { draft, setDraft, restoreCursor, restoreFailedSend, upload, appendTranscript: (text: string) => update((d) => ({ text: d.text && !/\s$/u.test(d.text) ? `${d.text} ${text}` : d.text + text })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
 }

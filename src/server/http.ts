@@ -5,7 +5,7 @@ import { z } from "zod";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
 import { chatReplyDecisionRefs, previousChatReplyTs } from "../harness/chatTranscript.ts";
-import { InvalidCardAction, StaleCardDecision, type FleetRuntime } from "../harness/runtime.ts";
+import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
 import { TIERS, type TierId } from "../router/modelRouter.ts";
 import { PiTiersError } from "../router/piTiers.ts";
@@ -265,7 +265,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/snooze$/u, async ({ req, m }) => { const b = await readJson<{ snoozeUntil?: number | null; reason?: string }>(req), c = runtime.cards.snooze(dec(m), b.snoozeUntil ?? null, b.reason); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/unsnooze$/u, ({ m }) => { const c = runtime.cards.unsnooze(dec(m)); return c ? json({ card: c }) : notFound("Card not found"); }],
-    ["PATCH", /^\/api\/cards\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const id = dec(m), body = await readJson<{ promptId?: string | null; patch?: Record<string, unknown> }>(req); if (!runtime.cards.get(id)) return notFound("Card not found"); if (body.promptId === undefined) return json({ error: "promptId is required (null when the card has no prompt)" }, 400); const c = runtime.cards.updateUiState(id, body.patch ?? {}, body.promptId); return c ? json({ card: c }) : json({ error: "Decision has changed" }, 409); }],
+    ["PATCH", /^\/api\/cards\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const c = runtime.cards.updateUiState(dec(m), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {}); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/cancel$/u, async ({ req, m }) => { const r = runtime.cards.cancelCard(dec(m), (await readJson<{ reason?: string }>(req)).reason ?? "Canceled by captain", "captain"); return r ? json(r) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/attachments$/u, async ({ req, m }) => {
       const id = dec(m), b = await readJson<{ name?: string; mime?: string; mimeType?: string; contentBase64?: string }>(req);
@@ -392,7 +392,6 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       } catch (err) {
         if (voiceRoute) return Response.json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, { status: 422 });
         if (privateRoute) return Response.json({ error: "Account request failed" }, { status: 500 });
-        if (err instanceof StaleCardDecision) return json({ error: err.message }, 409);
         if (err instanceof InvalidAttachment || err instanceof InvalidCardAction) return json({ error: err.message }, 400);
         return json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, 500);
       }

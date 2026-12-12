@@ -15,10 +15,9 @@ import { attachedText, type Attachment } from "../attachments.ts";
 import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type VisualInput } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor, type Skill } from "../axi/skills.ts";
-import { cardActionList, primaryCardAction } from "../board/cardActions.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
-  CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
+  CanvasAnnotationSchema, latestWorkerReport, quickResolveAction, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
   type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
 } from "../board/types.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
@@ -59,7 +58,6 @@ export interface ChatToolTrace {
 type FleetWake = { readonly status: "screening" | "pending" | "delivered" | "quiet" | "incomplete" }
   | { readonly status: "skipped"; readonly source: string; readonly reason: string };
 export class InvalidCardAction extends Error {}
-export class StaleCardDecision extends Error {}
 
 export interface CardReplyMeta {
   readonly id: string; readonly title: string; readonly kind?: "picked" | "decided"; readonly routed?: true;
@@ -1191,7 +1189,7 @@ export class FleetRuntime {
     return {
       title: this.scrub(card.title),
       summary: this.scrub(ui.summary?.trim() || ui.todo?.steps.join(" ") || ""),
-      primaryAction: this.scrub(primaryCardAction(ui)?.label ?? "Open"),
+      primaryAction: this.scrub(quickResolveAction(ui)?.label ?? "Open"),
       hasVisual: Boolean(ui.openui || ui.canvas),
       hasTodo: Boolean(ui.todo),
     };
@@ -1317,12 +1315,10 @@ export class FleetRuntime {
   async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly CanvasAnnotation[]; readonly mode?: "iterate" | "resolve" }, secretSaved?: SecretRef): Promise<Card | null> {
     const card = this.cards.get(cardId);
     if (!card || card.state === "done" || card.state === "canceled") return card;
-    if (input.promptId !== undefined && card.cardUi?.promptId !== input.promptId) throw new StaleCardDecision("This decision has changed. Reopen the card and answer the current one.");
     const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
     const attachments = resolveAttachments(input.attachments);
     const replyWithFiles = attachments.length ? attachedText(input.reply ?? "", attachments) : input.reply;
-    const uiState = input.uiState ?? (input.mode === "iterate" || secretSaved || !input.actionId || input.actionId === "reply" ? undefined : card.cardUi?.uiState);
-    const feedbackText = this.scrub(this.formatFeedbackBody(card, { reply: replyWithFiles, annotations, uiState }));
+    const feedbackText = this.scrub(this.formatFeedbackBody(card, { reply: replyWithFiles, annotations, uiState: input.uiState }));
     if (input.mode === "iterate") {
       if (!feedbackText) return card;
       if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
@@ -1333,7 +1329,8 @@ export class FleetRuntime {
       return this.cards.get(cardId);
     }
     if (card.state !== "held" || card.holder !== "captain") return card;
-    const actions = cardActionList(card.cardUi);
+    if (card.cardUi?.promptId && input.promptId !== undefined && input.promptId !== card.cardUi.promptId) return card;
+    const actions = card.cardUi?.actions ?? [];
     const todo = card.cardUi?.todo;
     const action = actions.find((a) => a.id === input.actionId);
     const isSecretSaved = secretSaved !== undefined;
@@ -1357,7 +1354,7 @@ export class FleetRuntime {
     const decisionVerb = declining ? "declined" : "answered";
     const reason = `Captain ${decisionVerb}: ${summary}`;
     const directResume = card.directResume && Boolean(card.conversationId);
-    const decision = { attachments: isSecretSaved ? [] : attachments, promptId: input.promptId, actionId: input.actionId, uiState, annotations, decisionKind, answerAnchor, ...(todo ? { todo: true } : {}) };
+    const decision = { attachments: isSecretSaved ? [] : attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, answerAnchor, ...(todo ? { todo: true } : {}) };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { ...decision, ...(directResume ? { resumeDecision: decisionVerb } : {}) }, ...(todo ? {} : { repeatQuestion }) }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
     if (card.cardUi && !incompleteTodoReply) this.cards.updateCardUi(cardId, { actions: [], todo: undefined });

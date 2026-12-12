@@ -13,15 +13,23 @@ import {
   RefreshCw,
   RotateCcw,
   X,
-  type LucideIcon,
 } from "lucide-react";
-import { cardActionList, primaryCardAction } from "../../../src/board/cardActions.ts";
-import { annotationDraftKey, secretDraftKey, useComposerDraft } from "../composerDrafts.ts";
-import type { CaptainAnswer, Card, InboxRowIcon } from "../types.ts";
+import { useComposerDraft } from "../composerDrafts.ts";
+import type { CaptainAnswer, Card, CardAction, CardUiPayload, InboxRowIcon } from "../types.ts";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { SegmentedControl, SidebarOpenButton, usePresence } from "./ui.tsx";
 
-const ROW_ICONS: Record<InboxRowIcon, LucideIcon> = { approve: Check, reply: MessageCircle, view: Eye, task: ListChecks };
+function quickResolveAction(ui: CardUiPayload | null | undefined): CardAction | null {
+  if (!ui || ui.openui || ui.canvas || ui.todo?.secretRequest) return null;
+  return ui.actions.find((a) => a.isDefault) ?? ui.actions.find((a) => a.style === "primary") ?? null;
+}
+
+const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
+  approve: Check,
+  reply: MessageCircle,
+  view: Eye,
+  task: ListChecks,
+};
 
 function formatUpdatedAgo(updatedAt: number, now: number): string {
   const mins = Math.max(0, Math.floor((now - updatedAt) / 60_000));
@@ -50,8 +58,8 @@ function rowSummary(card: Card): string {
 
 function RowPillIcon({ icon }: { icon?: InboxRowIcon }) {
   if (!icon) return null;
-  const Icon = ROW_ICONS[icon];
-  return <Icon aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />;
+  const Glyph = ROW_ICON_GLYPHS[icon];
+  return <Glyph aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />;
 }
 
 function CountChip({ count }: { count: number }) {
@@ -101,11 +109,11 @@ function InboxRow({
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
-  onUiStateChange: (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => Promise<void>;
+  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard: (cardId: string) => void;
 }) {
   const headingId = useId();
-  const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const actionsRef = useRef<HTMLDivElement>(null);
   const snoozePresence = usePresence(openPopover === "snooze", 150);
   const menuPresence = usePresence(openPopover === "menu", 150);
@@ -127,32 +135,20 @@ function InboxRow({
   }, [openPopover, onTogglePopover]);
 
   const { draft } = useComposerDraft(`card:${card.id}`);
-  const { draft: pins } = useComposerDraft(annotationDraftKey(card.id, card.cardUi?.promptId));
-  const { draft: secret } = useComposerDraft(secretDraftKey(card.id, card.cardUi?.promptId));
-  const hasDraft = !!secret.text || !!draft.text.trim() || !!draft.files?.length || !!draft.uploading || !!pins.annotations?.length || !!pins.pin;
-  const primary = primaryCardAction(card.cardUi);
-  const secondary = cardActionList(card.cardUi).filter((a) => a.id !== primary?.id);
-  const openOnly = snoozedTab || !primary;
+  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading;
+  const quickAction = snoozedTab || hasDraft ? null : quickResolveAction(card.cardUi);
   const summary = rowSummary(card);
   const chipCount = card.attachments.length + (card.prUrl ? 1 : 0) + (card.cardUi?.todo?.secretLink ? 1 : 0);
 
-  const runAction = async (actionId: string) => {
+  const runQuickAction = async (actionId: string) => {
     if (busy) return;
-    if (hasDraft) {
-      onToggleExpand();
-      return;
-    }
     setBusy(true);
-    setActionError(null);
     try {
       await onResolve(card.id, {
         promptId: card.cardUi?.promptId,
         actionId,
         mode: "resolve",
       });
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not complete that action. Try again.");
-      if (!isExpanded) onToggleExpand();
     } finally {
       setBusy(false);
     }
@@ -241,13 +237,13 @@ function InboxRow({
                 disabled={busy}
                 onClick={() => {
                   onTogglePopover(null);
-                  if (openOnly) onToggleExpand();
-                  else void runAction(primary.id);
+                  if (quickAction) void runQuickAction(quickAction.id);
+                  else onToggleExpand();
                 }}
                 className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50 cursor-pointer"
               >
                 <RowPillIcon icon={snoozedTab ? undefined : card.cardUi?.rowIcon} />
-                <span className="truncate">{openOnly ? "Open" : primary.label}</span>
+                <span className="truncate">{quickAction ? quickAction.label : "Open"}</span>
               </button>
 
               <div className="inline-flex items-center gap-0.5">
@@ -306,20 +302,6 @@ function InboxRow({
                   className="fleet-popover absolute right-0 top-10 z-30 w-52 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5"
                   style={{ boxShadow: "var(--shadow-popover)" }}
                 >
-                  {!snoozedTab && secondary.map((act) => (
-                    <button
-                      key={act.id}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        onTogglePopover(null);
-                        void runAction(act.id);
-                      }}
-                      className={`fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] hover:bg-[var(--bg-hover)] cursor-pointer ${act.style === "danger" || act.declines ? "text-[var(--danger)]" : "text-[var(--text-primary)]"}`}
-                    >
-                      {act.label}
-                    </button>
-                  ))}
                   <button
                     type="button"
                     onClick={() => {
@@ -328,7 +310,18 @@ function InboxRow({
                     }}
                     className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    Open card details
+                    Details
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      if (snoozedTab) void runUnsnooze();
+                      else onTogglePopover("snooze");
+                    }}
+                    className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    {snoozedTab ? "Bring back now" : "Snooze"}
                   </button>
                 </div>
               )}
@@ -336,8 +329,6 @@ function InboxRow({
           )}
         </div>
       </div>
-
-      {actionError && <p role="alert" className="mt-2 mb-0 text-[12.5px] text-[var(--danger)]">{actionError}</p>}
 
       {isExpanded && (
         <DecisionCardSurface
@@ -368,13 +359,13 @@ export function InboxView({
 }: {
   inbox: Card[];
   snoozed: Card[];
-  updatedAt: number;
-  refreshFailed: boolean;
-  onRefresh: () => Promise<void>;
+  updatedAt?: number;
+  refreshFailed?: boolean;
+  onRefresh?: () => Promise<void>;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
-  onUiStateChange: (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => Promise<void>;
+  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard: (cardId: string) => void;
 }) {
   const [tab, setTab] = useState<"active" | "snoozed">("active");
@@ -395,6 +386,7 @@ export function InboxView({
   }, []);
 
   const list = tab === "active" ? inbox : snoozed;
+  const visibleList = collapsed ? [] : list;
 
   const switchTab = (next: "active" | "snoozed") => {
     setTab(next);
@@ -404,10 +396,11 @@ export function InboxView({
   };
 
   const handleRefresh = async () => {
-    if (refreshing) return;
+    if (refreshing || !onRefresh) return;
     setRefreshing(true);
     try {
       await onRefresh();
+      setNow(Date.now());
     } finally {
       setRefreshing(false);
     }
@@ -430,8 +423,7 @@ export function InboxView({
                   You&apos;re all caught up
                   {snoozed.length > 0 && (
                     <>
-                      , with{" "}
-                      <span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span>
+                      , with <span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span>
                     </>
                   )}
                   .
@@ -439,11 +431,12 @@ export function InboxView({
               ) : (
                 <>
                   You have{" "}
-                  <span className="text-[var(--inbox-accent)]">{inbox.length} {inbox.length === 1 ? "card" : "cards"}</span>
+                  <span className="text-[var(--inbox-accent)]">
+                    {inbox.length} {inbox.length === 1 ? "card" : "cards"}
+                  </span>
                   {snoozed.length > 0 && (
                     <>
-                      {" "}and{" "}
-                      <span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span>
+                      {" "}and <span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span>
                     </>
                   )}
                   <br className="hidden sm:inline" />
@@ -456,9 +449,9 @@ export function InboxView({
               type="button"
               disabled={refreshing}
               onClick={() => void handleRefresh()}
-              className="fleet-press self-start sm:self-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--inbox-refresh-bg)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] cursor-pointer"
+              className={`fleet-press self-start sm:self-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium cursor-pointer ${refreshFailed ? "border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger)]" : "border-[var(--border-hairline)] bg-[var(--inbox-refresh-bg)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)]"}`}
             >
-              <span>{refreshFailed ? "Refresh failed - retry" : formatUpdatedAgo(updatedAt, now)}</span>
+              <span>{refreshFailed ? "Refresh failed - retry" : formatUpdatedAgo(updatedAt ?? now, now)}</span>
               <RefreshCw aria-hidden className={`h-3 w-3 shrink-0 ${refreshing ? "animate-spin" : ""}`} />
             </button>
           </div>
@@ -503,9 +496,9 @@ export function InboxView({
               </div>
             ) : (
               <>
-                {!collapsed && (
+                {visibleList.length > 0 && (
                   <div className="rounded-2xl border border-[var(--inbox-list-border)] bg-[var(--inbox-row-bg)] divide-y divide-[var(--inbox-divider)] overflow-visible">
-                    {list.map((card) => {
+                    {visibleList.map((card) => {
                       const rowKey = card.cardUi?.promptId ?? card.id;
                       const isExpanded = expandedId === card.id;
                       const rowPopover = openPopover?.cardId === card.id ? openPopover.kind : null;
@@ -540,7 +533,11 @@ export function InboxView({
                     ) : (
                       <ChevronUp aria-hidden className="h-4 w-4" />
                     )}
-                    <span>{collapsed ? `Show ${list.length} ${list.length === 1 ? "card" : "cards"}` : "Show less"}</span>
+                    <span>
+                      {collapsed
+                        ? `Show ${list.length} ${list.length === 1 ? "card" : "cards"}`
+                        : "Show less"}
+                    </span>
                   </button>
                 </div>
               </>

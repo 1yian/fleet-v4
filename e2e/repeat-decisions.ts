@@ -74,7 +74,9 @@ try {
     await page.goto(url);
     await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
     await page.getByRole("tab", { name: "Needs you (1)" }).waitFor();
-    await page.getByRole("article", { name: secondTitle, exact: true }).getByRole("button", { name: "Approve as is" }).waitFor();
+    const secondArticle = page.getByRole("article", { name: secondTitle, exact: true });
+    await secondArticle.getByRole("button", { name: "Open", exact: true }).click();
+    await secondArticle.getByRole("button", { name: "Approve as is" }).waitFor();
     if (process.argv.includes("--shots")) {
       mkdirSync("artifacts", { recursive: true });
       await page.screenshot({ path: "artifacts/repeat-decisions-inbox.png", animations: "disabled" });
@@ -278,8 +280,7 @@ try {
   assert.match(await cli("emit", "--card", interactive.id, ...interactiveAsk), /status: surfaced/u);
   const staging = { target: "staging-west-private" }, production = { target: "production-east-private" };
   await approve(interactive.id, "held", undefined, staging);
-  const interactivePromptId = (await (await fetch(`${url}/api/cards/${interactive.id}/summary`)).json()).card.cardUi.promptId;
-  const saved = await fetch(`${url}/api/cards/${interactive.id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: interactivePromptId, patch: production }) });
+  const saved = await fetch(`${url}/api/cards/${interactive.id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch: production }) });
   assert.equal(saved.status, 200);
   const beforeInteractive = requests.length;
   assert.match(await cli("emit", "--card", interactive.id, ...interactiveAsk), /status: surfaced/u, "An approval with staging selected cannot suppress an ask with production selected");

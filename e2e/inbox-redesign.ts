@@ -48,7 +48,7 @@ try {
           if (stubbedIconFails) throw new Error("Jev unavailable");
           return stubbedIcon;
         },
-        repeatChoice: (state) => repeatHook ? repeatHook(state) : "new",
+        repeatChoice: (state) => (repeatHook ? repeatHook(state) : "new"),
       });
     },
   });
@@ -71,7 +71,7 @@ try {
   assert.equal(todoEmit.exitCode, 0, todoEmit.stdout);
 
   const openui = `root = Col([Title("To-do cards merge review", "md"), Metrics([Metric("Checks", "Passed", null, "good"), Metric("Secret leaks", "0 found", null, "good")]), Text("Verified Safari and Chrome on desktop and phone, dark and light.")])`;
-  const approveCard = runtime.cards.create({
+  const visualCard = runtime.cards.create({
     mate: "firstmate",
     title: "To-do cards with paste-a-secret box: approve to merge",
     body: "Adds numbered steps, Open link, write-only secret paste box, and Done button to Inbox cards.",
@@ -79,10 +79,10 @@ try {
     holder: "firstmate",
   });
   stubbedIcon = "task";
-  const approveEmit = await runtime.executeAxi(mateToken, [
+  const visualEmit = await runtime.executeAxi(mateToken, [
     "emit",
-    "--card", approveCard.id,
-    "--title", approveCard.title,
+    "--card", visualCard.id,
+    "--title", visualCard.title,
     "--summary", "Adds numbered steps, Open link, write-only secret paste box, and Done button to Inbox cards. Verified across Safari and Chrome on desktop and phone; secret leak check passed.",
     "--openui", openui,
     "--actions", JSON.stringify([
@@ -91,10 +91,10 @@ try {
     ]),
     "--force-ask",
   ]);
-  assert.equal(approveEmit.exitCode, 0, approveEmit.stdout);
+  assert.equal(visualEmit.exitCode, 0, visualEmit.stdout);
 
   stubbedIcon = "approve";
-  const replyEmit = await runtime.executeAxi(mateToken, [
+  const quickEmit = await runtime.executeAxi(mateToken, [
     "emit",
     "--title", "Choose rollout channel for Friday",
     "--summary", "Should the new Inbox deploy to canary first or go straight to all machines after checks pass?",
@@ -104,21 +104,21 @@ try {
     ]),
     "--force-ask",
   ]);
-  assert.equal(replyEmit.exitCode, 0, replyEmit.stdout);
+  assert.equal(quickEmit.exitCode, 0, quickEmit.stdout);
 
+  const secondaryOnlyTitle = "Pick notification cadence";
   stubbedIcon = "reply";
-  const viewEmit = await runtime.executeAxi(mateToken, [
+  const secondaryOnlyEmit = await runtime.executeAxi(mateToken, [
     "emit",
-    "--title", "Review new sidebar spacing mockup",
-    "--summary", "Side-by-side desktop and phone comparison of the updated sidebar row spacing.",
-    "--openui", `$keepCompact = false\nroot = Col([Title("Sidebar spacing", "md"), Text("Inspect desktop and phone spacing before building."), Checkbox($keepCompact, "Keep compact density")])`,
+    "--title", secondaryOnlyTitle,
+    "--summary", "Two secondary choices with no explicit default should expand instead of quick-resolving.",
     "--actions", JSON.stringify([
-      { id: "look", label: "Looks good", style: "primary", isDefault: true, declines: false, effect: "reply" },
-      { id: "tweak", label: "Needs tweaks", style: "secondary", isDefault: false, declines: true, effect: "decline" },
+      { id: "daily", label: "Daily", style: "secondary", isDefault: false, declines: false, effect: "reply" },
+      { id: "weekly", label: "Weekly", style: "secondary", isDefault: false, declines: false, effect: "reply" },
     ]),
     "--force-ask",
   ]);
-  assert.equal(viewEmit.exitCode, 0, viewEmit.stdout);
+  assert.equal(secondaryOnlyEmit.exitCode, 0, secondaryOnlyEmit.stdout);
 
   const escalatedCard = runtime.cards.create({
     mate: "firstmate",
@@ -131,12 +131,16 @@ try {
   const escRes = await runtime.executeAxi(mateToken, ["escalate", escalatedCard.id]);
   assert.equal(escRes.exitCode, 0, escRes.stdout);
 
-  const unclassifiedTitle = "Confirm cache warmup before Friday";
+  const unclassifiedTitle = "Unclassified deploy decision";
   stubbedIconFails = true;
   const unclassifiedEmit = await runtime.executeAxi(mateToken, [
     "emit",
     "--title", unclassifiedTitle,
-    "--summary", "Confirm the cache warmup job may run before the Friday rollout.",
+    "--summary", "When Jev cannot answer, the row omits the icon instead of calling fallback models.",
+    "--actions", JSON.stringify([
+      { id: "approve", label: "Ship now", style: "primary", isDefault: true, declines: false, effect: "approve" },
+      { id: "hold", label: "Hold", style: "secondary", isDefault: false, declines: true, effect: "decline" },
+    ]),
     "--force-ask",
   ]);
   stubbedIconFails = false;
@@ -158,6 +162,15 @@ try {
   });
   runtime.cards.snooze(snoozedCard.id, Date.now() + 86_400_000, "Deferred until tomorrow 9am");
 
+  const activeInbox = runtime.cards.listInbox("active");
+  const iconByTitle = Object.fromEntries(activeInbox.map((c) => [c.title, c.cardUi?.rowIcon]));
+  assert.equal(iconByTitle["Paste VinSolutions Connect Event secret"], "view");
+  assert.equal(iconByTitle[visualCard.title], "task");
+  assert.equal(iconByTitle["Choose rollout channel for Friday"], "approve");
+  assert.equal(iconByTitle[secondaryOnlyTitle], "reply");
+  assert.equal(iconByTitle[escalatedCard.title], "reply");
+  assert.equal(iconByTitle[unclassifiedTitle], undefined, "When Jev fails, rowIcon must stay absent");
+
   server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   const baseUrl = `http://127.0.0.1:${server.port}`;
   browser = await chromium.launch({
@@ -174,13 +187,12 @@ try {
         await page.addInitScript((t) => localStorage.setItem("fleet-theme", t), theme);
         await page.goto(baseUrl);
         await openInbox(page, vpName === "phone");
-        await page.locator("main").getByRole("article", { name: approveCard.title, exact: true }).waitFor();
+        await page.locator("main").getByRole("article", { name: visualCard.title, exact: true }).waitFor();
         await page.waitForTimeout(250);
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-        assert.equal(overflow, false, `Chrome ${vpName} ${theme} must have zero horizontal overflow`);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `Chrome ${vpName} ${theme} overflow`);
         await page.screenshot({ path: join(evidenceDir, `chrome-${vpName}-${theme}.png`) });
         if (vpName === "desktop" && theme === "dark") {
-          const row = page.getByRole("article", { name: approveCard.title, exact: true });
+          const row = page.getByRole("article", { name: visualCard.title, exact: true });
           await row.locator("h3").click();
           await row.getByText("To-do cards merge review").waitFor();
           await page.waitForTimeout(250);
@@ -203,22 +215,27 @@ try {
   const headline = page.getByRole("heading", { level: 2 });
   await headline.getByText(`${initialCount} cards`, { exact: true }).waitFor();
   await headline.getByText("1 snoozed", { exact: true }).waitFor();
-  assert.equal(await headline.getByRole("button").count(), 0, "Headline counts are text, not second tab controls");
+  assert.equal(await headline.getByRole("button").count(), 0, "Headline counts are text, not duplicate tab buttons");
 
   const pillIcon = (title: string) => page.getByRole("article", { name: title, exact: true }).locator("[data-row-icon]");
   const glyphByIcon: Record<string, string> = { approve: "lucide-check", reply: "lucide-message-circle", view: "lucide-eye", task: "lucide-list-checks" };
-  const expectedIcons: Array<[string, string]> = [
+  for (const [title, icon] of [
     ["Paste VinSolutions Connect Event secret", "view"],
-    [approveCard.title, "task"],
+    [visualCard.title, "task"],
     ["Choose rollout channel for Friday", "approve"],
-    ["Review new sidebar spacing mockup", "reply"],
+    [secondaryOnlyTitle, "reply"],
     [escalatedCard.title, "reply"],
-  ];
-  for (const [title, icon] of expectedIcons) {
+  ] as const) {
     const glyphClass = (await pillIcon(title).getAttribute("class")) ?? "";
-    assert(glyphClass.split(/\s+/u).includes(glyphByIcon[icon]!), `Pill of "${title}" must draw the ${glyphByIcon[icon]} glyph for Jev's "${icon}" answer, got "${glyphClass}"`);
+    assert(glyphClass.split(/\s+/u).includes(glyphByIcon[icon]!), `Pill of "${title}" must render ${glyphByIcon[icon]} for "${icon}", got "${glyphClass}"`);
   }
-  assert.equal(await pillIcon(unclassifiedTitle).count(), 0, "A row Jev could not classify must render no pill icon");
+  assert.equal(await pillIcon(unclassifiedTitle).count(), 0, "Unclassified row must render no pill icon");
+
+  assert.equal(await page.getByRole("article", { name: visualCard.title, exact: true }).getByRole("button", { name: "Open", exact: true }).count(), 1, "Visual card must show Open pill, not quick-resolve");
+  assert.equal(await page.getByRole("article", { name: secondaryOnlyTitle, exact: true }).getByRole("button", { name: "Open", exact: true }).count(), 1, "Secondary-only actions must show Open pill, not list[0] promotion");
+  assert.equal(await page.getByRole("article", { name: escalatedCard.title, exact: true }).getByRole("button", { name: "Open", exact: true }).count(), 1, "Card with no declared default action must show Open pill");
+  assert.equal(await page.getByRole("article", { name: "Paste VinSolutions Connect Event secret", exact: true }).getByRole("button", { name: "Open", exact: true }).count(), 1, "Secret to-do must show Open pill");
+  assert.equal(await page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true }).getByRole("button", { name: "Use canary", exact: true }).count(), 1, "Plain card with explicit default action shows one-click pill");
 
   await page.route("**/api/bootstrap", (route) => route.abort());
   await page.getByRole("button", { name: /^Updated /u }).click();
@@ -230,222 +247,73 @@ try {
   await page.getByRole("button", { name: "Show less", exact: true }).click();
   assert.equal(await page.locator("main article").count(), 0, "Show less collapses the Inbox list");
   await page.getByRole("button", { name: `Show ${initialCount} cards`, exact: true }).click();
-  assert.equal(await page.locator("main article").count(), initialCount, "Show N cards restores the Inbox list");
+  assert.equal(await page.locator("main article").count(), initialCount, "Show N cards restores all rows");
 
   await page.getByRole("tab", { name: "Snoozed (1)" }).click();
   await page.getByRole("article", { name: snoozedCard.title, exact: true }).waitFor();
-  assert.equal(await pillIcon(snoozedCard.title).count(), 0, "A snoozed row's Open pill must not reuse the stored action icon");
+  assert.equal(await pillIcon(snoozedCard.title).count(), 0, "Snoozed row Open pill omits action icon");
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
 
-  const replyRow = page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true });
-  await replyRow.getByRole("button", { name: "Not now", exact: true }).click();
-  await replyRow.getByRole("button", { name: "In 1 hour", exact: true }).click();
+  const quickRow = page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true });
+  await quickRow.getByRole("button", { name: "More actions", exact: true }).click();
+  const menuButtons = await quickRow.locator(".fleet-popover button").allInnerTexts();
+  assert.deepEqual(menuButtons.map((s) => s.trim()), ["Details", "Snooze"], "Overflow menu contains only Details and Snooze");
+  await quickRow.getByRole("button", { name: "Snooze", exact: true }).click();
+  await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).click();
   await page.getByRole("tab", { name: "Snoozed (2)" }).waitFor();
   await page.getByRole("tab", { name: "Snoozed (2)" }).click();
-  const snoozedReplyRow = page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true });
-  await snoozedReplyRow.getByRole("button", { name: "Bring back now", exact: true }).click();
+  await page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true }).getByRole("button", { name: "Bring back now", exact: true }).click();
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
 
-  const rolloutCard = runtime.cards.listInbox("active").find((c) => c.title === "Choose rollout channel for Friday")!;
-  runtime.cards.updateUiState(rolloutCard.id, { channel: "canary" });
-  await replyRow.getByRole("button", { name: "More actions", exact: true }).click();
-  await replyRow.getByRole("button", { name: "Roll out all", exact: true }).click();
+  await quickRow.getByRole("button", { name: "Use canary", exact: true }).click();
   await page.getByRole("tab", { name: `Needs you (${initialCount - 1})` }).waitFor();
-  const rolloutDecision = runtime.cards.listEntries(rolloutCard.id).find((e) => e.kind === "decision");
-  assert.deepEqual(rolloutDecision?.meta?.["uiState"], { channel: "canary" }, "A collapsed action must record the card's saved interactive state");
+
+  const visualRow = page.getByRole("article", { name: visualCard.title, exact: true });
+  await visualRow.getByRole("button", { name: "Open", exact: true }).click();
+  await visualRow.getByText("To-do cards merge review").waitFor();
+  await visualRow.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.getByRole("tab", { name: `Needs you (${initialCount - 2})` }).waitFor();
 
   const todoRow = page.getByRole("article", { name: "Paste VinSolutions Connect Event secret", exact: true });
   await todoRow.locator("h3").click();
   await todoRow.getByRole("button", { name: "Open link", exact: true }).waitFor();
-  await todoRow.locator('input[type="password"]').fill("unsaved-secret-value");
+  await todoRow.locator('input[type="password"]').waitFor();
   await todoRow.getByRole("button", { name: "Close", exact: true }).click();
-  assert.equal(await todoRow.locator('input[type="password"]').count(), 0, "Close collapses the expanded card in place");
-  await todoRow.locator("h3").click();
-  assert.equal(await todoRow.locator('input[type="password"]').inputValue(), "unsaved-secret-value", "An unsaved secret must survive a collapse");
-  const storedSecrets = await page.evaluate(() => {
-    window.dispatchEvent(new Event("pagehide"));
-    return [localStorage, sessionStorage].flatMap((s) => Object.keys(s).filter((k) => (s.getItem(k) ?? "").includes("unsaved-secret-value")));
-  });
-  assert.deepEqual(storedSecrets, [], "An unsaved secret must never reach browser storage");
-  await todoRow.locator('input[type="password"]').fill("");
-  await todoRow.getByRole("button", { name: "Close", exact: true }).click();
-
-  const escRow = page.getByRole("article", { name: escalatedCard.title, exact: true });
-  await escRow.locator("h3").click();
-  await escRow.getByLabel("Decision reply").waitFor();
-  await escRow.getByRole("button", { name: "Approve", exact: true }).click();
-  await page.getByRole("tab", { name: `Needs you (${initialCount - 2})` }).waitFor();
-
-  const pinRow = page.getByRole("article", { name: approveCard.title, exact: true });
-  await pinRow.locator("h3").click();
-  await pinRow.getByRole("switch", { name: "Annotate", exact: true }).click();
-  await pinRow.locator("[data-fleet-openui] h3").click();
-  await page.getByRole("textbox", { name: "Annotation comment" }).fill("Pin that must survive a collapse");
-  await page.getByRole("button", { name: "Add pin", exact: true }).click();
-  await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
-  await pinRow.locator("[data-fleet-openui] p").first().click();
-  await page.getByRole("textbox", { name: "Annotation comment" }).fill("Unfinished note");
-  const storedPinEntries = await page.evaluate(() => {
-    window.dispatchEvent(new Event("pagehide"));
-    return [localStorage, sessionStorage].flatMap((s) => Object.keys(s).filter((k) => k.includes("Unfinished note") || (s.getItem(k) ?? "").includes("Unfinished note")));
-  });
-  assert.deepEqual(storedPinEntries, [], "Unsent annotation text must stay in memory and never reach browser storage, even after a flush");
-  await pinRow.getByRole("button", { name: "Close", exact: true }).click();
-  await pinRow.getByRole("button", { name: "Approve", exact: true }).click();
-  await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
-  assert.equal(await page.getByRole("textbox", { name: "Annotation comment" }).inputValue(), "Unfinished note", "An unfinished annotation comment must survive pointer collapse");
-  assert.equal(runtime.cards.get(approveCard.id)?.holder, "captain", "A collapsed pill click with unsent annotation work must not resolve the card");
-
-  const viewCard = runtime.cards.listInbox("active").find((c) => c.title === "Review new sidebar spacing mockup")!;
-  const viewRow = page.getByRole("article", { name: viewCard.title, exact: true });
-  let delayedPatchFinished = false;
-  await page.route(`**/api/cards/${viewCard.id}/ui-state`, async (route) => {
-    await new Promise((r) => setTimeout(r, 250));
-    await route.continue();
-    delayedPatchFinished = true;
-  });
-  await viewRow.locator("h3").click();
-  await viewRow.getByRole("checkbox", { name: "Keep compact density" }).click();
-  await viewRow.getByRole("button", { name: "Close", exact: true }).click();
-  await viewRow.getByRole("button", { name: "Looks good", exact: true }).click();
-  await page.getByRole("tab", { name: `Needs you (${initialCount - 3})` }).waitFor();
-  await page.unroute(`**/api/cards/${viewCard.id}/ui-state`);
-  assert.equal(delayedPatchFinished, true, "Collapsed quick action must wait for an in-flight ui-state PATCH");
-  const viewDecision = runtime.cards.listEntries(viewCard.id).find((e) => e.kind === "decision");
-  assert.deepEqual(viewDecision?.meta?.["uiState"], { $keepCompact: true }, "Collapsed quick action must record the newly edited interactive state");
-
-  const stalePromptId = runtime.cards.get(approveCard.id)?.cardUi?.promptId;
-  stubbedIcon = "task";
-  const replacementEmit = await runtime.executeAxi(mateToken, [
-    "emit",
-    "--card", approveCard.id,
-    "--title", approveCard.title,
-    "--summary", "Replacement prompt for the same card.",
-    "--openui", openui,
-    "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" }]),
-    "--force-ask",
-  ]);
-  assert.equal(replacementEmit.exitCode, 0, replacementEmit.stdout);
-  const stalePatch = await fetch(`${baseUrl}/api/cards/${approveCard.id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: stalePromptId, patch: { leaked: true } }) });
-  assert.equal(stalePatch.status, 409, "A ui-state write from a replaced decision must be rejected");
-  assert.equal(runtime.cards.get(approveCard.id)?.cardUi?.uiState?.["leaked"], undefined, "A stale ui-state write must not reach the replacement decision");
-  const postResolve = (id: string, body: Record<string, unknown>) => fetch(`${baseUrl}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const entriesBeforeStale = runtime.cards.listEntries(approveCard.id).length;
-  assert.equal((await postResolve(approveCard.id, { promptId: stalePromptId, mode: "iterate", reply: "Feedback on the replaced prompt", uiState: { leaked: true } })).status, 409, "Visual feedback on a replaced decision must be rejected");
-  assert.equal((await postResolve(approveCard.id, { promptId: stalePromptId, actionId: "approve" })).status, 409, "An answer to a replaced decision must be rejected");
-  assert.equal(runtime.cards.get(approveCard.id)?.cardUi?.uiState?.["leaked"], undefined, "Stale feedback must not write canvas state into the replacement");
-  assert.equal(runtime.cards.listEntries(approveCard.id).length, entriesBeforeStale, "Stale feedback must not reach the mate or the card history");
-  assert.equal(runtime.cards.get(approveCard.id)?.holder, "captain", "A stale answer must not resolve the replacement decision");
-  await pinRow.locator("h3").click();
-  await pinRow.getByRole("button", { name: "Close", exact: true }).waitFor();
-  assert.equal(await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).count(), 0, "Committed pins must not carry over to a replacement prompt");
-  assert.equal(await page.getByRole("textbox", { name: "Annotation comment" }).count(), 0, "Annotation work must not carry over to a replacement prompt");
-  await pinRow.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await todoRow.locator('input[type="password"]').count(), 0);
 
   const draftRow = page.getByRole("article", { name: unclassifiedTitle, exact: true });
   await draftRow.locator("h3").click();
   await draftRow.getByLabel("Decision reply").fill("Wait for canary first.");
   await draftRow.getByRole("button", { name: "Close", exact: true }).click();
-  await draftRow.getByRole("button", { name: "Approve", exact: true }).click();
+  await draftRow.getByRole("button", { name: "Open", exact: true }).click();
   await draftRow.getByLabel("Decision reply").waitFor();
-  assert.equal(await draftRow.getByLabel("Decision reply").inputValue(), "Wait for canary first.", "A pending reply draft must survive a collapsed pill click");
-  assert.equal(await page.getByRole("tab", { name: `Needs you (${initialCount - 3})` }).count(), 1, "A collapsed pill click with a pending draft must not resolve the card");
+  assert.equal(await draftRow.getByLabel("Decision reply").inputValue(), "Wait for canary first.", "Pending composer draft turns pill into Open and survives collapse");
   await draftRow.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByRole("tab", { name: `Needs you (${initialCount - 4})` }).waitFor();
+  await page.getByRole("tab", { name: `Needs you (${initialCount - 3})` }).waitFor();
 
   const repeatCard = runtime.cards.create({ mate: "firstmate", title: "Deploy billing worker?", body: "Ship billing worker to prod.", state: "held", holder: "firstmate" });
   stubbedIconFails = true;
   const firstRepeatEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
   assert.equal(firstRepeatEmit.exitCode, 0, firstRepeatEmit.stdout);
-  await runtime.resolveCaptainCard(repeatCard.id, { promptId: runtime.cards.get(repeatCard.id)?.cardUi?.promptId, actionId: "reply", reply: "Approved, ship it." });
-  runtime.cards.hold(repeatCard.id, "captain", { cardUi: { summary: "Ship billing worker to prod.", actions: [{ id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" }], uiState: {} }, by: "firstmate", reason: "Re-checking" });
-  const repeatPromptId = runtime.cards.get(repeatCard.id)?.cardUi?.promptId;
-  assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, undefined, "The re-surfaced card starts without an icon");
-  let iconLanded = false;
+  await runtime.resolveCaptainCard(repeatCard.id, { promptId: runtime.cards.get(repeatCard.id)?.cardUi?.promptId, actionId: "approve" });
+  runtime.cards.hold(repeatCard.id, "firstmate", { by: "firstmate", reason: "Re-checking" });
+  const captainHeldReemit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod.", "--force-ask"]);
+  assert.equal(captainHeldReemit.exitCode, 0, captainHeldReemit.stdout);
+  assert.equal(runtime.cards.get(repeatCard.id)?.holder, "captain");
+  assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, undefined);
+  const activePromptId = runtime.cards.get(repeatCard.id)?.cardUi?.promptId;
+  assert(activePromptId, "Re-emitted card must have an active promptId");
+  let iconLandedDuringScreening = false;
   repeatHook = () => {
-    iconLanded = repeatPromptId !== undefined && runtime!.cards.setRowIcon(repeatCard.id, repeatPromptId, "approve") !== null;
+    const updated = runtime!.cards.setRowIcon(repeatCard.id, activePromptId, "approve");
+    iconLandedDuringScreening = updated?.cardUi?.rowIcon === "approve";
     return "prior_1";
   };
-  const secondRepeatEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
+  const duplicateEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
   repeatHook = undefined;
-  assert.equal(iconLanded, true, "The icon must land while repeat screening is pending");
+  assert.equal(iconLandedDuringScreening, true, "setRowIcon must actually land while the card is captain-held during repeat screening");
   assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, "approve");
-  assert.match(secondRepeatEmit.stdout, /Bounced by repeat-decision gate/u, "An icon-only update during repeat screening must not defeat repeat matching");
-
-  stubbedIcon = "reply";
-  const failingEmit = await runtime.executeAxi(mateToken, [
-    "emit",
-    "--title", "Review failing-save mockup",
-    "--summary", "Checks that an unsaved canvas edit is never submitted as if it were saved.",
-    "--openui", `$keepCompact = false\nroot = Col([Title("Failing save", "md"), Checkbox($keepCompact, "Keep compact density")])`,
-    "--actions", JSON.stringify([{ id: "look", label: "Looks good", style: "primary", isDefault: true, declines: false, effect: "reply" }]),
-    "--force-ask",
-  ]);
-  assert.equal(failingEmit.exitCode, 0, failingEmit.stdout);
-  const failingCard = runtime.cards.listInbox("active").find((c) => c.title === "Review failing-save mockup")!;
-  const failingRow = page.getByRole("article", { name: failingCard.title, exact: true });
-  await page.route(`**/api/cards/${failingCard.id}/ui-state`, (route) => route.abort());
-  await failingRow.locator("h3").click();
-  const patchFailed = page.waitForEvent("requestfailed");
-  await failingRow.getByRole("checkbox", { name: "Keep compact density" }).click();
-  await patchFailed;
-  await failingRow.getByRole("button", { name: "Close", exact: true }).click();
-  await failingRow.getByRole("button", { name: "Looks good", exact: true }).click();
-  await failingRow.getByRole("alert").waitFor();
-  await failingRow.getByRole("button", { name: "Close", exact: true }).click();
-  await failingRow.getByRole("button", { name: "Looks good", exact: true }).click();
-  await failingRow.getByRole("button", { name: "Close", exact: true }).waitFor();
-  assert.equal(runtime.cards.get(failingCard.id)?.holder, "captain", "A collapsed action must not submit an edit that failed to save");
-  assert.equal(runtime.cards.listEntries(failingCard.id).some((e) => e.kind === "decision"), false, "A second attempt must not submit the previous saved state either");
-  await page.unroute(`**/api/cards/${failingCard.id}/ui-state`);
-  await failingRow.getByRole("checkbox", { name: "Keep compact density" }).click();
-  await failingRow.getByRole("button", { name: "Close", exact: true }).click();
-  await failingRow.getByRole("button", { name: "Looks good", exact: true }).click();
-  for (let i = 0; i < 50 && runtime.cards.get(failingCard.id)?.holder === "captain"; i++) await page.waitForTimeout(100);
-  assert.deepEqual(runtime.cards.listEntries(failingCard.id).find((e) => e.kind === "decision")?.meta?.["uiState"], { $keepCompact: true }, "Re-applying the failed edit saves it and the action records it");
-
-  const patchUiState = (id: string, body: Record<string, unknown>) => fetch(`${baseUrl}/api/cards/${id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  assert.equal((await patchUiState(approveCard.id, { patch: { leaked: true } })).status, 400, "A ui-state write must state which decision it observed");
-  const bareCard = runtime.cards.create({ mate: "firstmate", title: "Bare card without a prompt", body: "No decision yet.", state: "held", holder: "firstmate" });
-  assert.equal((await patchUiState(bareCard.id, { promptId: null, patch: { early: true } })).status, 200, "A write observed on a card without a prompt is accepted while it has none");
-  const bareEmit = await runtime.executeAxi(mateToken, ["emit", "--card", bareCard.id, "--title", bareCard.title, "--summary", "First decision on this card.", "--force-ask"]);
-  assert.equal(bareEmit.exitCode, 0, bareEmit.stdout);
-  assert.equal((await patchUiState(bareCard.id, { promptId: null, patch: { late: true } })).status, 409, "A write observed before the first decision must not land on it");
-  assert.equal(runtime.cards.get(bareCard.id)?.cardUi?.uiState?.["late"], undefined);
-
-  stubbedIcon = "reply";
-  const replyOnlyEmit = await runtime.executeAxi(mateToken, [
-    "emit",
-    "--title", "Pick the rollout ring",
-    "--summary", "Choose the ring for the rollout.",
-    "--openui", `$ring = "canary"\nroot = Col([TextInput($ring, "Ring")])`,
-    "--actions", JSON.stringify([{ id: "go", label: "Go", style: "primary", isDefault: true, declines: false, effect: "approve" }]),
-    "--force-ask",
-  ]);
-  assert.equal(replyOnlyEmit.exitCode, 0, replyOnlyEmit.stdout);
-  const replyOnlyCard = runtime.cards.listInbox("active").find((c) => c.title === "Pick the rollout ring")!;
-  runtime.cards.updateUiState(replyOnlyCard.id, { ring: "internal" });
-  assert.equal((await postResolve(replyOnlyCard.id, { promptId: replyOnlyCard.cardUi?.promptId, actionId: "reply", reply: "Which ring is safest?" })).status, 200);
-  const replyOnlyDecision = runtime.cards.listEntries(replyOnlyCard.id).find((e) => e.kind === "decision");
-  assert.equal(replyOnlyDecision?.meta?.["uiState"], undefined, "A text-only reply must not attach saved canvas inputs");
-  assert.equal(/Interactive state/u.test(replyOnlyDecision?.text ?? ""), false, "A text-only reply must not format saved canvas inputs");
-
-  const blockedWork = runtime.cards.create({ mate: "firstmate", title: "Ship the billing migration", body: "Waiting on a go decision.", state: "held", holder: "firstmate" });
-  const gateEmit = await runtime.executeAxi(mateToken, ["emit", "--blocks", blockedWork.id, "--title", "Go-ahead for billing migration?", "--summary", "Confirm the billing migration may start.", "--force-ask"]);
-  assert.equal(gateEmit.exitCode, 0, gateEmit.stdout);
-  assert.equal(runtime.cards.get(blockedWork.id)?.state, "waiting", "The blocked work waits on the decision before it is declined");
-  const gateCard = runtime.cards.listInbox("active").find((c) => c.title === "Go-ahead for billing migration?")!;
-  const gateRow = page.getByRole("article", { name: gateCard.title, exact: true });
-  await gateRow.getByRole("button", { name: "More actions", exact: true }).click();
-  await gateRow.getByRole("button", { name: "Decline", exact: true }).click();
-  for (let i = 0; i < 50 && runtime.cards.get(gateCard.id)?.state === "held"; i++) await page.waitForTimeout(100);
-  assert.equal(runtime.cards.get(gateCard.id)?.state, "canceled", "A fallback Decline must reject the decision instead of closing it as approved");
-  const heldWork = runtime.cards.get(blockedWork.id);
-  assert.equal(heldWork?.state, "held", "A declined gate must hold the work it blocks");
-  assert.equal(heldWork?.holder, "firstmate", "A declined gate hands the blocked work back to its mate");
-  const workEntries = runtime.cards.listEntries(blockedWork.id);
-  assert.equal(workEntries.some((e) => e.by === "captain"), false, "A declined gate must not forward a captain answer to the work it blocks");
-  assert.equal(workEntries.some((e) => e.kind === "escalation" && /was canceled/u.test(e.text)), true, "The mate is told the prerequisite was canceled");
+  assert.match(duplicateEmit.stdout, /Bounced by repeat-decision gate/u, "An icon-only update landing while captain-held must not defeat repeat matching");
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(150);
@@ -453,7 +321,7 @@ try {
 
   assert.deepEqual(pageErrors, [], `Browser errors: ${pageErrors.join("; ")}`);
   await ctx.close();
-  console.log("PASS: Inbox redesign (Jev-picked icons, catch-up headline, refresh chip, compact rows, snooze moon, kebab menu, expand-in-place, show less, pending-draft guard, phone 390) verified.");
+  console.log("PASS: Inbox redesign (Jev-only icons, catch-up headline, refresh chip, compact rows, snooze moon, lean overflow, expand-in-place, show less, draft guard, repeat gate, phone 390) verified.");
 } finally {
   await browser?.close().catch(() => {});
   server?.stop(true);

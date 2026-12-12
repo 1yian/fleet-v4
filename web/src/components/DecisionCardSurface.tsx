@@ -1,8 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, CheckSquare, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Moon, Paperclip, Send } from "lucide-react";
-import { cardActionList } from "../../../src/board/cardActions.ts";
 import { api } from "../api.ts";
-import { annotationDraftKey, secretDraftKey, useComposerDraft } from "../composerDrafts.ts";
+import { useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CanvasAnnotation, CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
@@ -21,11 +20,9 @@ import { usePresence } from "./ui.tsx";
 interface Props {
   card: Card; compact?: boolean; embedded?: boolean; resolved?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
-  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => Promise<void>;
+  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard?: (cardId: string) => void;
 }
-
-const NO_ANNOTATIONS: CanvasAnnotation[] = [];
 
 export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; reason: string }> = [
   { label: "In 1 hour", durationMs: () => 3600_000, reason: "Deferred 1 hour" },
@@ -36,12 +33,13 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
 ];
 
 export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
-  const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, annotationDraft = useComposerDraft(annotationDraftKey(card.id, card.cardUi?.promptId)), { setAnnotations } = annotationDraft, annotations = annotationDraft.draft.annotations ?? NO_ANNOTATIONS, pendingPin = annotationDraft.draft.pin ?? null, pinDraft = annotationDraft.draft.text, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
-  const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false), [actionError, setActionError] = useState<string | null>(null);
-  const secretDraft = useComposerDraft(secretDraftKey(card.id, card.cardUi?.promptId)), secretValue = secretDraft.draft.text, setSecretValue = secretDraft.setDraft;
-  const [secretError, setSecretError] = useState<string | null>(null);
+  const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
+  const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
+  const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
-  const setPendingPin = (pin: PendingPin | null) => annotationDraft.setPin(pin ?? undefined), setPinDraft = (text: string) => annotationDraft.setDraft(text);
+  const [annotations, setAnnotations] = useState<CanvasAnnotation[]>([]);
+  const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
+  const [pinDraft, setPinDraft] = useState("");
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
   const [annotating, setAnnotating] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -92,7 +90,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
       ...(pendingPin.quote ? { quote: pendingPin.quote } : {}),
       comment,
     };
-    setAnnotations([...annotations, next]);
+    setAnnotations((prev) => [...prev, next]);
     setPendingPin(null);
     setPinDraft("");
     setFocusedPinId(next.id);
@@ -101,7 +99,6 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
   const handleAction = async (actionId?: string, override?: { annotations?: CanvasAnnotation[]; reply?: string; uiState?: Record<string, unknown> }) => {
     if (busy || (!compact && draft.uploading)) return;
     setBusy(true);
-    setActionError(null);
     try {
       const pins = override?.annotations ?? annotations;
       await onResolve(card.id, {
@@ -113,9 +110,11 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
         uiState: override?.uiState ?? localUiState,
         ...(pins.length ? { annotations: pins } : {}),
       });
-      annotationDraft.setDraft("", undefined, { annotations: [], pin: undefined });
+      setAnnotations([]);
+      setPendingPin(null);
+      setPinDraft("");
       if (!compact && !override) setReply("", draft, { files: [] });
-    } catch (err) { setActionError(err instanceof Error ? err.message : "Could not send that answer. Try again."); } finally { setBusy(false); }
+    } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
     const promptId = card.cardUi?.promptId;
@@ -132,9 +131,29 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
 
   const handleSnoozePick = async (durationMs: number | null, reason: string) => { setShowSnooze(false); setBusy(true); try { await onSnooze(card.id, durationMs, reason); } finally { setBusy(false); } };
 
-  const defaultActions = cardActionList(card.cardUi);
+  const defaultActions = actions.length || todo
+    ? actions
+    : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }, { id: "decline", label: "Decline", style: "danger" as const, isDefault: false, declines: true, effect: "decline" as const }];
 
   const summaryText = todo ? card.cardUi?.summary?.trim() : (card.cardUi?.summary || card.body);
+
+  const metaBadges = (
+    <div className="flex items-center gap-2 flex-wrap">
+      <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
+      {!embedded && (resolved ? <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-[12px] font-medium text-[var(--text-secondary)]">Resolved</span> : <CardStatusLabel card={card} pill />)}
+      {todo && (
+        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+          <CheckSquare className="h-3 w-3 text-[var(--text-muted)]" /> To-do
+        </span>
+      )}
+      {card.branchName && <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-muted)]"><GitBranch className="h-3.5 w-3.5" /> {card.branchName}</span>}
+      {pullUrl && (
+        <a href={pullUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2">
+          GitHub PR <ArrowUpRight className="h-3 w-3" />
+        </a>
+      )}
+    </div>
+  );
 
   const toolbar = (
     <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0 max-w-full">
@@ -159,24 +178,6 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
         <button type="button" onClick={() => onOpenCard(card.id)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
           Inspect <ArrowUpRight className="h-3.5 w-3.5" />
         </button>
-      )}
-    </div>
-  );
-
-  const metaBadges = (
-    <div className="flex items-center gap-2 flex-wrap">
-      <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
-      {!embedded && (resolved ? <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-[12px] font-medium text-[var(--text-secondary)]">Resolved</span> : <CardStatusLabel card={card} pill />)}
-      {todo && (
-        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
-          <CheckSquare className="h-3 w-3 text-[var(--text-muted)]" /> To-do
-        </span>
-      )}
-      {card.branchName && <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-muted)]"><GitBranch className="h-3.5 w-3.5" /> {card.branchName}</span>}
-      {pullUrl && (
-        <a href={pullUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2">
-          GitHub PR <ArrowUpRight className="h-3 w-3" />
-        </a>
       )}
     </div>
   );
@@ -212,7 +213,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
               openui={card.cardUi?.openui}
               canvas={card.cardUi?.canvas}
               uiState={localUiState}
-              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); onUiStateChange(card.id, card.cardUi?.promptId, patch).catch(() => {}); }}
+              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, patch); }}
               annotations={annotations}
               onAnnotationsChange={setAnnotations}
               annotatable={isCaptainHeld}
@@ -285,7 +286,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
           )}
         </div>
 
-        {pendingPin && !expanded && (
+        {annotateActive && pendingPin && !expanded && (
           <PinComposer
             pendingPin={pendingPin}
             pinNumber={annotations.length + 1}
@@ -304,7 +305,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
               if (selectVisualPin.current) selectVisualPin.current(p);
               else setFocusedPinId(p.id);
             }}
-            onRemovePin={(id) => setAnnotations(annotations.filter((p) => p.id !== id))}
+            onRemovePin={(id) => setAnnotations((prev) => prev.filter((p) => p.id !== id))}
             onClearAll={() => setAnnotations([])}
           />
         )}
@@ -429,7 +430,6 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
                 <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && annotations.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">Send <CornerDownLeft className="h-3.5 w-3.5" /></button>
               </form>
             )}
-            {actionError && <p role="alert" className="text-[12.5px] text-[var(--danger)] m-0">{actionError}</p>}
           </div>
         )}
       </div>
