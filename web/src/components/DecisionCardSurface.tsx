@@ -23,6 +23,7 @@ interface Props {
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard?: (cardId: string) => void;
   hidden?: boolean;
+  deferBusy?: boolean;
   onFeedbackPendingChange?: (pending: boolean) => void;
 }
 
@@ -34,7 +35,7 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
   { label: "Park (no timer)", durationMs: () => null, reason: "Parked indefinitely" },
 ];
 
-export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, onFeedbackPendingChange }: Props) {
+export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy, onFeedbackPendingChange }: Props) {
   const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
@@ -53,6 +54,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
   useEffect(() => { if (card.cardUi?.canvas?.version) setSelectedVersion(card.cardUi.canvas.version); }, [card.cardUi?.canvas?.version]);
 
   const isCaptainHeld = !resolved && card.state === "held" && card.holder === "captain", isSnoozed = cardStatus(card) === "snoozed";
+  useEffect(() => { if (hidden || isSnoozed) setShowSnooze(false); }, [hidden, isSnoozed]);
   const actions = card.cardUi?.actions ?? [];
   const todo = card.cardUi?.todo;
   const secretRequest = todo?.secretRequest;
@@ -420,9 +422,9 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
               <div className="flex items-center gap-3 ml-auto">
                 {annotateActive && annotations.length === 0 && !secretRequest && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
                 <div className="relative">
-                  <button type="button" disabled={busy} aria-expanded={isSnoozed ? undefined : showSnooze} onClick={() => (isSnoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze((v) => !v))} className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] leading-snug text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Clock className="h-4 w-4 shrink-0" />{isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
+                  <button type="button" disabled={busy || deferBusy} aria-expanded={isSnoozed ? undefined : showSnooze} onClick={() => (isSnoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze((v) => !v))} className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] leading-snug text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Clock className="h-4 w-4 shrink-0" />{isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
                   {snoozePresence.mounted && (
-                    <div data-state={snoozePresence.state} className="fleet-popover absolute right-0 bottom-11 z-30 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5" style={{ boxShadow: "var(--shadow-popover)" }}>
+                    <div data-state={snoozePresence.state} inert={!showSnooze} className="fleet-popover absolute right-0 bottom-11 z-30 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5" style={{ boxShadow: "var(--shadow-popover)" }}>
                       <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">Deferral only - keeps card held, wakes no agent</div>
                       {SNOOZE_PRESETS.map((p) => <button key={p.label} type="button" onClick={() => void handleSnoozePick(p.durationMs(), p.reason)} className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">{p.label}</button>)}
                     </div>

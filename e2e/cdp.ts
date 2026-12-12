@@ -104,10 +104,10 @@ export class CdpPage {
 
   waitForSelector = (sel: string, ms = 15_000) => this.waitFor<boolean>(`Boolean(document.querySelector(${JSON.stringify(sel)}))`, `selector ${sel}`, ms).then(() => {});
   waitForText = (text: string, ms = 15_000) => this.waitFor<boolean>(`Boolean(document.body && document.body.innerText.includes(${JSON.stringify(text)}))`, `text "${text}"`, ms).then(() => {});
-  clickSelector = (sel: string, ms = 15_000) => this.waitFor<boolean>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return false; el.click(); return true; })()`, `click ${sel}`, ms).then(() => {});
+  clickSelector = (sel: string, ms = 15_000) => this.waitFor<boolean>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el || el.disabled) return false; el.click(); return true; })()`, `click ${sel}`, ms).then(() => {});
   clickText = (sel: string, text: string | RegExp, ms = 15_000) => {
     const matcher = typeof text === "string" ? `(el.textContent || "").includes(${JSON.stringify(text)})` : `${text.toString()}.test(el.textContent || "")`;
-    return this.waitFor<boolean>(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find((el) => ${matcher} && el.getBoundingClientRect().width > 0); if (!el) return false; el.click(); return true; })()`, `click ${sel} "${String(text)}"`, ms).then(() => {});
+    return this.waitFor<boolean>(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find((el) => ${matcher} && !el.disabled && el.getBoundingClientRect().width > 0); if (!el) return false; el.click(); return true; })()`, `click ${sel} "${String(text)}"`, ms).then(() => {});
   };
   fill = (sel: string, value: string, ms = 15_000) => this.waitFor<boolean>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return false; el.focus(); const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, "value").set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`, `fill ${sel}`, ms).then(() => {});
   pressEnter = (sel: string) => this.eval(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) throw new Error("Missing element for Enter"); el.focus(); el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true })); })()`).then(() => {});

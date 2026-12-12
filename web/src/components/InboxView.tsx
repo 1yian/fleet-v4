@@ -344,8 +344,9 @@ function InboxRow({
             onFeedbackPendingChange={setFeedbackPending}
             card={card}
             onResolve={onResolve}
-            onSnooze={onSnooze}
-            onUnsnooze={onUnsnooze}
+            deferBusy={busy}
+            onSnooze={(_cardId, durationMs, reason) => runSnooze(durationMs, reason)}
+            onUnsnooze={() => runUnsnooze()}
             onUiStateChange={onUiStateChange}
             onOpenCard={onOpenCard}
           />
