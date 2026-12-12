@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { z } from "zod";
+import type { Card } from "../board/types.ts";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
 import { chatReplyDecisionRefs, previousChatReplyTs } from "../harness/chatTranscript.ts";
@@ -163,7 +164,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
       const inboxNow = Date.now(), cards = runtime.cards.list(), history = runtime.getChatHistory("firstmate"), { captainDecisions } = chatDecisions(runtime, history, Math.max(0, history.length - CHAT_PAGE_SIZE), history.length, "firstmate", true);
-      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), captainDecisions, accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40) });
+      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), captainDecisions, accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
     }],
     ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
     ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
@@ -243,7 +244,12 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const entry = runtime.cards.addEntry(id, { by: "captain", kind: "reply", text, meta: attachments.length ? { attachments } : null });
       return json({ entry, card: runtime.cards.get(id) });
     }],
-    ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => { const c = await runtime.resolveCaptainCard(dec(m), await readJson(req)); return c ? json({ card: c }) : notFound("Card not found"); }],
+    ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => {
+      const input = await readJson<Parameters<FleetRuntime["resolveCaptainCard"]>[1]>(req);
+      if (input.clientId !== undefined && !validChatClientId(input.clientId)) return json({ error: "Invalid chat client ID" }, 400);
+      const card = runtime.resolveCaptainCard(dec(m), input);
+      return card ? json({ card }) : notFound("Card not found");
+    }],
     ["POST", /^\/api\/cards\/([^/]+)\/open-link$/u, ({ m, url }) => {
       const card = runtime.cards.get(dec(m));
       const link = card?.state === "held" && card.holder === "captain" && url.searchParams.get("prompt") === card.cardUi?.promptId ? card.cardUi?.todo?.secretLink : undefined;
@@ -265,7 +271,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/snooze$/u, async ({ req, m }) => { const b = await readJson<{ snoozeUntil?: number | null; reason?: string }>(req), c = runtime.cards.snooze(dec(m), b.snoozeUntil ?? null, b.reason); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/unsnooze$/u, ({ m }) => { const c = runtime.cards.unsnooze(dec(m)); return c ? json({ card: c }) : notFound("Card not found"); }],
-    ["PATCH", /^\/api\/cards\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const c = runtime.cards.updateUiState(dec(m), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {}); return c ? json({ card: c }) : notFound("Card not found"); }],
+    ["PATCH", /^\/api\/cards\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const b = await readJson<{ patch?: Record<string, unknown>; promptId?: string }>(req), c = runtime.updateCardUiState(dec(m), b.patch ?? {}, b.promptId); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/cancel$/u, async ({ req, m }) => { const r = runtime.cards.cancelCard(dec(m), (await readJson<{ reason?: string }>(req)).reason ?? "Canceled by captain", "captain"); return r ? json(r) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/attachments$/u, async ({ req, m }) => {
       const id = dec(m), b = await readJson<{ name?: string; mime?: string; mimeType?: string; contentBase64?: string }>(req);

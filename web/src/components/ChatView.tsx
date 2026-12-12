@@ -17,7 +17,7 @@ import { bindInlineDecisions, placeDecisions, type ResolvedDecision } from "../i
 
 interface ChatProps {
   mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; captainDecisions?: CaptainDecision[]; previousReplyTs?: number; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
-  streamKey?: string; composerKey?: `chat:${string}` | `card:${string}`; onStop?: () => void;
+  streamKey?: string; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
   onSend: (text: string, attachments?: string[]) => Promise<void>;
@@ -25,7 +25,7 @@ interface ChatProps {
   onResolveCard?: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard?: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnoozeCard?: (cardId: string) => Promise<void>;
-  onCardUiState?: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onCardUiState?: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   onOpenCard?: (cardId: string) => void;
   onOpenSettings?: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
   onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
@@ -312,7 +312,7 @@ function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: Return
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
     {sendError && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError}</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
-    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={`Message ${chat.label}`} placeholder={`Message ${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
+    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
       <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={text => void submit(text, undefined, () => composer.appendTranscript(text))} /></div>
@@ -394,7 +394,7 @@ export function ChatView(p: ChatProps) {
   const projectCount = p.projectCount ?? 0, machineCount = p.machineCount ?? 0;
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
-  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer composer={draftComposer} chat={{ label: p.mateName, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
+  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
   return <div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>

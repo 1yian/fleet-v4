@@ -4,9 +4,10 @@ import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, En
 import type { Attachment } from "../../../src/attachments.ts";
 import { api } from "../api.ts";
 import { publishStream } from "../liveStream.ts";
+import { formEditValues, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { ChatView } from "./ChatView.tsx";
-import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
+import { DecisionCardSurface, decisionDraftKey } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
 
@@ -16,7 +17,7 @@ interface Props {
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
-  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   onOpenCard: (cardId: string) => void;
   onOpenFleetSetup: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
   onRefresh: () => Promise<void>;
@@ -229,12 +230,17 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     }
   }, [cardId, conversationId, earlier]);
 
+  const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
+  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), { pins, edits, version } = decisionDraft.draft, clearDecisionDraft = decisionDraft.patch, latestVersion = card?.cardUi?.canvas?.version;
   const handleSend = useCallback(async (text: string, attachments?: string[]) => {
     setError(null);
-    const res = await api.sendCardMessage(cardId, text, attachments);
+    if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
+    if (promptId && version !== undefined && latestVersion !== undefined && version !== latestVersion) throw new Error("Return to the latest revision to send the decision.");
+    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, formEditValues(edits)) : await api.sendCardMessage(cardId, text, attachments);
+    if (promptId) clearDecisionDraft(() => ({ pins: undefined, edits: undefined }));
     if (res) setCard(res.card);
     await onRefresh();
-  }, [cardId, onRefresh]);
+  }, [cardId, onRefresh, isCaptainHeld, promptId, pins, edits, version, latestVersion, clearDecisionDraft]);
 
   const handleStop = useCallback(() => {
     void api.stopCard(cardId).then(() => onRefresh()).catch(() => {});
@@ -251,24 +257,24 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
 
   if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">Loading {cardId}...</div>;
 
-  const isCaptainHeld = card.state === "held" && card.holder === "captain", isOpen = card.state !== "done" && card.state !== "canceled";
+  const isOpen = card.state !== "done" && card.state !== "canceled";
   const inlineItems: Array<{ ts: number; element: ReactElement }> = [];
   if (conversationId && streamStatus !== "connected") {
     const notice = streamStatus === "unavailable" ? "Worker transcript unavailable." : streamStatus === "reconnecting" ? "Reconnecting to worker transcript..." : "Loading worker transcript...";
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <p key="transcript-status" role="status" className="text-center text-[13px] text-[var(--text-muted)]">{notice}</p> });
   }
   if (isCaptainHeld) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.cardUi?.promptId ?? card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   } else if (card.cardUi?.openui || card.cardUi?.canvas) {
     inlineItems.push({
       ts: Number.MAX_SAFE_INTEGER,
       element: (
         <GenerativeUI
-          key={card.cardUi.promptId ?? `${card.id}-ui`}
+          key={`${card.id}-ui`}
           openui={card.cardUi.openui}
           canvas={card.cardUi.canvas}
           uiState={card.cardUi.uiState}
-          onStateChange={(p) => void onUiStateChange(card.id, p)}
+          onStateChange={(p) => void onUiStateChange(card.id, p).catch(() => {})}
           annotatable={isOpen}
           targetMateLabel={card.id}
           title={card.title}
@@ -286,7 +292,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       mateId={card.id}
       mateName={card.id}
       streamKey={streamKey}
-      composerKey={`card:${card.id}`}
+      composerKey={isCaptainHeld ? decisionDraftKey(card.id, promptId) : `card:${card.id}`}
+      composerLabel={isCaptainHeld ? "Send decision to First Mate" : undefined}
       messages={messages}
       inlineItems={inlineItems}
       hasEarlier={Boolean(conversationId && earlier !== null)}
@@ -296,7 +303,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       onStop={handleStop}
       onOpenCard={onOpenCard}
       onOpenFleetSetup={onOpenFleetSetup}
-      emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h2><p className="text-[14.5px] text-[var(--text-muted)]">Send a message to {card.id}.</p></div>}
+      emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h2><p className="text-[14.5px] text-[var(--text-muted)]">{isCaptainHeld ? "Send your decision to First Mate." : `Send a message to ${card.id}.`}</p></div>}
       header={(scrolled) => (
         <>
           <header className={`min-h-14 sm:h-14 shrink-0 px-4 sm:px-7 py-2 sm:py-0 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>

@@ -29,7 +29,7 @@ function patchBoard(data: BootstrapPayload, event: LiveBusEvent & { pulse?: Flee
   if (!card) return data;
   const cards = upsert(data.cards, card), held = cards.filter((c) => c.state === "held" && c.holder === "captain"), now = Date.now();
   const decision = event.data.decision as Omit<CaptainDecision, "card"> | undefined, captainDecisions = data.captainDecisions ?? [];
-  return { ...data, cards, pulse: event.pulse ?? data.pulse, captainDecisions: decision && !captainDecisions.some((d) => d.seq === decision.seq) ? [...captainDecisions, { ...decision, card }] : captainDecisions, inbox: held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= now), snoozed: held.filter((c) => c.snoozeUntil && c.snoozeUntil > now) };
+  return { ...data, cards, pulse: event.pulse ?? data.pulse, captainDecisions: decision ? (captainDecisions.some((d) => d.seq === decision.seq) ? captainDecisions.map((d) => d.seq === decision.seq ? { ...d, card } : d) : [...captainDecisions, { ...decision, card }]) : captainDecisions, inbox: held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= now), snoozed: held.filter((c) => c.snoozeUntil && c.snoozeUntil > now) };
 }
 
 export function App() {
@@ -153,7 +153,7 @@ export function App() {
   };
   const handleSnoozeCard = (cardId: string, durationMs: number | null, reason: string) => lockDeferral(cardId, () => api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }));
   const handleUnsnoozeCard = (cardId: string) => lockDeferral(cardId, () => api.unsnoozeCard(cardId));
-  const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => { await api.patchCardUiState(cardId, patch); };
+  const handleCardUiState = async (cardId: string, patch: Record<string, unknown>, promptId?: string) => { return (await api.patchCardUiState(cardId, patch, promptId).catch((error) => { void refreshBootstrap(); throw error; })).card; };
   const handleCreateLane = async (name: string) => {
     const id = await createLane(name);
     if (!id) return;

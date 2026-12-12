@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { chromium, type Browser, type Locator } from "playwright";
 import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
@@ -90,11 +91,16 @@ h1{margin:0;font-size:clamp(22px,4vw,34px);line-height:1.12}
 ${Array.from({ length: 10 }, (_, i) => `<section class="box"><h2>Block ${i + 1}</h2><div class="shot"></div><p>Row ${i + 1} content.</p></section>`).join("")}
 </main>`;
 
+const annotationAck = "I received both annotations and will review the plan before making changes.";
 const runtime = await createFleetInstance({
   fleetHome: home,
   pollIntervalMs: 600_000,
   peerDiscovery: () => [],
-  beforeStart: (inst) => { installFauxE2eProviders(inst.router.models, {}); },
+  beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
+    scenario: (text) => {
+      if (text.startsWith("Captain message from card ") && text.includes("Canvas Rollout Plan") && text.includes("Tighten Phase 2 and document rollback switch") && text.includes("Include mobile viewport screenshot too") && text.includes('"$rollout":"staged"')) return fauxAssistantMessage(annotationAck);
+    },
+  }),
 });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const baseUrl = server.url.href.replace(/\/$/u, "");
@@ -241,10 +247,33 @@ try {
   await page.waitForText("v2");
   console.log("PASS: Live canvas revision v2 pushed via AXI and reflected in UI.");
 
-  await page.clickText("button", "Close");
+  await page.waitForSelector('div[role="dialog"] iframe[title$="v2"]');
+  assert(await page.eval<boolean>(`!document.body.innerText.includes("Send 2 annotations")`), "The expanded viewer stays open, but unsent pins on the old prompt are gone");
+  await page.clickText('div[role="dialog"] button', "Close");
   await page.clickText('button[role="switch"]', "Annotate");
+  await page.waitForText("Click anything or highlight text to annotate");
+  await page.clickText("[data-fleet-openui] h3", "Rollout Metrics");
+  await page.waitForSelector('[data-fleet-pin-popover] input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', "Tighten Phase 2 and document rollback switch");
+  await page.clickText("button", "Add pin");
+  await page.waitForText("Tighten Phase 2 and document rollback switch");
+  await page.clickText('[data-section="Suites"]', "7 passing");
+  await page.waitForSelector('[data-fleet-pin-popover] input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', "Include mobile viewport screenshot too");
+  await page.clickText("button", "Add pin");
+  await page.waitForText("Include mobile viewport screenshot too");
   await page.waitForText("Send 2 annotations");
+  await page.clickText("button", "staged");
+  await page.waitFor<boolean>(`(async () => {
+    const r = await fetch('/api/cards/' + ${JSON.stringify(card!.id)});
+    const j = await r.json();
+    return j.card?.cardUi?.uiState?.["$rollout"] === 'staged';
+  })()`, "The revised prompt saves its own form state", 10_000);
+  const dependent = runtime.cards.create({ mate: "firstmate", title: "Implement the rollout plan", body: "Wait for approval of the plan.", needs: [card!.id] });
   await page.clickText("button", "Send 2 annotations");
+  await page.waitForText(annotationAck);
+  await page.waitForText("You decided: Annotations (2)");
+  assert(runtime.cards.get(dependent.id)?.state === "waiting" && !runtime.cards.listEntries(dependent.id).some((entry) => entry.by === "captain"), "First Mate receives the pins without starting or forwarding them to dependent work");
 
   await page.waitFor<boolean>(`(async () => {
     const r = await fetch('/api/cards/' + ${JSON.stringify(card!.id)});
@@ -258,8 +287,12 @@ try {
       decisionEntry.text.includes("Annotations (2)") &&
       decisionEntry.text.includes("Tighten Phase 2 and document rollback switch") &&
       decisionEntry.text.includes("Include mobile viewport screenshot too") &&
-      decisionEntry.text.includes("staged"),
-    `Decision entry missing batched annotations or state: ${JSON.stringify(decisionEntry)}`,
+      !decisionEntry.text.includes("staged"),
+    `Decision entry should include annotations without private form state: ${JSON.stringify(decisionEntry)}`,
+  );
+  assert(
+    decisionEntry && decisionEntry.text.includes("(openui, selector") && !decisionEntry.text.includes("(v2)"),
+    `Decision entry should label each pin with its source and target: ${JSON.stringify(decisionEntry)}`,
   );
   console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold with all pins + state.");
 
@@ -270,12 +303,13 @@ try {
   await visualPage.getByRole("menuitem", { name: "Cancel card", exact: true }).click();
   await visualPage.locator("main header").filter({ hasText: "Canceled" }).waitFor({ state: "visible" });
   await visualPage.getByRole("button", { name: "Expand", exact: true }).click();
-  await expandedPlan.getByText("Interactive state", { exact: true }).waitFor({ state: "visible" });
-  await expandedPlan.getByText('"$rollout": "staged"', { exact: false }).waitFor({ state: "visible" });
+  await expandedPlan.getByRole("button", { name: "Close", exact: true }).waitFor({ state: "visible" });
+  assert((await expandedPlan.getByText("Interactive state", { exact: true }).count()) === 0, "A consumed decision must not keep the saved form state on the card");
+  assert((await expandedPlan.getByText('"$rollout": "staged"', { exact: false }).count()) === 0, "The saved form value must not be shown after the decision was delivered");
   assert((await expandedPlan.getByRole("switch", { name: "Annotate", exact: true }).count()) === 0, "Canceled cards must not offer annotation capture");
   assert((await expandedPlan.getByRole("textbox", { name: "Overall feedback note" }).count()) === 0, "Canceled cards must not offer a feedback form");
   await expandedPlan.getByRole("button", { name: "Close", exact: true }).click();
-  console.log("PASS: Expanded canceled cards display saved interactive state without annotation or feedback controls.");
+  console.log("PASS: Expanded canceled cards hide consumed form state and offer no annotation or feedback controls.");
 
   const workerCard = runtime.cards.create({ mate: "firstmate", title: "Crewmate Visual Plan", body: "Design sidebar layout", project: "demo" });
   const claimed = runtime.cards.claimCard(workerCard.id)!;

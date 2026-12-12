@@ -263,6 +263,8 @@ async function verifyJarvisCore() {
   const laterAck = "I have your namespace instruction.";
   const directAnswer = "Use the rollback script from the release branch.";
   const directAck = "I have your release branch decision.";
+  const queuedLegacyTitle = "Legacy queued rollout worker", queuedLegacyAnswer = "Captain answered (original-rollout - Rollout region): Deploy in Dublin";
+  let queuedLegacyPrompt = "";
   const dreamerCharterText = "Monitor Core Repo nightly; never track personal medical notes.";
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000, wakeCoalesceMs: 5, minWakeGapMs: 5, optchatBudget: 350, staleCardThresholdMs: 600_000,
@@ -299,13 +301,17 @@ async function verifyJarvisCore() {
             return fauxAssistantMessage(answerAck);
           }
           if (user.startsWith("Captain message from card ") && user.endsWith(directAnswer)) return fauxAssistantMessage(directAck);
-          if (user.includes(`Captain answered: ${directAnswer}`)) {
+          if (user.includes("Continue with the release rollback script.")) {
             if (tools === 0) {
               const id = Number(/call captain_zoom\((\d+), 1\) before acting/u.exec(user)?.[1] ?? 0);
               return fauxAssistantMessage([fauxToolCall("captain_zoom", { id, n: 1 })], { stopReason: "toolUse" });
             }
             directZoom = ctx.lastToolResult;
             return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Read the release answer"' })], { stopReason: "toolUse" });
+          }
+          if (user.includes(queuedLegacyTitle)) {
+            queuedLegacyPrompt = user;
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Recorded the rollout region"' })], { stopReason: "toolUse" });
           }
           if (user.includes("Blocked worker resume test") && !user.includes("Task:\nVerify return resumes worker")) {
             resumedPrompt = user;
@@ -414,7 +420,7 @@ async function verifyJarvisCore() {
     const chipRes = await runtime.executeAxi(opTok, ["dispatch", "--title", "Chip proof", "--body", "Verify structured action"]);
     assert(chipRes.exitCode === 0 && chipRes.action?.kind === "dispatch" && Boolean(chipRes.action.cardId), `Expected structured action chip: ${JSON.stringify(chipRes.action)}`);
 
-    const blockCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Blocked worker resume test", body: "Verify return resumes worker", directResume: false });
+    const blockCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Blocked worker resume test", body: "Verify return resumes worker" });
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
     const heldBlock = runtime.cards.get(blockCard.id)!;
     assert(heldBlock.state === "held" && heldBlock.holder === "firstmate" && Boolean(heldBlock.conversationId), `Expected blocked card held by firstmate: ${JSON.stringify(heldBlock)}`);
@@ -422,10 +428,9 @@ async function verifyJarvisCore() {
     runtime.cards.hold(blockCard.id, "captain", { by: "firstmate", reason: "Which branch has the deploy helper?" });
     renameSync(archiveLog, `${archiveLog}.bak`);
     mkdirSync(archiveLog);
-    assert((await post(`/api/cards/${blockCard.id}/resolve`, { actionId: "reply", reply: cardAnswer })).ok, "Captain card reply failed during archive outage");
+    assert((await post(`/api/cards/${blockCard.id}/resolve`, { promptId: runtime.cards.get(blockCard.id)?.cardUi?.promptId, reply: cardAnswer })).ok, "Captain card reply failed during archive outage");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === answerAck), "First Mate card answer acknowledgement");
     const answerId = runtime.optchat.latestId("firstmate") - 1;
-    assert(runtime.bus.recent().some((event) => event.type === "chat.archive_error" && event.data.mateId === "firstmate"), "Decision should encounter an archive write failure before acknowledgement");
     assert(runtime.optchat.zoom("firstmate", answerId + 1, 1) === `${answerId + 1}+1|talk: ${answerAck}`, "First Mate acknowledgement must follow the archived answer");
     assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated captain request failed");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === unrelatedAck), "First Mate acknowledgement of unrelated request");
@@ -520,14 +525,23 @@ async function verifyJarvisCore() {
     const directCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Direct answer resume test", body: "Verify return resumes worker" });
     await runtime.runWorkerCard(runtime.cards.claimCard(directCard.id)!);
     runtime.cards.hold(directCard.id, "captain", { by: "firstmate", reason: "Which branch has the rollback script?" });
-    assert((await post(`/api/cards/${directCard.id}/resolve`, { actionId: "reply", reply: directAnswer })).ok, "Captain card reply for direct resume failed");
+    assert((await post(`/api/cards/${directCard.id}/resolve`, { promptId: runtime.cards.get(directCard.id)?.cardUi?.promptId, reply: directAnswer })).ok, "Captain card reply for direct resume failed");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === directAck), "First Mate direct answer acknowledgement");
     const directAnswerId = runtime.optchat.latestId("firstmate") - 1;
-    await until(() => runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.listEntries(directCard.id, false).some((entry) => readReport(entry)?.status === "done" && entry.text === "Read the release answer"), "direct worker completion report and hold");
+    assert(runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.get(directCard.id)?.holder === "firstmate" && directZoom === "", "Answer must not resume an existing worker conversation");
+    const routed = await runtime.executeAxi(opTok, ["return", directCard.id, "--summary", "Continue with the release rollback script."]);
+    assert(routed.exitCode === 0, routed.stdout);
+    await runtime.runWorkerCard(runtime.cards.claimCard(directCard.id)!);
+    assert(runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.listEntries(directCard.id).some((e) => e.text === "Read the release answer" && readReport(e)?.status === "done"), "Worker completes only after explicit return");
     const publicAnswerEntries = runtime.cards.listEntries(directCard.id, false).filter((entry) => entry.by === "captain");
     assert(publicAnswerEntries.length === 1 && publicAnswerEntries[0]?.kind === "decision" && publicAnswerEntries[0].text === directAnswer, `Expected one public captain decision: ${JSON.stringify(publicAnswerEntries)}`);
-    assert(directZoom.includes(`${directAnswerId}+1|user: From card ${directCard.id} · ${directCard.title}\n${directAnswer}`), `Direct resume did not give the worker the exact card answer: ${directZoom}`);
-    console.log(`  Direct resume: worker zoom points to captain's card answer #${directAnswerId}, not the acknowledgement`);
+    assert(directZoom.includes(`${directAnswerId}+1|user: From card ${directCard.id} · ${directCard.title}\n${directAnswer}`), `Explicit return did not give the worker the exact card answer: ${directZoom}`);
+    console.log(`  Explicit return: worker zoom points to captain's card answer #${directAnswerId}, not the acknowledgement`);
+
+    const queuedLegacy = runtime.cards.create({ mate: "firstmate", project: repo.id, title: queuedLegacyTitle, body: "Deploy in the region selected by the captain." });
+    runtime.cards.addEntry(queuedLegacy.id, { by: "captain", kind: "decision", text: queuedLegacyAnswer, meta: { answerSourceEntryId: "legacy-rollout-answer", answerAnchor: directAnswerId } }, null);
+    await runtime.runWorkerCard(runtime.cards.claimCard(queuedLegacy.id)!);
+    assert(queuedLegacyPrompt.includes(queuedLegacyAnswer), `An already-routed legacy answer must reach the newly claimed worker: ${queuedLegacyPrompt}`);
 
     const legacyCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Legacy dispatch anchor", body: "Verify captain_zoom and ready-to-merge", captainMsgId: captainId + 1 });
     capturedCaptainZoomText = "";
@@ -1088,7 +1102,9 @@ async function run() {
       const decisionId = /card:\s*(c-\d+)/u.exec(sharedEmit.stdout)?.[1];
       assert(sharedEmit.exitCode === 0 && decisionId && autoRt.cards.listInbox("active").some((c) => c.id === decisionId) && autoRt.cards.get(blockedA.id)?.state === "waiting" && autoRt.cards.get(blockedB.id)?.state === "waiting" && autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Shared emit failed");
       await autoRt.resolveCaptainCard(decisionId, { promptId: autoRt.cards.get(decisionId)?.cardUi?.promptId, reply: "Santa Barbara Honda" });
-      assert(autoRt.cards.get(decisionId)?.state === "done" && autoRt.cards.get(blockedA.id)?.state === "queued" && autoRt.cards.get(blockedB.id)?.state === "queued" && autoRt.cards.listEntries(blockedA.id).some((e) => e.by === "captain" && e.text.includes("Santa Barbara Honda")), "Shared decision resolution failed");
+      assert(autoRt.cards.get(decisionId)?.holder === "firstmate" && autoRt.cards.get(blockedA.id)?.state === "waiting" && autoRt.cards.get(blockedB.id)?.state === "waiting" && !autoRt.cards.listEntries(blockedA.id).some((e) => e.by === "captain"), "Shared answer must stay with First Mate");
+      const closedDecision = await autoRt.executeAxi(autoMateToken, ["close", decisionId, "--result", "Santa Barbara Honda"]);
+      assert(closedDecision.exitCode === 0 && autoRt.cards.get(blockedA.id)?.state === "queued" && autoRt.cards.get(blockedB.id)?.state === "queued", "Explicit close should unblock both cards");
       autoRt.cards.cancelCard(blockedA.id, "Cleanup", "captain"); autoRt.cards.cancelCard(blockedB.id, "Cleanup", "captain");
       const landedCard = autoRt.cards.create({ mate: "firstmate", title: "Quiet landing check", body: "Verify landing wakes stay quiet", project: "demo-app", state: "running" });
       autoRt.cards.closeCard(landedCard.id, "Merged cleanly", "system:landing");

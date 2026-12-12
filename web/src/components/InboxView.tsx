@@ -18,7 +18,7 @@ import { quickResolveAction } from "../../../src/board/quickResolve.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import type { Card, InboxRowIcon } from "../types.ts";
-import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
+import { DecisionCardSurface, SNOOZE_PRESETS, decisionDraftKey } from "./DecisionCardSurface.tsx";
 import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
 
 const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
@@ -100,8 +100,8 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
     if (isExpanded) setMounted(true);
   }, [isExpanded]);
 
-  const { draft } = useComposerDraft(`card:${card.id}`);
-  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading;
+  const { draft } = useComposerDraft(decisionDraftKey(card.id, card.cardUi?.promptId));
+  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading || !!draft.pins?.length || Object.keys(draft.edits ?? {}).length > 0;
   const eligibleAction = quickResolveAction(card.cardUi);
   const quickAction = snoozedTab || hasDraft || feedbackPending ? null : eligibleAction;
   const icon = snoozedTab || quickAction !== eligibleAction ? undefined : card.cardUi?.rowIcon;
@@ -275,6 +275,7 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
       {(isExpanded || mounted) && (
         <div hidden={!isExpanded}>
           <DecisionCardSurface
+            key={card.id}
             embedded
             hidden={!isExpanded}
             onFeedbackPendingChange={setFeedbackPending}

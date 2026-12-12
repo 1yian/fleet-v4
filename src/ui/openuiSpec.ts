@@ -145,6 +145,8 @@ export const serverOpenUiLibrary = createLibrary({
 
 const openUiParser = createParser(serverOpenUiLibrary.toJSONSchema());
 
+export const openUiDeclaredState = (code: string): Record<string, unknown> => openUiParser.parse(code.trim()).stateDeclarations ?? {};
+
 export function validateOpenUi(code: string): string | null {
   const trimmed = code.trim();
   if (!trimmed) return "OpenUI program cannot be empty.";

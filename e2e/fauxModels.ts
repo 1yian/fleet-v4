@@ -25,12 +25,6 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
       msg = toolResults === 0
         ? fauxAssistantMessage([fauxThinking("Checking live Fleet status and rendering overview metrics tiles."), fauxToolCall("bash", { command: "fleet status" }), fauxToolCall("bash", { command: `fleet ui --openui '${openui}'` })], { stopReason: "toolUse" })
         : fauxAssistantMessage("Fleet is healthy with the demo machine online and Demo App cloned cleanly. Ready to dispatch work whenever you are.");
-    } else if (userText.includes("Escalation proof: choose export format")) {
-      msg = fauxAssistantMessage([fauxToolCall("bash", { command: `fleet-worker handoff --summary 'Choose an export format' --actions '[{"id":"csv","label":"Use CSV","effect":"reply"},{"id":"json","label":"Use JSON","effect":"reply"}]'` })], { stopReason: "toolUse" });
-    } else if (userText.includes("Captain answered: Use CSV")) {
-      msg = toolResults === 0
-        ? fauxAssistantMessage([fauxToolCall("bash", { command: `printf 'CSV\\n' > format.txt && ${workerCommit} && git diff --check HEAD^ HEAD` })], { stopReason: "toolUse" })
-        : fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status merged --summary "Committed CSV selection" --commit "$(git rev-parse HEAD)"' })], { stopReason: "toolUse" });
     } else if (userText.includes("Call the codemode tool once")) {
       msg = toolResults === 0
         ? fauxAssistantMessage([fauxToolCall("codemode", { code: 'const r = await tools.bash({ command: "fleet cards" }); return { exitCode: r.exitCode, len: r.output.length };' })], { stopReason: "toolUse" })

@@ -16,10 +16,12 @@ interface CreateCardInput {
   readonly initiativeSource?: Card["initiativeSource"]; readonly id?: string; readonly initiativeId?: string | null;
   readonly branchFrom?: string | null; readonly mate: string; readonly title: string; readonly searchDescription?: string; readonly body: string;
   readonly state?: CardState; readonly holder?: string; readonly project?: string | null; readonly host?: string | null;
-  readonly needs?: readonly string[]; readonly directResume?: boolean; readonly cardUi?: CardUiPayload | null;
+  readonly needs?: readonly string[]; readonly cardUi?: CardUiPayload | null;
   readonly attachments?: readonly CardAttachment[]; readonly createdBy?: string; readonly kindSource?: Card["kindSource"];
   readonly captainMsgId?: number | null; readonly repeatTargets?: readonly RepeatTarget[];
 }
+
+const rowToEntry = (r: Row): Entry => ({ id: r.id as string, cardId: r.card_id as string, by: r.by as string, kind: r.kind as EntryKind, text: r.text as string, internal: Boolean(r.internal), meta: parseJson<Record<string, unknown> | null>(r.meta_json, null), createdAt: r.created_at as number });
 
 const normalizeAttachments = (raw: unknown): CardAttachment[] =>
   Array.isArray(raw) ? raw.map((a: Partial<CardAttachment>) => ({ id: a?.id ?? "", name: a?.name ?? "", mimeType: typeof a?.mimeType === "string" && a.mimeType ? a.mimeType : "application/octet-stream", url: a?.url ?? "", size: typeof a?.size === "number" ? a.size : 0, createdAt: typeof a?.createdAt === "number" ? a.createdAt : 0 })) : [];
@@ -32,7 +34,7 @@ CREATE INDEX IF NOT EXISTS idx_initiatives_mate ON initiatives(mate, updated_at 
 CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY, initiative_id TEXT, initiative_source TEXT NOT NULL DEFAULT 'auto', branch_from TEXT, mate TEXT NOT NULL, title TEXT NOT NULL,
   search_description TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, holder TEXT NOT NULL, project TEXT, host TEXT,
-  needs_json TEXT NOT NULL DEFAULT '[]', conversation_id TEXT, worktree_path TEXT, branch_name TEXT, pr_url TEXT, direct_resume INTEGER NOT NULL DEFAULT 1,
+  needs_json TEXT NOT NULL DEFAULT '[]', conversation_id TEXT, worktree_path TEXT, branch_name TEXT, pr_url TEXT,
   card_ui_json TEXT, attachments_json TEXT NOT NULL DEFAULT '[]', worker_status TEXT, captain_msg_id INTEGER, repeat_targets_json TEXT,
   snooze_until INTEGER, epoch INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0, claim_by TEXT, lease_until INTEGER,
   running_since INTEGER, result TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT 'firstmate', kind_source TEXT,
@@ -53,7 +55,8 @@ const SYSTEM_ACTORS = new Set(["system:runner", "system:lease", "system:board", 
 const CARD_SELECT = "SELECT c.*, (SELECT COUNT(*) FROM entries e WHERE e.card_id = c.id) AS entry_count FROM cards c";
 const NEEDS_MET = "NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done' AND dep.watch_json IS NULL)";
 const parseJson = <T>(raw: unknown, fb: T): T => { if (typeof raw !== "string" || !raw) return fb; try { return JSON.parse(raw) as T; } catch { return fb; } };
-const uiJson = (ui: CardUiPayload) => JSON.stringify(CardUiPayloadSchema.parse({ ...ui, promptId: randomUUID() }));
+const freshPromptUi = (holder: string, ui?: CardUiPayload) => holder === "captain" && ui ? { ...ui, uiState: {} } : ui;
+const uiJson = (ui?: CardUiPayload) => JSON.stringify(CardUiPayloadSchema.parse({ ...ui, promptId: randomUUID() }));
 
 export class CardStore {
   readonly triggers: TriggerStore;
@@ -98,11 +101,21 @@ export class CardStore {
     addCol("cards", "captain_msg_id", "INTEGER");
     addCol("cards", "repeat_targets_json", "TEXT");
     addCol("entries", "repeat_question_json", "TEXT");
+    addCol("entries", "pending_decision_delivery", "INTEGER");
+    addCol("entries", "decision_state_json", "TEXT");
+    addCol("entries", "decision_question", "TEXT");
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_pending_decision_delivery ON entries(created_at) WHERE pending_decision_delivery = 1");
     addCol("mate_inbox", "quiet", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "terminal", "INTEGER NOT NULL DEFAULT 0");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_cards_initiative ON cards(initiative_id)");
     this.db.transaction(() => {
       if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 1) { this.pruneUndersizedInitiatives(); this.db.run("PRAGMA user_version = 1"); }
+      if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 2) {
+        const migrated = this.db.query(`UPDATE cards SET card_ui_json = json_set(COALESCE(card_ui_json, '{"actions":[],"uiState":{}}'), '$.promptId', lower(hex(randomblob(16)))) WHERE state = 'held' AND holder = 'captain' AND json_extract(card_ui_json, '$.promptId') IS NULL RETURNING id, card_ui_json`).all() as { id: string; card_ui_json: string }[];
+        const patchEvent = this.db.query(`UPDATE events SET payload_json = json_set(payload_json, '$.card.cardUi', json(?)) WHERE seq = (SELECT MAX(seq) FROM events WHERE card_id = ? AND ${CAPTAIN_DECISION_EVENT})`);
+        for (const card of migrated) patchEvent.run(card.card_ui_json, card.id);
+        this.db.run("PRAGMA user_version = 2");
+      }
     }).immediate();
     this.counter = (this.db.query("SELECT COUNT(*) as c FROM cards").get() as { c: number } | null)?.c ?? 0;
   }
@@ -111,8 +124,8 @@ export class CardStore {
   private nextId() { const c = `c-${++this.counter}`; return this.db.query("SELECT 1 FROM cards WHERE id = ?").get(c) ? `c-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}` : c; }
 
   private patchCard(id: string, cols: Record<string, string | number | null>): Card | null {
-    const entries = [...Object.entries(cols), ["updated_at", Date.now()] as const];
-    this.db.query(`UPDATE cards SET ${entries.map(([k]) => `${k} = ?`).join(", ")} WHERE id = ?`).run(...entries.map(([, v]) => v), id);
+    const entries = Object.entries(cols);
+    this.db.query(`UPDATE cards SET ${[...entries.map(([k]) => `${k} = ?`), "updated_at = MAX(?, updated_at + 1)"].join(", ")} WHERE id = ?`).run(...entries.map(([, v]) => v), Date.now(), id);
     return this.get(id);
   }
 
@@ -219,7 +232,7 @@ export class CardStore {
   deleteInitiative(id: string): boolean {
     return this.db.transaction(() => {
       if (!this.getInitiative(id)) return false;
-      this.db.query("UPDATE cards SET initiative_id = NULL, initiative_source = 'auto', updated_at = ? WHERE initiative_id = ?").run(Date.now(), id);
+      this.db.query("UPDATE cards SET initiative_id = NULL, initiative_source = 'auto', updated_at = MAX(?, updated_at + 1) WHERE initiative_id = ?").run(Date.now(), id);
       this.db.query("DELETE FROM initiatives WHERE id = ?").run(id);
       this.emit("initiative.deleted", null, { initiativeId: id });
       return true;
@@ -247,7 +260,7 @@ export class CardStore {
       for (const init of this.listInitiatives(mate)) {
         const cards = this.list({ mate: init.mate, initiativeId: init.id });
         if (cards.length < 2 && cards.every((c) => c.initiativeSource !== "manual")) {
-          if (cards.length) this.db.query("UPDATE cards SET initiative_id = NULL, updated_at = ? WHERE initiative_id = ?").run(Date.now(), init.id);
+          if (cards.length) this.db.query("UPDATE cards SET initiative_id = NULL, updated_at = MAX(?, updated_at + 1) WHERE initiative_id = ?").run(Date.now(), init.id);
           this.db.query("DELETE FROM initiatives WHERE id = ?").run(init.id);
           this.emit("initiative.deleted", null, { initiativeId: init.id });
           removed.push(init.id);
@@ -298,8 +311,8 @@ export class CardStore {
       const by = input.createdBy ?? input.mate;
       if (state === "held" && holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may emit to the captain; escalate it one level at a time.");
       const title = input.title.trim() || "Untitled card", searchDescription = (input.searchDescription ?? input.body.slice(0, 140)).trim().slice(0, 140);
-      this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
-        .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.directResume === false ? 0 : 1, input.cardUi ? uiJson(input.cardUi) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
+      this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
+        .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.cardUi || (state === "held" && holder === "captain") ? uiJson(input.cardUi ?? undefined) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
       const card = this.get(id)!;
       this.emit("card.created", card.id, { card, holder: card.holder }, state === "held" && holder !== "captain" && by !== holder ? { mate: holder, note: `${card.id} ${card.title} - needs your attention (${by}).`, terminal: true } : undefined);
       return card;
@@ -341,11 +354,18 @@ export class CardStore {
     return this.decodeCaptainDecisions(rows).filter((decision) => decision.emitted);
   }
 
+  withoutConsumedForm(card: Card): Card {
+    if (!card.cardUi || !Object.keys(card.cardUi.uiState).length) return card;
+    const live = this.get(card.id);
+    if (live?.state === "held" && live.holder === "captain" && live.cardUi?.promptId === card.cardUi.promptId) return card;
+    return { ...card, cardUi: { ...card.cardUi, uiState: {} } };
+  }
+
   private decodeCaptainDecisions(rows: Row[]): CaptainDecision[] {
     const bySeq = new Map<number, CaptainDecision>();
     for (const r of rows) {
       const seq = r.seq as number, payload = parseJson<{ card?: Card; emitted?: true }>(r.payload_json, {}), rawCard = payload.card;
-      if (rawCard && !bySeq.has(seq)) bySeq.set(seq, { seq, ts: r.created_at as number, card: { ...rawCard, attachments: normalizeAttachments(rawCard.attachments) }, ...(isEmittedDecision(r.type as string, payload) ? { emitted: true } : {}) });
+      if (rawCard && !bySeq.has(seq)) bySeq.set(seq, { seq, ts: r.created_at as number, card: this.withoutConsumedForm({ ...rawCard, attachments: normalizeAttachments(rawCard.attachments) }), ...(isEmittedDecision(r.type as string, payload) ? { emitted: true } : {}) });
     }
     return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
   }
@@ -365,10 +385,19 @@ export class CardStore {
   updateCardUi(id: string, patch: Partial<CardUiPayload>): Card | null {
     const card = this.get(id);
     if (!card) return null;
-    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch });
-    const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
-    this.emit("card.updated", id, { card: updated });
+    const changesVisual = (patch.openui !== undefined && patch.openui !== card.cardUi?.openui) || (patch.canvas !== undefined && patch.canvas.version !== card.cardUi?.canvas?.version);
+    const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
+    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: {} } : {}) });
+    const { updated, decision } = this.db.transaction(() => ({ updated: this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!, decision: rotatesPrompt ? this.rebindDecision(id, merged) : undefined }))();
+    this.emit("card.updated", id, { card: updated, ...(decision ? { decision } : {}) });
     return updated;
+  }
+
+  private rebindDecision(cardId: string, cardUi: CardUiPayload): { readonly seq: number; readonly ts: number; readonly emitted?: true } | undefined {
+    const row = this.db.query(`SELECT seq, type, payload_json, created_at FROM events WHERE card_id = ? AND ${CAPTAIN_DECISION_EVENT} ORDER BY seq DESC LIMIT 1`).get(cardId) as Row | null;
+    if (!row) return undefined;
+    this.db.query("UPDATE events SET payload_json = json_set(payload_json, '$.card.cardUi', json(?)) WHERE seq = ?").run(JSON.stringify(cardUi), row.seq as number);
+    return { seq: row.seq as number, ts: row.created_at as number, ...(isEmittedDecision(row.type as string, parseJson<{ card?: Card; emitted?: unknown }>(row.payload_json, {})) ? { emitted: true as const } : {}) };
   }
 
   setRowIcon(id: string, promptId: string, rowIcon: InboxRowIcon): Card | null {
@@ -414,15 +443,15 @@ export class CardStore {
   addEntry(cardId: string, input: { readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null; readonly repeatQuestion?: RepeatQuestion }, wake?: { readonly mate: string; readonly note: string; readonly quiet?: boolean; readonly terminal?: boolean } | null): Entry {
     const now = Date.now(), id = `e-${now.toString(36)}-${randomUUID().slice(0, 6)}`;
     this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, repeat_question_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, input.meta ? JSON.stringify(input.meta) : null, input.repeatQuestion ? JSON.stringify(input.repeatQuestion) : null, now);
-    this.db.query("UPDATE cards SET updated_at = ? WHERE id = ?").run(now, cardId);
+    this.db.query("UPDATE cards SET updated_at = MAX(?, updated_at + 1) WHERE id = ?").run(now, cardId);
     let entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
     const card = this.get(cardId);
     const captainCard = wake === undefined && !entry.internal && entry.by === "captain" && card
-      && (entry.kind === "decision" || ((entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain"
-        && (card.holder !== "worker" || card.state === "queued" || card.state === "watching" || (card.state === "running" && !this.hasSubmittedWorkerPrompt(card)))))
+      && (entry.kind === "reply" || entry.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain"
+      && (card.holder !== "worker" || card.state === "queued" || card.state === "watching" || (card.state === "running" && !this.hasSubmittedWorkerPrompt(card)))
       ? card
       : null;
-    const targetMate = captainCard && (entry.kind === "decision" ? captainCard.mate : captainCard.holder !== "worker" ? captainCard.holder : null);
+    const targetMate = captainCard && captainCard.holder !== "worker" ? captainCard.holder : null;
     const autoWake = captainCard && targetMate && targetMate !== "firstmate"
       ? { mate: targetMate, note: `${captainCard.id} ${captainCard.title} - captain ${entry.kind}: ${entry.text.slice(0, 200)}`, terminal: true }
       : wake ?? undefined;
@@ -451,7 +480,28 @@ export class CardStore {
     this.db.query("UPDATE entries SET meta_json = json_set(COALESCE(meta_json, '{}'), '$.answerAnchor', ?) WHERE id = ? OR json_extract(meta_json, '$.answerSourceEntryId') = ?").run(answerAnchor, entryId, entryId);
   }
 
-  listEntries = (cardId: string, includeInternal = true): Entry[] => (this.db.query(`SELECT * FROM entries WHERE card_id = ?${includeInternal ? "" : " AND internal = 0"} ORDER BY created_at ASC, rowid ASC`).all(cardId) as Row[]).map((r) => ({ id: r.id as string, cardId: r.card_id as string, by: r.by as string, kind: r.kind as EntryKind, text: r.text as string, internal: Boolean(r.internal), meta: parseJson<Record<string, unknown> | null>(r.meta_json, null), createdAt: r.created_at as number }));
+  recordCaptainDecision(card: Card, input: { readonly text: string; readonly meta: Record<string, unknown>; readonly repeatQuestion?: RepeatQuestion }, uiState: Record<string, unknown>, question: string): Entry {
+    return this.db.transaction(() => {
+      this.updateCardUi(card.id, { actions: [], todo: undefined, uiState: {} });
+      this.hold(card.id, "firstmate", { by: "captain", initiatedBy: "firstmate" });
+      const entry = this.addEntry(card.id, { by: "captain", kind: "decision", ...input }, null);
+      this.db.query("UPDATE entries SET pending_decision_delivery = 1, decision_state_json = ?, decision_question = ? WHERE id = ?").run(Object.keys(uiState).length ? JSON.stringify(uiState) : null, question || null, entry.id);
+      return entry;
+    })();
+  }
+
+  decisionSnapshot(entryId: string): { readonly state?: Record<string, unknown>; readonly question?: string } {
+    const row = this.db.query("SELECT decision_state_json, decision_question FROM entries WHERE id = ?").get(entryId) as Row | null;
+    return { state: parseJson<Record<string, unknown> | undefined>(row?.decision_state_json, undefined), question: (row?.decision_question as string | null) ?? undefined };
+  }
+
+  pendingCaptainDecisions = (): Entry[] => (this.db.query("SELECT * FROM entries WHERE pending_decision_delivery = 1 ORDER BY created_at ASC, rowid ASC").all() as Row[]).map(rowToEntry);
+
+  markCaptainDecisionProjected(entryId: string) {
+    this.db.query("UPDATE entries SET pending_decision_delivery = NULL WHERE id = ?").run(entryId);
+  }
+
+  listEntries = (cardId: string, includeInternal = true): Entry[] => (this.db.query(`SELECT * FROM entries WHERE card_id = ?${includeInternal ? "" : " AND internal = 0"} ORDER BY created_at ASC, rowid ASC`).all(cardId) as Row[]).map(rowToEntry);
 
   repeatTargets(cardId: string) {
     const row = this.db.query("SELECT repeat_targets_json FROM cards WHERE id = ?").get(cardId) as Row | null;
@@ -465,6 +515,7 @@ export class CardStore {
       FROM entries e JOIN cards c ON c.id = e.card_id
       WHERE e.by = 'captain' AND e.kind IN ('decision', 'answer')
         AND NOT EXISTS (SELECT 1 FROM json_each(e.meta_json, '$.uiState'))
+        AND NOT EXISTS (SELECT 1 FROM json_each(e.decision_state_json))
         AND json_extract(e.meta_json, '$.todo') IS NOT 1
         AND ((e.card_id = ? AND json_extract(e.repeat_question_json, '$.blockedTargets') IS NULL)
           OR json_extract(e.repeat_question_json, '$.blockedTargets[0].cardId') = ?)
@@ -493,13 +544,13 @@ export class CardStore {
 
   claimCard(id: string, leaseMs = WORKER_ACTIVE_LEASE_MS): Card | null {
     const now = Date.now();
-    if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
+    if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
     const card = this.get(id)!;
     this.emit("card.claimed", card.id, { card, hostId: card.host });
     return card;
   }
 
-  renewLease = (id: string, leaseMs = WORKER_ACTIVE_LEASE_MS) => this.db.query("UPDATE cards SET lease_until = ?, updated_at = ? WHERE id = ? AND state = 'running'").run(Date.now() + leaseMs, Date.now(), id).changes > 0;
+  renewLease = (id: string, leaseMs = WORKER_ACTIVE_LEASE_MS) => this.db.query("UPDATE cards SET lease_until = ?, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'running'").run(Date.now() + leaseMs, Date.now(), id).changes > 0;
   listExpiredRunning = (now = Date.now()): Card[] => (this.db.query(`${CARD_SELECT} WHERE c.state = 'running' AND c.lease_until IS NOT NULL AND c.lease_until <= ?`).all(now) as Row[]).map((r) => this.mapCard(r));
 
   suspendWorker(id: string, epoch: number, summary?: string) {
@@ -541,7 +592,8 @@ export class CardStore {
       if (existing.state !== "held" && holder !== existing.mate) throw new Error("Hold with the card's mate first.");
       if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") this.addEntry(id, { by, kind: "status", text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}` });
       const clearApproval = this.mergeApproval(id) === 1;
-      this.patchCard(id, { state: "held", holder, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, ...(clearApproval ? { merge_approval: -1 } : {}), card_ui_json: opts?.cardUi ? uiJson(opts.cardUi) : existing.cardUi ? JSON.stringify(existing.cardUi) : null, ...(opts?.cardUi ? { repeat_targets_json: null } : {}), ...(opts?.title !== undefined ? { title: opts.title } : {}), ...(opts?.searchDescription !== undefined ? { search_description: opts.searchDescription.slice(0, 140) } : {}) });
+      const newPrompt = holder === "captain" && (existing.state !== "held" || existing.holder !== holder);
+      this.patchCard(id, { state: "held", holder, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, ...(clearApproval ? { merge_approval: -1 } : {}), card_ui_json: opts?.cardUi || newPrompt ? uiJson(freshPromptUi(holder, opts?.cardUi ?? existing.cardUi ?? undefined)) : existing.cardUi ? JSON.stringify(existing.cardUi) : null, ...(opts?.cardUi ? { repeat_targets_json: null } : {}), ...(opts?.title !== undefined ? { title: opts.title } : {}), ...(opts?.searchDescription !== undefined ? { search_description: opts.searchDescription.slice(0, 140) } : {}) });
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;
       if (opts?.failed) this.emit("card.failed", id, { card });
@@ -766,7 +818,7 @@ export class CardStore {
       body: (r.body as string) ?? "", state: r.state as CardState, holder: r.holder as string, project: (r.project as string | null) ?? null,
       host: (r.host as string | null) ?? null, needs: parseJson<string[]>(r.needs_json, []), conversationId: (r.conversation_id as string | null) ?? null,
       worktreePath: (r.worktree_path as string | null) ?? null, branchRenameAvailable: Boolean(r.branch_rename_available), branchName: (r.branch_name as string | null) ?? null, prUrl: (r.pr_url as string | null) ?? null,
-      directResume: Boolean(r.direct_resume), cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
+      cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
       watch: parseJson<DeployWatch | null>(r.watch_json, null), workerStatus, captainMsgId: typeof r.captain_msg_id === "number" ? r.captain_msg_id : null,
       snoozeUntil: (r.snooze_until as number | null) ?? null, epoch: r.epoch as number, attempts: r.attempts as number,
       leaseUntil: (r.lease_until as number | null) ?? null, runningSince: (r.running_since as number | null) ?? null,

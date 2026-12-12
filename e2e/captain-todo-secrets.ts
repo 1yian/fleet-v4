@@ -159,7 +159,7 @@ try {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ promptId: todoCard.cardUi?.promptId, actionId: "secret-saved" }),
   });
-  assert.equal(forgedResolve.status, 200);
+  assert.equal(forgedResolve.status, 400);
   const afterForged = runtime.cards.get(todoCard.id)!;
   assert.equal(afterForged.state, "held", "/resolve must not complete a secret request without a save for this prompt");
   assert.equal(afterForged.holder, "captain");
@@ -215,7 +215,8 @@ try {
   await cardArticle.getByRole("button", { name: "Save secret" }).click();
   await page.getByText("Nothing waiting on you").waitFor();
 
-  assert.equal(runtime.cards.get(todoCard.id)?.state, "done", "Saving secret closes the standalone to-do card");
+  assert.equal(runtime.cards.get(todoCard.id)?.state, "held", "Saving a secret leaves the decision to First Mate");
+  assert.equal(runtime.cards.get(todoCard.id)?.holder, "firstmate");
   assert.equal(runtime.secretStore.get(secretScope, secretName), secretValue, "Vault stores the pasted secret value");
 
   assert.deepEqual(runtime.cards.listPriorCaptainDecisions({ cardId: todoCard.id, prUrl: null, branch: null }), [], "Manual to-do history must never be a repeat-decision candidate");
@@ -224,7 +225,7 @@ try {
     method: "POST",
     headers: { Origin: baseUrl, "Sec-Fetch-Site": "same-origin" },
   });
-  assert.equal(closedOpenLink.status, 404, "Closed card must no longer resolve secret links");
+  assert.equal(closedOpenLink.status, 404, "Answered card must no longer resolve secret links");
 
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Home\b/u }).click();
   await page.getByText(savedAck).waitFor();
@@ -259,8 +260,13 @@ try {
   await plainArticle.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByText("Nothing waiting on you").waitFor();
   const plainCard = runtime.cards.list().find((c) => c.title === plainTodoTitle)!;
-  assert.equal(plainCard.state, "done");
-  assert.equal(runtime.cards.get(depCard.id)?.state, "held", "Completing blocking to-do card unblocks dependent card");
+  assert.equal(plainCard.state, "held");
+  assert.equal(plainCard.holder, "firstmate");
+  assert.equal(runtime.cards.get(depCard.id)?.state, "waiting", "Clicking Done must not unblock dependent work");
+  await waitUntil(() => seenModelPrompts.some((p) => p.startsWith(`Captain message from card ${plainCard.id} `) && p.endsWith("\n\nDone")), "First Mate receives Done");
+  const plainClose = await runtime.executeAxi(mateToken, ["close", plainCard.id, "--result", "Captain confirmed portal access."]);
+  assert.equal(plainClose.exitCode, 0, plainClose.stdout);
+  assert.equal(runtime.cards.get(depCard.id)?.state, "held", "First Mate closes the to-do before the dependent unblocks");
 
   const secretDep = runtime.cards.create({ mate: "firstmate", title: "Webhook worker", body: "Needs backup webhook secret." });
   const blockedSecretEmit = await runtime.executeAxi(mateToken, [
@@ -300,8 +306,8 @@ try {
   await blockedArticle.getByRole("button", { name: "Save secret" }).click();
   await page.getByText("Nothing waiting on you").waitFor();
   assert.equal(runtime.secretStore.get(secretScope, "BACKUP_WEBHOOK_SECRET"), "backup-webhook-secret-value");
-  assert.equal(runtime.cards.get(blockedCard.id)?.state, "done");
-  assert.equal(runtime.cards.get(secretDep.id)?.state, "held", "Saving the reissued secret must unblock the original waiter");
+  assert.equal(runtime.cards.get(blockedCard.id)?.holder, "firstmate");
+  assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting", "Saving the reissued secret must wait for First Mate to act");
 
   const actionEmit = await runtime.executeAxi(mateToken, [
     "emit",
@@ -364,7 +370,7 @@ try {
     body: JSON.stringify({ promptId: escalationCard.cardUi?.promptId, reply: "I am stuck on step 1." }),
   });
   assert.equal(stuckReply.status, 200);
-  assert.deepEqual(runtime.cards.get(escalationCard.id)?.cardUi?.actions.map((a) => a.id), ["done"], "A to-do keeps its Done action after a help reply");
+  assert.equal(runtime.cards.get(escalationCard.id)?.holder, "firstmate", "A to-do help reply goes to First Mate");
 
   const helpDep = runtime.cards.create({ mate: "firstmate", title: "Portal sync worker", body: "Needs the captain to sign in." });
   const helpEmit = await runtime.executeAxi(mateToken, ["emit", "--title", helpTitle, "--step", "Sign in to the portal", "--blocks", helpDep.id]);
@@ -400,7 +406,7 @@ try {
   assert.equal(runtime.cards.get(lane.id)?.cardUi?.todo, undefined, "A completed secret request is consumed on a returning card");
   assert.deepEqual(runtime.cards.get(lane.id)?.cardUi?.actions, []);
   assert.equal(runtime.cards.get(lane.id)?.state, "held", "Saving a delegated secret must return the original card, not close it");
-  assert.equal(runtime.cards.get(lane.id)?.holder, "ops");
+  assert.equal(runtime.cards.get(lane.id)?.holder, "firstmate");
 
   const emptyActionsEmit = await runtime.executeAxi(mateToken, ["emit", "--title", emptyActionsTitle, "--step", "Sign in", "--actions", "[]"]);
   assert.match(emptyActionsEmit.stdout, /status: surfaced/u, emptyActionsEmit.stdout);
@@ -424,7 +430,7 @@ try {
     assert.equal(runtime.secretStore.get(protoScope, "PORTAL_TOKEN"), `value-for-${protoScope}`);
     const persisted = JSON.parse(readFileSync(runtime.secretStore.vaultPath, "utf8")) as Record<string, Record<string, { value: string }>>;
     assert.equal(Object.hasOwn(persisted, protoScope) ? persisted[protoScope]?.PORTAL_TOKEN?.value : undefined, `value-for-${protoScope}`, `Scope ${protoScope} must persist as an own vault bucket`);
-    assert.equal(runtime.cards.get(protoCard.id)?.state, "done");
+    assert.equal(runtime.cards.get(protoCard.id)?.holder, "firstmate");
   }
 
   assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join("; ")}`);

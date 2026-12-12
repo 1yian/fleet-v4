@@ -120,13 +120,15 @@ try {
   });
   for (const [cardId, state] of [[waitingCard.id, "waiting"], [decisionCard.id, "held"]] as const) {
     const res = await fetch(`${baseUrl}/api/cards/${cardId}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Here is context, not an approval." }) });
-    assert.equal(res.status, 200, `Chat adds context to a ${state} card`);
-    const { card } = await res.json() as { card: { state: string; holder: string; cardUi?: { actions: { id: string }[] } } };
-    assert.equal(card.state, state, "Chat cannot start a gated worker");
     if (state === "held") {
-      assert.equal(card.holder, "captain", "Chat cannot transfer the captain's hold");
-      assert.equal(card.cardUi?.actions[0]?.id, "approve", "Chat preserves the pending approval action");
+      assert.equal(res.status, 400, "Chat cannot bypass a pending decision");
+      assert.equal(runtime.cards.get(decisionCard.id)?.holder, "captain", "A rejected chat message cannot transfer the captain's hold");
+      assert.equal(runtime.cards.get(decisionCard.id)?.cardUi?.actions[0]?.id, "approve", "A rejected chat message preserves the pending approval action");
+      continue;
     }
+    assert.equal(res.status, 200, `Chat adds context to a ${state} card`);
+    const { card } = await res.json() as { card: { state: string } };
+    assert.equal(card.state, state, "Chat cannot start a gated worker");
   }
 
   const finishedCard = await runtime.dispatchCard({

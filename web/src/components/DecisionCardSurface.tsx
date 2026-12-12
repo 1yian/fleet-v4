@@ -1,8 +1,9 @@
-import { useContext, useEffect, useId, useState } from "react";
+import { decisionActions } from "../../../src/board/decisionActions.ts";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, CheckSquare, Clock, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip } from "lucide-react";
 import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
-import { useComposerDraft } from "../composerDrafts.ts";
+import { formEditValues, nextFormEditId, retireSupersededDrafts, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
@@ -14,7 +15,7 @@ import { usePresence } from "./ui.tsx";
 interface Props {
   card: Card; embedded?: boolean; resolved?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
-  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   onOpenCard?: (cardId: string) => void;
   hidden?: boolean;
   deferBusy?: boolean;
@@ -29,20 +30,47 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
   { label: "Park (no timer)", durationMs: () => null, reason: "Parked indefinitely" },
 ];
 
-export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy, onFeedbackPendingChange }: Props) {
-  const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
+export const decisionDraftKey = (cardId: string, promptId?: string): `card:${string}` => `card:${cardId}:${promptId ?? ""}:decision`;
+
+export function DecisionCardSurface(props: Props) {
+  const [expanded, setExpanded] = useState(false);
+  return <DecisionPrompt key={decisionDraftKey(props.card.id, props.card.cardUi?.promptId)} {...props} viewer={{ expanded, setExpanded }} />;
+}
+
+function DecisionPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy, onFeedbackPendingChange, viewer }: Props & { viewer: { expanded: boolean; setExpanded: (expanded: boolean) => void } }) {
+  const activePrompt = useRef(false);
+  useLayoutEffect(() => { activePrompt.current = true; return () => { activePrompt.current = false; }; }, []);
+  const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(decisionDraftKey(card.id, card.cardUi?.promptId)), { draft } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
-  const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
-  const review = useReview(card.cardUi?.canvas);
-  const { pins: annotations, setPins, annotateMode, setAnnotateMode, expanded, setExpanded } = review;
+  const formEdits = useMemo(() => formEditValues(draft.edits), [draft.edits]);
+  const formState = useMemo(() => ({
+    ...(draft.saved && draft.saved.at > card.updatedAt ? draft.saved.state : card.cardUi?.uiState),
+    ...formEdits,
+  }), [card.cardUi?.uiState, card.updatedAt, draft.saved, formEdits]);
+  const editForm = (patch: Record<string, unknown>) => {
+    if (viewingHistory) return;
+    const id = nextFormEditId();
+    composer.patch((d) => ({ edits: { ...d.edits, ...Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, { value, id }])) } }));
+    void composer.enqueue(() => onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined)).then((saved) => composer.patch((d) => {
+      const outstanding = Object.fromEntries(Object.entries(d.edits ?? {}).filter(([key, edit]) => !(key in patch) || edit.id !== id));
+      return {
+        edits: Object.keys(outstanding).length ? outstanding : undefined,
+        ...(saved?.cardUi && saved.cardUi.promptId === card.cardUi?.promptId && saved.updatedAt >= (d.saved?.at ?? 0) ? { saved: { state: saved.cardUi.uiState, at: saved.updatedAt } } : {}),
+      };
+    }), () => {});
+  };
+  const review = useReview(card.cardUi?.canvas, { pins: draft.pins ?? [], onChange: (next) => composer.patch(() => ({ pins: next.length ? next : undefined })), version: draft.version, onVersionChange: (version) => composer.patch(() => ({ version: version === card.cardUi?.canvas?.version ? undefined : version })), viewer });
+  const { pins: annotations, annotateMode, setAnnotateMode, expanded, setExpanded } = review;
   const { composer: pinComposer, requestPin, cancelPin } = usePinComposer(review);
   const snoozePresence = usePresence(showSnooze, 150);
 
   const isCaptainHeld = !resolved && card.state === "held" && card.holder === "captain", isSnoozed = cardStatus(card) === "snoozed";
+  const draftKey = decisionDraftKey(card.id, card.cardUi?.promptId);
+  useEffect(() => { if (isCaptainHeld) retireSupersededDrafts(draftKey); }, [isCaptainHeld, draftKey]);
   useEffect(() => { if (hidden || isSnoozed) setShowSnooze(false); }, [hidden, isSnoozed]);
-  const actions = card.cardUi?.actions ?? [];
+  const actions = decisionActions(card.cardUi);
   const todo = card.cardUi?.todo;
   const secretRequest = todo?.secretRequest;
   const secretLink = todo?.secretLink;
@@ -52,6 +80,8 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const hasVisual = Boolean(card.cardUi?.openui || card.cardUi?.canvas);
   const showVisual = !resolved && hasVisual;
   const annotateActive = isCaptainHeld && (!showVisual || annotateMode);
+  const latestVersion = card.cardUi?.canvas?.version;
+  const viewingHistory = isCaptainHeld && latestVersion !== undefined && review.activeVersion !== latestVersion;
   const handleAnnotateChange = (next: boolean) => {
     setAnnotateMode(next);
     if (!next) cancelPin();
@@ -60,27 +90,31 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const feedbackPending = annotations.length > 0 || !!pinComposer;
   useEffect(() => { onFeedbackPendingChange?.(feedbackPending); }, [feedbackPending, onFeedbackPendingChange]);
 
-  const handleAction = async (actionId?: string, modalNote?: string) => {
-    if (busy || draft.uploading) return;
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const handleAction = async (actionId?: string) => {
+    if (busy || viewingHistory || draft.uploading) return;
     setBusy(true);
+    setSubmitError(null);
     try {
       await onResolve(card.id, {
         promptId: card.cardUi?.promptId,
         actionId,
         mode: "resolve",
         attachments: draft.files?.map((f) => f.id),
-        reply: modalNote || reply.trim() || undefined,
-        uiState: localUiState,
+        reply: reply.trim() || undefined,
+        uiState: formEdits,
         ...(annotations.length ? { annotations } : {}),
       });
-      setPins([]);
       cancelPin();
-      if (modalNote === undefined) setReply("", draft, { files: [] });
+      composer.patch(() => ({ text: "", files: [], pins: undefined }));
+      if (activePrompt.current) setExpanded(false);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Could not send the decision. Reload the card and try again.");
     } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
     const promptId = card.cardUi?.promptId;
-    if (busy || !secretRequest || !secretValue || !promptId) return;
+    if (busy || viewingHistory || !secretRequest || !secretValue || !promptId) return;
     setBusy(true);
     setSecretError(null);
     try {
@@ -163,13 +197,15 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               review={review}
               openui={card.cardUi?.openui}
               canvas={card.cardUi?.canvas}
-              uiState={localUiState}
-              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, patch); }}
+              uiState={formState}
+              reply={reply}
+              onReplyChange={(next) => composer.setDraft(next)}
+              onStateChange={editForm}
               hidden={hidden}
               targetMateLabel={targetMateLabel}
               title={card.title}
               decision={{
-                actions, onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
+                actions: decisionActions(card.cardUi, true), locked: viewingHistory, error: submitError, onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
                 onResolve: isCaptainHeld ? handleAction : undefined,
               }}
             />
@@ -274,7 +310,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               />
               <button
                 type="submit"
-                disabled={busy || !secretValue}
+                disabled={busy || viewingHistory || !secretValue}
                 className="fleet-press inline-flex min-h-[44px] sm:min-h-0 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-4 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-45 cursor-pointer"
               >
                 <Lock className="h-3.5 w-3.5 shrink-0" />
@@ -290,9 +326,10 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
 
         {isCaptainHeld && (
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+            {submitError && <p role="alert" className="text-[12.5px] text-[var(--danger)] m-0">{submitError}</p>}
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-stretch gap-2 flex-wrap min-w-0 max-w-full">
-                <DecisionButtons actions={actions} todo={!!todo} busy={busy} count={annotations.length} onAction={handleAction} />
+                <DecisionButtons actions={actions} busy={busy || viewingHistory} count={annotations.length} onAction={handleAction} />
               </div>
               <div className="flex items-center gap-3 ml-auto">
                 {annotateActive && annotations.length === 0 && !secretRequest && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
@@ -308,8 +345,8 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               </div>
             </div>
             <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || annotations.length > 0) void handleAction(); }} className="fleet-field-shell flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors">
-              <ReplyField composer={composer} label="Decision reply" placeholder={annotations.length > 0 ? `Optional overall note (sent with your ${annotations.length} annotation${annotations.length === 1 ? "" : "s"})...` : secretRequest ? "Need help or link expired? Reply to First Mate (do not paste secrets here)..." : "Or reply with direction (wakes worker or Mate)..."} />
-              <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && annotations.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">Send <CornerDownLeft className="h-3.5 w-3.5" /></button>
+              <ReplyField composer={composer} label="Decision reply" placeholder={annotations.length > 0 ? `Optional overall note (sent with your ${annotations.length} annotation${annotations.length === 1 ? "" : "s"})...` : secretRequest ? "Need help or link expired? Reply to First Mate (do not paste secrets here)..." : "Send your decision to First Mate..."} />
+              <button type="submit" disabled={busy || viewingHistory || !!draft.uploading || (!hasReply && annotations.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">Send <CornerDownLeft className="h-3.5 w-3.5" /></button>
             </form>
           </div>
         )}

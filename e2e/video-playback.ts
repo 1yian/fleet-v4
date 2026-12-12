@@ -526,9 +526,20 @@ try {
     } finally {
       delayed.resolve();
     }
+    assert.equal(await inlineCanvas.getByRole("button", { name: "1", exact: true }).count(), 0, "Replacing the prompt clears the unsent pin from the previous revision");
+    assert.equal(await card.getByText("Review the intro", { exact: true }).count(), 0);
+    await expand.click();
+    assert.equal(await dialogToggle.getAttribute("aria-checked"), "false");
+    await dialogToggle.click();
+    await expandedCanvas.locator("html.fleet-annotate-mode").waitFor();
+    await expandedCanvas.getByText("Revised preview", { exact: true }).click({ modifiers: ["Alt"] });
+    const revisedPin = "Review the revised intro";
+    await page.getByRole("textbox", { name: "Annotation comment" }).fill(revisedPin);
+    await page.getByRole("button", { name: "Add pin", exact: true }).click();
+    await expandedCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
+    await close.click();
     await inlineCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
     await expand.click();
-    await expandedCanvas.getByRole("button", { name: "1", exact: true }).waitFor({ state: "visible" });
     const key = join(home, "https.key");
     const cert = join(home, "https.crt");
     const generated = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", cert]);
@@ -568,11 +579,11 @@ try {
     await dialog.getByRole("button", { name: "Send 1 annotation", exact: true }).click({ trial: true });
     await dialog.getByRole("button", { name: /^Approve\b/u }).click();
     await dialog.waitFor({ state: "hidden" });
-    assert.ok(runtime.cards.listEntries(emittedCard.id).some((entry) => entry.kind === "decision" && entry.meta?.actionId === "approve" && entry.text.includes("Review the intro") && entry.text.includes("The clip played in both layouts.")),
-      "Approving with Annotate off must submit both the queued pin and the overall note");
+    assert.ok(runtime.cards.listEntries(emittedCard.id).some((entry) => entry.kind === "decision" && entry.meta?.actionId === "approve" && entry.text.includes(revisedPin) && entry.text.includes("canvas, v2") && !entry.text.includes("Review the intro") && entry.text.includes("The clip played in both layouts.")),
+      "Approving with Annotate off must submit the revised pin and overall note, not the replaced prompt's pin");
 
     assert.deepEqual(errors, []);
-    console.log("PASS: Native Play, inactive revision playback, bounded sizing, cross-revision markers, and approval from a short expanded dialog.");
+    console.log("PASS: Native Play, inactive revision playback, bounded sizing, prompt replacement, revised pin markers, and approval from a short expanded dialog.");
     await page.close();
   } finally {
     await browser?.close();

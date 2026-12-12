@@ -1,9 +1,9 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Expand, RefreshCw, Send, X } from "lucide-react";
-import { Renderer } from "@openuidev/react-lang";
+import { Renderer, createParser } from "@openuidev/react-lang";
 import type { CanvasAnnotation, CanvasMeta, CardAction } from "../types.ts";
-import { fleetOpenUiLibrary } from "./openuiLibrary.tsx";
+import { fleetOpenUiLibrary, userEdit } from "./openuiLibrary.tsx";
 import { AnnotateToggle, AnnotationsTray, useDomAnnotator, usePinComposer, useReview, type PendingPin, type Review } from "./annotationSurface.tsx";
 
 type UiState = Record<string, unknown>;
@@ -12,6 +12,8 @@ type StateProps = { uiState: UiState; onStateChange: (patch: UiState) => void };
 interface Props {
   openui?: string;
   canvas?: CanvasMeta;
+  reply?: string;
+  onReplyChange?: (next: string) => void;
   annotatable?: boolean;
   targetMateLabel?: string;
   title?: string;
@@ -20,7 +22,9 @@ interface Props {
 
 interface Decision {
   actions: readonly CardAction[];
-  onResolve?: (actionId: string | undefined, note: string) => Promise<void>;
+  onResolve?: (actionId?: string) => Promise<void>;
+  locked?: boolean;
+  error?: string | null;
   onPinRequest: (pin: PendingPin) => void;
   onAnnotateModeChange: (next: boolean) => void;
 }
@@ -35,24 +39,20 @@ export function RevisionButtons({ review, modal = false }: { review: Review; mod
   ));
 }
 
-const approve: CardAction = { id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" };
-const decline: CardAction = { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" };
 const primary = "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]";
 const secondary = "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]";
 const danger = "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]";
 const buttonBase = "inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-center leading-snug font-medium cursor-pointer";
 const modalButton = `${buttonBase} px-3 text-[12.5px] disabled:opacity-40`;
 
-export function DecisionButtons({ actions, busy, count, onAction, todo, modal, showSend = count > 0 }: {
+export function DecisionButtons({ actions, busy, count, onAction, modal, showSend = count > 0 }: {
   actions: readonly CardAction[];
   busy: boolean;
   count: number;
   onAction: (id?: string) => Promise<void>;
-  todo?: boolean;
   modal?: boolean;
   showSend?: boolean;
 }) {
-  const options = actions.length || todo ? actions : modal ? [approve] : [approve, decline];
   const base = modal ? modalButton : `fleet-press min-h-[44px] sm:min-h-0 max-w-full ${buttonBase} px-3.5 text-[13.5px] disabled:opacity-50`;
   const send = showSend && (
     <button type="button" disabled={busy} onClick={() => void onAction()} className={`${base} ${modal ? "w-full" : ""} ${primary}`}>
@@ -60,7 +60,7 @@ export function DecisionButtons({ actions, busy, count, onAction, todo, modal, s
       <span>{count ? `Send ${count} annotation${count === 1 ? "" : "s"}` : "Send decision"}</span>
     </button>
   );
-  const buttons = options.map((action) => {
+  const buttons = actions.map((action) => {
     const isPrimary = !count && (action.isDefault || action.style === "primary");
     const tone = isPrimary ? primary : action.style === "danger" || action.declines ? danger : secondary;
     return (
@@ -193,7 +193,7 @@ export function GenerativeUI({ uiState = {}, onStateChange, ...props }: Props & 
 }
 
 export function Visuals({
-  openui, canvas, uiState, onStateChange, annotatable = true, hidden = false,
+  openui, canvas, uiState, onStateChange, annotatable = true, hidden = false, reply, onReplyChange,
   targetMateLabel = "First Mate", title, onIterate, decision, review,
 }: Omit<Props, "onIterate"> & StateProps & { review: Review; hidden?: boolean } & (
   | { decision: Decision; onIterate?: undefined }
@@ -202,7 +202,9 @@ export function Visuals({
   const baseChannel = useId();
   const { pins, setPins, setFocusedPinId, inlineRevealPin, modalRevealPin, annotateMode, expanded, setExpanded, activeVersion } = review;
   const { composer, requestPin, cancelPin } = usePinComposer(review);
-  const [generalReply, setGeneralReply] = useState("");
+  const [localReply, setLocalReply] = useState("");
+  const generalReply = reply ?? localReply;
+  const setGeneralReply = (next: string) => { if (onReplyChange) onReplyChange(next); else setLocalReply(next); };
   const [busy, setBusy] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
   const inlineVisualsRef = useRef<HTMLDivElement>(null);
@@ -210,6 +212,9 @@ export function Visuals({
     if (expanded || hidden) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
   }, [expanded, hidden]);
 
+  const declaredState = useMemo(() => openui ? createParser(fleetOpenUiLibrary.toJSONSchema()).parse(openui).stateDeclarations ?? {} : {}, [openui]);
+  const shownState = useRef({ ...declaredState, ...uiState });
+  shownState.current = { ...declaredState, ...uiState };
   const onResolve = decision?.onResolve;
   const canSendFeedback = Boolean(onResolve || onIterate);
   const canAnnotate = annotatable && canSendFeedback;
@@ -226,17 +231,15 @@ export function Visuals({
 
   const hasFeedback = pins.length > 0 || !!generalReply.trim();
   const submit = async (actionId?: string) => {
-    if (busy || (actionId === undefined && !hasFeedback)) return;
+    if (busy || decision?.locked || (actionId === undefined && !hasFeedback)) return;
     setBusy(true);
     setFeedbackSent(null);
     try {
-      const note = generalReply.trim();
-      if (onResolve) await onResolve(actionId, note);
-      else if (onIterate) await onIterate({ annotations: pins, reply: note || undefined, uiState });
+      if (onResolve) { await onResolve(actionId); return; }
+      if (onIterate) await onIterate({ annotations: pins, reply: generalReply.trim() || undefined, uiState });
       setPins([]);
       setGeneralReply("");
-      if (onResolve) setExpanded(false);
-      else setFeedbackSent(`Sent feedback to ${targetMateLabel}.`);
+      setFeedbackSent(`Sent feedback to ${targetMateLabel}.`);
     } finally { setBusy(false); }
   };
 
@@ -257,7 +260,13 @@ export function Visuals({
               response={openui}
               library={fleetOpenUiLibrary}
               initialState={uiState}
-              onStateUpdate={onStateChange}
+              onStateUpdate={(nextState) => {
+                if (!userEdit.active) return;
+                const edited = Object.fromEntries(Object.entries(nextState).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(shownState.current[key])));
+                if (!Object.keys(edited).length) return;
+                shownState.current = { ...shownState.current, ...edited };
+                onStateChange(edited);
+              }}
             />
           </div>
         )}
@@ -345,9 +354,10 @@ export function Visuals({
                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] resize-none"
                 />
                 {feedbackSent && <div className="text-[12px] text-[var(--ok)]">{feedbackSent}</div>}
+                {decision?.error && <div role="alert" className="text-[12px] text-[var(--danger)]">{decision.error}</div>}
                 <div className="flex flex-col gap-2">
                   {decision && onResolve && (
-                    <DecisionButtons modal actions={decision.actions} busy={busy} count={pins.length} showSend={hasFeedback} onAction={submit} />
+                    <DecisionButtons modal actions={decision.actions} busy={busy || !!decision.locked} count={pins.length} showSend={hasFeedback} onAction={submit} />
                   )}
                   {onIterate && (
                     <button type="button" disabled={busy || !hasFeedback} onClick={() => void submit()} className={`${modalButton} w-full ${secondary}`}>

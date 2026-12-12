@@ -1,17 +1,25 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { Attachment } from "../../src/attachments.ts";
+import type { CanvasAnnotation } from "./types.ts";
 
+let formEditId = 0;
+export const nextFormEditId = () => ++formEditId;
+export const formEditValues = (edits: Draft["edits"]): Record<string, unknown> => Object.fromEntries(Object.entries(edits ?? {}).map(([key, edit]) => [key, edit.value]));
+const saveChains = new Map<string, Promise<unknown>>();
 export type DraftKey = `${"chat" | "card"}:${string}`;
-type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string };
+type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string; pins?: CanvasAnnotation[]; edits?: Record<string, { readonly value: unknown; readonly id: number }>; saved?: { readonly state: Record<string, unknown>; readonly at: number }; version?: number };
 type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
 const storageKey = (key: DraftKey) => `fleet-composer-draft:${key}`;
 const storageKinds = ["sessionStorage", "localStorage"] as const;
 const emptyDraft: Draft = { text: "" };
-type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "length" | "key">;
+const supersededPrefix = (key: string) => /^(card:.+:)[^:]*:decision$/u.exec(key)?.[1];
 
 export function createDraftStore(getStorage: (kind: typeof storageKinds[number]) => DraftStorage, debounceMs = 300) {
-  const entries = new Map<DraftKey, Entry>();
+  const entries = new Map<DraftKey, Entry>(), retired = new Set<string>();
+  const detached: Entry = { draft: emptyDraft, listeners: new Set() };
   const entryFor = (key: DraftKey): Entry => {
+    if (retired.has(key)) return detached;
     let entry = entries.get(key);
     if (!entry) {
       let text = "", files: Attachment[] | undefined;
@@ -27,6 +35,7 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
   };
   const flush = (key: DraftKey, entry: Entry) => {
     clearTimeout(entry.timer); entry.timer = undefined;
+    if (retired.has(key)) return;
     for (const kind of storageKinds) {
       try {
         const s = getStorage(kind);
@@ -39,6 +48,7 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
     getDraft: (key: DraftKey) => entryFor(key).draft,
     subscribe(key: DraftKey, listener: () => void) { const { listeners } = entryFor(key); listeners.add(listener); return () => { listeners.delete(listener); }; },
     setDraft(key: DraftKey, text: string, expected?: Draft, patch?: Partial<Draft>) {
+      if (retired.has(key)) return;
       const entry = entryFor(key);
       if (expected && entry.draft !== expected) return;
       if (!patch && entry.draft.text === text) { if (text === "") flush(key, entry); return; }
@@ -49,12 +59,33 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
       for (const l of entry.listeners) l();
       return next;
     },
+    retireSuperseded(key: DraftKey) {
+      const prefix = supersededPrefix(key);
+      if (!prefix) return;
+      for (const [other, entry] of entries) if (other !== key && other.startsWith(prefix) && other.endsWith(":decision")) { clearTimeout(entry.timer); entries.delete(other); retired.add(other); }
+      for (const kind of storageKinds) {
+        try {
+          const s = getStorage(kind), stale: string[] = [];
+          for (let i = 0; i < s.length; i++) {
+            const name = s.key(i) ?? "", bare = name.replace(/^fleet-composer-draft:/u, "").replace(/:files$/u, "");
+            if (name.startsWith("fleet-composer-draft:") && bare !== key && bare.startsWith(prefix) && bare.endsWith(":decision")) { stale.push(name); retired.add(bare); }
+          }
+          for (const name of stale) s.removeItem(name);
+        } catch {}
+      }
+    },
     flushPending() { for (const [k, e] of entries) if (e.timer !== undefined) flush(k, e); },
   };
 }
 
 const store = createDraftStore((kind) => window[kind]);
 if (typeof window !== "undefined") window.addEventListener("pagehide", store.flushPending);
+
+export function retireSupersededDrafts(key: DraftKey) {
+  store.retireSuperseded(key);
+  const prefix = supersededPrefix(key);
+  if (prefix) for (const other of saveChains.keys()) if (other !== key && other.startsWith(prefix) && other.endsWith(":decision")) saveChains.delete(other);
+}
 
 export function useComposerDraft(key: DraftKey) {
   const subscribe = useCallback((l: () => void) => store.subscribe(key, l), [key]);
@@ -82,5 +113,6 @@ export function useComposerDraft(key: DraftKey) {
     text: [sent.text, current.text].filter(Boolean).join("\n\n"),
     files: Array.from(new Map([...(sent.files ?? []), ...(current.files ?? [])].map((file) => [file.id, file])).values()),
   }));
-  return { draft, setDraft, restoreCursor, restoreFailedSend, upload, appendTranscript: (text: string) => update((d) => ({ text: d.text && !/\s$/u.test(d.text) ? `${d.text} ${text}` : d.text + text })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
+  const enqueue = <T,>(task: () => Promise<T>): Promise<T> => { const next = (saveChains.get(key) ?? Promise.resolve()).then(task); saveChains.set(key, next.catch(() => undefined)); return next; };
+  return { draft, setDraft, patch: update, enqueue, restoreCursor, restoreFailedSend, upload, appendTranscript: (text: string) => update((d) => ({ text: d.text && !/\s$/u.test(d.text) ? `${d.text} ${text}` : d.text + text })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
 }
