@@ -580,8 +580,13 @@ export class FleetRuntime {
         if (!result) return fail(`Card ${p.cardId} is no longer running for this worker.`);
         const { card, unlocked, startedDeployWatch } = result;
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
-        if (startedDeployWatch && repo?.deploy?.refreshOnMerge && this.configStore.isManagedRepo(repo)) {
-          const refresh = fetchOriginBase(repo, this.homeHost(repo), true).then((result) => {
+        if (startedDeployWatch && repo?.deploy?.refreshOnMerge) {
+          const refresh = Promise.resolve().then(async () => {
+            const hostId = repo.cloneHostId ?? repo.hostId;
+            const host = hostId ? this.configStore.get().hosts.find(h => h.id === hostId) : this.configStore.getLocalHost();
+            if (!host) throw new Error(`Clone host '${hostId}' is not registered.`);
+            if (!this.configStore.isManagedRepo(repo)) return;
+            const result = await fetchOriginBase(repo, host, true);
             if (!result.ok) throw new Error(result.reason);
           }).catch((err: unknown) => {
             this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(err instanceof Error ? err.message : String(err))}` });

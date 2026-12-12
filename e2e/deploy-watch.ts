@@ -263,12 +263,14 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     writeFileSync(join(bin, "ssh"), `#!/bin/sh
 while [ "$1" = "-o" ]; do shift 2; done
 [ "$1" = "--" ] && shift
-[ "$1" = "p620.test" ] || exit 255
+case "$1" in p620.test|release-host.test) ;; *) exit 255 ;; esac
 exec /bin/sh -c "$2"
 `, { mode: 0o755 });
     process.env["PATH"] = `${bin}:${path}`;
     try {
-      const { repo: fleet } = await app.runtime.addOrCloneRepo({ id: "release-service", source });
+      fixture.git(source, "switch", "-c", "production");
+      const { repo: fleet } = await app.runtime.addOrCloneRepo({ id: "release-service", source, baseBranch: "production" });
+      fixture.git(source, "switch", "main");
       const { repo: other } = await app.runtime.addOrCloneRepo({ id: "replica-release", source });
       fixture.git(source, "switch", "-c", "publisher");
       for (const project of [fleet, other]) {
@@ -296,28 +298,35 @@ exec /bin/sh -c "$2"
       const claim = app.runtime.cards.claimCard(legacy.id)!;
       const db = new Database(app.runtime.cards.dbPath);
       try { db.run("UPDATE cards SET merge_approval = NULL WHERE id = ?", [claim.id]); } finally { db.close(); }
-      const oldMain = fixture.git(fleet.path, "rev-parse", "main");
+      const oldBase = fixture.git(fleet.path, "rev-parse", "production");
       fixture.git(source, "commit", "--allow-empty", "-m", "Legacy release");
-      fixture.git(source, "branch", "-f", "main", "HEAD");
+      fixture.git(source, "branch", "-f", "production", "HEAD");
       const legacyToken = app.runtime.mintAxiToken({ role: "worker", cardId: claim.id, mateId: claim.mate, convId: "legacy-release", epoch: claim.epoch });
-      const handoff = await axiHttp(legacyToken, ["handoff", "--status", "merged", "--commit", fixture.git(source, "rev-parse", "main"), "--summary", "Legacy merge"]);
+      const handoff = await axiHttp(legacyToken, ["handoff", "--status", "merged", "--commit", fixture.git(source, "rev-parse", "production"), "--summary", "Legacy merge"]);
       assert.equal(handoff.status, 200, handoff.text);
       assert.equal(app.runtime.cards.get(claim.id)?.state, "done");
       assert.equal(app.runtime.cards.get(claim.id)?.watch, null);
-      assert.equal(fixture.git(fleet.path, "rev-parse", "main"), oldMain, "Legacy handoff must not advance the release checkout");
+      assert.equal(fixture.git(fleet.path, "rev-parse", "production"), oldBase, "Legacy handoff must not advance the release checkout");
       app.runtime.configStore.upsertHost({ ...maverick, maxConcurrentWorkers: 1 });
       app.runtime.configStore.upsertHost({ ...maverick, id: "p620", label: "P620", sshTarget: "p620.test", fleetHome: join(fixture.root, "p620") });
       const boot = await app.runtime.bootstrapHostById("p620");
       assert(boot.reachable && boot.shimsInstalled);
       app.runtime.cards.create({ title: "Maverick already busy", body: "Reserve local worker slot", project: fleet.id, host: maverick.id, mate: "firstmate", state: "running" });
 
-      for (const mode of ["clean", "switched", "dirty", "fetch-failure", "other"]) {
+      for (const mode of ["clean", "switched", "dirty", "fetch-failure", "deleted-host", "other"]) {
         const project = mode === "other" ? other : fleet, live = project.path;
+        const base = mode === "other" ? "main" : "production";
         const task = app.runtime.cards.create({ title: "Publish from P620", body: "Stage release on the replica", project: project.id, mate: "firstmate", state: "queued" });
         const ready = await run(task.id);
         assert.equal(ready.host, "p620");
         assert.equal(ready.workerStatus, "ready-to-merge");
-        const before = fixture.git(live, "rev-parse", "main");
+        const before = fixture.git(live, "rev-parse", base);
+        const trackingBefore = fixture.git(live, "rev-parse", `origin/${base}`);
+        const registered = app.runtime.configStore.getRepo(project.id)!;
+        if (mode === "deleted-host") {
+          app.runtime.configStore.upsertHost({ ...maverick, id: "release-host", sshTarget: "release-host.test", fleetHome: home });
+          app.runtime.configStore.upsertRepo({ ...registered, cloneHostId: "release-host" });
+        }
         writeFileSync(deployedFile, before);
         const refHook = join(live, ".git", "hooks", "reference-transaction");
         if (mode === "dirty") writeFileSync(join(live, "releases"), "local edit");
@@ -326,7 +335,7 @@ exec /bin/sh -c "$2"
           writeFileSync(refHook, `#!/bin/sh
 [ "$1" = committed ] || exit 0
 while read -r old new ref; do
-  if [ "$ref" = refs/remotes/origin/main ]; then
+  if [ "$ref" = ${shellQuote(`refs/remotes/origin/${base}`)} ]; then
     git symbolic-ref HEAD refs/heads/diagnostic
     exit $?
   fi
@@ -336,7 +345,8 @@ done
         const offline = `${source}-offline`, reply = join(fixture.root, "merge-reply");
         const disconnect = mode === "fetch-failure" ? `mv ${shellQuote(source)} ${shellQuote(offline)} && ` : "";
         const capture = mode === "fetch-failure" ? ` > ${shellQuote(reply)} && cat ${shellQuote(reply)}` : "";
-        publishViaOrigin = `git push origin HEAD:main && test "$(git -C ${shellQuote(live)} rev-parse main)" = ${before} && ${disconnect}fleet-worker report --status merged --commit "$(git rev-parse HEAD)" --summary "Merged via origin"${capture}`;
+        const removeHost = mode === "deleted-host" ? `curl -fsS -X DELETE ${shellQuote(`${app.server.url.href}api/hosts/release-host`)} >/dev/null && ` : "";
+        publishViaOrigin = `git push origin ${shellQuote(`HEAD:${base}`)} && test "$(git -C ${shellQuote(live)} rev-parse ${shellQuote(base)})" = ${before} && ${disconnect}${removeHost}fleet-worker report --status merged --commit "$(git rev-parse HEAD)" --summary "Merged via origin"${capture}`;
         await mate("return", task.id, "--approve", "--summary", "Publish via origin");
         const completed = Promise.withResolvers<void>();
         const unsubscribe = app.runtime.bus.subscribe((event) => {
@@ -356,28 +366,32 @@ done
           deployment?.close();
           unsubscribe();
           if (existsSync(offline)) renameSync(offline, source);
+          if (mode === "deleted-host") app.runtime.configStore.upsertRepo(registered);
         }
-        const upstream = fixture.git(source, "rev-parse", "main");
+        const upstream = fixture.git(source, "rev-parse", base);
         assert.notEqual(upstream, before);
         assert.equal(reported.state, "watching");
         assert.equal(reported.watch?.commit, upstream);
         const expectedLive = mode === "clean" ? upstream : before;
-        assert.equal(fixture.git(live, "rev-parse", "main"), expectedLive, `Unexpected checkout SHA for ${mode}`);
+        assert.equal(fixture.git(live, "rev-parse", base), expectedLive, `Unexpected checkout SHA for ${mode}`);
         assert.equal(readFileSync(deployedFile, "utf8").trim(), expectedLive);
         if (mode === "fetch-failure") {
           assert.match(readFileSync(reply, "utf8"), /Reported merged\./u);
           assert(app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:") && /does not appear to be a git repository/u.test(e.text)), "Expected Git's failed fetch on the accepted report's card");
+        } else if (mode === "deleted-host") {
+          assert.equal(fixture.git(live, "rev-parse", `origin/${base}`), trackingBefore, "A deleted clone host must not cause a local fetch");
+          assert(app.runtime.cards.listEntries(task.id).some(e => e.text === "Base checkout not updated: Clone host 'release-host' is not registered."));
         } else if (mode === "dirty") {
           assert.equal(readFileSync(join(live, "releases"), "utf8"), "local edit");
           assert(app.runtime.cards.listEntries(task.id).some(e => e.text.includes("is dirty; left unchanged")));
           fixture.git(live, "restore", "--", "releases");
         } else if (mode === "switched") {
-          assert.equal(fixture.git(live, "rev-parse", "origin/main"), upstream);
+          assert.equal(fixture.git(live, "rev-parse", `origin/${base}`), upstream);
           assert.equal(fixture.git(live, "branch", "--show-current"), "diagnostic");
           assert.equal(fixture.git(live, "rev-parse", "diagnostic"), before);
-          assert(app.runtime.cards.listEntries(task.id).some(e => e.text.includes("is not on 'main'; left unchanged")));
+          assert(app.runtime.cards.listEntries(task.id).some(e => e.text.includes(`is not on '${base}'; left unchanged`)));
           rmSync(refHook);
-          fixture.git(live, "switch", "main");
+          fixture.git(live, "switch", base);
         } else if (mode === "clean") {
           if (shots) await screenshot(app.server.url.href, resolve("artifacts/p620-merge-watching.png"), `aside [data-card-id="${task.id}"]`);
           await app.runtime.checkDeployments();
@@ -387,7 +401,7 @@ done
           assert.match(landed.watch?.evidence ?? "", /Smoke ok/u);
         }
       }
-      console.log("PASS: An opted-in P620 merge deploys without a Maverick task, regardless of the project name; legacy and watch-only projects do not trigger it. Dirty and switched checkouts, and a failed fetch after push, leave the release unchanged.");
+      console.log("PASS: An opted-in P620 merge deploys the configured branch without a Maverick task; legacy and watch-only projects do not trigger it. Dirty and switched checkouts, a failed fetch, and a deleted clone host leave the release unchanged.");
     } finally { process.env["PATH"] = path; }
   } finally { await app.stop(); fixture.close(); }
 }

@@ -22,7 +22,7 @@ Only the owning mate may pass `--approve` on `fleet return <id>`. Escalated `rea
 
 Set `refreshOnMerge: true` in a project's `deploy` settings when advancing its managed checkout should trigger deployment. It is off by default, so existing watches remain read-only unless you opt in.
 
-When an approved `merged` report starts a deployment watch, Fleet acknowledges the report without waiting for Git. It makes one attempt to fetch the configured base branch from `origin` and fast-forward the managed checkout on the clone host, even when the worker ran on a replica. After fetching, it rechecks that the checkout is clean and on the base branch in the same host command as the fast-forward. If the update fails, Fleet records the reason on the card for manual recovery. Resuming the watch does not retry the update. Merges made outside Fleet do not send a worker report and are not covered by this trigger.
+When an approved `merged` report starts a deployment watch, Fleet acknowledges the report without waiting for Git. It makes one attempt to fetch the configured base branch from `origin` and fast-forward the managed checkout on the clone host, even when the worker ran on a replica. After fetching, it rechecks that the checkout is clean and on the base branch in the same host command as the fast-forward. If the configured clone host is no longer registered, Fleet records the reason on the card and does not use another machine. Fleet also records checkout update failures on the card for manual recovery. Resuming the watch does not retry the update. Merges made outside Fleet do not send a worker report and are not covered by this trigger.
 
 ## Fleet on maverick
 
