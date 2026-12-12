@@ -22,6 +22,8 @@ interface Props {
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard?: (cardId: string) => void;
+  hidden?: boolean;
+  onFeedbackPendingChange?: (pending: boolean) => void;
 }
 
 export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; reason: string }> = [
@@ -32,7 +34,7 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
   { label: "Park (no timer)", durationMs: () => null, reason: "Parked indefinitely" },
 ];
 
-export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
+export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, onFeedbackPendingChange }: Props) {
   const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
@@ -73,10 +75,13 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
 
   const domAnnotator = useDomAnnotator({
     rootRef: bodyRef,
-    enabled: annotateActive && !expanded,
+    enabled: annotateActive && !expanded && !hidden,
     defaultSource: "card",
     onPinRequest: (pin) => { setPendingPin(pin); setPinDraft(""); },
   });
+
+  const feedbackPending = annotations.length > 0 || !!pendingPin;
+  useEffect(() => { onFeedbackPendingChange?.(feedbackPending); }, [feedbackPending, onFeedbackPendingChange]);
 
   const commitPin = () => {
     const comment = pinDraft.trim();
@@ -220,6 +225,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
               annotateMode={annotating}
               onAnnotateModeChange={handleAnnotateChange}
               expanded={expanded}
+              hidden={hidden}
               onExpandedChange={setExpanded}
               selectedVersion={activeVersion}
               onSelectVersion={setSelectedVersion}
@@ -286,7 +292,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
           )}
         </div>
 
-        {annotateActive && pendingPin && !expanded && (
+        {annotateActive && pendingPin && !expanded && !hidden && (
           <PinComposer
             pendingPin={pendingPin}
             pinNumber={annotations.length + 1}

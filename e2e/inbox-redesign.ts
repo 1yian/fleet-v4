@@ -299,6 +299,10 @@ try {
   const visualRow = page.getByRole("article", { name: visualCard.title, exact: true });
   await visualRow.getByRole("button", { name: "Open", exact: true }).click();
   await visualRow.getByText("To-do cards merge review").waitFor();
+  assert.equal(await visualRow.locator("[inert] [data-fleet-openui]").count(), 0, "An expanded visual is interactive");
+  await visualRow.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await visualRow.locator("[inert] [data-fleet-openui]").count(), 1, "A collapsed visual must be inert so media cannot keep playing out of sight");
+  await visualRow.getByRole("button", { name: "Open", exact: true }).click();
   await visualRow.getByRole("button", { name: "Approve", exact: true }).click();
   await page.getByRole("tab", { name: `Needs you (${initialCount - 2})` }).waitFor();
 
@@ -315,11 +319,47 @@ try {
   assert.equal(await todoRow.locator('input[type="password"]').inputValue(), "typed-but-unsaved", "Unsaved input survives Close and tab switches while the request is active");
   await todoRow.getByRole("button", { name: "Close", exact: true }).click();
 
+  await todoRow.getByRole("button", { name: "Not now", exact: true }).click();
+  await todoRow.getByRole("button", { name: "In 1 hour", exact: true }).click();
+  await page.getByRole("tab", { name: `Needs you (${initialCount - 3})` }).waitFor();
+  await page.getByRole("tab", { name: /^Snoozed/u }).click();
+  await todoRow.getByRole("button", { name: "Open", exact: true }).click();
+  assert.equal(await todoRow.locator('input[type="password"]').inputValue(), "typed-but-unsaved", "Unsaved input survives snoozing the same prompt");
+  await todoRow.getByRole("button", { name: "Close", exact: true }).click();
+  await todoRow.getByRole("button", { name: "Bring back now", exact: true }).click();
+  await page.getByRole("tab", { name: `Needs you (${initialCount - 2})` }).waitFor();
+  await page.getByRole("tab", { name: /^Needs you/u }).click();
+  await todoRow.getByRole("button", { name: "Open", exact: true }).click();
+  assert.equal(await todoRow.locator('input[type="password"]').inputValue(), "typed-but-unsaved", "Unsaved input survives bringing the same prompt back");
+  await todoRow.getByRole("button", { name: "Close", exact: true }).click();
+
   const peekRow = page.getByRole("article", { name: "Pick the release window", exact: true });
-  await peekRow.getByRole("button", { name: "Ship now", exact: true }).waitFor();
+  const peekPill = peekRow.getByRole("button", { name: "Ship now", exact: true });
+  await peekPill.waitFor();
+  assert.equal(await peekRow.locator("[data-row-icon]").count(), 1);
   await peekRow.locator("h3").click();
   await peekRow.getByRole("button", { name: "Close", exact: true }).click();
-  assert.equal(await peekRow.getByRole("button", { name: "Ship now", exact: true }).count(), 0, "A row the captain opened must not offer a one-click decision");
+  assert.equal(await peekPill.count(), 1, "Reading a row without leaving feedback keeps its one-click decision");
+  assert.equal(await peekRow.locator("[data-row-icon]").count(), 1);
+
+  await peekRow.locator("h3").click();
+  await peekRow.getByLabel("Decision reply").fill("Hold until Monday.");
+  await peekRow.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await peekPill.count(), 0, "A pending reply draft must stop one-click resolution");
+  assert.equal(await peekRow.getByRole("button", { name: "Open", exact: true }).count(), 1);
+  assert.equal(await peekRow.locator("[data-row-icon]").count(), 0, "The classified action glyph must not label a different pill");
+  await peekRow.getByRole("button", { name: "Open", exact: true }).click();
+  await peekRow.getByLabel("Decision reply").fill("");
+  await peekRow.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await peekPill.count(), 1, "Clearing the draft restores one-click resolution");
+  assert.equal(await peekRow.locator("[data-row-icon]").count(), 1);
+
+  await peekRow.locator("h3").click();
+  await peekRow.getByText("Plain decision used to prove", { exact: false }).click();
+  await page.getByRole("textbox", { name: "Annotation comment" }).fill("Prefer Tuesday");
+  await page.getByRole("textbox", { name: "Annotation comment" }).press("Enter");
+  await peekRow.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await peekPill.count(), 0, "A committed pin must stop one-click resolution");
   assert.equal(await peekRow.getByRole("button", { name: "Open", exact: true }).count(), 1);
 
   const draftRow = page.getByRole("article", { name: unclassifiedTitle, exact: true });

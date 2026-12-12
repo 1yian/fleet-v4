@@ -26,6 +26,7 @@ interface Props {
   onAnnotateModeChange?: (next: boolean) => void;
   frameless?: boolean;
   expanded?: boolean;
+  hidden?: boolean;
   onExpandedChange?: (next: boolean) => void;
   selectedVersion?: number;
   onSelectVersion?: (v: number) => void;
@@ -150,7 +151,7 @@ function CanvasIframe({
 export function GenerativeUI({
   openui, canvas, uiState = {}, onStateChange, annotations: controlledPins, onAnnotationsChange,
   annotatable = true, annotateMode: controlledAnnotateMode, onAnnotateModeChange,
-  frameless = false, expanded: controlledExpanded, onExpandedChange,
+  frameless = false, expanded: controlledExpanded, hidden = false, onExpandedChange,
   selectedVersion: controlledVersion, onSelectVersion, onPinRequest: externalPinRequest,
   focusedPinId: externalFocusedPinId, onFocusPin: externalFocusPin,
   targetMateLabel = "First Mate", title, actions, onSendAnnotations, onIterate, onApproveAction, selectPinRef,
@@ -179,8 +180,8 @@ export function GenerativeUI({
   const setPins = (next: CanvasAnnotation[]) => { if (onAnnotationsChange) onAnnotationsChange(next); else setLocalPins(next); };
   const expanded = controlledExpanded ?? localExpanded;
   useEffect(() => {
-    if (expanded) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
-  }, [expanded]);
+    if (expanded || hidden) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
+  }, [expanded, hidden]);
   const setExpanded = (next: boolean) => { if (onExpandedChange) onExpandedChange(next); else setLocalExpanded(next); };
   const activeVersion = controlledVersion ?? localVersion ?? canvas?.version ?? 1;
   const setVersion = (v: number) => { if (onSelectVersion) onSelectVersion(v); else setLocalVersion(v); };
@@ -277,7 +278,7 @@ export function GenerativeUI({
   if (!openui && !canvas) return null;
 
   const renderVisualBlocks = (fullscreen: boolean) => {
-    const inactive = expanded && !fullscreen;
+    const inactive = (expanded || hidden) && !fullscreen;
     return (
       <div
         ref={fullscreen ? undefined : inlineVisualsRef}

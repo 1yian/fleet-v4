@@ -83,6 +83,9 @@ function TitleWithDot({ title, showDot }: { title: string; showDot: boolean }) {
 function InboxRow({
   card,
   snoozedTab,
+  visible,
+  first,
+  last,
   isExpanded,
   openPopover,
   onToggleExpand,
@@ -95,6 +98,9 @@ function InboxRow({
 }: {
   card: Card;
   snoozedTab: boolean;
+  visible: boolean;
+  first: boolean;
+  last: boolean;
   isExpanded: boolean;
   openPopover: "snooze" | "menu" | null;
   onToggleExpand: () => void;
@@ -106,7 +112,7 @@ function InboxRow({
   onOpenCard: (cardId: string) => void;
 }) {
   const headingId = useId();
-  const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null), [opened, setOpened] = useState(false);
+  const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null), [mounted, setMounted] = useState(false), [feedbackPending, setFeedbackPending] = useState(false);
   const actionsRef = useRef<HTMLDivElement>(null);
   const snoozePresence = usePresence(openPopover === "snooze", 150);
   const menuPresence = usePresence(openPopover === "menu", 150);
@@ -128,12 +134,13 @@ function InboxRow({
   }, [openPopover, onTogglePopover]);
 
   useEffect(() => {
-    if (isExpanded) setOpened(true);
+    if (isExpanded) setMounted(true);
   }, [isExpanded]);
 
   const { draft } = useComposerDraft(`card:${card.id}`);
   const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading;
-  const quickAction = snoozedTab || hasDraft || opened ? null : quickResolveAction(card.cardUi);
+  const eligibleAction = quickResolveAction(card.cardUi);
+  const quickAction = snoozedTab || hasDraft || feedbackPending ? null : eligibleAction;
   const summary = rowSummary(card);
   const chipCount = card.attachments.length + (card.prUrl ? 1 : 0) + (card.cardUi?.todo?.secretLink ? 1 : 0);
 
@@ -168,7 +175,8 @@ function InboxRow({
       aria-labelledby={headingId}
       data-inbox-row={card.id}
       data-expanded={isExpanded ? "true" : "false"}
-      className={`relative px-4 py-4 sm:px-5 sm:py-[18px] transition-colors first:rounded-t-[15px] last:rounded-b-[15px] ${isExpanded ? "bg-[var(--inbox-row-hover)]/75" : "hover:bg-[var(--inbox-row-hover)]"}`}
+      hidden={!visible}
+      className={`relative px-4 py-4 sm:px-5 sm:py-[18px] transition-colors ${first ? "rounded-t-[15px]" : "border-t border-[var(--inbox-divider)]"} ${last ? "rounded-b-[15px]" : ""} ${isExpanded ? "bg-[var(--inbox-row-hover)]/75" : "hover:bg-[var(--inbox-row-hover)]"}`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-5">
         <div
@@ -229,7 +237,7 @@ function InboxRow({
                 }}
                 className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50 cursor-pointer"
               >
-                <RowPillIcon icon={snoozedTab ? undefined : card.cardUi?.rowIcon} />
+                <RowPillIcon icon={snoozedTab || quickAction !== eligibleAction ? undefined : card.cardUi?.rowIcon} />
                 <span className="truncate">{quickAction ? quickAction.label : "Open"}</span>
               </button>
 
@@ -319,10 +327,12 @@ function InboxRow({
 
       {actionError && <p role="alert" className="mt-2 mb-0 text-[12.5px] text-[var(--danger)]">{actionError}</p>}
 
-      {(isExpanded || opened) && (
+      {(isExpanded || mounted) && (
         <div hidden={!isExpanded}>
           <DecisionCardSurface
             embedded
+            hidden={!isExpanded}
+            onFeedbackPendingChange={setFeedbackPending}
             card={card}
             onResolve={onResolve}
             onSnooze={onSnooze}
@@ -486,38 +496,35 @@ export function InboxView({
               </div>
             )}
 
-            {(["active", "snoozed"] as const).map((name) => {
-              const cards = name === "active" ? inbox : snoozed;
-              if (cards.length === 0) return null;
-              return (
-                <div
-                  key={name}
-                  hidden={name !== tab || collapsed}
-                  className="rounded-2xl border border-[var(--inbox-list-border)] bg-[var(--inbox-row-bg)] divide-y divide-[var(--inbox-divider)] overflow-visible"
-                >
-                  {cards.map((card) => {
-                    const isExpanded = name === tab && expandedId === card.id;
-                    const rowPopover = openPopover?.cardId === card.id ? openPopover.kind : null;
-                    return (
-                      <InboxRow
-                        key={card.cardUi?.promptId ?? card.id}
-                        card={card}
-                        snoozedTab={name === "snoozed"}
-                        isExpanded={isExpanded}
-                        openPopover={rowPopover}
-                        onToggleExpand={() => setExpandedId((prev) => (prev === card.id ? null : card.id))}
-                        onTogglePopover={(kind) => setOpenPopover(kind ? { cardId: card.id, kind } : null)}
-                        onResolve={onResolve}
-                        onSnooze={onSnooze}
-                        onUnsnooze={onUnsnooze}
-                        onUiStateChange={onUiStateChange}
-                        onOpenCard={onOpenCard}
-                      />
-                    );
-                  })}
-                </div>
-              );
-            })}
+            <div
+              hidden={collapsed || list.length === 0}
+              className="rounded-2xl border border-[var(--inbox-list-border)] bg-[var(--inbox-row-bg)] overflow-visible"
+            >
+              {[...inbox.map((card) => ({ card, deferred: false })), ...snoozed.map((card) => ({ card, deferred: true }))].map(({ card, deferred }) => {
+                const inList = deferred === (tab === "snoozed");
+                const visible = inList && !collapsed;
+                const rowPopover = openPopover?.cardId === card.id ? openPopover.kind : null;
+                return (
+                  <InboxRow
+                    key={card.cardUi?.promptId ?? card.id}
+                    card={card}
+                    snoozedTab={deferred}
+                    visible={visible}
+                    first={list[0]?.id === card.id}
+                    last={list[list.length - 1]?.id === card.id}
+                    isExpanded={visible && expandedId === card.id}
+                    openPopover={rowPopover}
+                    onToggleExpand={() => setExpandedId((prev) => (prev === card.id ? null : card.id))}
+                    onTogglePopover={(kind) => setOpenPopover(kind ? { cardId: card.id, kind } : null)}
+                    onResolve={onResolve}
+                    onSnooze={onSnooze}
+                    onUnsnooze={onUnsnooze}
+                    onUiStateChange={onUiStateChange}
+                    onOpenCard={onOpenCard}
+                  />
+                );
+              })}
+            </div>
 
             {list.length > 0 && (
               <div>
