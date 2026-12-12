@@ -18,6 +18,7 @@ config.update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-t
 
 let stubbedIcon = "view";
 let stubbedIconFails = false;
+let iconCalls = 0;
 let repeatHook: ((state: unknown) => string) | undefined;
 
 let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
@@ -45,6 +46,7 @@ try {
       inst.secretStore.set("cleo", "VINSOLUTIONS_CONNECT_EVENT_URL", "https://example.com/reveal");
       installFauxE2eProviders(inst.router.models, {
         iconChoice: () => {
+          iconCalls++;
           if (stubbedIconFails) throw new Error("Jev unavailable");
           return stubbedIcon;
         },
@@ -105,6 +107,19 @@ try {
     "--force-ask",
   ]);
   assert.equal(quickEmit.exitCode, 0, quickEmit.stdout);
+
+  stubbedIcon = "approve";
+  const peekEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--title", "Pick the release window",
+    "--summary", "Plain decision used to prove an opened row stops offering one-click resolution.",
+    "--actions", JSON.stringify([
+      { id: "ship", label: "Ship now", style: "primary", isDefault: true, declines: false, effect: "approve" },
+      { id: "wait", label: "Wait", style: "secondary", isDefault: false, declines: false, effect: "reply" },
+    ]),
+    "--force-ask",
+  ]);
+  assert.equal(peekEmit.exitCode, 0, peekEmit.stdout);
 
   const secondaryOnlyTitle = "Pick notification cadence";
   stubbedIcon = "reply";
@@ -169,11 +184,12 @@ try {
   assert.equal(iconByTitle["Choose rollout channel for Friday"], "approve");
   assert.equal(iconByTitle[secondaryOnlyTitle], "reply");
   const secondaryOnlyCard = activeInbox.find((c) => c.title === secondaryOnlyTitle)!;
-  stubbedIcon = "view";
+  const callsBeforeAttach = iconCalls;
   const attachRes = await runtime.executeAxi(mateToken, ["ui", "--card", secondaryOnlyCard.id, "--openui", openui]);
   assert.equal(attachRes.exitCode, 0, attachRes.stdout);
-  for (let i = 0; i < 100 && runtime.cards.get(secondaryOnlyCard.id)?.cardUi?.rowIcon !== "view"; i++) await new Promise((r) => setTimeout(r, 50));
-  assert.equal(runtime.cards.get(secondaryOnlyCard.id)?.cardUi?.rowIcon, "view", "Adding a visual in place must re-pick the row icon for the new presentation");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(runtime.cards.get(secondaryOnlyCard.id)?.cardUi?.rowIcon, undefined, "Adding a visual in place must drop the stale row icon");
+  assert.equal(iconCalls, callsBeforeAttach, "Attaching a visual must not send the card's existing text to the classifier");
   assert.equal(iconByTitle[escalatedCard.title], "reply");
   assert.equal(iconByTitle[unclassifiedTitle], undefined, "When Jev fails, rowIcon must stay absent");
 
@@ -229,13 +245,13 @@ try {
     ["Paste VinSolutions Connect Event secret", "view"],
     [visualCard.title, "task"],
     ["Choose rollout channel for Friday", "approve"],
-    [secondaryOnlyTitle, "view"],
     [escalatedCard.title, "reply"],
   ] as const) {
     const glyphClass = (await pillIcon(title).getAttribute("class")) ?? "";
     assert(glyphClass.split(/\s+/u).includes(glyphByIcon[icon]!), `Pill of "${title}" must render ${glyphByIcon[icon]} for "${icon}", got "${glyphClass}"`);
   }
   assert.equal(await pillIcon(unclassifiedTitle).count(), 0, "Unclassified row must render no pill icon");
+  assert.equal(await pillIcon(secondaryOnlyTitle).count(), 0, "Row whose visual was attached in place must render no stale pill icon");
 
   assert.equal(await page.getByRole("article", { name: visualCard.title, exact: true }).getByRole("button", { name: "Open", exact: true }).count(), 1, "Visual card must show Open pill, not quick-resolve");
   assert.equal(await page.getByRole("article", { name: secondaryOnlyTitle, exact: true }).getByRole("button", { name: "Open", exact: true }).count(), 1, "Secondary-only actions must show Open pill, not list[0] promotion");
@@ -251,9 +267,9 @@ try {
   await page.getByRole("button", { name: /^Updated /u }).waitFor();
 
   await page.getByRole("button", { name: "Show less", exact: true }).click();
-  assert.equal(await page.locator("main article").count(), 0, "Show less collapses the Inbox list");
+  assert.equal(await page.getByRole("article").count(), 0, "Show less collapses the Inbox list");
   await page.getByRole("button", { name: `Show ${initialCount} cards`, exact: true }).click();
-  assert.equal(await page.locator("main article").count(), initialCount, "Show N cards restores all rows");
+  assert.equal(await page.getByRole("article").count(), initialCount, "Show N cards restores all rows");
 
   await page.getByRole("tab", { name: "Snoozed (1)" }).click();
   await page.getByRole("article", { name: snoozedCard.title, exact: true }).waitFor();
@@ -290,8 +306,21 @@ try {
   await todoRow.locator("h3").click();
   await todoRow.getByRole("button", { name: "Open link", exact: true }).waitFor();
   await todoRow.locator('input[type="password"]').waitFor();
+  await todoRow.locator('input[type="password"]').fill("typed-but-unsaved");
   await todoRow.getByRole("button", { name: "Close", exact: true }).click();
-  assert.equal(await todoRow.locator('input[type="password"]').count(), 0);
+  assert.equal(await todoRow.locator('input[type="password"]').isVisible(), false, "Close hides the expanded surface");
+  await page.getByRole("tab", { name: /^Snoozed/u }).click();
+  await page.getByRole("tab", { name: /^Needs you/u }).click();
+  await todoRow.getByRole("button", { name: "Open", exact: true }).click();
+  assert.equal(await todoRow.locator('input[type="password"]').inputValue(), "typed-but-unsaved", "Unsaved input survives Close and tab switches while the request is active");
+  await todoRow.getByRole("button", { name: "Close", exact: true }).click();
+
+  const peekRow = page.getByRole("article", { name: "Pick the release window", exact: true });
+  await peekRow.getByRole("button", { name: "Ship now", exact: true }).waitFor();
+  await peekRow.locator("h3").click();
+  await peekRow.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await peekRow.getByRole("button", { name: "Ship now", exact: true }).count(), 0, "A row the captain opened must not offer a one-click decision");
+  assert.equal(await peekRow.getByRole("button", { name: "Open", exact: true }).count(), 1);
 
   const draftRow = page.getByRole("article", { name: unclassifiedTitle, exact: true });
   await draftRow.locator("h3").click();
@@ -337,8 +366,16 @@ try {
   await longRow.waitFor();
   assert.equal((await longRow.locator("p").first().innerText()).trim(), longToken, "Explicit summary equal to the title is shown, not the prior body");
   assert.equal(await longRow.getByText("Prior rollout body that must not show").count(), 0);
-  const fits = await longRow.evaluate((el) => [...el.querySelectorAll("h3, p")].every((n) => n.getBoundingClientRect().right <= el.getBoundingClientRect().right + 0.5));
-  assert.equal(fits, true, "A long single-token title must wrap inside its Inbox row on a phone");
+  const overflow = await longRow.evaluate((el) => {
+    const box = el.getBoundingClientRect(), pad = parseFloat(getComputedStyle(el).paddingRight);
+    const limit = box.right - pad + 0.5;
+    return [...el.querySelectorAll("h3, p")].flatMap((n) => {
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      return [...range.getClientRects()].filter((r) => r.width > 0 && r.right > limit).map((r) => `${n.tagName}:${Math.round(r.right)}>${Math.round(limit)}`);
+    });
+  });
+  assert.deepEqual(overflow, [], "Every rendered fragment of a long single-token title and summary must stay inside the phone row content");
   await page.waitForTimeout(150);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "Phone 390 Inbox must not overflow horizontally");
 

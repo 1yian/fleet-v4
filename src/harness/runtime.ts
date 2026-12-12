@@ -506,8 +506,7 @@ export class FleetRuntime {
           const existing = this.cards.get(targetCardId);
           if (!existing) throw new Error(`Card ${targetCardId} not found.`);
           const savedCanvas = cleanCanvas ? this.canvas.save(targetCardId, cleanCanvas) : undefined;
-          const updated = this.cards.updateCardUi(targetCardId, { ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}), rowIcon: undefined });
-          if (updated) void this.attachRowIcon(updated);
+          this.cards.updateCardUi(targetCardId, { ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}), rowIcon: undefined });
           return savedCanvas ? `Canvas v${savedCanvas.version} (${savedCanvas.kind}) attached to card ${targetCardId}.` : `OpenUI visual attached to card ${targetCardId}.`;
         }
         const sink = p.convId && this.visualSink.get(p.convId);
