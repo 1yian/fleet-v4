@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ArrowUpRight, CheckSquare, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Moon, Paperclip, Send } from "lucide-react";
 import { api } from "../api.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
@@ -22,6 +22,7 @@ interface Props {
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard?: (cardId: string) => void;
+  annotationsState?: readonly [CanvasAnnotation[], Dispatch<SetStateAction<CanvasAnnotation[]>>];
 }
 
 export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; reason: string }> = [
@@ -32,12 +33,13 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
   { label: "Park (no timer)", durationMs: () => null, reason: "Parked indefinitely" },
 ];
 
-export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
+export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, annotationsState }: Props) {
   const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
-  const [annotations, setAnnotations] = useState<CanvasAnnotation[]>([]);
+  const localAnnotations = useState<CanvasAnnotation[]>([]);
+  const [annotations, setAnnotations] = annotationsState ?? localAnnotations;
   const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
   const [pinDraft, setPinDraft] = useState("");
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);

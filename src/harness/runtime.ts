@@ -17,9 +17,10 @@ import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor, type Skill } from "../axi/skills.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
-  CanvasAnnotationSchema, latestWorkerReport, quickResolveAction, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
+  CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
   type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
 } from "../board/types.ts";
+import { quickResolveAction } from "../board/quickResolve.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
 import { validateOpenUi } from "../ui/openuiSpec.ts";
@@ -505,7 +506,8 @@ export class FleetRuntime {
           const existing = this.cards.get(targetCardId);
           if (!existing) throw new Error(`Card ${targetCardId} not found.`);
           const savedCanvas = cleanCanvas ? this.canvas.save(targetCardId, cleanCanvas) : undefined;
-          this.cards.updateCardUi(targetCardId, { ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}) });
+          const updated = this.cards.updateCardUi(targetCardId, { ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}), rowIcon: undefined });
+          if (updated) void this.attachRowIcon(updated);
           return savedCanvas ? `Canvas v${savedCanvas.version} (${savedCanvas.kind}) attached to card ${targetCardId}.` : `OpenUI visual attached to card ${targetCardId}.`;
         }
         const sink = p.convId && this.visualSink.get(p.convId);
@@ -1197,7 +1199,7 @@ export class FleetRuntime {
 
   private async attachRowIcon(card: Card): Promise<void> {
     const promptId = card.cardUi?.promptId, input = this.inboxIconInput(card);
-    if (!promptId || !input) return;
+    if (!promptId || !input || card.state !== "held" || card.holder !== "captain") return;
     const answer = await this.decisions.classifyInboxRowIcon(input);
     if (answer.outcome !== "answered") return;
     const live = this.cards.get(card.id);

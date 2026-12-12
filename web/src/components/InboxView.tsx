@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   Check,
   CheckCircle2,
@@ -14,15 +14,15 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
+import { quickResolveAction } from "../../../src/board/quickResolve.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { CaptainAnswer, Card, CardAction, CardUiPayload, InboxRowIcon } from "../types.ts";
+import type { CanvasAnnotation, CaptainAnswer, Card, InboxRowIcon } from "../types.ts";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { SegmentedControl, SidebarOpenButton, usePresence } from "./ui.tsx";
 
-function quickResolveAction(ui: CardUiPayload | null | undefined): CardAction | null {
-  if (!ui || ui.openui || ui.canvas || ui.todo?.secretRequest) return null;
-  return ui.actions.find((a) => a.isDefault) ?? ui.actions.find((a) => a.style === "primary") ?? null;
-}
+type AnnotationsState = readonly [CanvasAnnotation[], Dispatch<SetStateAction<CanvasAnnotation[]>>];
+
+const NO_PINS: CanvasAnnotation[] = [];
 
 const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
   approve: Check,
@@ -47,13 +47,11 @@ function formatSnoozeUntil(snoozeUntil: number | null): string {
 }
 
 function rowSummary(card: Card): string {
-  const titleNorm = card.title.trim().toLowerCase();
   const uiSummary = card.cardUi?.summary?.trim();
-  if (uiSummary && uiSummary.toLowerCase() !== titleNorm) return uiSummary;
+  if (uiSummary) return uiSummary;
   const steps = card.cardUi?.todo?.steps ?? [];
   if (steps.length > 0) return steps.join(" ");
-  const body = card.body.trim();
-  return body && body.toLowerCase() !== titleNorm ? body : "";
+  return card.body.trim();
 }
 
 function RowPillIcon({ icon }: { icon?: InboxRowIcon }) {
@@ -73,12 +71,11 @@ function CountChip({ count }: { count: number }) {
 
 function TitleWithDot({ title, showDot }: { title: string; showDot: boolean }) {
   if (!showDot) return <>{title}</>;
-  const idx = title.lastIndexOf(" ");
-  const head = idx >= 0 ? title.slice(0, idx + 1) : "";
-  const tail = idx >= 0 ? title.slice(idx + 1) : title;
+  const chars = Array.from(title);
+  const tail = chars.pop() ?? "";
   return (
     <>
-      {head}
+      {chars.join("")}
       <span className="whitespace-nowrap">
         {tail}
         <span aria-hidden="true" className="ml-2 inline-block h-[7px] w-[7px] rounded-full bg-[var(--inbox-accent)] align-middle -translate-y-[1px]" />
@@ -99,8 +96,10 @@ function InboxRow({
   onUnsnooze,
   onUiStateChange,
   onOpenCard,
+  annotationsState,
 }: {
   card: Card;
+  annotationsState: AnnotationsState;
   snoozedTab: boolean;
   isExpanded: boolean;
   openPopover: "snooze" | "menu" | null;
@@ -113,7 +112,7 @@ function InboxRow({
   onOpenCard: (cardId: string) => void;
 }) {
   const headingId = useId();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const snoozePresence = usePresence(openPopover === "snooze", 150);
   const menuPresence = usePresence(openPopover === "menu", 150);
@@ -135,45 +134,35 @@ function InboxRow({
   }, [openPopover, onTogglePopover]);
 
   const { draft } = useComposerDraft(`card:${card.id}`);
-  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading;
+  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading || annotationsState[0].length > 0;
   const quickAction = snoozedTab || hasDraft ? null : quickResolveAction(card.cardUi);
   const summary = rowSummary(card);
   const chipCount = card.attachments.length + (card.prUrl ? 1 : 0) + (card.cardUi?.todo?.secretLink ? 1 : 0);
 
-  const runQuickAction = async (actionId: string) => {
+  const run = async (action: () => Promise<void>, failure: string) => {
     if (busy) return;
     setBusy(true);
+    setActionError(null);
     try {
-      await onResolve(card.id, {
-        promptId: card.cardUi?.promptId,
-        actionId,
-        mode: "resolve",
-      });
+      await action();
+    } catch (err) {
+      setActionError(err instanceof Error && err.message ? err.message : failure);
     } finally {
       setBusy(false);
     }
   };
 
-  const runSnooze = async (durationMs: number | null, reason: string) => {
+  const runQuickAction = (actionId: string) =>
+    run(() => onResolve(card.id, { promptId: card.cardUi?.promptId, actionId, mode: "resolve" }), "Could not complete that action. Try again.");
+
+  const runSnooze = (durationMs: number | null, reason: string) => {
     onTogglePopover(null);
-    if (busy) return;
-    setBusy(true);
-    try {
-      await onSnooze(card.id, durationMs, reason);
-    } finally {
-      setBusy(false);
-    }
+    return run(() => onSnooze(card.id, durationMs, reason), "Could not snooze that card. Try again.");
   };
 
-  const runUnsnooze = async () => {
+  const runUnsnooze = () => {
     onTogglePopover(null);
-    if (busy) return;
-    setBusy(true);
-    try {
-      await onUnsnooze(card.id);
-    } finally {
-      setBusy(false);
-    }
+    return run(() => onUnsnooze(card.id), "Could not bring that card back. Try again.");
   };
 
   return (
@@ -330,9 +319,12 @@ function InboxRow({
         </div>
       </div>
 
+      {actionError && <p role="alert" className="mt-2 mb-0 text-[12.5px] text-[var(--danger)]">{actionError}</p>}
+
       {isExpanded && (
         <DecisionCardSurface
           embedded
+          annotationsState={annotationsState}
           card={card}
           onResolve={onResolve}
           onSnooze={onSnooze}
@@ -374,6 +366,18 @@ export function InboxView({
   const [collapsed, setCollapsed] = useState(false);
   const [now, setNow] = useState<number>(Date.now);
   const [refreshing, setRefreshing] = useState(false);
+  const [pins, setPins] = useState<Record<string, CanvasAnnotation[]>>({});
+
+  const annotationsFor = (key: string): AnnotationsState => [
+    pins[key] ?? NO_PINS,
+    (next) => setPins((prev) => {
+      const value = typeof next === "function" ? next(prev[key] ?? NO_PINS) : next;
+      const rest = { ...prev };
+      if (value.length) rest[key] = value;
+      else delete rest[key];
+      return rest;
+    }),
+  ];
 
   useEffect(() => {
     const activeList = tab === "active" ? inbox : snoozed;
@@ -506,6 +510,7 @@ export function InboxView({
                         <InboxRow
                           key={rowKey}
                           card={card}
+                          annotationsState={annotationsFor(rowKey)}
                           snoozedTab={tab === "snoozed"}
                           isExpanded={isExpanded}
                           openPopover={rowPopover}

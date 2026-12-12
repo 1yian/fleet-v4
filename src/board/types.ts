@@ -101,11 +101,6 @@ export const CardUiPayloadSchema = z.object({
 });
 export type CardUiPayload = z.infer<typeof CardUiPayloadSchema>;
 
-export function quickResolveAction(ui: CardUiPayload | null | undefined): CardAction | null {
-  if (!ui || ui.openui || ui.canvas || ui.todo?.secretRequest) return null;
-  return ui.actions.find((a) => a.isDefault) ?? ui.actions.find((a) => a.style === "primary") ?? null;
-}
-
 export interface WakeLogRecord { readonly id: number; readonly mate: string; readonly batchId: number; readonly notes: readonly string[]; readonly deliveredAt: number; }
 export interface Initiative { readonly id: string; readonly mate: string; readonly title: string; readonly summary: string; readonly createdAt: number; readonly updatedAt: number; }
 

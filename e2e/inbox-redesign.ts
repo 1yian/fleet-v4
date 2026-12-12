@@ -168,6 +168,12 @@ try {
   assert.equal(iconByTitle[visualCard.title], "task");
   assert.equal(iconByTitle["Choose rollout channel for Friday"], "approve");
   assert.equal(iconByTitle[secondaryOnlyTitle], "reply");
+  const secondaryOnlyCard = activeInbox.find((c) => c.title === secondaryOnlyTitle)!;
+  stubbedIcon = "view";
+  const attachRes = await runtime.executeAxi(mateToken, ["ui", "--card", secondaryOnlyCard.id, "--openui", openui]);
+  assert.equal(attachRes.exitCode, 0, attachRes.stdout);
+  for (let i = 0; i < 100 && runtime.cards.get(secondaryOnlyCard.id)?.cardUi?.rowIcon !== "view"; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(runtime.cards.get(secondaryOnlyCard.id)?.cardUi?.rowIcon, "view", "Adding a visual in place must re-pick the row icon for the new presentation");
   assert.equal(iconByTitle[escalatedCard.title], "reply");
   assert.equal(iconByTitle[unclassifiedTitle], undefined, "When Jev fails, rowIcon must stay absent");
 
@@ -223,7 +229,7 @@ try {
     ["Paste VinSolutions Connect Event secret", "view"],
     [visualCard.title, "task"],
     ["Choose rollout channel for Friday", "approve"],
-    [secondaryOnlyTitle, "reply"],
+    [secondaryOnlyTitle, "view"],
     [escalatedCard.title, "reply"],
   ] as const) {
     const glyphClass = (await pillIcon(title).getAttribute("class")) ?? "";
@@ -265,8 +271,14 @@ try {
   await page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true }).getByRole("button", { name: "Bring back now", exact: true }).click();
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
 
+  await page.route("**/api/cards/*/resolve", (route) => route.abort());
+  await quickRow.getByRole("button", { name: "Use canary", exact: true }).click();
+  await quickRow.getByRole("alert").waitFor();
+  assert.equal(runtime.cards.get(runtime.cards.listInbox("active").find((c) => c.title === "Choose rollout channel for Friday")!.id)?.holder, "captain", "Failed quick action must leave the card with the captain");
+  await page.unroute("**/api/cards/*/resolve");
   await quickRow.getByRole("button", { name: "Use canary", exact: true }).click();
   await page.getByRole("tab", { name: `Needs you (${initialCount - 1})` }).waitFor();
+  assert.equal(await quickRow.getByRole("alert").count(), 0);
 
   const visualRow = page.getByRole("article", { name: visualCard.title, exact: true });
   await visualRow.getByRole("button", { name: "Open", exact: true }).click();
@@ -315,7 +327,18 @@ try {
   assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, "approve");
   assert.match(duplicateEmit.stdout, /Bounced by repeat-decision gate/u, "An icon-only update landing while captain-held must not defeat repeat matching");
 
+  const longToken = "release-candidate-".repeat(8) + "final";
+  const longCard = runtime.cards.create({ mate: "firstmate", title: "Old title", body: "Prior rollout body that must not show", state: "held", holder: "firstmate" });
+  stubbedIcon = "approve";
+  const longEmit = await runtime.executeAxi(mateToken, ["emit", "--card", longCard.id, "--title", longToken, "--summary", longToken, "--force-ask"]);
+  assert.equal(longEmit.exitCode, 0, longEmit.stdout);
   await page.setViewportSize({ width: 390, height: 844 });
+  const longRow = page.getByRole("article", { name: longToken, exact: true });
+  await longRow.waitFor();
+  assert.equal((await longRow.locator("p").first().innerText()).trim(), longToken, "Explicit summary equal to the title is shown, not the prior body");
+  assert.equal(await longRow.getByText("Prior rollout body that must not show").count(), 0);
+  const fits = await longRow.evaluate((el) => [...el.querySelectorAll("h3, p")].every((n) => n.getBoundingClientRect().right <= el.getBoundingClientRect().right + 0.5));
+  assert.equal(fits, true, "A long single-token title must wrap inside its Inbox row on a phone");
   await page.waitForTimeout(150);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "Phone 390 Inbox must not overflow horizontally");
 
