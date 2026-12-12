@@ -25,11 +25,12 @@ export class DiagnosticsEngine {
   private serverAddress: { host: string; port: number } | null = null;
   private readonly hostProbes = new Map<string, HostProbeResult>();
   private lastReport: DiagnosticsReport | null = null;
-  private generation = 0;
-  private reportGeneration = 0;
+  private writes = 0;
+  private reportWrites = 0;
   private clock = 0;
   private reportWrittenAt = 0;
-  private readonly probeWrittenAt = new Map<string, number>();
+  private readonly probeStamp = new Map<string, number>();
+  private readonly repairStamp = new Map<string, number>();
 
   constructor(private readonly deps: { readonly configStore: ConfigStore; readonly router: ModelRouter; readonly decisions: DecisionLayer; readonly secretStore: SecretStore; readonly cards: CardStore; readonly peerDiscovery?: PeerDiscovery }) {}
 
@@ -37,9 +38,17 @@ export class DiagnosticsEngine {
   private addr() { const cfg = this.deps.configStore.get(); return { host: this.serverAddress?.host ?? cfg.host, port: this.serverAddress?.port ?? cfg.port }; }
   getLocalApiUrl() { const { host, port } = this.addr(); return `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`; }
   getRemoteApiUrl() { const { host, port } = this.addr(), ts = getLocalTailscaleInfo(); return (host === "0.0.0.0" || host === ts.ip) && ts.ip ? `http://${ts.ip}:${port}` : host !== "127.0.0.1" && host !== "localhost" && host !== "0.0.0.0" ? `http://${host}:${port}` : `http://127.0.0.1:${port}`; }
-  recordHostProbe(probe: HostProbeResult) { this.hostProbes.set(probe.hostId, probe); this.probeWrittenAt.set(probe.hostId, ++this.clock); this.generation++; }
+  begin = () => ++this.clock;
+  recordHostProbe(probe: HostProbeResult, started: number, repair: boolean): boolean {
+    const id = probe.hostId;
+    if (!repair && (started <= (this.repairStamp.get(id) ?? 0) || started <= (this.probeStamp.get(id) ?? 0))) return false;
+    const stamp = repair ? ++this.clock : started;
+    this.hostProbes.set(id, probe); this.probeStamp.set(id, stamp); if (repair) this.repairStamp.set(id, stamp);
+    this.writes++;
+    return true;
+  }
   getCachedHostProbes = () => [...this.hostProbes.values()];
-  current = (): Promise<DiagnosticsReport> => { const last = this.lastReport; return last && this.reportGeneration === this.generation && Date.now() - last.checkedAt < 30_000 ? Promise.resolve(last) : this.run(); };
+  current = (): Promise<DiagnosticsReport> => { const last = this.lastReport; return last && this.reportWrites === this.writes && Date.now() - last.checkedAt < 30_000 ? Promise.resolve(last) : this.run(); };
 
   discoverPeers(onError?: (detail: string) => void): DiscoveredPeer[] {
     try {
@@ -54,15 +63,17 @@ export class DiagnosticsEngine {
   }
 
   async run(opts?: { readonly probeRemoteHosts?: boolean; readonly setupReview?: boolean }): Promise<DiagnosticsReport> {
-    const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), generation = this.generation, sweep = ++this.clock, [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
+    const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), writesAtStart = this.writes, sweep = this.begin(), [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
     const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now(), probedAt: number[] = [now];
+    let own = 0;
     for (const host of cfg.hosts) {
       const cached = this.hostProbes.get(host.id);
       if (opts?.probeRemoteHosts || ((!host.sshTarget || host.enabled) && (!cached || now - cached.checkedAt >= 30_000))) {
         const connection = await probeHost(host);
-        const probe = await probeReview(this.deps.configStore, host, connection, Boolean(opts?.setupReview && host.enabled));
-        const current = sweep > (this.probeWrittenAt.get(host.id) ?? 0) ? probe : this.hostProbes.get(host.id) ?? probe;
-        if (current === probe) { this.hostProbes.set(host.id, probe); this.probeWrittenAt.set(host.id, sweep); }
+        const repair = Boolean(opts?.setupReview && host.enabled), probe = await probeReview(this.deps.configStore, host, connection, repair);
+        const accepted = this.recordHostProbe(probe, sweep, repair);
+        if (accepted) own++;
+        const current = accepted ? probe : this.hostProbes.get(host.id) ?? probe;
         hostProbes.push(current); probedAt.push(current.checkedAt);
       }
       else if (cached) { hostProbes.push(cached); if (!host.sshTarget || host.enabled) probedAt.push(cached.checkedAt); }
@@ -104,7 +115,7 @@ export class DiagnosticsEngine {
       setupProgress: { completed: steps.filter((s) => s.done).length, total: steps.length, steps },
       issues, hosts: hostProbes, discoveredPeers, repos: repoHealths, checkedAt: Math.min(...probedAt),
     };
-    if (generation === this.generation && sweep > this.reportWrittenAt) { this.lastReport = report; this.reportGeneration = generation; this.reportWrittenAt = sweep; }
+    if (this.writes - writesAtStart === own && sweep > this.reportWrittenAt) { this.lastReport = report; this.reportWrites = this.writes; this.reportWrittenAt = sweep; }
     return report;
   }
 

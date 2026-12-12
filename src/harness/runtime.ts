@@ -226,16 +226,16 @@ export class FleetRuntime {
   discoverPeers = (): DiscoveredPeer[] => this.diagnostics.discoverPeers();
   discoverReposOnHost = (hostId?: string, searchPath?: string): Promise<DiscoveredRepo[]> => discoverGitReposOnHost(this.configStore.getHost(hostId), searchPath ? [searchPath] : undefined);
   async probeHostById(hostId: string, bootstrap = false): Promise<HostProbeResult> {
-    const host = this.configStore.getHost(hostId), connection = bootstrap ? await bootstrapRemoteHost(host) : await probeHost(host);
+    const started = this.diagnostics.begin(), host = this.configStore.getHost(hostId), connection = bootstrap ? await bootstrapRemoteHost(host) : await probeHost(host);
     const probe = await probeReview(this.configStore, host, connection, bootstrap);
-    this.diagnostics.recordHostProbe(probe);
+    this.diagnostics.recordHostProbe(probe, started, bootstrap);
     this.bus.publish(bootstrap && !probe.error ? "host.bootstrapped" : "host.probed", { hostId: host.id, reachable: probe.reachable, ...(bootstrap ? { shimsInstalled: probe.shimsInstalled } : {}) });
     return probe;
   }
   bootstrapHostById = (hostId: string) => this.probeHostById(hostId, true);
   async checkLocalService(): Promise<{ readonly pid: number; readonly hostId: string; readonly error: string | null }> {
-    const host = this.configStore.getLocalHost(), probe = await probeReview(this.configStore, host, await probeHost(host), false);
-    this.diagnostics.recordHostProbe(probe);
+    const started = this.diagnostics.begin(), host = this.configStore.getLocalHost(), probe = await probeReview(this.configStore, host, await probeHost(host), false);
+    this.diagnostics.recordHostProbe(probe, started, false);
     return { pid: process.pid, hostId: host.id, error: probe.error ?? (probe.reachable ? null : "this machine is unreachable") };
   }
 
@@ -302,7 +302,7 @@ export class FleetRuntime {
     chmodSync(tokenPath, 0o600);
     this.axiTokens.set(this.operatorToken, { role: "mate", mateId: "firstmate", captain: true });
 
-    const diagPromise = this.diagnostics.run({ setupReview: true });
+    void this.diagnostics.run({ setupReview: true }).catch(() => undefined);
     const [storage, images] = await Promise.all([openNodeSqliteStorage(join(this.configStore.fleetHome, "harness", "durable.db")), createNodePhotonImages().catch(() => undefined)]);
     const registry = createRegistry();
     const updateTools = (convId: string, mutate: (map: Map<string, ChatToolTrace>) => void) => {
@@ -370,7 +370,8 @@ export class FleetRuntime {
     }, BACKGROUND_CONTEXT);
 
     for (const [mate, id] of this.mateConversations) this.bindMate(mate, String(id));
-    await this.resumeWorkers(beforeResume);
+    beforeResume?.();
+    await this.resumeWorkers();
     this.harness.resume();
     this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
     for (const entry of this.cards.pendingCaptainDecisions()) this.projectCaptainDecision(entry);
@@ -391,7 +392,6 @@ export class FleetRuntime {
       }
     }
     this.dreaming.seedScheduleIfNew();
-    await diagPromise;
     this.stopDreamCardWatch = this.bus.subscribe((e) => {
       if (this.stopped || (e.type !== "card.done" && e.type !== "card.canceled")) return;
       const card = typeof e.data["cardId"] === "string" ? this.cards.get(e.data["cardId"]) : undefined;
@@ -1629,7 +1629,7 @@ export class FleetRuntime {
     }
   }
 
-  private async resumeWorkers(beforeResume?: () => void): Promise<void> {
+  private async resumeWorkers(): Promise<void> {
     const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT), restored = new Set<string>(), resumable: { settled: Card; repo: RepoConfig; owner: HostConfig; conversationId: string; branchName: string; worktreePath: string }[] = [];
     for (let card of this.cards.listExpiredRunning(now)) {
       await this.abortWorkerConversation(card.conversationId);
@@ -1663,7 +1663,6 @@ export class FleetRuntime {
         this.cards.queue(card.id);
       }
     }
-    beforeResume?.();
     for (const { settled, repo, owner, conversationId, branchName, worktreePath } of resumable) {
       if (!await this.ensureWorkerReview(settled, repo, owner, worktreePath)) { await this.abortWorkerConversation(conversationId); continue; }
       restored.add(settled.id);
@@ -1865,13 +1864,19 @@ export class FleetRuntime {
     if (!this.stopped && live && live.state !== "done" && live.state !== "canceled") this.cards.hold(card.id, card.mate, { by: "system:runner", reason: message });
   };
 
-  private async readyHosts(repo: RepoConfig): Promise<HostConfig[]> {
-    const ready = await Promise.all(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => prepareHostForProject(this.configStore, repo, h).then(() => h.id, () => null)));
-    return this.configStore.get().hosts.filter((h) => h.enabled && ready.includes(h.id));
+  private reviewKey(repo: RepoConfig, host: HostConfig) {
+    const current = this.configStore.getRepo(repo.id);
+    return current ? JSON.stringify([host.id, host.enabled, host.sshTarget, host.fleetHome, current.hostId, current.cloneHostId, current.path, this.configStore.executionRepo(current, host.id).path]) : null;
+  }
+
+  private async readyHosts(repo: RepoConfig): Promise<Map<string, string>> {
+    const checked = this.configStore.get().hosts.filter((h) => h.enabled).map((h) => ({ host: h, key: this.reviewKey(repo, h) }));
+    const ready = await Promise.all(checked.map(({ host }) => prepareHostForProject(this.configStore, repo, host).then(() => true, () => false)));
+    return new Map(checked.flatMap(({ host, key }, i) => ready[i] && key ? [[host.id, key] as const] : []));
   }
 
   private async placeWorker(card: Card, repo: RepoConfig): Promise<Card | null> {
-    const candidates = this.cards.get(card.id)?.worktreePath ? [] : await this.readyHosts(repo);
+    const readyKeys = this.cards.get(card.id)?.worktreePath ? new Map<string, string>() : await this.readyHosts(repo);
     const run = this.placementLock.then(async (): Promise<Card | null> => {
       const live = this.cards.get(card.id);
       if (!live || live.state !== card.state || live.epoch !== card.epoch) return null;
@@ -1881,10 +1886,10 @@ export class FleetRuntime {
         const current = this.cards.get(card.id);
         return !this.stopped && current?.state === live.state && current.epoch === live.epoch ? current : null;
       }
-      const enabled = new Map(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => [h.id, h]));
-      const eligible = candidates.flatMap((h) => enabled.get(h.id) ?? []);
+      const stillReady = (h: HostConfig) => h.enabled && readyKeys.get(h.id) === this.reviewKey(repo, h);
+      const eligible = this.configStore.get().hosts.filter(stillReady);
       const choice = await choosePlacement(live, repo, eligible, () => [...this.cards.list({ state: "running" }), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
-      if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch || !this.configStore.get().hosts.some((h) => h.id === choice.host && h.enabled)) return null;
+      if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch || !this.configStore.get().hosts.some((h) => h.id === choice.host && stillReady(h))) return null;
       if (choice.host === live.host) return live;
       const placed = this.cards.updateExecution(card.id, { host: choice.host });
       this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });

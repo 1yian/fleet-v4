@@ -39,6 +39,13 @@ try {
   assert.equal(git(live, "remote", "get-url", "no-mistakes"), gate);
   assert.equal(git(live, "rev-parse", "refs/remotes/no-mistakes/keep"), original);
   console.log("PASS: A missing gate hook is repaired in place while the matching remote and its state survive.");
+  git(live, "remote", "rename", "no-mistakes", "fleet-held-no-mistakes");
+  await fleet.bootstrapHostById(host.id);
+  assert.equal(git(live, "remote"), "no-mistakes\norigin");
+  assert.equal(git(live, "remote", "get-url", "no-mistakes"), gate);
+  assert.equal(git(live, "rev-parse", "refs/remotes/no-mistakes/keep"), original);
+  assert.equal(git(live, "config", "remote.no-mistakes.tagOpt"), "--no-tags");
+  console.log("PASS: A remote parked by an interrupted repair is restored on the next setup.");
   fixture.clone(live, replica);
   git(replica, "remote", "set-url", "--push", "origin", legacy.path);
   git(legacy.path, "config", "receive.denyCurrentBranch", "ignore");

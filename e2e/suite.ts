@@ -3,12 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { webkit } from "playwright";
 import { findChromeBinary } from "./cdp.ts";
-import { installReviewFixture, installServiceManagerShims } from "../test-support/reviewFixture.ts";
+import { installReviewFixture } from "../test-support/reviewFixture.ts";
 
 const scripts = ["e2e/account-sign-in.ts", "e2e/pi-model-catalog.ts", "e2e/video-playback.ts", "e2e/canvas-review.ts", "e2e/inline-decision-placement.ts", "e2e/card-header.ts", "e2e/chat-header.ts", "e2e/chat-wakes.ts", "e2e/chat-scroll.ts", "e2e/card-replies.ts", "e2e/captain-todo-secrets.ts", "e2e/inbox-redesign.ts", "e2e/chat-steer.ts", "e2e/chat-queue.ts", "e2e/chat-send-restart.ts", "e2e/crewmate-lane-chat.ts", "e2e/sidebar-dependencies.ts", "e2e/sidebar-lanes.ts", "e2e/sidebar-scroll.ts", "e2e/sidebar-toggle.ts", "e2e/inbox-routines.ts", "e2e/chat-timer.ts", "e2e/repeat-decisions.ts", "e2e/managed-upstream.ts", "e2e/review-install.ts"];
 const args = process.argv.slice(2), live = args.includes("--live") || process.env["FLEET_E2E_LIVE"] === "1";
 const root = realpathSync(mkdtempSync(join(tmpdir(), "fleet-suite-"))), home = join(root, "home"), bin = join(root, "bin");
-mkdirSync(home); installReviewFixture(bin); installServiceManagerShims(bin);
+mkdirSync(home); installReviewFixture(bin);
 writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Fleet E2E\n\temail = e2e@example.invalid\n");
 const isolated = { ...process.env, HOME: home, PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" } as Record<string, string>;
 delete isolated["REVIEW_HOME"];

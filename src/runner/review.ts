@@ -55,6 +55,10 @@ linked() {
 }`;
 
 const repairGate = `
+if git remote get-url fleet-held-no-mistakes >/dev/null 2>&1; then
+  git remote remove no-mistakes >/dev/null 2>&1
+  git remote rename fleet-held-no-mistakes no-mistakes >/dev/null 2>&1 || exit 25
+fi
 relink() {
   if git remote get-url no-mistakes >/dev/null 2>&1; then
     git config --local --unset-all remote.no-mistakes.pushurl || true
