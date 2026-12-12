@@ -234,13 +234,11 @@ export function Visuals({
     setBusy(true);
     setFeedbackSent(null);
     try {
-      const note = generalReply.trim();
-      if (onResolve) await onResolve(actionId);
-      else if (onIterate) await onIterate({ annotations: pins, reply: note || undefined, uiState });
+      if (onResolve) { await onResolve(actionId); return; }
+      if (onIterate) await onIterate({ annotations: pins, reply: generalReply.trim() || undefined, uiState });
       setPins([]);
       setGeneralReply("");
-      if (onResolve) setExpanded(false);
-      else setFeedbackSent(`Sent feedback to ${targetMateLabel}.`);
+      setFeedbackSent(`Sent feedback to ${targetMateLabel}.`);
     } finally { setBusy(false); }
   };
 

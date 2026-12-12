@@ -858,8 +858,8 @@ export class FleetRuntime {
     const decisionEntryId = isDecision && requestId.startsWith("captain-") ? requestId.slice("captain-".length) : undefined;
     const selection = decisionEntryId && cardReply ? this.cards.listEntries(cardReply.id).find((entry) => entry.id === decisionEntryId)?.meta : undefined;
     const action = typeof selection?.actionId === "string" ? this.scrub(`\nAction ID: ${JSON.stringify(selection.actionId)}`) : "";
-    const savedState = decisionEntryId ? this.cards.decisionState(decisionEntryId) : undefined;
-    const formState = savedState ? this.scrub(`\nInteractive state: ${JSON.stringify(savedState)}`) : "";
+    const snapshot = decisionEntryId ? this.cards.decisionSnapshot(decisionEntryId) : undefined;
+    const formState = `${snapshot?.question ? this.scrub(`\nQuestion shown to the captain: ${JSON.stringify(snapshot.question)}`) : ""}${snapshot?.state ? this.scrub(`\nInteractive state: ${JSON.stringify(snapshot.state)}`) : ""}`;
     const prompt = cardReply
       ? `Captain message from card ${cardReply.id} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}${action}${formState}\n\n${text}`
       : resumeNote ?? text;
@@ -1429,7 +1429,7 @@ export class FleetRuntime {
       text: this.scrub(summary),
       meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), actionId: input.actionId, annotations, decisionKind, chatClientId: input.clientId, ...(todo ? { todo: true } : {}) },
       repeatQuestion,
-    }, uiState);
+    }, uiState, this.scrub((todo ? cardUi.summary?.trim() : (cardUi.summary || card.body))?.slice(0, 2000) ?? ""));
     if (!this.draining && !this.stopped && this.harness) {
       const row = this.projectCaptainDecision(entry);
       if (row) this.queueCardReply(row);

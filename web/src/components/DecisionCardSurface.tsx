@@ -42,7 +42,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const editForm = (patch: Record<string, unknown>) => {
     const id = nextFormEditId();
     composer.patch((d) => ({ edits: { ...d.edits, ...Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, { value, id }])) } }));
-    void onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined).then(() => composer.patch((d) => {
+    void composer.enqueue(() => onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined)).then(() => composer.patch((d) => {
       const outstanding = Object.fromEntries(Object.entries(d.edits ?? {}).filter(([key, edit]) => !(key in patch) || edit.id !== id));
       return { edits: Object.keys(outstanding).length ? outstanding : undefined };
     }), () => {});
@@ -87,6 +87,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
       });
       cancelPin();
       composer.patch(() => ({ text: "", files: [], pins: undefined }));
+      setExpanded(false);
     } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {

@@ -699,23 +699,65 @@ try {
   const raceCard = fixture.runtime.cards.create({ mate: "firstmate", title: raceTitle, body: "Confirm the replica target.", state: "held", holder: "captain", cardUi: targetUi(raceLabel) });
   await openDetail(raceTitle, raceLabel);
   await planPatches(`(() => {
-    let first = true;
+    let productions = 0;
     return (send, url, init, body) => {
-      if (window.holdUnsent) { window.held = (window.held ?? 0) + 1; return new Promise(() => {}); }
-      if (first && body.patch.$target === "production") { first = false; return send(url, init).then((response) => new Promise((resolve) => { window.releaseFirst = () => resolve(response); })); }
+      if (body.patch.$target !== "production") return;
+      productions += 1;
+      if (productions === 1) return send(url, init).then((response) => new Promise((resolve) => { window.releaseFirst = () => resolve(response); }));
+      window.held = (window.held ?? 0) + 1;
+      return new Promise(() => {});
     };
   })()`);
   await page.clickText("main article button", "production");
   await waitUntil(() => fixture!.runtime.cards.get(raceCard.id)?.cardUi?.uiState["$target"] === "production", "The first save reaches the card");
   await page.clickText("main article button", "staging");
-  await waitUntil(() => fixture!.runtime.cards.get(raceCard.id)?.cardUi?.uiState["$target"] === "staging", "The second save reaches the card");
-  await page.eval(`window.holdUnsent = true`);
   await page.clickText("main article button", "production");
-  await page.waitFor(`window.held > 0`, "The last save is held before reaching the card");
+  await page.waitFor(`typeof window.releaseFirst === "function"`, "The first save response is delayed");
   await page.eval(`window.releaseFirst()`);
-  await Bun.sleep(300);
+  await page.waitFor(`window.held > 0`, "The newest save is held before reaching the card");
+  await waitUntil(() => fixture!.runtime.cards.get(raceCard.id)?.cardUi?.uiState["$target"] === "staging", "The middle save reaches the card");
   await page.clickText("main article button", raceLabel);
   await waitUntil(() => deliveredState(raceCard.id, "production"), "A delayed response to an equal earlier value cannot retire the newest unsaved edit");
+  const orderTitle = "Confirm the ordering target", orderLabel = "Confirm ordering";
+  const orderCard = fixture.runtime.cards.create({ mate: "firstmate", title: orderTitle, body: "Confirm the ordering target.", state: "held", holder: "captain", cardUi: targetUi(orderLabel) });
+  await openDetail(orderTitle, orderLabel);
+  await planPatches(`(() => {
+    let first = true;
+    return (send, url, init, body) => {
+      if (first && body.patch.$target === "production") { first = false; return new Promise((resolve) => { window.releaseFirst = () => send(url, init).then(resolve); }); }
+    };
+  })()`);
+  await page.clickText("main article button", "production");
+  await page.waitFor(`typeof window.releaseFirst === "function"`, "The older save is delayed before reaching the card");
+  await page.clickText("main article button", "staging");
+  await Bun.sleep(500);
+  await page.eval(`window.releaseFirst()`);
+  await Bun.sleep(1500);
+  assert.equal(fixture.runtime.cards.get(orderCard.id)?.cardUi?.uiState["$target"], "staging", "An older delayed save cannot commit after a newer edit");
+  await page.clickText("main article button", orderLabel);
+  await waitUntil(() => deliveredState(orderCard.id, "staging"), "The newest edit is the one delivered");
+  const uploadTitle = "Confirm the upload target", uploadLabel = "Confirm upload", uploadNote = "Keep this note while the file uploads.";
+  const uploadCard = fixture.runtime.cards.create({ mate: "firstmate", title: uploadTitle, body: "Confirm the upload target.", state: "held", holder: "captain", cardUi: targetUi(uploadLabel) });
+  await openDetail(uploadTitle, uploadLabel);
+  await page.fill('input[aria-label="Decision reply"]', uploadNote);
+  await planPatches(`(send, url, init) => undefined`);
+  await page.eval(`(() => {
+    const send = window.fetch;
+    window.fetch = (url, init) => String(url).endsWith("/api/attachments") ? new Promise(() => {}) : send(url, init);
+    const input = document.querySelector('main article input[type="file"]');
+    const data = new DataTransfer();
+    data.items.add(new File(["pending"], "pending.txt", { type: "text/plain" }));
+    input.files = data.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await page.waitForText("Uploading");
+  await page.clickText("main article button", "Expand");
+  await page.waitForSelector('[role="dialog"] [aria-label="Overall feedback note"]');
+  await page.clickText('[role="dialog"] button', uploadLabel);
+  await Bun.sleep(800);
+  assert.equal(fixture.runtime.cards.listEntries(uploadCard.id).filter((entry) => entry.by === "captain").length, 0, "A confirm made while an upload is pending is not sent");
+  assert.equal(await page.eval(`document.querySelector('[role="dialog"] [aria-label="Overall feedback note"]')?.value`), uploadNote, "The skipped confirm keeps the expanded reply");
+  assert.equal(await page.eval(`document.querySelectorAll('[role="dialog"]').length`), 1, "The skipped confirm keeps the expanded visual open");
   const noteTitle = "Confirm the archive target", noteLabel = "Confirm archive", cardNote = "Only if the backup is verified.", modalNote = `${cardNote} Page Dana first.`;
   const noteCard = fixture.runtime.cards.create({ mate: "firstmate", title: noteTitle, body: "Confirm the archive target.", state: "held", holder: "captain", cardUi: targetUi(noteLabel) });
   await openDetail(noteTitle, noteLabel);
@@ -826,7 +868,7 @@ try {
       assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === id), "An unsaved bubble is never broadcast");
       assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === id));
     }
-    fixture.runtime.cards.hold(blockedOrdinary.id, "captain", { by: "firstmate", title: "Choose the replacement maintenance question" });
+    fixture.runtime.cards.hold(blockedOrdinary.id, "captain", { by: "firstmate", title: "Choose the replacement maintenance question", cardUi: { summary: "Replacement: choose the production freeze window.", actions: [], uiState: {} } });
     await fixture.close();
     fixture = undefined;
   } finally { rmdirSync(chatTempPath); }
@@ -862,7 +904,7 @@ try {
   assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith("Captain message from card ") && text.includes(stopOrigTitle)).length, 1, "The stopped decision is never replayed");
   const recoveredTitle = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === blockedOrdinary.id)?.cardReply?.title;
   assert.equal(recoveredTitle, "Select a maintenance window");
-  assert(modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${blockedOrdinary.id} (Select a maintenance window).`)));
+  assert(modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${blockedOrdinary.id} (Select a maintenance window).`) && text.includes('Question shown to the captain: "Choose when to pause traffic."') && !text.includes("production freeze window")), "A recovered answer carries the question that was displayed, not the replacement");
   assert(optchatVerbatimEntries(fixture.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${blockedOrdinary.id} · Select a maintenance window\nPause at midnight`)));
   assert.equal((await resolveCard(blockedOrdinary.id, { actionId: "midnight", promptId: blockedOrdinary.cardUi?.promptId })).status, 400);
   assert.deepEqual(fixture.runtime.cards.listEntries(blockedOrdinary.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Pause at midnight"], "Retry after chat recovery does not accept the decision twice");

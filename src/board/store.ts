@@ -103,6 +103,7 @@ export class CardStore {
     addCol("entries", "repeat_question_json", "TEXT");
     addCol("entries", "pending_decision_delivery", "INTEGER");
     addCol("entries", "decision_state_json", "TEXT");
+    addCol("entries", "decision_question", "TEXT");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_pending_decision_delivery ON entries(created_at) WHERE pending_decision_delivery = 1");
     addCol("mate_inbox", "quiet", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "terminal", "INTEGER NOT NULL DEFAULT 0");
@@ -470,19 +471,19 @@ export class CardStore {
     this.db.query("UPDATE entries SET meta_json = json_set(COALESCE(meta_json, '{}'), '$.answerAnchor', ?) WHERE id = ? OR json_extract(meta_json, '$.answerSourceEntryId') = ?").run(answerAnchor, entryId, entryId);
   }
 
-  recordCaptainDecision(card: Card, input: { readonly text: string; readonly meta: Record<string, unknown>; readonly repeatQuestion?: RepeatQuestion }, uiState: Record<string, unknown>): Entry {
+  recordCaptainDecision(card: Card, input: { readonly text: string; readonly meta: Record<string, unknown>; readonly repeatQuestion?: RepeatQuestion }, uiState: Record<string, unknown>, question: string): Entry {
     return this.db.transaction(() => {
       this.updateCardUi(card.id, { actions: [], todo: undefined, uiState: {} });
       this.hold(card.id, "firstmate", { by: "captain", initiatedBy: "firstmate" });
       const entry = this.addEntry(card.id, { by: "captain", kind: "decision", ...input }, null);
-      this.db.query("UPDATE entries SET pending_decision_delivery = 1, decision_state_json = ? WHERE id = ?").run(Object.keys(uiState).length ? JSON.stringify(uiState) : null, entry.id);
+      this.db.query("UPDATE entries SET pending_decision_delivery = 1, decision_state_json = ?, decision_question = ? WHERE id = ?").run(Object.keys(uiState).length ? JSON.stringify(uiState) : null, question || null, entry.id);
       return entry;
     })();
   }
 
-  decisionState(entryId: string): Record<string, unknown> | undefined {
-    const row = this.db.query("SELECT decision_state_json FROM entries WHERE id = ?").get(entryId) as Row | null;
-    return parseJson<Record<string, unknown> | undefined>(row?.decision_state_json, undefined);
+  decisionSnapshot(entryId: string): { readonly state?: Record<string, unknown>; readonly question?: string } {
+    const row = this.db.query("SELECT decision_state_json, decision_question FROM entries WHERE id = ?").get(entryId) as Row | null;
+    return { state: parseJson<Record<string, unknown> | undefined>(row?.decision_state_json, undefined), question: (row?.decision_question as string | null) ?? undefined };
   }
 
   pendingCaptainDecisions = (): Entry[] => (this.db.query("SELECT * FROM entries WHERE pending_decision_delivery = 1 ORDER BY created_at ASC, rowid ASC").all() as Row[]).map(rowToEntry);

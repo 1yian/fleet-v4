@@ -5,6 +5,7 @@ import type { CanvasAnnotation } from "./types.ts";
 let formEditId = 0;
 export const nextFormEditId = () => ++formEditId;
 export const formEditValues = (edits: Draft["edits"]): Record<string, unknown> => Object.fromEntries(Object.entries(edits ?? {}).map(([key, edit]) => [key, edit.value]));
+const saveChains = new Map<string, Promise<unknown>>();
 export type DraftKey = `${"chat" | "card"}:${string}`;
 type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string; pins?: CanvasAnnotation[]; edits?: Record<string, { readonly value: unknown; readonly id: number }> };
 type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
@@ -86,5 +87,6 @@ export function useComposerDraft(key: DraftKey) {
     text: [sent.text, current.text].filter(Boolean).join("\n\n"),
     files: Array.from(new Map([...(sent.files ?? []), ...(current.files ?? [])].map((file) => [file.id, file])).values()),
   }));
-  return { draft, setDraft, patch: update, restoreCursor, restoreFailedSend, upload, appendTranscript: (text: string) => update((d) => ({ text: d.text && !/\s$/u.test(d.text) ? `${d.text} ${text}` : d.text + text })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
+  const enqueue = <T,>(task: () => Promise<T>): Promise<T> => { const next = (saveChains.get(key) ?? Promise.resolve()).then(task); saveChains.set(key, next.catch(() => undefined)); return next; };
+  return { draft, setDraft, patch: update, enqueue, restoreCursor, restoreFailedSend, upload, appendTranscript: (text: string) => update((d) => ({ text: d.text && !/\s$/u.test(d.text) ? `${d.text} ${text}` : d.text + text })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
 }
