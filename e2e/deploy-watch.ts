@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createFleetInstance } from "../src/cli.ts";
@@ -274,7 +274,7 @@ exec /bin/sh -c "$2"
       for (const project of [fleet, other]) {
         const hooks = join(project.path, ".git", "hooks");
         fixture.git(project.path, "config", "core.hooksPath", hooks);
-        writeFileSync(join(hooks, "post-merge"), `#!/bin/sh\ngit rev-parse HEAD > ${shellQuote(deployedFile)}\n`, { mode: 0o755 });
+        writeFileSync(join(hooks, "post-merge"), `#!/bin/sh\ngit rev-parse HEAD > ${shellQuote(`${deployedFile}.new`)} && mv ${shellQuote(`${deployedFile}.new`)} ${shellQuote(deployedFile)}\n`, { mode: 0o755 });
         await mate("setup", "update-repo", "--id", project.id, "--deploy", JSON.stringify({ liveVersion: `cat ${shellQuote(deployedFile)}`, health: "test -s releases", smoke: "test -z \"$(git status --porcelain)\"" }));
       }
 
@@ -297,7 +297,7 @@ exec /bin/sh -c "$2"
       assert(boot.reachable && boot.shimsInstalled);
       app.runtime.cards.create({ title: "Maverick already busy", body: "Reserve local worker slot", project: fleet.id, host: maverick.id, mate: "firstmate", state: "running" });
 
-      for (const mode of ["clean", "switched", "dirty", "other"]) {
+      for (const mode of ["clean", "switched", "dirty", "fetch-failure", "other"]) {
         const project = mode === "other" ? other : fleet, live = project.path;
         const task = app.runtime.cards.create({ title: "Publish from P620", body: "Stage release on the replica", project: project.id, mate: "firstmate", state: "queued" });
         const ready = await run(task.id);
@@ -319,9 +319,30 @@ while read -r old new ref; do
 done
 `, { mode: 0o755 });
         }
-        publishViaOrigin = `git push origin HEAD:main && test "$(git -C ${shellQuote(live)} rev-parse main)" = ${before} && fleet-worker report --status merged --commit "$(git rev-parse HEAD)" --summary "Merged via origin"`;
+        const offline = `${source}-offline`, reply = join(fixture.root, "merge-reply");
+        const disconnect = mode === "fetch-failure" ? `mv ${shellQuote(source)} ${shellQuote(offline)} && ` : "";
+        const capture = mode === "fetch-failure" ? ` > ${shellQuote(reply)} && cat ${shellQuote(reply)}` : "";
+        publishViaOrigin = `git push origin HEAD:main && test "$(git -C ${shellQuote(live)} rev-parse main)" = ${before} && ${disconnect}fleet-worker report --status merged --commit "$(git rev-parse HEAD)" --summary "Merged via origin"${capture}`;
         await mate("return", task.id, "--approve", "--summary", "Publish via origin");
-        const reported = await run(task.id);
+        const completed = Promise.withResolvers<void>();
+        const unsubscribe = app.runtime.bus.subscribe((event) => {
+          if (event.type === "card.entry" && event.data.cardId === task.id && app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:"))) completed.resolve();
+        });
+        const deployment = mode === "clean" ? watch(fixture.root, (_event, file) => {
+          if (file === "live-version" && readFileSync(deployedFile, "utf8").trim() !== before) completed.resolve();
+        }) : undefined;
+        let reported: Awaited<ReturnType<typeof run>>;
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        try {
+          reported = await run(task.id);
+          if (mode === "other") await app.runtime.stop();
+          else await Promise.race([completed.promise, new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error(`Checkout refresh did not finish for ${mode}`)), 15_000); })]);
+        } finally {
+          clearTimeout(deadline);
+          deployment?.close();
+          unsubscribe();
+          if (existsSync(offline)) renameSync(offline, source);
+        }
         const upstream = fixture.git(source, "rev-parse", "main");
         assert.notEqual(upstream, before);
         assert.equal(reported.state, "watching");
@@ -329,9 +350,13 @@ done
         const expectedLive = mode === "clean" ? upstream : before;
         assert.equal(fixture.git(live, "rev-parse", "main"), expectedLive, `Unexpected checkout SHA for ${mode}`);
         assert.equal(readFileSync(deployedFile, "utf8").trim(), expectedLive);
-        if (mode === "dirty") {
+        if (mode === "fetch-failure") {
+          assert.match(readFileSync(reply, "utf8"), /Reported merged\./u);
+          assert(app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:") && /does not appear to be a git repository/u.test(e.text)), "Expected Git's failed fetch on the accepted report's card");
+        } else if (mode === "dirty") {
           assert.equal(readFileSync(join(live, "releases"), "utf8"), "local edit");
           assert(app.runtime.cards.listEntries(task.id).some(e => e.text.includes("is dirty; left unchanged")));
+          fixture.git(live, "restore", "--", "releases");
         } else if (mode === "switched") {
           assert.equal(fixture.git(live, "rev-parse", "origin/main"), upstream);
           assert.equal(fixture.git(live, "branch", "--show-current"), "diagnostic");
@@ -348,7 +373,7 @@ done
           assert.match(landed.watch?.evidence ?? "", /Smoke ok/u);
         }
       }
-      console.log("PASS: Approved P620 Fleet merge deploys without a Maverick task; legacy and other projects do not trigger it, and dirty or switched checkouts stay untouched.");
+      console.log("PASS: Approved P620 Fleet merge deploys without a Maverick task; legacy and other projects do not trigger it. Dirty and switched checkouts, and a failed fetch after push, leave the release unchanged.");
     } finally { process.env["PATH"] = path; }
   } finally { await app.stop(); fixture.close(); }
 }

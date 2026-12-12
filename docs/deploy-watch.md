@@ -20,7 +20,7 @@ Only the owning mate may pass `--approve` on `fleet return <id>`. Escalated `rea
 
 ## Fleet on maverick
 
-When an approved `merged` report starts a deployment watch for the managed `fleet-v4` project with `main` as its base, Fleet fetches `origin/main` and fast-forwards the checkout on the clone host, even when the worker ran on a replica. It checks that the checkout is clean and on `main` again after fetching. If the update fails, Fleet records the reason on the card for manual recovery. The report triggers one attempt; resuming the watch does not retry the update.
+When an approved `merged` report starts a deployment watch for the managed `fleet-v4` project with `main` as its base, Fleet acknowledges the report without waiting for Git. It makes one attempt to fetch `origin/main` and fast-forward the checkout on the clone host, even when the worker ran on a replica. After fetching, it rechecks that the checkout is clean and on `main` in the same host command as the fast-forward. If the update fails, Fleet records the reason on the card for manual recovery. Resuming the watch does not retry the update.
 
 After the new server is live, apply the checked-in project settings with:
 
