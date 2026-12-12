@@ -160,6 +160,8 @@ async function verifyFluidPlacement() {
     assert(recovered.state === "held" && !!recovered.worktreePath && readFileSync(join(recovered.worktreePath, "wip.txt"), "utf8") === "checkpoint only\n" && existsSync(join(recovered.worktreePath, "moved-ok.txt")), `Moved card did not recover its checkpoint-only edit: state=${recovered.state}`);
     console.log("PASS: A moved card keeps its WIP checkpoint snapshot until the restored worktree is published, and the edit survives the handoff.");
     const surviving = await runPlaced("Surviving branch recovery");
+    writeFileSync(join(surviving.worktreePath!, "branch-only.txt"), "kept\n");
+    fixture.git(surviving.worktreePath!, "add", "-A"); fixture.git(surviving.worktreePath!, "commit", "-qm", "branch only work");
     fixture.git(repo.path, "worktree", "remove", "--force", surviving.worktreePath!);
     try { fixture.git(repo.path, "update-ref", "-d", `refs/fleet-managed/${surviving.id}`); } catch {}
     runtime.cards.updateExecution(surviving.id, { conversationId: null });
@@ -168,8 +170,21 @@ async function verifyFluidPlacement() {
     assert(resurrected, "Surviving-branch card could not be claimed");
     await runtime.runWorkerCard(resurrected);
     const survived = runtime.cards.get(surviving.id)!;
-    assert(survived.state === "held" && !!survived.worktreePath && existsSync(survived.worktreePath), `A missing worktree with no snapshot did not recover from its surviving branch: state=${survived.state}`);
+    assert(survived.state === "held" && !!survived.worktreePath && readFileSync(join(survived.worktreePath, "branch-only.txt"), "utf8") === "kept\n", `A missing worktree with no snapshot did not recover its branch-only commit: state=${survived.state}`);
     console.log("PASS: A missing local worktree with no snapshot is rebuilt from its surviving branch.");
+    const lost = await runPlaced("Lost recovery sources"), lostPath = lost.worktreePath!;
+    fixture.git(repo.path, "worktree", "remove", "--force", lostPath);
+    fixture.git(repo.path, "branch", "-D", lost.branchName!);
+    try { fixture.git(repo.path, "update-ref", "-d", `refs/fleet-managed/${lost.id}`); } catch {}
+    runtime.cards.updateExecution(lost.id, { conversationId: null });
+    runtime.cards.queue(lost.id);
+    const lostClaim = runtime.cards.claimCard(lost.id);
+    assert(lostClaim, "Lost-source card could not be claimed");
+    await runtime.runWorkerCard(lostClaim);
+    const abandoned = runtime.cards.get(lost.id)!;
+    assert(abandoned.state !== "held" && !existsSync(lostPath), `A card with no branch and no checkpoint started from the base: state=${abandoned.state}`);
+    runtime.cards.cancelCard(lost.id, "done", "captain");
+    console.log("PASS: A card that lost both its branch and its checkpoint does not restart from the base.");
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remote, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     const boot = await runtime.bootstrapHostById("peer");
     assert(!boot.error, boot.error ?? "Review bootstrap failed");

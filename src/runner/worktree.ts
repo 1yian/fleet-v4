@@ -217,7 +217,7 @@ export async function provisionWorktree(opts: {
   const nonUrlSource = repo.source && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(repo.source) ? repo.source : null;
   if (host.sshTarget) {
     const ffCmd = opts.resumeRef ? `; git -C "$wt" merge --ff-only ${shellQuote(opts.resumeRef)}` : "";
-    const mk = await runOnHost(host, `set -e; root=${resolveRemotePathExpr(rootDir)}; repo=${resolveRemotePathExpr(repoPath)}; wt=${resolveRemotePathExpr(rawWorktreePath)}; mkdir -p "$root"; git -C "$repo" worktree prune >/dev/null 2>&1 || true; if [ -d "$wt" ]; then git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"; fi; if ${opts.existingBranch ? "true" : "false"} && git -C "$repo" show-ref --verify --quiet ${shellQuote(`refs/heads/${branchName}`)}; then git -C "$repo" worktree add "$wt" ${shellQuote(branchName)}; else git -C "$repo" worktree add -b ${shellQuote(branchName)} "$wt" ${shellQuote(startRef)}; fi${ffCmd}; printf '__FLEET_WT__=%s\\n' "$(cd "$wt" && pwd)"`, { timeoutMs: 60_000 });
+    const mk = await runOnHost(host, `set -e; root=${resolveRemotePathExpr(rootDir)}; repo=${resolveRemotePathExpr(repoPath)}; wt=${resolveRemotePathExpr(rawWorktreePath)}; mkdir -p "$root"; git -C "$repo" worktree prune >/dev/null 2>&1 || true; if [ -d "$wt" ]; then git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"; fi; if ${opts.existingBranch ? "true" : "false"} && git -C "$repo" show-ref --verify --quiet ${shellQuote(`refs/heads/${branchName}`)}; then git -C "$repo" worktree add "$wt" ${shellQuote(branchName)}; else ${opts.existingBranch && !opts.resumeRef ? `echo "No surviving branch or checkpoint for ${branchName}" >&2; exit 41` : `git -C "$repo" worktree add -b ${shellQuote(branchName)} "$wt" ${shellQuote(startRef)}`}; fi${ffCmd}; printf '__FLEET_WT__=%s\\n' "$(cd "$wt" && pwd)"`, { timeoutMs: 60_000 });
     if (!mk.ok) throw new Error(`Remote worktree creation failed on ${host.id}: ${mk.stderr}`);
     const resolvedLine = mk.stdout.split("\n").find((l) => l.startsWith("__FLEET_WT__="));
     if (resolvedLine) worktreePath = resolvedLine.slice("__FLEET_WT__=".length).trim() || worktreePath;
@@ -231,6 +231,7 @@ export async function provisionWorktree(opts: {
     gitLocal(repoPath, ["worktree", "prune"]);
     if (existsSync(worktreePath)) { gitLocal(repoPath, ["worktree", "remove", "--force", worktreePath]); rmSync(worktreePath, { recursive: true, force: true }); }
     const branchExists = opts.existingBranch && gitLocal(repoPath, ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`]).ok;
+    if (opts.existingBranch && !branchExists && !opts.resumeRef) throw new Error(`No surviving branch or checkpoint for ${branchName}`);
     const add = branchExists ? gitLocal(repoPath, ["worktree", "add", worktreePath, branchName]) : gitLocal(repoPath, ["worktree", "add", "-b", branchName, worktreePath, startRef]);
     if (!add.ok) throw new Error(`Worktree creation failed: ${add.stderr}`);
     if (opts.resumeRef) {
