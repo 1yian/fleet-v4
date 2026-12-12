@@ -143,10 +143,21 @@ export function App() {
     try { await api.sendChat(mateId, text, "steer", attachments); } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
-  const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => { await api.resolveCard(cardId, payload); await refreshBootstrap(); };
+  const pendingCardUiPatches = useRef(new Map<string, Promise<void>>());
+  const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => {
+    const prev = pendingCardUiPatches.current.get(cardId) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(() => api.patchCardUiState(cardId, patch)).then(() => {});
+    pendingCardUiPatches.current.set(cardId, next);
+    try { await next; } finally { if (pendingCardUiPatches.current.get(cardId) === next) pendingCardUiPatches.current.delete(cardId); }
+  };
+  const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => {
+    const pending = pendingCardUiPatches.current.get(cardId);
+    if (pending) await pending;
+    await api.resolveCard(cardId, payload);
+    await refreshBootstrap();
+  };
   const handleSnoozeCard = async (cardId: string, durationMs: number | null, reason: string) => { await api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }); await refreshBootstrap(); };
   const handleUnsnoozeCard = async (cardId: string) => { await api.unsnoozeCard(cardId); await refreshBootstrap(); };
-  const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => { await api.patchCardUiState(cardId, patch); };
   const handleCreateLane = async (name: string) => {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     if (!id) return;

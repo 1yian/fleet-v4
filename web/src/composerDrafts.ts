@@ -3,8 +3,9 @@ import type { Attachment } from "../../src/attachments.ts";
 import type { CanvasAnnotation } from "../../src/board/types.ts";
 import type { PendingPin } from "./components/annotationSurface.tsx";
 
-export type DraftKey = `${"chat" | "card"}:${string}`;
-export const annotationDraftKey = (cardId: string, promptId?: string): DraftKey => `card:${cardId}:${promptId ?? ""}`;
+export type DraftKey = `${"chat" | "card" | "pin"}:${string}`;
+export const annotationDraftKey = (cardId: string, promptId?: string): DraftKey => `pin:${cardId}:${promptId ?? ""}`;
+const persistsKey = (key: DraftKey) => !key.startsWith("pin:");
 type Draft = { readonly text: string; files?: Attachment[]; annotations?: CanvasAnnotation[]; pin?: PendingPin; uploading?: number; error?: string };
 type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
 const storageKey = (key: DraftKey) => `fleet-composer-draft:${key}`;
@@ -18,11 +19,13 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
     let entry = entries.get(key);
     if (!entry) {
       let text = "", files: Attachment[] | undefined;
-      for (const kind of storageKinds) {
-        try {
-          const s = getStorage(kind), saved = s.getItem(storageKey(key)), raw = s.getItem(`${storageKey(key)}:files`);
-          if (saved !== null || raw !== null) { text = saved ?? ""; files = raw ? JSON.parse(raw) : undefined; break; }
-        } catch {}
+      if (persistsKey(key)) {
+        for (const kind of storageKinds) {
+          try {
+            const s = getStorage(kind), saved = s.getItem(storageKey(key)), raw = s.getItem(`${storageKey(key)}:files`);
+            if (saved !== null || raw !== null) { text = saved ?? ""; files = raw ? JSON.parse(raw) : undefined; break; }
+          } catch {}
+        }
       }
       entries.set(key, entry = { draft: { text, files }, listeners: new Set() });
     }
@@ -30,6 +33,7 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
   };
   const flush = (key: DraftKey, entry: Entry) => {
     clearTimeout(entry.timer); entry.timer = undefined;
+    if (!persistsKey(key)) return;
     for (const kind of storageKinds) {
       try {
         const s = getStorage(kind);

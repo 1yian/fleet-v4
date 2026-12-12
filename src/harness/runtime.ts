@@ -1200,7 +1200,10 @@ export class FleetRuntime {
     const promptId = card.cardUi?.promptId, input = this.inboxIconInput(card);
     if (!promptId || !input) return;
     const answer = await this.decisions.classifyInboxRowIcon(input);
-    if (answer.outcome === "answered") this.cards.setRowIcon(card.id, promptId, answer.value);
+    if (answer.outcome !== "answered") return;
+    const live = this.cards.get(card.id);
+    if (!live || JSON.stringify(this.inboxIconInput(live)) !== JSON.stringify(input)) return;
+    this.cards.setRowIcon(card.id, promptId, answer.value);
   }
 
   private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary?: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly todo?: CardTodo; readonly visual?: VisualInput; readonly forceAsk?: boolean }, mateId: string): Promise<ActionReply> {
@@ -1255,8 +1258,9 @@ export class FleetRuntime {
       const live = readTargets();
       if (typeof live === "string") return fail(live);
       targets = live;
+      const uiWithoutRowIcon = (ui: CardUiPayload | null | undefined) => ui ? { ...ui, rowIcon: undefined } : ui;
       if (match && live.existing?.prUrl === existing?.prUrl && live.existing?.state === existing?.state && live.existing?.holder === existing?.holder
-        && JSON.stringify(live.existing?.cardUi) === JSON.stringify(existing?.cardUi)
+        && JSON.stringify(uiWithoutRowIcon(live.existing?.cardUi)) === JSON.stringify(uiWithoutRowIcon(existing?.cardUi))
         && live.blockedTargets?.every((target, i) => target.prUrl === blockedTargets?.[i]?.prUrl) !== false) {
         this.bus.publish("decision.repeat_bounced", { cardId: reviewTarget.cardId, priorCardId: match.cardId });
         return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`);

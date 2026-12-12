@@ -324,6 +324,8 @@ export function PinComposer({
   onCancel: () => void;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [pos, setPos] = useState<{ left: number; top: number }>(() => {
     const ax = pendingPin.anchor?.x ?? (typeof window !== "undefined" ? window.innerWidth / 2 : 300);
     const ay = pendingPin.anchor?.y ?? (typeof window !== "undefined" ? window.innerHeight / 2 : 200);
@@ -352,6 +354,7 @@ export function PinComposer({
     const onOutside = (ev: PointerEvent) => {
       const target = ev.target as Element | null;
       if (target && cardRef.current?.contains(target)) return;
+      if (draftRef.current.trim()) return;
       onCancel();
     };
     window.addEventListener("keydown", onKey);

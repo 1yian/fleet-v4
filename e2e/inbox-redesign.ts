@@ -18,6 +18,7 @@ config.update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-t
 
 let stubbedIcon = "view";
 let stubbedIconFails = false;
+let repeatHook: ((state: unknown) => string) | undefined;
 
 let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
 let server: ReturnType<typeof startFleetHttpServer> | undefined;
@@ -47,6 +48,7 @@ try {
           if (stubbedIconFails) throw new Error("Jev unavailable");
           return stubbedIcon;
         },
+        repeatChoice: (state) => repeatHook ? repeatHook(state) : "new",
       });
     },
   });
@@ -109,7 +111,7 @@ try {
     "emit",
     "--title", "Review new sidebar spacing mockup",
     "--summary", "Side-by-side desktop and phone comparison of the updated sidebar row spacing.",
-    "--openui", `root = Col([Title("Sidebar spacing", "md"), Text("Inspect desktop and phone spacing before building.")])`,
+    "--openui", `$keepCompact = false\nroot = Col([Title("Sidebar spacing", "md"), Text("Inspect desktop and phone spacing before building."), Checkbox($keepCompact, "Keep compact density")])`,
     "--actions", JSON.stringify([
       { id: "look", label: "Looks good", style: "primary", isDefault: true, declines: false, effect: "reply" },
       { id: "tweak", label: "Needs tweaks", style: "secondary", isDefault: false, declines: true, effect: "decline" },
@@ -274,12 +276,34 @@ try {
   await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
   await pinRow.locator("[data-fleet-openui] p").first().click();
   await page.getByRole("textbox", { name: "Annotation comment" }).fill("Unfinished note");
-  await pinRow.getByRole("button", { name: "Close", exact: true }).focus();
-  await page.keyboard.press("Enter");
+  const storedPinKeys = await page.evaluate(() => [
+    ...Object.keys(localStorage),
+    ...Object.keys(sessionStorage),
+  ].filter((k) => k.includes("Unfinished note") || k.includes(":pin:") || k.startsWith("fleet-composer-draft:pin:")));
+  assert.deepEqual(storedPinKeys, [], "Unsent annotation text must stay in memory and not write to browser storage");
+  await pinRow.getByRole("button", { name: "Close", exact: true }).click();
   await pinRow.getByRole("button", { name: "Approve", exact: true }).click();
   await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
-  assert.equal(await page.getByRole("textbox", { name: "Annotation comment" }).inputValue(), "Unfinished note", "An unfinished annotation comment must survive a collapse");
+  assert.equal(await page.getByRole("textbox", { name: "Annotation comment" }).inputValue(), "Unfinished note", "An unfinished annotation comment must survive pointer collapse");
   assert.equal(runtime.cards.get(approveCard.id)?.holder, "captain", "A collapsed pill click with unsent annotation work must not resolve the card");
+
+  const viewCard = runtime.cards.listInbox("active").find((c) => c.title === "Review new sidebar spacing mockup")!;
+  const viewRow = page.getByRole("article", { name: viewCard.title, exact: true });
+  let delayedPatchFinished = false;
+  await page.route(`**/api/cards/${viewCard.id}/ui-state`, async (route) => {
+    await new Promise((r) => setTimeout(r, 250));
+    await route.continue();
+    delayedPatchFinished = true;
+  });
+  await viewRow.locator("h3").click();
+  await viewRow.getByRole("checkbox", { name: "Keep compact density" }).click();
+  await viewRow.getByRole("button", { name: "Close", exact: true }).click();
+  await viewRow.getByRole("button", { name: "Looks good", exact: true }).click();
+  await page.getByRole("tab", { name: `Needs you (${initialCount - 3})` }).waitFor();
+  await page.unroute(`**/api/cards/${viewCard.id}/ui-state`);
+  assert.equal(delayedPatchFinished, true, "Collapsed quick action must wait for an in-flight ui-state PATCH");
+  const viewDecision = runtime.cards.listEntries(viewCard.id).find((e) => e.kind === "decision");
+  assert.deepEqual(viewDecision?.meta?.["uiState"], { $keepCompact: true }, "Collapsed quick action must record the newly edited interactive state");
 
   stubbedIcon = "task";
   const replacementEmit = await runtime.executeAxi(mateToken, [
@@ -292,7 +316,9 @@ try {
     "--force-ask",
   ]);
   assert.equal(replacementEmit.exitCode, 0, replacementEmit.stdout);
-  await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor({ state: "detached" });
+  await pinRow.locator("h3").click();
+  await pinRow.getByRole("button", { name: "Close", exact: true }).waitFor();
+  assert.equal(await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).count(), 0, "Committed pins must not carry over to a replacement prompt");
   assert.equal(await page.getByRole("textbox", { name: "Annotation comment" }).count(), 0, "Annotation work must not carry over to a replacement prompt");
   await pinRow.getByRole("button", { name: "Close", exact: true }).click();
 
@@ -303,9 +329,24 @@ try {
   await draftRow.getByRole("button", { name: "Approve", exact: true }).click();
   await draftRow.getByLabel("Decision reply").waitFor();
   assert.equal(await draftRow.getByLabel("Decision reply").inputValue(), "Wait for canary first.", "A pending reply draft must survive a collapsed pill click");
-  assert.equal(await page.getByRole("tab", { name: `Needs you (${initialCount - 2})` }).count(), 1, "A collapsed pill click with a pending draft must not resolve the card");
+  assert.equal(await page.getByRole("tab", { name: `Needs you (${initialCount - 3})` }).count(), 1, "A collapsed pill click with a pending draft must not resolve the card");
   await draftRow.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByRole("tab", { name: `Needs you (${initialCount - 3})` }).waitFor();
+  await page.getByRole("tab", { name: `Needs you (${initialCount - 4})` }).waitFor();
+
+  const repeatCard = runtime.cards.create({ mate: "firstmate", title: "Deploy billing worker?", body: "Ship billing worker to prod.", state: "held", holder: "firstmate" });
+  stubbedIconFails = true;
+  const firstRepeatEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
+  assert.equal(firstRepeatEmit.exitCode, 0, firstRepeatEmit.stdout);
+  await runtime.resolveCaptainCard(repeatCard.id, { promptId: runtime.cards.get(repeatCard.id)?.cardUi?.promptId, actionId: "approve" });
+  runtime.cards.hold(repeatCard.id, "firstmate", { by: "firstmate", reason: "Re-checking" });
+  const repeatPromptId = runtime.cards.get(repeatCard.id)?.cardUi?.promptId;
+  repeatHook = () => {
+    if (repeatPromptId) runtime!.cards.setRowIcon(repeatCard.id, repeatPromptId, "approve");
+    return "prior_1";
+  };
+  const secondRepeatEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
+  repeatHook = undefined;
+  assert.match(secondRepeatEmit.stdout, /Bounced by repeat-decision gate/u, "An icon-only update during repeat screening must not defeat repeat matching");
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(150);
