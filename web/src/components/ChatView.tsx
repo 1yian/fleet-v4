@@ -1,4 +1,4 @@
-import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
@@ -338,21 +338,22 @@ export function ChatView(p: ChatProps) {
   const streamKey = p.streamKey ?? p.mateId, composerKey = p.composerKey ?? `chat:${p.mateId}`;
   const busy = useMateStream(streamKey, (s) => !!s?.busy), streamStartedAt = useMateStream(streamKey, (s) => (s?.busy ? s.startedAt : undefined)), loadingEarlier = useRef(false), [scrolled, setScrolled] = useState(false), [showScrollBottom, setShowScrollBottom] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null), contentRef = useRef<HTMLDivElement>(null), chatRef = useRef<HTMLDivElement>(null), pinned = useRef(true), lastScrollTop = useRef(0), initialTail = useRef<string | undefined>(undefined);
-  const delivered: ChatMessage[] = [], pending: ChatMessage[] = [];
-  for (const msg of p.messages) (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
-  const decisionHandlers: DecisionHandlers = { onResolveCard: p.onResolveCard, onSnoozeCard: p.onSnoozeCard, onUnsnoozeCard: p.onUnsnoozeCard, onCardUiState: p.onCardUiState, onOpenCard: p.onOpenCard };
-  const { inlineByMessage, floating } = bindInlineDecisions({
-    mateId: p.mateId,
-    messages: delivered,
-    firstMessage: delivered[0] ?? p.messages[0],
-    previousReplyTs: p.previousReplyTs,
-    cards: p.cards ?? [],
-    captainDecisions: p.captainDecisions ?? [],
-  });
-  const decisions: DecisionRow[] = [
-    ...floating.map((d) => ({ ts: d.ts, element: renderDecisionCard(d, decisionHandlers) })),
-    ...(p.inlineItems ?? []),
-  ];
+  const { messages, mateId, cards, captainDecisions, previousReplyTs, inlineItems, onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
+  const { delivered, pending } = useMemo(() => {
+    const delivered: ChatMessage[] = [], pending: ChatMessage[] = [];
+    for (const msg of messages) (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
+    return { delivered, pending };
+  }, [messages, streamStartedAt]);
+  const decisionHandlers = useMemo<DecisionHandlers>(() => ({ onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard }), [onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
+  const firstMessage = delivered[0] ?? messages[0];
+  const { inlineByMessage, decisions } = useMemo(() => {
+    const { inlineByMessage, floating } = bindInlineDecisions({ mateId, messages: delivered, firstMessage, previousReplyTs, cards: cards ?? [], captainDecisions: captainDecisions ?? [] });
+    const decisions: DecisionRow[] = [
+      ...floating.map((d) => ({ ts: d.ts, element: renderDecisionCard(d, decisionHandlers) })),
+      ...(inlineItems ?? []),
+    ];
+    return { inlineByMessage, decisions };
+  }, [mateId, delivered, firstMessage, previousReplyTs, cards, captainDecisions, decisionHandlers, inlineItems]);
   const isEmpty = p.messages.length === 0 && !busy && !p.hasEarlier && decisions.length === 0;
   initialTail.current ??= delivered.at(-1)?.id;
   const scrollToBottom = useCallback(() => { pinned.current = true; setShowScrollBottom(false); const vp = scrollRef.current; if (vp) { vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; } }, []);
@@ -365,7 +366,7 @@ export function ChatView(p: ChatProps) {
     };
     scrollToBottom(); const ro = new ResizeObserver(follow); ro.observe(vp); ro.observe(content); return () => ro.disconnect();
   }, [isEmpty, scrollToBottom]);
-  const { hasEarlier, onEarlier, mateId, historyHead } = p;
+  const { hasEarlier, onEarlier, historyHead } = p;
   const [failedPage, setFailedPage] = useState<{ load: ChatProps["onEarlier"]; head?: string }>();
   const earlierFailed = hasEarlier && failedPage?.load === onEarlier && failedPage?.head === historyHead && failedPage !== undefined;
   const loadEarlier = useCallback((retry = false) => {
@@ -443,7 +444,7 @@ export function ChatView(p: ChatProps) {
           <div className="h-1" />
         </div>
         <div className="sticky bottom-0 z-20 h-0 shrink-0 self-center">
-          <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-14 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
+          <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
         </div>
       </div>}
       <div className="relative w-full shrink-0">
