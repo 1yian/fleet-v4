@@ -188,6 +188,8 @@ class TailBuffer {
   }
 }
 
+type SliceResult = BashYieldReason | "settled" | "aborted";
+
 interface Waiter {
   onChunk: (text: string) => void;
   onExit: () => void;
@@ -358,11 +360,6 @@ class ShellJob {
     this.exit.resolve();
   }
 
-  flushUnread(onChunk: (text: string) => void): void {
-    const buffered = this.unread.drain();
-    if (buffered) onChunk(buffered);
-  }
-
   async kill(reason: "killed" | "aborted" = "killed"): Promise<void> {
     if (this.settled) return;
     if (this.status === "running") this.status = reason === "killed" ? "killed" : "exited";
@@ -371,57 +368,41 @@ class ShellJob {
     if (!this.settled) this.finishProcess(null, "SIGKILL");
   }
 
-  async waitForSlice(opts: {
-    readonly waitSliceSeconds: number;
-    readonly waitSliceReason: "cache_window" | "lease_budget" | "wait_slice";
-    readonly idleYieldSeconds: number | null;
-    readonly onChunk: (text: string) => void;
-    readonly abortSignal?: AbortSignal;
-  }): Promise<{ readonly kind: "settled" } | { readonly kind: "yield"; readonly reason: BashYieldReason } | { readonly kind: "aborted" }> {
-    this.flushUnread(opts.onChunk);
-    if (this.settled) return { kind: "settled" };
-    if (opts.abortSignal?.aborted) {
+  async waitForSlice(plan: ResolvedBashPlan, api: ToolExecutionApi, signal?: AbortSignal): Promise<SliceResult> {
+    const buffered = this.unread.drain();
+    if (buffered) api.output(buffered);
+    if (this.settled) return "settled";
+    if (signal?.aborted) {
       await this.kill("aborted");
-      return { kind: "aborted" };
+      return "aborted";
     }
-    if (opts.waitSliceSeconds === 0) return { kind: "yield", reason: "poll" };
+    if (plan.waitSliceSeconds === 0) return "poll";
 
     return await new Promise((resolve) => {
       let done = false;
-      let sliceTimer: ReturnType<typeof setTimeout> | null = null;
-      let idleTimer: ReturnType<typeof setTimeout> | null = null;
-
-      const finish = (outcome: { readonly kind: "settled" } | { readonly kind: "yield"; readonly reason: BashYieldReason } | { readonly kind: "aborted" }) => {
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (result: SliceResult) => {
         if (done) return;
         done = true;
         this.waiter = null;
-        if (sliceTimer) clearTimeout(sliceTimer);
-        if (idleTimer) clearTimeout(idleTimer);
-        opts.abortSignal?.removeEventListener("abort", onAbort);
-        resolve(outcome);
+        clearTimeout(sliceTimer);
+        clearTimeout(idleTimer);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(result);
       };
-
+      const onAbort = () => { void this.kill("aborted").finally(() => finish("aborted")); };
+      const after = (seconds: number, reason: BashYieldReason) => setTimeout(() => finish(reason), Math.max(1, Math.round(seconds * 1000)));
       const resetIdle = () => {
-        if (idleTimer) clearTimeout(idleTimer);
-        if (opts.idleYieldSeconds === null) return;
-        idleTimer = setTimeout(() => finish({ kind: "yield", reason: "idle" }), Math.max(1, Math.round(opts.idleYieldSeconds * 1000)));
+        clearTimeout(idleTimer);
+        if (plan.idleYieldSeconds !== null) idleTimer = after(plan.idleYieldSeconds, "idle");
       };
-
-      const onAbort = () => {
-        void this.kill("aborted").finally(() => finish({ kind: "aborted" }));
-      };
-
       this.waiter = {
-        onChunk: (text) => {
-          opts.onChunk(text);
-          resetIdle();
-        },
-        onExit: () => finish({ kind: "settled" }),
+        onChunk: (text) => { api.output(text); resetIdle(); },
+        onExit: () => finish("settled"),
       };
-
-      sliceTimer = setTimeout(() => finish({ kind: "yield", reason: opts.waitSliceReason }), Math.max(1, Math.round(opts.waitSliceSeconds * 1000)));
+      const sliceTimer = after(plan.waitSliceSeconds, plan.waitSliceReason);
       resetIdle();
-      opts.abortSignal?.addEventListener("abort", onAbort, { once: true });
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 }
@@ -517,53 +498,56 @@ function computeStdinHint(job: ShellJob, textForPromptCheck: string, checkWaitSt
   return hints.length ? hints.join(" ") : undefined;
 }
 
-function finalizeSettledJob(
-  manager: ShellJobManager,
-  convId: string,
-  job: ShellJob,
-  api: ToolExecutionApi,
-  deleteAfter = true,
-) {
-  if (deleteAfter) manager.delete(convId, job.id);
+function shellResult(job: ShellJob, api: ToolExecutionApi, reason: BashYieldReason | "settled", clampedByLease: boolean) {
   if (job.spillPath) api.diagnostic({ severity: "info", code: "full_output", message: `Full output: ${job.spillPath}` });
-  if (job.pipesHeldOpenAfterExit) {
-    api.diagnostic({ severity: "warn", code: "open_pipes", message: "Shell exited while background child processes kept stdout/stderr open." });
-  }
-  if (job.spawnError) throw job.spawnError;
-
-  const retained = api.retainedOutput();
-  const promptText = retained.text || job.recentOutput;
-
-  if (job.status === "timed_out") {
-    const stdinHint = computeStdinHint(job, promptText, false);
-    if (stdinHint) api.diagnostic({ severity: "warn", code: "stdin_prompt", message: stdinHint });
-    throw new Error(job.timeoutMessage ?? `Command timed out after ${Math.max(1, Math.round(job.elapsedSeconds))} seconds`);
+  if (reason === "settled") {
+    if (job.pipesHeldOpenAfterExit) api.diagnostic({ severity: "warn", code: "open_pipes", message: "Shell exited while background child processes kept stdout/stderr open." });
+    if (job.spawnError) throw job.spawnError;
   }
 
-  const exitCode = job.exitCode ?? 1;
+  const { text, truncated } = api.retainedOutput();
+  const output = { output: text, truncated, ...(job.spillPath ? { fullOutputPath: job.spillPath } : {}) };
   const elapsedSeconds = Math.round(job.elapsedSeconds * 10) / 10;
-  const stdinHint = computeStdinHint(job, promptText, false);
+  const stdinHint = computeStdinHint(job, text || job.recentOutput, reason === "idle");
+  const hint = stdinHint && { stdinHint };
   const diagnostics: Array<{ severity: "info" | "warn" | "error"; code: string; message: string }> = [];
   if (stdinHint) diagnostics.push({ severity: "warn", code: "stdin_prompt", message: stdinHint });
 
-  const status = job.status === "killed" ? "killed" : "exited";
-  const structuredOutput = {
-    output: retained.text,
-    truncated: retained.truncated,
-    ...(job.spillPath ? { fullOutputPath: job.spillPath } : {}),
-    exitCode,
-    status,
-    elapsedSeconds,
-    ...(stdinHint ? { stdinHint } : {}),
-  };
-
-  if (status === "killed") {
-    diagnostics.push({ severity: "info", code: "job_killed", message: `Terminated job ${job.id} after ${elapsedSeconds}s (exit code ${exitCode}).` });
-    return { structuredOutput, diagnostics };
+  if (reason === "settled") {
+    if (job.status === "timed_out") {
+      for (const diagnostic of diagnostics) api.diagnostic(diagnostic);
+      throw new Error(job.timeoutMessage ?? `Command timed out after ${Math.max(1, Math.round(job.elapsedSeconds))} seconds`);
+    }
+    const exitCode = job.exitCode ?? 1;
+    const status = job.status === "killed" ? "killed" : "exited";
+    const structuredOutput = { ...output, exitCode, status, elapsedSeconds, ...hint };
+    if (status === "killed") {
+      diagnostics.push({ severity: "info", code: "job_killed", message: `Terminated job ${job.id} after ${elapsedSeconds}s (exit code ${exitCode}).` });
+    } else if (exitCode !== 0) {
+      diagnostics.push({ severity: "error", code: "exit_code", message: `Command exited with code ${exitCode}` });
+      return { structuredOutput, isError: true, diagnostics };
+    }
+    return diagnostics.length ? { structuredOutput, diagnostics } : { structuredOutput };
   }
-  if (exitCode === 0) return diagnostics.length ? { structuredOutput, diagnostics } : { structuredOutput };
-  diagnostics.push({ severity: "error", code: "exit_code", message: `Command exited with code ${exitCode}` });
-  return { structuredOutput, isError: true, diagnostics };
+
+  const remainingTimeoutSeconds = Math.round(job.remainingTimeoutSeconds * 10) / 10;
+  const reasonNote =
+    reason === "idle" ? `idle for ${Math.round(job.idleSeconds)}s with no output`
+    : reason === "lease_budget" ? "worker lease budget window"
+    : reason === "cache_window" ? "prompt-cache window"
+    : reason === "poll" ? "status check"
+    : "wait slice elapsed";
+
+  diagnostics.push({
+    severity: "info",
+    code: "job_running",
+    message: `Command still running (${reasonNote}; jobId=${job.id}, elapsed=${elapsedSeconds}s, hard kill in ${remainingTimeoutSeconds}s${clampedByLease ? ", clamped to worker lease" : ""}).${text ? "" : " (no new output since last check)"} Call bash({ jobId: "${job.id}" }) to keep waiting, bash({ jobId: "${job.id}", timeout: N }) to extend deadline, or bash({ jobId: "${job.id}", kill: true }) to stop it.`,
+  });
+
+  return {
+    structuredOutput: { ...output, status: "running", jobId: job.id, yieldReason: reason, elapsedSeconds, remainingTimeoutSeconds, clampedByLease, ...hint },
+    diagnostics,
+  };
 }
 
 export function createFleetBashTool(opts: {
@@ -580,10 +564,10 @@ export function createFleetBashTool(opts: {
     outputLimits: { retain: "tail" },
     async execute(args, api, context: Context) {
       const convId = String(api.conversationId);
-      const hasCommand = typeof args.command === "string" && args.command.trim().length > 0;
-      const hasJobId = typeof args.jobId === "string" && args.jobId.trim().length > 0;
-      if (hasCommand && hasJobId) throw new Error("Provide either command or jobId, not both.");
-      if (!hasCommand && !hasJobId) throw new Error("Provide command to start a shell command, or jobId to check/wait/kill a yielded job.");
+      const command = typeof args.command === "string" && args.command.trim() ? args.command : "";
+      const jobId = typeof args.jobId === "string" ? args.jobId.trim() : "";
+      if (command && jobId) throw new Error("Provide either command or jobId, not both.");
+      if (!command && !jobId) throw new Error("Provide command to start a shell command, or jobId to check/wait/kill a yielded job.");
 
       const agent = await api.agent(context).catch(() => undefined);
       const provider = agent?.model?.provider;
@@ -597,79 +581,25 @@ export function createFleetBashTool(opts: {
       });
 
       let job: ShellJob;
-      if (hasJobId) {
-        const found = opts.jobs.get(convId, args.jobId!.trim());
+      if (jobId) {
+        const found = opts.jobs.get(convId, jobId);
         if (!found) throw new Error(`Unknown or expired bash jobId: ${args.jobId}`);
         job = found;
         job.onProgress = execCtx.onProgress;
-        if (args.kill) {
-          await job.kill("killed");
-          job.flushUnread((chunk) => api.output(chunk));
-          return finalizeSettledJob(opts.jobs, convId, job, api, true);
-        }
-        if (args.timeout !== undefined && job.status === "running") {
-          job.updateHardDeadline(args.timeout);
-        }
+        if (args.kill) await job.kill();
+        else if (args.timeout !== undefined) job.updateHardDeadline(args.timeout);
       } else {
         if (args.kill) throw new Error("kill requires jobId.");
-        job = opts.jobs.start(convId, args.command!, execCtx, plan.hardTimeoutSeconds);
+        job = opts.jobs.start(convId, command, execCtx, plan.hardTimeoutSeconds);
       }
 
-      const waitIdleSeconds = hasJobId ? null : plan.idleYieldSeconds;
-      const outcome = await job.waitForSlice({
-        waitSliceSeconds: plan.waitSliceSeconds,
-        waitSliceReason: plan.waitSliceReason,
-        idleYieldSeconds: waitIdleSeconds,
-        onChunk: (chunk) => api.output(chunk),
-        abortSignal: context.abortSignal,
-      });
-
-      if (outcome.kind === "aborted") {
-        opts.jobs.delete(convId, job.id);
+      const result = await job.waitForSlice(jobId ? { ...plan, idleYieldSeconds: null } : plan, api, context.abortSignal);
+      if (result === "aborted" || result === "settled") opts.jobs.delete(convId, job.id);
+      if (result === "aborted") {
         if (context.abortSignal?.aborted) throw new ExecutionError("aborted", "Command aborted");
         throw new Error("Command aborted");
       }
-
-      if (outcome.kind === "settled") {
-        return finalizeSettledJob(opts.jobs, convId, job, api, true);
-      }
-
-      if (job.spillPath) api.diagnostic({ severity: "info", code: "full_output", message: `Full output: ${job.spillPath}` });
-      const retained = api.retainedOutput();
-      const elapsedSeconds = Math.round(job.elapsedSeconds * 10) / 10;
-      const remainingTimeoutSeconds = Math.max(0, Math.round(job.remainingTimeoutSeconds * 10) / 10);
-      const stdinHint = computeStdinHint(job, retained.text || job.recentOutput, outcome.reason === "idle");
-      const diagnostics: Array<{ severity: "info" | "warn" | "error"; code: string; message: string }> = [];
-      if (stdinHint) diagnostics.push({ severity: "warn", code: "stdin_prompt", message: stdinHint });
-
-      const reasonNote =
-        outcome.reason === "idle" ? `idle for ${Math.round(job.idleSeconds)}s with no output`
-        : outcome.reason === "lease_budget" ? "worker lease budget window"
-        : outcome.reason === "cache_window" ? "prompt-cache window"
-        : outcome.reason === "poll" ? "status check"
-        : "wait slice elapsed";
-
-      diagnostics.push({
-        severity: "info",
-        code: "job_running",
-        message: `Command still running (${reasonNote}; jobId=${job.id}, elapsed=${elapsedSeconds}s, hard kill in ${remainingTimeoutSeconds}s${plan.clampedByLease ? ", clamped to worker lease" : ""}).${retained.text ? "" : " (no new output since last check)"} Call bash({ jobId: "${job.id}" }) to keep waiting, bash({ jobId: "${job.id}", timeout: N }) to extend deadline, or bash({ jobId: "${job.id}", kill: true }) to stop it.`,
-      });
-
-      return {
-        structuredOutput: {
-          output: retained.text,
-          truncated: retained.truncated,
-          ...(job.spillPath ? { fullOutputPath: job.spillPath } : {}),
-          status: "running",
-          jobId: job.id,
-          yieldReason: outcome.reason,
-          elapsedSeconds,
-          remainingTimeoutSeconds,
-          clampedByLease: plan.clampedByLease,
-          ...(stdinHint ? { stdinHint } : {}),
-        },
-        diagnostics,
-      };
+      return shellResult(job, api, result, plan.clampedByLease);
     },
   });
 }
