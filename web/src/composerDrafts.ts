@@ -16,8 +16,10 @@ type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "length
 const supersededPrefix = (key: string) => /^(card:.+:)[^:]*:decision$/u.exec(key)?.[1];
 
 export function createDraftStore(getStorage: (kind: typeof storageKinds[number]) => DraftStorage, debounceMs = 300) {
-  const entries = new Map<DraftKey, Entry>();
+  const entries = new Map<DraftKey, Entry>(), retired = new Set<string>();
+  const detached: Entry = { draft: emptyDraft, listeners: new Set() };
   const entryFor = (key: DraftKey): Entry => {
+    if (retired.has(key)) return detached;
     let entry = entries.get(key);
     if (!entry) {
       let text = "", files: Attachment[] | undefined;
@@ -33,6 +35,7 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
   };
   const flush = (key: DraftKey, entry: Entry) => {
     clearTimeout(entry.timer); entry.timer = undefined;
+    if (retired.has(key)) return;
     for (const kind of storageKinds) {
       try {
         const s = getStorage(kind);
@@ -45,6 +48,7 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
     getDraft: (key: DraftKey) => entryFor(key).draft,
     subscribe(key: DraftKey, listener: () => void) { const { listeners } = entryFor(key); listeners.add(listener); return () => { listeners.delete(listener); }; },
     setDraft(key: DraftKey, text: string, expected?: Draft, patch?: Partial<Draft>) {
+      if (retired.has(key)) return;
       const entry = entryFor(key);
       if (expected && entry.draft !== expected) return;
       if (!patch && entry.draft.text === text) { if (text === "") flush(key, entry); return; }
@@ -58,13 +62,13 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
     retireSuperseded(key: DraftKey) {
       const prefix = supersededPrefix(key);
       if (!prefix) return;
-      for (const [other, entry] of entries) if (other !== key && other.startsWith(prefix) && other.endsWith(":decision")) { clearTimeout(entry.timer); entries.delete(other); }
+      for (const [other, entry] of entries) if (other !== key && other.startsWith(prefix) && other.endsWith(":decision")) { clearTimeout(entry.timer); entries.delete(other); retired.add(other); }
       for (const kind of storageKinds) {
         try {
           const s = getStorage(kind), stale: string[] = [];
           for (let i = 0; i < s.length; i++) {
             const name = s.key(i) ?? "", bare = name.replace(/^fleet-composer-draft:/u, "").replace(/:files$/u, "");
-            if (name.startsWith("fleet-composer-draft:") && bare !== key && bare.startsWith(prefix) && bare.endsWith(":decision")) stale.push(name);
+            if (name.startsWith("fleet-composer-draft:") && bare !== key && bare.startsWith(prefix) && bare.endsWith(":decision")) { stale.push(name); retired.add(bare); }
           }
           for (const name of stale) s.removeItem(name);
         } catch {}

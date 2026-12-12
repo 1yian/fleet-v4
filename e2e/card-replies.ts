@@ -845,11 +845,26 @@ try {
   await page.fill('input[aria-label="Decision reply"]', "Reply typed for the old prompt");
   const storedDraft = () => page!.eval<boolean>(`Object.keys(sessionStorage).concat(Object.keys(localStorage)).some((key) => key.includes(${JSON.stringify(chatRevPrompt)}))`);
   await page.waitFor(`Object.keys(sessionStorage).concat(Object.keys(localStorage)).some((key) => key.includes(${JSON.stringify(chatRevPrompt)}))`, "The unsent reply is stored for its prompt");
+  await page.eval(`(() => {
+    window.nativeFetch ??= window.fetch;
+    const send = window.nativeFetch;
+    window.heldUploads = [];
+    window.fetch = (url, init) => String(url).endsWith("/api/attachments") ? new Promise((resolve) => { window.heldUploads.push(() => send(url, init).then(resolve)); }) : send(url, init);
+    const input = document.querySelector('main article input[type="file"]');
+    const data = new DataTransfer();
+    data.items.add(new File(["late"], "late.txt", { type: "text/plain" }));
+    input.files = data.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await page.waitForText("Uploading");
   const chatRevised = fixture.runtime.cards.updateCardUi(chatRevCard.id, { openui: chatRevProgram("production") })!;
   assert.notEqual(chatRevised.cardUi?.promptId, chatRevPrompt);
   await page.waitFor(`document.querySelectorAll('input[aria-label="Annotation comment"]').length === 0`, "The unfinished pin of the replaced prompt is gone");
   await page.waitFor(`!Object.keys(sessionStorage).concat(Object.keys(localStorage)).some((key) => key.includes(${JSON.stringify(chatRevPrompt)}))`, "The replaced prompt's stored draft is retired");
   assert.equal(await storedDraft(), false);
+  await page.eval(`window.heldUploads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
+  await Bun.sleep(1000);
+  assert.equal(await storedDraft(), false, "A late upload cannot resurrect the replaced prompt's draft");
   assert.equal(await decisionAboveLaterReply(), true, "The revised decision keeps its marker placement live");
   await page.reload();
   await page.waitForText(chatRevLabel);
@@ -888,6 +903,16 @@ try {
   await page.clickText("main article button", "v2");
   await page.clickText("main article button", histLabel);
   await waitUntil(() => fixture!.runtime.cards.listEntries(histCard.id).some((entry) => entry.kind === "decision"), "The latest revision can be confirmed");
+  const secretHistTitle = "Save the revised secret", secretHistCard = fixture.runtime.cards.create({ mate: "firstmate", title: secretHistTitle, body: "Save the secret.", state: "held", holder: "captain", cardUi: {
+    actions: [], uiState: {}, todo: { steps: ["Paste the key"], secretRequest: { scope: "global", name: "HISTORY_SECRET_KEY" } },
+  } });
+  fixture.runtime.cards.updateCardUi(secretHistCard.id, { canvas: fixture.runtime.canvas.save(secretHistCard.id, { kind: "tsx", source: canvasSource("first secret plan") }) });
+  fixture.runtime.cards.updateCardUi(secretHistCard.id, { canvas: fixture.runtime.canvas.save(secretHistCard.id, { kind: "tsx", source: canvasSource("second secret plan") }) });
+  await openDetail(secretHistTitle, "Save secret");
+  await page.fill('main article input[type="password"]', "history-secret-value");
+  assert.equal(await page.eval<boolean>(`Array.from(document.querySelectorAll("main article button")).find((b) => b.innerText.includes("Save secret"))?.disabled ?? true`), false, "Saving is available on the latest revision");
+  await page.clickText("main article button", "v1");
+  assert.equal(await page.eval<boolean>(`Array.from(document.querySelectorAll("main article button")).find((b) => b.innerText.includes("Save secret"))?.disabled ?? false`), true, "Saving a secret is disabled on an earlier revision");
   const modalTitle = "Review the modal actions", modalTodoTitle = "Finish the modal checklist";
   fixture.runtime.cards.create({ mate: "firstmate", title: modalTitle, body: "Review the modal actions.", state: "held", holder: "captain", cardUi: {
     actions: [], uiState: {}, openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',

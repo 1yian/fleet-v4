@@ -102,7 +102,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   };
   const handleSaveSecret = async () => {
     const promptId = card.cardUi?.promptId;
-    if (busy || !secretRequest || !secretValue || !promptId) return;
+    if (busy || viewingHistory || !secretRequest || !secretValue || !promptId) return;
     setBusy(true);
     setSecretError(null);
     try {
@@ -299,7 +299,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               />
               <button
                 type="submit"
-                disabled={busy || !secretValue}
+                disabled={busy || viewingHistory || !secretValue}
                 className="fleet-press inline-flex min-h-[44px] sm:min-h-0 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-4 py-2 text-[13.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-45 cursor-pointer"
               >
                 <Lock className="h-3.5 w-3.5 shrink-0" />

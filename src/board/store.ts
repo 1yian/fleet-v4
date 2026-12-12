@@ -388,8 +388,8 @@ export class CardStore {
     const changesVisual = (patch.openui !== undefined && patch.openui !== card.cardUi?.openui) || (patch.canvas !== undefined && patch.canvas.version !== card.cardUi?.canvas?.version);
     const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
     const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: {} } : {}) });
-    const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
-    this.emit("card.updated", id, { card: updated, ...(rotatesPrompt ? { decision: this.rebindDecision(id, merged) } : {}) });
+    const { updated, decision } = this.db.transaction(() => ({ updated: this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!, decision: rotatesPrompt ? this.rebindDecision(id, merged) : undefined }))();
+    this.emit("card.updated", id, { card: updated, ...(decision ? { decision } : {}) });
     return updated;
   }
 
