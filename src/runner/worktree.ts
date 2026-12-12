@@ -27,20 +27,27 @@ export async function fetchOriginBase(repo: RepoConfig, host: HostConfig, manage
   if (!remotes.ok) return { ok: false, reason: `Cannot inspect Git remotes on ${host.id}.` };
   if (!originConfigured(remotes.stdout)) return { ok: true };
   const branch = repo.baseBranch || "main";
-  const cur = await gitHost(host, path, ["rev-parse", "--abbrev-ref", "HEAD"], 10_000);
-  const onBase = cur.ok && cur.stdout.trim() === branch;
-  if (managed) {
-    const status = await gitHost(host, path, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], 10_000);
-    if (!status.ok) return { ok: false, reason: `Cannot inspect managed checkout on ${host.id}.` };
-    if (status.stdout) return { ok: false, reason: `Managed checkout on ${host.id} is dirty; left unchanged.` };
-    if (!onBase) return { ok: false, reason: `Managed checkout on ${host.id} is not on '${branch}'; left unchanged.` };
-  }
+  const inspectCheckout = async () => {
+    if (managed) {
+      const status = await gitHost(host, path, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], 10_000);
+      if (!status.ok) return { ok: false as const, reason: `Cannot inspect managed checkout on ${host.id}.` };
+      if (status.stdout) return { ok: false as const, reason: `Managed checkout on ${host.id} is dirty; left unchanged.` };
+    }
+    const cur = await gitHost(host, path, ["rev-parse", "--abbrev-ref", "HEAD"], 10_000);
+    const onBase = cur.ok && cur.stdout.trim() === branch;
+    if (managed && !onBase) return { ok: false as const, reason: `Managed checkout on ${host.id} is not on '${branch}'; left unchanged.` };
+    return { ok: true as const, onBase };
+  };
+  const before = await inspectCheckout();
+  if (!before.ok) return before;
   const fetched = await gitHost(host, path, ["fetch", "--prune", "origin", branch], 120_000);
   if (!fetched.ok) return { ok: false, reason: fetched.stderr.trim() || "git fetch failed" };
-  if (onBase) {
-    const ff = await gitHost(host, path, ["merge", "--ff-only", `refs/remotes/origin/${branch}`], 30_000);
-    if (!ff.ok) return { ok: false, reason: `Base branch '${branch}' diverged from origin/${branch}.` };
-  }
+  if (!before.onBase) return { ok: true };
+  const after = await inspectCheckout();
+  if (!after.ok) return after;
+  if (!after.onBase) return { ok: true };
+  const ff = await gitHost(host, path, ["merge", "--ff-only", `refs/remotes/origin/${branch}`], 30_000);
+  if (!ff.ok) return { ok: false, reason: `Base branch '${branch}' diverged from origin/${branch}.` };
   return { ok: true };
 }
 

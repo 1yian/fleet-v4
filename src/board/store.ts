@@ -602,12 +602,13 @@ export class CardStore {
     })();
   }
 
-  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { cardUi?: CardUiPayload; synthetic?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string } }): { readonly card: Card; readonly unlocked: readonly Card[] } | null {
+  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { cardUi?: CardUiPayload; synthetic?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string } }): { readonly card: Card; readonly unlocked: readonly Card[]; readonly startedDeployWatch: boolean } | null {
     return this.db.transaction(() => {
       const live = this.get(id);
       if (!live || live.state !== "running" || live.epoch !== epoch) return null;
       const { summary, ...fields } = input, patch: Record<string, string | number | null> = {};
       let effect: typeof REPORT_EFFECTS[keyof typeof REPORT_EFFECTS] = REPORT_EFFECTS[input.status];
+      let startedDeployWatch = false;
       const approval = this.mergeApproval(id);
       if (input.status === "ready-to-merge" && approval !== null) patch.merge_approval = -1;
       if (input.status === "merged" && approval !== null && (opts?.deploy || approval !== 0 || live.watch)) {
@@ -616,7 +617,7 @@ export class CardStore {
         const config = opts?.deploy ?? live.watch?.config;
         if (config) {
           const watch: DeployWatch = { config, commit: input.commit, live: null, reason: "pending", endsAt: null, timeoutAt: Date.now() + config.timeoutMinutes * 60_000, evidence: "" };
-          patch.watch_json = JSON.stringify(watch); effect = "park";
+          patch.watch_json = JSON.stringify(watch); effect = "park"; startedDeployWatch = true;
         }
       }
       if (input.status === "watching") {
@@ -668,7 +669,7 @@ export class CardStore {
       } else if (input.pr || input.status === "in-review" || input.status === "working") {
         this.emit("card.updated", id, { card: updated });
       }
-      return { card: updated, unlocked };
+      return { card: updated, unlocked, startedDeployWatch };
     })();
   }
 

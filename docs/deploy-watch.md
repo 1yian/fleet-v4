@@ -2,8 +2,6 @@
 
 Set `deploy` on a repo in `fleet.yaml`, or use First Mate's `fleet setup update-repo --id <project> --deploy '<json>'`. Pass `null` to disable future watches. Existing watches keep the commands and deadlines they started with. Existing cards from before this feature finish under the old workflow.
 
-When Fleet accepts a worker's `merged` report for a repo with `deploy` configured, it fetches the base branch from `origin` and fast-forwards the managed checkout on the clone host, even if the worker ran on a different host. If the checkout is dirty, on another branch, or cannot be fast-forwarded, Fleet leaves it alone and records the failure on the card.
-
 The watch commands run in the managed checkout on its clone host. `liveVersion` must print a single deployed Git SHA; Fleet resolves it there and accepts only the landed commit or a descendant. Use read-only `health` and `smoke` commands that exit nonzero on failure. `timeoutMinutes` is measured from the merged report; `windowMinutes` starts when Fleet first confirms deployment and `endsAt` stays fixed for that watch. Both default to 30 minutes. Checks, waking reasons, and evidence resume from durable card state after a Fleet restart.
 
 ## Pre-landing failures and timeout resume
@@ -21,6 +19,8 @@ After the target lands, a health, smoke, or version failure wakes the same worke
 Only the owning mate may pass `--approve` on `fleet return <id>`. Escalated `ready-to-merge` or `regressed` cards stay approvable by the owning mate after being returned (using the current worker epoch's latest report, never stale reports from earlier attempts). Active merge approvals survive automatic worker retries and restarts, and clear on `merged` or any hold (including a fresh `ready-to-merge`).
 
 ## Fleet on maverick
+
+When an approved `merged` report starts a deployment watch for the managed `fleet-v4` project with `main` as its base, Fleet fetches `origin/main` and fast-forwards the checkout on the clone host, even when the worker ran on a replica. It checks that the checkout is clean and on `main` again after fetching. If the update fails, Fleet records the reason on the card for manual recovery. The report triggers one attempt; resuming the watch does not retry the update.
 
 After the new server is live, apply the checked-in project settings with:
 

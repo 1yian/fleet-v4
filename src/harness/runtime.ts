@@ -578,9 +578,9 @@ export class FleetRuntime {
           return fail(err instanceof Error ? err.message : String(err));
         }
         if (!result) return fail(`Card ${p.cardId} is no longer running for this worker.`);
-        const { card, unlocked } = result;
+        const { card, unlocked, startedDeployWatch } = result;
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
-        if (report.status === "merged" && repo?.deploy && this.configStore.isManagedRepo(repo)) {
+        if (startedDeployWatch && repo?.id === "fleet-v4" && repo.baseBranch === "main" && this.configStore.isManagedRepo(repo)) {
           const refresh = await fetchOriginBase(repo, this.homeHost(repo), true);
           if (!refresh.ok) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(refresh.reason)}` });
         }
