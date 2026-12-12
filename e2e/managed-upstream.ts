@@ -221,4 +221,11 @@ exec /bin/sh -c "$1"
   assert.deepEqual(git(replica, "remote", "get-url", "--push", "--all", "origin").split("\n"), [upstream, mirror]);
   assert.equal(git(replica, "rev-parse", "origin/main"), landed);
   console.log("PASS: Fleet protects managed checkouts, copies configured origin URLs verbatim, and preserves replicas on failed canonical origin reads.");
-} finally { await fleet.stop(); fleet.cards.close(); fixture.close(); }
+} finally {
+  await fleet.stop(); fleet.cards.close();
+  if (existsSync(join(review, "init-ready"))) {
+    writeFileSync(join(review, "init-release"), "");
+    for (let i = 0; i < 60 && !existsSync(join(review, "late-writes")); i++) await Bun.sleep(100);
+  }
+  fixture.close();
+}

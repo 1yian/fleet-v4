@@ -77,8 +77,8 @@ export class DiagnosticsEngine {
     const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now(), probedAt: number[] = [now];
     let own = 0;
     for (const host of cfg.hosts) {
-      const cached = this.cached(host.id), refreshable = !host.sshTarget || host.enabled, setup = Boolean(opts?.setupReview && host.enabled);
-      if (opts?.probeRemoteHosts || setup || (refreshable && (!cached || now - cached.checkedAt >= 30_000))) {
+      const cached = this.cached(host.id), refreshable = !host.sshTarget, setup = Boolean(opts?.setupReview && host.enabled);
+      if (opts?.probeRemoteHosts || setup || (!cached && (!host.sshTarget || host.enabled)) || (refreshable && cached && now - cached.checkedAt >= 30_000)) {
         const observation = { stamp: sweep, signature: this.signatureIn(cfg, host.id) };
         if (observation.signature !== this.signatureOf(host.id)) continue;
         const connection = await probeHost(host);
