@@ -129,7 +129,7 @@ export function useSidebarToggle(theme: "dark" | "light") {
     </div>
   ) : null;
 
-  return { collapsed, toggle, collapse: collapsed ? undefined : toggle, context, overlay };
+  return { collapsed, toggle, context, overlay };
 }
 
 export function SidebarOpenButton() {

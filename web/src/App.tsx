@@ -195,7 +195,7 @@ export function App() {
               <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
             </div>
           </div>
-          <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={sidebarToggle.collapse} />
+          <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={sidebarToggle.toggle} />
           {mobileNavOpen && (
             <dialog ref={mobileDrawer} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }} onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }} className="fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none overflow-hidden bg-[var(--bg-sidebar)] text-[var(--text-primary)] backdrop:bg-black/45">
               <Sidebar {...sharedSidebarProps} onCollapse={() => setMobileNavOpen(false)} mobile onOpenPalette={() => { setMobileNavOpen(false); setPaletteOpen(true); }} />
