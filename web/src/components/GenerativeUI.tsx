@@ -6,22 +6,21 @@ import type { CanvasAnnotation, CanvasMeta, CardAction } from "../types.ts";
 import { fleetOpenUiLibrary } from "./openuiLibrary.tsx";
 import { AnnotateToggle, AnnotationsTray, useDomAnnotator, usePinComposer, useReview, type PendingPin, type Review } from "./annotationSurface.tsx";
 
-export type Feedback = { annotations: CanvasAnnotation[]; reply?: string; uiState: Record<string, unknown> };
+type UiState = Record<string, unknown>;
+type StateProps = { uiState: UiState; onStateChange: (patch: UiState) => void };
 
 interface Props {
   openui?: string;
   canvas?: CanvasMeta;
-  uiState?: Record<string, unknown>;
-  onStateChange?: (patch: Record<string, unknown>) => void;
   annotatable?: boolean;
   targetMateLabel?: string;
   title?: string;
-  onIterate?: (payload: Feedback) => Promise<void>;
+  onIterate?: (payload: { annotations: CanvasAnnotation[]; reply?: string; uiState: UiState }) => Promise<void>;
 }
 
 interface Decision {
   actions: readonly CardAction[];
-  onResolve?: (actionId: string | undefined, payload: Feedback) => Promise<void>;
+  onResolve?: (actionId: string | undefined, note: string) => Promise<void>;
   onPinRequest: (pin: PendingPin) => void;
   onAnnotateModeChange: (next: boolean) => void;
 }
@@ -77,16 +76,15 @@ export function DecisionButtons({ actions, busy, count, onAction, todo, modal, s
 
 const currentTheme = () => (typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light");
 
-function CanvasIframe({
-  canvas, version, channel, annotateEnabled, pins, uiState, expanded, inactive,
-  onPinRequest, onPinFocus, onStatePatch, revealPinRef,
-}: {
-  revealPinRef: Ref<(selector: string) => void>;
+function CanvasIframe(props: StateProps & {
   canvas: CanvasMeta; version: number; channel: string; annotateEnabled: boolean;
   pins: Array<CanvasAnnotation & { num: number }>;
-  uiState: Record<string, unknown>; expanded: boolean; inactive: boolean;
-  onPinRequest: (pin: PendingPin) => void; onPinFocus: (id: string) => void; onStatePatch: (patch: Record<string, unknown>) => void;
+  expanded: boolean; inactive: boolean;
+  revealPinRef: Ref<(selector: string) => void>;
+  onPinRequest: (pin: PendingPin) => void;
+  onPinFocus: (id: string) => void;
 }) {
+  const { canvas, version, channel, annotateEnabled, pins, expanded, inactive, revealPinRef } = props;
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number | null>(260);
   const sizing = useRef<{ pending?: { height: number; from: string; width: number }; rejected?: string }>({});
@@ -94,8 +92,8 @@ function CanvasIframe({
   const [initialTheme] = useState(currentTheme);
   const mode = expanded ? "expanded" : "inline";
   const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}&mediaGate=1`;
-  const latestRef = useRef({ annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch });
-  latestRef.current = { annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch };
+  const latestRef = useRef(props);
+  latestRef.current = props;
 
   const post = (msg: Record<string, unknown>) => { iframeRef.current?.contentWindow?.postMessage({ ...msg, channel }, "*"); };
   useImperativeHandle(revealPinRef, () => (selector: string) => post({ type: "fleet:scroll-pin", selector }), [channel]);
@@ -104,7 +102,8 @@ function CanvasIframe({
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | undefined;
       if (!d || d.channel !== channel || ev.source !== iframeRef.current?.contentWindow) return;
-      if (d.type === "fleet:media-startup") post({ type: "fleet:media-startup", inactive: latestRef.current.inactive });
+      const latest = latestRef.current;
+      if (d.type === "fleet:media-startup") post({ type: "fleet:media-startup", inactive: latest.inactive });
       if (!expanded && d.type === "fleet:resize" && typeof d.height === "number" && typeof d.viewportHeight === "number" && typeof d.viewportWidth === "number") {
         const { viewportHeight, viewportWidth } = d;
         const nextHeight = Math.min(20_000, Math.max(140, Math.ceil(d.height)));
@@ -125,20 +124,20 @@ function CanvasIframe({
       }
       if (d.type === "fleet:ready") {
         setReady(true);
-        post({ type: "fleet:media-inactive", inactive: latestRef.current.inactive });
+        post({ type: "fleet:media-inactive", inactive: latest.inactive });
         post({ type: "fleet:theme", theme: currentTheme() });
-        post({ type: "fleet:init-state", state: latestRef.current.uiState });
-        post({ type: "fleet:annotate-mode", enabled: latestRef.current.annotateEnabled });
-        post({ type: "fleet:pins", pins: latestRef.current.pins });
+        post({ type: "fleet:init-state", state: latest.uiState });
+        post({ type: "fleet:annotate-mode", enabled: latest.annotateEnabled });
+        post({ type: "fleet:pins", pins: latest.pins });
       }
-      if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") latestRef.current.onStatePatch(d.patch as Record<string, unknown>);
-      if (!latestRef.current.annotateEnabled) return;
+      if (d.type === "fleet:state" && d.patch && typeof d.patch === "object") latest.onStateChange(d.patch as UiState);
+      if (!latest.annotateEnabled) return;
       if (d.type === "fleet:pin-request") {
         const rect = iframeRef.current?.getBoundingClientRect();
         const anchor = rect && typeof d.clientX === "number" && typeof d.clientY === "number"
           ? { x: rect.left + d.clientX, y: rect.top + d.clientY }
           : rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
-        latestRef.current.onPinRequest({
+        latest.onPinRequest({
           source: "canvas",
           version,
           targetLabel: String(d.targetLabel || "Canvas"),
@@ -147,7 +146,7 @@ function CanvasIframe({
           anchor,
         });
       }
-      if (d.type === "fleet:pin-focus" && typeof d.id === "string") latestRef.current.onPinFocus(d.id);
+      if (d.type === "fleet:pin-focus" && typeof d.id === "string") latest.onPinFocus(d.id);
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
@@ -182,19 +181,24 @@ function CanvasIframe({
   );
 }
 
-export function GenerativeUI(props: Props) {
+export function GenerativeUI({ uiState = {}, onStateChange, ...props }: Props & Partial<StateProps>) {
   const review = useReview(props.canvas);
-  return <Visuals {...props} review={review} />;
+  const [localState, setLocalState] = useState(uiState);
+  const mergedState = useMemo(() => ({ ...uiState, ...localState }), [uiState, localState]);
+  const patchState = (patch: UiState) => {
+    setLocalState((prev) => ({ ...prev, ...patch }));
+    onStateChange?.(patch);
+  };
+  return <Visuals {...props} review={review} uiState={mergedState} onStateChange={patchState} />;
 }
 
 export function Visuals({
-  openui, canvas, uiState = {}, onStateChange, annotatable = true, hidden = false,
+  openui, canvas, uiState, onStateChange, annotatable = true, hidden = false,
   targetMateLabel = "First Mate", title, onIterate, decision, review,
-}: Props & { review: Review; decision?: Decision; hidden?: boolean }) {
+}: Props & StateProps & { review: Review; decision?: Decision; hidden?: boolean }) {
   const baseChannel = useId();
   const { pins, setPins, setFocusedPinId, inlineRevealPin, modalRevealPin, annotateMode, expanded, setExpanded, activeVersion } = review;
   const { composer, requestPin, cancelPin } = usePinComposer(review);
-  const [localState, setLocalState] = useState(uiState);
   const [generalReply, setGeneralReply] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
@@ -202,12 +206,6 @@ export function Visuals({
   useEffect(() => {
     if (expanded || hidden) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
   }, [expanded, hidden]);
-
-  const mergedState = useMemo(() => ({ ...uiState, ...localState }), [uiState, localState]);
-  const handleStatePatch = (patch: Record<string, unknown>) => {
-    setLocalState((prev) => ({ ...prev, ...patch }));
-    onStateChange?.(patch);
-  };
 
   const onResolve = decision?.onResolve;
   const canSendFeedback = Boolean(onResolve || onIterate);
@@ -229,9 +227,9 @@ export function Visuals({
     setBusy(true);
     setFeedbackSent(null);
     try {
-      const payload = { annotations: pins, reply: generalReply.trim() || undefined, uiState: mergedState };
-      if (onResolve) await onResolve(actionId, payload);
-      else if (onIterate) await onIterate(payload);
+      const note = generalReply.trim();
+      if (onResolve) await onResolve(actionId, note);
+      else if (onIterate) await onIterate({ annotations: pins, reply: note || undefined, uiState });
       setPins([]);
       setGeneralReply("");
       if (onResolve) setExpanded(false);
@@ -255,8 +253,8 @@ export function Visuals({
             <Renderer
               response={openui}
               library={fleetOpenUiLibrary}
-              initialState={mergedState}
-              onStateUpdate={handleStatePatch}
+              initialState={uiState}
+              onStateUpdate={onStateChange}
             />
           </div>
         )}
@@ -269,13 +267,13 @@ export function Visuals({
               channel={`${baseChannel}-${fullscreen ? "full" : "inline"}`}
               annotateEnabled={annotateActive && !inactive}
               pins={annotateActive ? numberedCanvasPins : []}
-              uiState={mergedState}
+              uiState={uiState}
               expanded={fullscreen}
               inactive={inactive}
               onPinRequest={handlePinRequest}
               onPinFocus={setFocusedPinId}
               revealPinRef={fullscreen ? modalRevealPin : inlineRevealPin}
-              onStatePatch={handleStatePatch}
+              onStateChange={onStateChange}
             />
           </div>
         )}
@@ -283,7 +281,7 @@ export function Visuals({
     );
   };
 
-  const hasInteractiveState = Object.keys(mergedState).length > 0;
+  const hasInteractiveState = Object.keys(uiState).length > 0;
   const showAnnotationDetails = annotateActive || pins.length > 0;
 
   const modal = expanded && !hidden && typeof document !== "undefined" && createPortal(
@@ -328,7 +326,7 @@ export function Visuals({
                 {hasInteractiveState && (
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
                     <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1">Interactive state</div>
-                    <pre className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-all">{JSON.stringify(mergedState, null, 2)}</pre>
+                    <pre className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-all">{JSON.stringify(uiState, null, 2)}</pre>
                   </div>
                 )}
               </div>

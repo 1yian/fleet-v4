@@ -7,7 +7,7 @@ import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
-import { DecisionButtons, RevisionButtons, Visuals, type Feedback } from "./GenerativeUI.tsx";
+import { DecisionButtons, RevisionButtons, Visuals } from "./GenerativeUI.tsx";
 import { AnnotateToggle, AnnotationsTray, useDomAnnotator, usePinComposer, useReview } from "./annotationSurface.tsx";
 import { usePresence } from "./ui.tsx";
 
@@ -60,23 +60,22 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const feedbackPending = annotations.length > 0 || !!pinComposer;
   useEffect(() => { onFeedbackPendingChange?.(feedbackPending); }, [feedbackPending, onFeedbackPendingChange]);
 
-  const handleAction = async (actionId?: string, override?: Feedback) => {
+  const handleAction = async (actionId?: string, modalNote?: string) => {
     if (busy || draft.uploading) return;
     setBusy(true);
     try {
-      const pins = override?.annotations ?? annotations;
       await onResolve(card.id, {
         promptId: card.cardUi?.promptId,
         actionId,
         mode: "resolve",
         attachments: draft.files?.map((f) => f.id),
-        reply: override?.reply ?? (reply.trim() || undefined),
-        uiState: override?.uiState ?? localUiState,
-        ...(pins.length ? { annotations: pins } : {}),
+        reply: modalNote || reply.trim() || undefined,
+        uiState: localUiState,
+        ...(annotations.length ? { annotations } : {}),
       });
       setPins([]);
       cancelPin();
-      if (!override) setReply("", draft, { files: [] });
+      if (modalNote === undefined) setReply("", draft, { files: [] });
     } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
