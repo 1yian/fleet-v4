@@ -158,6 +158,7 @@ try {
   await page.waitForText("Needs you (2)");
   await page.clickText("main article button", choice);
   await page.waitForText("Needs you (1)");
+  await page.clickText("main article h3", rolloutTitle);
   await page.fill('input[aria-label="Decision reply"]', direction);
   await page.clickText("main article button[type=submit]", "Send");
   await page.waitForText("Nothing waiting on you");

@@ -193,6 +193,12 @@ try {
   assert.equal(revealHits, 0, "Rendering the card must NOT prefetch the secret link");
   assert(!(await page.content()).includes(linkToken), "Rendered DOM must never contain the secret URL");
 
+  await cardArticle.getByRole("button", { name: "Open", exact: true }).click();
+  assert.equal(await cardArticle.getByRole("button", { name: "Approve" }).count(), 0, "Expanded secret to-do card must not show Approve");
+  assert.equal(await cardArticle.getByRole("button", { name: "Decline" }).count(), 0, "Expanded secret to-do card must not show Decline");
+  assert.equal(revealHits, 0, "Expanding the card must NOT prefetch the secret link");
+  assert(!(await page.content()).includes(linkToken), "Expanded DOM must never contain the secret URL");
+
   const [revealTab] = await Promise.all([
     context.waitForEvent("page"),
     cardArticle.getByRole("button", { name: "Open link" }).click(),
@@ -269,6 +275,7 @@ try {
   assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting");
   const blockedArticle = page.getByRole("article", { name: blockedSecretTitle, exact: true });
   await blockedArticle.waitFor();
+  await blockedArticle.getByRole("button", { name: "Open", exact: true }).click();
   await blockedArticle.getByLabel("Decision reply").fill("Link expired, send another.");
   await blockedArticle.getByRole("button", { name: "Send" }).click();
   await page.getByText("Nothing waiting on you").waitFor();
@@ -288,6 +295,7 @@ try {
   assert.match(retryEmit.stdout, /status: surfaced/u, "Reissuing a manual task after an expired-link reply must not be bounced by the repeat gate");
   assert.equal(runtime.cards.get(blockedCard.id)?.holder, "captain");
   assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting");
+  await blockedArticle.getByRole("button", { name: "Open", exact: true }).click();
   await blockedArticle.locator('input[type="password"]').fill("backup-webhook-secret-value");
   await blockedArticle.getByRole("button", { name: "Save secret" }).click();
   await page.getByText("Nothing waiting on you").waitFor();

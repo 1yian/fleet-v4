@@ -137,6 +137,13 @@ export function installFauxE2eProviders(models: MutableModels, { workerCommit = 
             else if (task.startsWith("Trace intermittent deadlocks")) choice = "deep";
             else if (task.startsWith("Fix a typo")) { choice = "quick"; if (task.includes("maybe")) confidence = 0.59; }
             else choice = "default";
+          } else if (keys.includes("approve") && keys.includes("reply") && keys.includes("view") && keys.includes("task")) {
+            const titleText = String(ctx.state?.["title"] ?? "").toLowerCase();
+            const actionText = String(ctx.state?.["primaryAction"] ?? "").toLowerCase();
+            if (ctx.state?.["hasTodo"]) choice = "task";
+            else if (titleText.includes("choose") || titleText.includes("which") || titleText.includes("question") || titleText.includes("reply")) choice = "reply";
+            else if (ctx.state?.["hasVisual"] && !actionText.includes("approve") && !titleText.includes("approve")) choice = "view";
+            else choice = "approve";
           } else if (keys.includes("ignore") && keys.includes("wake")) choice = stateStr.includes("Routine noise") ? "ignore" : wakeChoice;
           else if (keys.includes("dropped") && keys.includes("waiting")) choice = staleChoice;
           else choice = keys.includes("new") ? (repeatChoice?.(ctx.state) ?? "new") : (keys[0] ?? "");
