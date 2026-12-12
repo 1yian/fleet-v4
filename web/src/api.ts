@@ -57,7 +57,7 @@ export const api = {
   getCardDiff: (cardId: string) => req<{ diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null }>(`/api/cards/${enc(cardId)}/diff`),
   getWorkerTrace: (cardId: string, through: number) => req<{ cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null }>(`/api/cards/${enc(cardId)}/trace?through=${through}`),
   sendCardMessage: (cardId: string, text: string, attachments?: string[]) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/messages`, { text, attachments }),
-  sendCardDecision: (cardId: string, promptId: string, reply: string, attachments?: string[], annotations?: CanvasAnnotation[]) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/resolve`, { promptId, reply, attachments, ...(annotations?.length ? { annotations } : {}) }, `/api/cards/${enc(cardId)}/messages`),
+  sendCardDecision: (cardId: string, promptId: string, reply: string, attachments?: string[], annotations?: CanvasAnnotation[], uiState?: Record<string, unknown>) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/resolve`, { promptId, reply, attachments, ...(annotations?.length ? { annotations } : {}), ...(uiState && Object.keys(uiState).length ? { uiState } : {}) }, `/api/cards/${enc(cardId)}/messages`),
   stopCard: (cardId: string) => send<{ ok: boolean }>("POST", `/api/cards/${enc(cardId)}/stop`),
   replyCard: (cardId: string, text: string, attachments?: string[]) => send<{ entry: EntryRecord; card: Card }>("POST", `/api/cards/${enc(cardId)}/reply`, { text, attachments }),
   assignCardInitiative: (cardId: string, initiativeId: string | null) => send<{ card: Card }>("PATCH", `/api/cards/${enc(cardId)}/initiative`, { initiativeId }),

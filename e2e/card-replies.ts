@@ -640,16 +640,17 @@ try {
   const pinCard = fixture.runtime.cards.create({ mate: "firstmate", title: pinTitle, body: pinSummary, state: "held", holder: "captain", cardUi: { summary: pinSummary, actions: [], uiState: {} } });
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", pinTitle);
-  await page.clickText("main article button", "Inspect");
   await page.clickText("main article p", pinSummary);
   await page.waitForSelector('input[aria-label="Annotation comment"]');
   await page.fill('input[aria-label="Annotation comment"]', pinComment);
   await page.clickText("button", "Add pin");
   await page.waitForText(pinComment);
+  await page.clickText("main article button", "Inspect");
+  await page.waitForText(pinComment);
   await page.fill('textarea[aria-label="Send decision to First Mate"]', pinNote);
   await page.clickText('main button[aria-label="Send message"]', "");
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${pinCard.id} `) && text.includes(pinComment) && text.endsWith(pinNote)), "First Mate receives the pins with the detail composer reply");
-  assert.equal((fixture.runtime.cards.listEntries(pinCard.id).find((entry) => entry.kind === "decision")?.meta?.annotations as unknown[] | undefined)?.length, 1, "The detail composer decision keeps the pending pin");
+  assert.equal((fixture.runtime.cards.listEntries(pinCard.id).find((entry) => entry.kind === "decision")?.meta?.annotations as unknown[] | undefined)?.length, 1, "A pin added in the Inbox survives into the detail composer decision");
   const targetCard = fixture.runtime.cards.create({ mate: "firstmate", title: targetTitle, body: "Confirm the target.", state: "held", holder: "captain", cardUi: {
     actions: [{ id: "confirm", label: targetLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: { $target: "staging" },
     openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',
@@ -658,9 +659,12 @@ try {
   await page.clickText("main article h3", targetTitle);
   await page.clickText("main article button", "Inspect");
   await page.waitForText(targetLabel);
-  assert.equal((await patchForm(targetCard.id, { $target: "production" }, targetCard.cardUi?.promptId)).status, 200);
+  await page.clickText("main article button", "production");
+  await waitUntil(() => fixture!.runtime.cards.get(targetCard.id)?.cardUi?.uiState["$target"] === "production", "The first tab saves its form edit");
+  await Bun.sleep(300);
+  assert.equal((await patchForm(targetCard.id, { $target: "staging" }, targetCard.cardUi?.promptId)).status, 200);
   await page.clickText("main article button", targetLabel);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${targetCard.id} `) && text.includes('Interactive state: {"$target":"production"}')), "A stale tab's untouched form does not overwrite the other tab's saved value");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${targetCard.id} `) && text.includes('Interactive state: {"$target":"staging"}')), "A saved edit is not replayed over the other tab's newer saved value");
   const oldPrompt = newVisual.cardUi?.promptId;
   assert.equal((await patchForm(detailCard.id, { note: "already-consumed" }, oldPrompt)).status, 400);
   const staleReply = { promptId: oldPrompt, reply: "Do not forward this stale answer." };

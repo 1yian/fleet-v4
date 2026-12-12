@@ -100,8 +100,8 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
     if (isExpanded) setMounted(true);
   }, [isExpanded]);
 
-  const { draft } = useComposerDraft(decisionDraftKey(card));
-  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading;
+  const { draft } = useComposerDraft(decisionDraftKey(card.id, card.cardUi?.promptId));
+  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading || !!draft.pins?.length || Object.keys(draft.edits ?? {}).length > 0;
   const eligibleAction = quickResolveAction(card.cardUi);
   const quickAction = snoozedTab || hasDraft || feedbackPending ? null : eligibleAction;
   const icon = snoozedTab || quickAction !== eligibleAction ? undefined : card.cardUi?.rowIcon;
