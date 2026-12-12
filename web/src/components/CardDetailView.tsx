@@ -264,13 +264,13 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <p key="transcript-status" role="status" className="text-center text-[13px] text-[var(--text-muted)]">{notice}</p> });
   }
   if (isCaptainHeld) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.cardUi?.promptId ?? card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   } else if (card.cardUi?.openui || card.cardUi?.canvas) {
     inlineItems.push({
       ts: Number.MAX_SAFE_INTEGER,
       element: (
         <GenerativeUI
-          key={card.cardUi.promptId ?? `${card.id}-ui`}
+          key={`${card.id}-ui`}
           openui={card.cardUi.openui}
           canvas={card.cardUi.canvas}
           uiState={card.cardUi.uiState}

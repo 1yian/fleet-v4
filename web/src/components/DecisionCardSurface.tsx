@@ -1,5 +1,5 @@
 import { decisionActions } from "../../../src/board/decisionActions.ts";
-import { useContext, useEffect, useId, useMemo, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, CheckSquare, Clock, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip } from "lucide-react";
 import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
@@ -32,7 +32,14 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
 
 export const decisionDraftKey = (cardId: string, promptId?: string): `card:${string}` => `card:${cardId}:${promptId ?? ""}:decision`;
 
-export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy, onFeedbackPendingChange }: Props) {
+export function DecisionCardSurface(props: Props) {
+  const [expanded, setExpanded] = useState(false);
+  return <DecisionPrompt key={decisionDraftKey(props.card.id, props.card.cardUi?.promptId)} {...props} viewer={{ expanded, setExpanded }} />;
+}
+
+function DecisionPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy, onFeedbackPendingChange, viewer }: Props & { viewer: { expanded: boolean; setExpanded: (expanded: boolean) => void } }) {
+  const activePrompt = useRef(false);
+  useLayoutEffect(() => { activePrompt.current = true; return () => { activePrompt.current = false; }; }, []);
   const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(decisionDraftKey(card.id, card.cardUi?.promptId)), { draft } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
@@ -54,7 +61,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
       };
     }), () => {});
   };
-  const review = useReview(card.cardUi?.canvas, { pins: draft.pins ?? [], onChange: (next) => composer.patch(() => ({ pins: next.length ? next : undefined })), version: draft.version, onVersionChange: (version) => composer.patch(() => ({ version: version === card.cardUi?.canvas?.version ? undefined : version })) });
+  const review = useReview(card.cardUi?.canvas, { pins: draft.pins ?? [], onChange: (next) => composer.patch(() => ({ pins: next.length ? next : undefined })), version: draft.version, onVersionChange: (version) => composer.patch(() => ({ version: version === card.cardUi?.canvas?.version ? undefined : version })), viewer });
   const { pins: annotations, annotateMode, setAnnotateMode, expanded, setExpanded } = review;
   const { composer: pinComposer, requestPin, cancelPin } = usePinComposer(review);
   const snoozePresence = usePresence(showSnooze, 150);
@@ -100,7 +107,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
       });
       cancelPin();
       composer.patch(() => ({ text: "", files: [], pins: undefined }));
-      setExpanded(false);
+      if (activePrompt.current) setExpanded(false);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Could not send the decision. Reload the card and try again.");
     } finally { setBusy(false); }

@@ -247,7 +247,9 @@ try {
   await page.waitForText("v2");
   console.log("PASS: Live canvas revision v2 pushed via AXI and reflected in UI.");
 
-  assert(await page.eval<boolean>(`!document.body.innerText.includes("Send 2 annotations")`), "A revised visual replaces the prompt, so unsent pins on the old one are gone");
+  await page.waitForSelector('div[role="dialog"] iframe[title$="v2"]');
+  assert(await page.eval<boolean>(`!document.body.innerText.includes("Send 2 annotations")`), "The expanded viewer stays open, but unsent pins on the old prompt are gone");
+  await page.clickText('div[role="dialog"] button', "Close");
   await page.clickText('button[role="switch"]', "Annotate");
   await page.waitForText("Click anything or highlight text to annotate");
   await page.clickText("[data-fleet-openui] h3", "Rollout Metrics");

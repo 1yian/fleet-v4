@@ -34,7 +34,7 @@ type FleetNav = Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">;
 type DecisionHandlers = Pick<ChatProps, "onResolveCard" | "onSnoozeCard" | "onUnsnoozeCard" | "onCardUiState" | "onOpenCard">;
 type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
 const renderDecisionCard = (d: ResolvedDecision, h: DecisionHandlers) => (
-  <DecisionCardSurface key={`decision-${d.seq}-${d.card.cardUi?.promptId ?? ""}`} card={d.card} resolved={d.resolved} onResolve={h.onResolveCard!} onSnooze={h.onSnoozeCard!} onUnsnooze={h.onUnsnoozeCard} onUiStateChange={h.onCardUiState!} onOpenCard={h.onOpenCard} />
+  <DecisionCardSurface key={`decision-${d.seq}`} card={d.card} resolved={d.resolved} onResolve={h.onResolveCard!} onSnooze={h.onSnoozeCard!} onUnsnooze={h.onUnsnoozeCard} onUiStateChange={h.onCardUiState!} onOpenCard={h.onOpenCard} />
 );
 const fmtDur = (ms?: number) => (!ms || ms < 100 ? "<0.1s" : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
 const chatTime = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
