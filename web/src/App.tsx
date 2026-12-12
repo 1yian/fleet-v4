@@ -180,7 +180,7 @@ export function App() {
   };
 
   return (
-    <BoardCardStatus.Provider value={boardCardStatus(data.cards, new Set(data.config.lanes.map((l) => l.id)))}>
+    <BoardCardStatus.Provider value={boardCardStatus(new Set(data.config.lanes.map((l) => l.id)))}>
       <DeferringCards.Provider value={deferring}>
       <SidebarToggleContext.Provider value={sidebarToggle.context}>
         <div className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">

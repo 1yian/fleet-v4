@@ -22,10 +22,10 @@ const labelStyles: Partial<Record<CardStatus, { color: string; bg: string }>> = 
   "ready-to-merge": { color: "var(--ok)", bg: "var(--ok-soft)" },
 };
 
-export function CardStatusGlyph({ status, decorative, rollup, label = CARD_STATUS_LABELS[status], className = "" }: { status: CardStatus; decorative?: boolean; rollup?: boolean; label?: string; className?: string }) {
-  const desc = `${rollup ? "Most urgent card: " : ""}${label}`;
+export function CardStatusGlyph({ status, decorative }: { status: CardStatus; decorative?: boolean }) {
+  const desc = CARD_STATUS_LABELS[status];
   return (
-    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={`inline-block shrink-0 align-text-bottom ${className}`} style={{ color: tones[status] ?? "var(--text-muted)" }} role={decorative ? undefined : "img"} aria-hidden={decorative} aria-label={decorative ? undefined : desc}>
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="inline-block shrink-0 align-text-bottom" style={{ color: tones[status] ?? "var(--text-muted)" }} role={decorative ? undefined : "img"} aria-hidden={decorative} aria-label={decorative ? undefined : desc}>
       <title>{desc}</title>{shapes[status]}
     </svg>
   );

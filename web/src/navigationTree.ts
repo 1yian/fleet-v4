@@ -1,22 +1,21 @@
-import { cardStatus, STATUS_URGENCY, type CardStatus } from "./cardStatus.ts";
+import { cardStatus, type CardStatus } from "./cardStatus.ts";
 import type { Card, LaneConfig, RepoConfig } from "./types.ts";
 
-type TreeCard = Pick<Card, "id" | "mate" | "title" | "state" | "holder" | "snoozeUntil" | "needs" | "project" | "host" | "createdAt" | "updatedAt" | "branchFrom" | "createdBy" | "workerStatus" | "watch">;
-export interface Prerequisite { id: string; title: string; exists: boolean; problem?: "canceled" | "failed"; }
+interface Prerequisite { id: string; title: string; exists: boolean; problem?: "canceled"; }
 export interface NavNode {
-  key: string; title: string; card?: TreeCard; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
+  key: string; title: string; card?: Card; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
   inlineProject?: { key: string; id: string | null; hostId?: string };
-  children: NavNode[]; cardCount: number; closedCount: number; status?: CardStatus;
+  children: NavNode[]; status?: CardStatus;
   prerequisites?: Prerequisite[]; rail?: { depth: number; through: readonly number[]; incoming?: "straight" | "branch" | "end"; outgoing: boolean };
 }
 
 export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
-const rowRank = (n: NavNode) => (n.status === "running" ? 0 : n.status === "captain" ? 1 : n.card && isClosed(n.card) ? 3 : 2);
+const rowRank = (n: NavNode) => (n.status === "running" ? 0 : n.status === "captain" ? 1 : 2);
 const compareCards = (a: NavNode, b: NavNode) => rowRank(a) - rowRank(b) || a.card!.createdAt - b.card!.createdAt || a.key.localeCompare(b.key);
 
 function orderRows(rows: NavNode[]): NavNode[] {
   const owner = new Map<string, NavNode>();
-  const outgoing = new Map<NavNode, NavNode[]>(), incoming = new Map<NavNode, number>(), railChildren = new Map<NavNode, NavNode[]>();
+  const outgoing = new Map<NavNode, NavNode[]>(), incoming = new Map<NavNode, number>();
   for (const row of rows) {
     outgoing.set(row, []); incoming.set(row, 0);
     if (row.card) owner.set(row.card.id, row);
@@ -27,10 +26,6 @@ function orderRows(rows: NavNode[]): NavNode[] {
       const parent = owner.get(id);
       if (!parent) continue;
       outgoing.get(parent)!.push(row); incoming.set(row, incoming.get(row)! + 1);
-      if (row.prerequisites?.length === 1 && parent !== row) {
-        const children = railChildren.get(parent) ?? [];
-        children.push(row); railChildren.set(parent, children);
-      }
     }
   }
   const ordered: NavNode[] = [], remaining = new Set(sorted);
@@ -42,7 +37,8 @@ function orderRows(rows: NavNode[]): NavNode[] {
     if (!next) return ordered.concat([...remaining]);
     remaining.delete(next); ordered.push(next);
     for (const child of outgoing.get(next)!) incoming.set(child, incoming.get(child)! - 1);
-    const children = railChildren.get(next) ?? [], depth = branch?.depth ?? 0, through = branch?.through ?? [];
+    const children = outgoing.get(next)!.filter((child) => child.prerequisites?.length === 1);
+    const depth = branch?.depth ?? 0, through = branch?.through ?? [];
     if (branch || children.length) next.rail = { depth, through, incoming: branch?.incoming, outgoing: children.length > 0 };
     if (children.length) {
       const childThrough = branch?.incoming === "branch" ? [...through, depth - 1] : through;
@@ -66,10 +62,10 @@ function orderWithHistory(rows: NavNode[]): NavNode[] {
 }
 
 export function navigationTree(
-  lanes: readonly LaneConfig[], cards: readonly TreeCard[],
+  lanes: readonly LaneConfig[], cards: readonly Card[],
   repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed = false,
 ) {
-  const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], cardCount: 0, closedCount: 0, ...extra });
+  const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], ...extra });
   const root = mk("workspace", "Workspace"), mates = new Map<string, NavNode>([["firstmate", root]]);
   for (const lane of lanes) if (!mates.has(lane.id)) mates.set(lane.id, mk(`mate:${lane.id}`, lane.name, { lane }));
   const parents = new Map<NavNode, NavNode>();
@@ -84,12 +80,9 @@ export function navigationTree(
 
   const projectsByMate = new Map<NavNode, Map<string | null, NavNode>>();
   const reposById = new Map(repos.map((r) => [r.id, r]));
-  const cardsById = new Map<string, TreeCard>();
+  const cardsById = new Map<string, Card>();
   for (const c of cards) { const prev = cardsById.get(c.id); if (!prev || c.updatedAt >= prev.updatedAt) cardsById.set(c.id, c); }
   const now = Date.now(), laneIds = new Set(lanes.map((l) => l.id));
-  const cardRow = (c: TreeCard) => mk(`card:${c.id}`, c.title, {
-    card: c, cardCount: 1, closedCount: Number(isClosed(c)), status: cardStatus(c, now, laneIds),
-  });
   for (const c of cardsById.values()) {
     const closed = isClosed(c);
     if (closed && !showClosed) continue;
@@ -101,7 +94,7 @@ export function navigationTree(
       const repo = c.project === null ? undefined : reposById.get(c.project), mateId = mate.lane?.id ?? "firstmate";
       projects.set(c.project, group = mk(`project:${JSON.stringify([mateId, c.project])}`, repo?.name ?? c.project ?? "No project", { project: { id: c.project, mateId, hostId: repo?.hostId } }));
     }
-    const leaf = cardRow(c);
+    const leaf = mk(`card:${c.id}`, c.title, { card: c, status: cardStatus(c, now, laneIds) });
     if (!closed) {
       leaf.prerequisites = [...new Set(c.needs)].flatMap((id): Prerequisite[] => {
         const need = cardsById.get(id);
@@ -126,16 +119,5 @@ export function navigationTree(
     const unassigned = groups.get(null);
     if (unassigned) mate.children.push(unassigned);
   }
-  const rollup = (n: NavNode) => {
-    let status = n.status;
-    for (const child of n.children) {
-      const cs = rollup(child);
-      n.cardCount += child.cardCount; n.closedCount += child.closedCount;
-      if (cs && (!status || STATUS_URGENCY[cs] > STATUS_URGENCY[status])) status = cs;
-    }
-    if (!n.card) n.status = status;
-    return status;
-  };
-  rollup(root);
   return root;
 }
