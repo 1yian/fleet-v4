@@ -270,7 +270,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/snooze$/u, async ({ req, m }) => { const b = await readJson<{ snoozeUntil?: number | null; reason?: string }>(req), c = runtime.cards.snooze(dec(m), b.snoozeUntil ?? null, b.reason); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/unsnooze$/u, ({ m }) => { const c = runtime.cards.unsnooze(dec(m)); return c ? json({ card: c }) : notFound("Card not found"); }],
-    ["PATCH", /^\/api\/cards\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const c = runtime.cards.updateUiState(dec(m), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {}); return c ? json({ card: c }) : notFound("Card not found"); }],
+    ["PATCH", /^\/api\/cards\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const b = await readJson<{ patch?: Record<string, unknown>; promptId?: string }>(req), c = runtime.updateCardUiState(dec(m), b.patch ?? {}, b.promptId); return c ? json({ card: c }) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/cancel$/u, async ({ req, m }) => { const r = runtime.cards.cancelCard(dec(m), (await readJson<{ reason?: string }>(req)).reason ?? "Canceled by captain", "captain"); return r ? json(r) : notFound("Card not found"); }],
     ["POST", /^\/api\/cards\/([^/]+)\/attachments$/u, async ({ req, m }) => {
       const id = dec(m), b = await readJson<{ name?: string; mime?: string; mimeType?: string; contentBase64?: string }>(req);

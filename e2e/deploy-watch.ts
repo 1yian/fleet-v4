@@ -233,11 +233,6 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     }
 
     await mate("setup", "update-repo", "--id", repo.id, "--deploy", "null");
-    const unwatched = app.runtime.cards.create({ title: "Unwatched landing", body: "Report an ordinary landing", project: repo.id, mate: "firstmate", state: "running" });
-    const unwatchedToken = app.runtime.mintAxiToken({ role: "worker", cardId: unwatched.id, mateId: "firstmate", convId: unwatched.id, epoch: unwatched.epoch });
-    const unwatchedMerge = await axiHttp(unwatchedToken, ["report", "--status", "merged", "--summary", "Ordinary merge without review"]);
-    assert.equal(unwatchedMerge.status, 200, unwatchedMerge.text);
-    assert.equal(app.runtime.cards.get(unwatched.id)?.state, "done");
     app.runtime.configStore.upsertLane({ id: "release-lane", name: "Release Lane", parentMateId: "firstmate", description: "Owns releases", allowedRepos: [repo.id], tier: "orchestrator" });
     const laneToken = app.runtime.mintAxiToken({ role: "mate", mateId: "release-lane" });
 

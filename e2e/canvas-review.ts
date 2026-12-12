@@ -268,8 +268,8 @@ try {
       decisionEntry.text.includes("Annotations (2)") &&
       decisionEntry.text.includes("Tighten Phase 2 and document rollback switch") &&
       decisionEntry.text.includes("Include mobile viewport screenshot too") &&
-      decisionEntry.text.includes("staged"),
-    `Decision entry missing batched annotations or state: ${JSON.stringify(decisionEntry)}`,
+      !decisionEntry.text.includes("staged"),
+    `Decision entry should include annotations without private form state: ${JSON.stringify(decisionEntry)}`,
   );
   console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold with all pins + state.");
 

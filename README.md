@@ -25,7 +25,7 @@ Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md
 
 ## Captain decisions
 
-Decision answers are saved on the card and sent to First Mate. If chat storage or model access is unavailable when Fleet accepts an answer, restore access and restart Fleet to resume delivery.
+Decision answers are saved on the card and sent to First Mate. If chat storage or model access is unavailable when Fleet accepts an answer, restore access and restart Fleet to resume delivery. Fleet retries a rejected provider request only when the durable record shows it was not processed.
 
 ## Worker delivery and mate-authorized merging
 

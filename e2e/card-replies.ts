@@ -40,6 +40,9 @@ const restartAckTitle = "Resolve incomplete records", restartAckReply = "Proceed
 const restartAckVisible = "Recovered after restart and confirmed next steps.";
 const dependencyTitle = "Choose a region for the dependent rollout", dependencyChoice = "Deploy in Dublin";
 const dependentTitle = "Rollout waiting for a region", dependentAck = "Ops can now start the dependent rollout.";
+const providerTitle = "Resume after the provider rejects a request", providerAnswer = "Use the secondary route", providerAck = "The secondary route is selected.";
+const uncertainTitle = "Do not redo work after a failed continuation";
+let rejectDecision = true;
 const feedbackText = "Use a larger legend in the preview.", feedbackAck = "Ops received the visual feedback.";
 const dependencyAck = "I received your choice. The rollout is still waiting.";
 const extractionPrompts: string[] = [];
@@ -99,6 +102,13 @@ const start = async (firstMateAvailable = true) => {
             midTurnContextCounts.push(contextText.split(midTurnChoice).length - 1);
             midTurnArchivedDuringOwnTurn = optchatVerbatimEntries(inst, "firstmate").some((e) => e.includes(midTurnChoice));
             return fauxAssistantMessage(midTurnAck);
+          }
+          if (text.startsWith("Captain message from card ") && text.includes(providerTitle)) {
+            return rejectDecision ? fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" }) : fauxAssistantMessage(providerAck);
+          }
+          if (text.startsWith("Captain message from card ") && text.includes(uncertainTitle)) {
+            if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: "printf 'Work already started'" })], { stopReason: "toolUse" });
+            return fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" });
           }
           if (text.startsWith("Captain message from card ") && text.includes(dependencyTitle)) return fauxAssistantMessage(dependencyAck);
           if (text.startsWith("Fleet inbox for ops") && text.includes(dependentTitle)) return fauxAssistantMessage(dependentAck);
@@ -511,6 +521,9 @@ try {
   const resolveCard = (id: string, input: Record<string, unknown>) => fetch(`${fixture!.url}/api/cards/${id}/resolve`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: fixture!.runtime.cards.get(id)?.cardUi?.promptId, ...input }),
   });
+  const patchForm = (id: string, patch: Record<string, unknown>, promptId?: string) => fetch(`${fixture!.url}/api/cards/${id}/ui-state`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch, promptId }),
+  });
   await page.clickText(nav, "Inbox");
   await page.clickText("main article button", dependencyChoice);
   await page.waitForText("Nothing waiting on you");
@@ -542,6 +555,35 @@ try {
 
   const detailTitle = "Pick the project release window", detailAnswer = "Ship on Tuesday after the backup.";
   const detailCard = fixture.runtime.cards.create({ mate: "firstmate", project: "project-release", title: detailTitle, body: "Pick a release window.", state: "held", holder: "captain" });
+  const formDraft = "backup-rotation-internal-only";
+  const oldVisual = fixture.runtime.cards.hold(detailCard.id, "captain", { by: "firstmate", cardUi: {
+    actions: [], uiState: {}, openui: '$window = "early"\nroot = Col([SegmentedControl($window, ["early", "late"], "Release window")])',
+  } })!;
+  await page.clickText(nav, "Inbox");
+  await page.clickText("main article h3", detailTitle);
+  await page.clickText("main article button", "Inspect");
+  await page.eval(`(() => {
+    const send = window.fetch;
+    window.fetch = (url, init) => {
+      if (url !== ${JSON.stringify(`/api/cards/${detailCard.id}/ui-state`)}) return send(url, init);
+      window.staleFormBody = JSON.parse(init.body);
+      return new Promise(resolve => {
+        window.releaseStaleForm = () => send(url, init).then(response => {
+          window.staleFormStatus = response.status;
+          resolve(response);
+        });
+      });
+    };
+  })()`);
+  await page.clickText("button", "late");
+  await page.waitFor(`Boolean(window.staleFormBody)`, "old tab sends its form edit");
+  assert.deepEqual(await page.eval(`window.staleFormBody`), { patch: { $window: "late" }, promptId: oldVisual.cardUi?.promptId });
+  const newVisual = fixture.runtime.cards.hold(detailCard.id, "captain", { by: "firstmate", cardUi: { actions: [], uiState: {} } })!;
+  assert.equal((await patchForm(detailCard.id, { note: formDraft }, newVisual.cardUi?.promptId)).status, 200);
+  await page.eval(`window.releaseStaleForm()`);
+  assert.equal(await page.eval(`window.staleFormStatus`), 400, "The old tab's in-flight edit cannot change the replacement prompt");
+  assert.equal((await patchForm(detailCard.id, { note: "unbound-window" })).status, 400);
+  assert.equal((await resolveCard(detailCard.id, { mode: "iterate", promptId: oldVisual.cardUi?.promptId, uiState: { note: "stale-iteration" } })).status, 400);
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", detailTitle);
   await page.clickText("main article button", "Inspect");
@@ -553,7 +595,13 @@ try {
   const detailEntry = fixture.runtime.cards.listEntries(detailCard.id).find((entry) => entry.kind === "decision")!;
   const receipt = await fetch(`${fixture.url}/api/cards/${detailCard.id}/messages/receipt/${detailEntry.meta?.chatClientId}`);
   assert.deepEqual(await receipt.json(), { stored: true });
-  const oldPrompt = detailCard.cardUi?.promptId;
+  const detailInput = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${detailCard.id} (`))?.text;
+  assert.match(detailInput ?? "", /Interactive state: \{"note":"backup-rotation-internal-only"\}/u);
+  await waitUntil(() => optchatVerbatimEntries(fixture!.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${detailCard.id} · ${detailTitle}\n${detailAnswer}`)), "archive contains only the submitted reply");
+  assert(!optchatVerbatimEntries(fixture.runtime, "firstmate").some((entry) => entry.includes(formDraft)), "Draft-only state does not reach the archive");
+  assert.equal(fixture.runtime.getChatHistory("firstmate").find((msg) => msg.cardReply?.id === detailCard.id)?.text, detailAnswer);
+  const oldPrompt = newVisual.cardUi?.promptId;
+  assert.equal((await patchForm(detailCard.id, { note: "already-consumed" }, oldPrompt)).status, 400);
   const staleReply = { promptId: oldPrompt, reply: "Do not forward this stale answer." };
   assert.equal((await resolveCard(detailCard.id, staleReply)).status, 400);
   const replacement = fixture.runtime.cards.hold(detailCard.id, "captain", { by: "firstmate" })!;
@@ -589,6 +637,17 @@ try {
     const row = fixture!.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === id);
     return row && !row.awaitingReply;
   }), "detail answer and to-do reply are acknowledged");
+  const providerCard = fixture.runtime.cards.create({ mate: "firstmate", title: providerTitle, body: "Choose a route.", state: "held", holder: "captain" });
+  assert.equal((await resolveCard(providerCard.id, { reply: providerAnswer })).status, 200);
+  const providerEntry = fixture.runtime.cards.listEntries(providerCard.id).find((e) => e.kind === "decision")!;
+  const providerInputId = `captain-${providerEntry.id}`;
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "system" && m.text === "Mate reply not delivered (model_error)."), "provider rejected the submitted decision");
+  assert(fixture.runtime.getChatHistory("firstmate").find((m) => m.id === providerInputId)?.awaitingReply, "An HTTP 401 before model work leaves the accepted decision pending for restart");
+  const uncertainCard = fixture.runtime.cards.create({ mate: "firstmate", title: uncertainTitle, body: "Check the existing work.", state: "held", holder: "captain" });
+  assert.equal((await resolveCard(uncertainCard.id, { reply: "Keep the work on file" })).status, 200);
+  const uncertainEntry = fixture.runtime.cards.listEntries(uncertainCard.id).find((e) => e.kind === "decision")!;
+  const uncertainInputId = `captain-${uncertainEntry.id}`;
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `${uncertainInputId}-a` && m.tools?.some((t) => t.status === "done")), "later rejection after real tool work is not treated as an unprocessed decision");
   const chatBeforeOutage = readFileSync(chatFile, "utf8");
   mkdirSync(chatTempPath);
   try {
@@ -612,6 +671,7 @@ try {
       assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === id), "An unsaved bubble is never broadcast");
       assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === id));
     }
+    fixture.runtime.cards.hold(blockedOrdinary.id, "captain", { by: "firstmate", title: "Choose the replacement maintenance question" });
     await fixture.close();
     fixture = undefined;
   } finally { rmdirSync(chatTempPath); }
@@ -632,7 +692,9 @@ try {
     return { cardId, id: `captain-${decision.id}` };
   });
   await fixture.close();
+  rejectDecision = false;
   fixture = await start();
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `${providerInputId}-a` && m.text === providerAck), "provider-rejected decision reaches First Mate after model access returns");
   for (const { cardId, id } of recoveredAnswers) {
     await waitUntil(() => {
       const chat = fixture!.runtime.getChatHistory("firstmate");
@@ -640,7 +702,11 @@ try {
         && chat.some((message) => message.id === `${id}-a` && message.role === "assistant");
     }, `missing decision ${cardId} reaches First Mate and gets a visible acknowledgement after restart`);
   }
-  assert.equal((await resolveCard(blockedOrdinary.id, { actionId: "midnight" })).status, 400);
+  const recoveredTitle = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === blockedOrdinary.id)?.cardReply?.title;
+  assert.equal(recoveredTitle, "Select a maintenance window");
+  assert(modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${blockedOrdinary.id} (Select a maintenance window).`)));
+  assert(optchatVerbatimEntries(fixture.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${blockedOrdinary.id} · Select a maintenance window\nPause at midnight`)));
+  assert.equal((await resolveCard(blockedOrdinary.id, { actionId: "midnight", promptId: blockedOrdinary.cardUi?.promptId })).status, 400);
   assert.deepEqual(fixture.runtime.cards.listEntries(blockedOrdinary.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Pause at midnight"], "Retry after chat recovery does not accept the decision twice");
   const delivered = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${unavailable.id} `))?.text;
   assert.match(delivered ?? "", /release-policy\.txt/u, "A decision attachment reaches First Mate after recovery");
@@ -648,10 +714,11 @@ try {
   assert.match(delivered ?? "", /Interactive state: \{"target":"production","includeBackup":true\}/u, "Effective form state merges the saved selection and the submitted patch");
 
   const visual = fixture.runtime.cards.create({ mate: "ops", state: "held", holder: "ops", title: "Preview rollout chart", body: "Revise the chart.", cardUi: { actions: [], uiState: {} } });
+  assert.equal((await patchForm(visual.id, { legend: "small" })).status, 200, "An ordinary card can still save form state without a prompt ID");
   renameSync(optchatLog, `${optchatLog}.bak`);
   mkdirSync(optchatLog);
   try {
-    assert.equal((await resolveCard(visual.id, { mode: "iterate", reply: feedbackText, uiState: { legend: "large" } })).status, 200);
+    assert.equal((await resolveCard(visual.id, { mode: "iterate", promptId: undefined, reply: feedbackText, uiState: { legend: "large" } })).status, 200);
     assert.deepEqual(fixture.runtime.cards.get(visual.id)?.cardUi?.uiState, { legend: "large" });
     assert.deepEqual(fixture.runtime.cards.listEntries(visual.id).filter((e) => e.kind === "reply").map((e) => e.text.split("\n").at(-1)), [feedbackText]);
     assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.archive_error" && e.data["mateId"] === "firstmate"));
@@ -708,14 +775,16 @@ try {
   try {
     const submissions = await storage.scanSubmissions({ conversationId }, 1000, undefined, BACKGROUND_CONTEXT);
     assert.equal(submissions.next, undefined, "The fixture fits in one page of durable submissions");
-    const inputs = [];
+    const inputs: { requestId?: string; text?: string; status: string }[] = [];
     for (const submission of submissions.items) {
       if (submission.type !== "input" || submission.entry === undefined) continue;
       const record = await storage.entry(conversationId, submission.entry, BACKGROUND_CONTEXT);
       const message = record?.entry.model?.find((m) => m.role === "user");
       const text = typeof message?.content === "string" ? message.content : message?.content.map((block) => block.type === "text" ? block.text : "").join("");
-      inputs.push({ requestId: submission.requestId, text });
+      inputs.push({ requestId: submission.requestId, text, status: submission.status });
     }
+    assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${providerCard.id} (`)).map(({ status }) => status), ["unanswered", "done"], "Only the rejected input and one successful recovery are admitted");
+    assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${uncertainCard.id} (`)).map(({ requestId, status }) => ({ requestId, status })), [{ requestId: uncertainInputId, status: "unanswered" }], "A decision with durable tool work is never submitted again");
     for (const { cardId, id } of [{ cardId: exportCard.id, id: exportBubble.id }, ...recoveredAnswers, { cardId: retentionCard.id, id: `captain-${retentionDecision.id}` }]) {
       assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${cardId} (`)).map(({ requestId }) => requestId), [id], "Exactly one durable First Mate input carries the accepted decision across restarts");
     }

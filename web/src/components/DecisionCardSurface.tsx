@@ -15,7 +15,7 @@ import { usePresence } from "./ui.tsx";
 interface Props {
   card: Card; embedded?: boolean; resolved?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
-  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<void>;
   onOpenCard?: (cardId: string) => void;
   hidden?: boolean;
   deferBusy?: boolean;
@@ -165,7 +165,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               openui={card.cardUi?.openui}
               canvas={card.cardUi?.canvas}
               uiState={localUiState}
-              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, patch); }}
+              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined); }}
               hidden={hidden}
               targetMateLabel={targetMateLabel}
               title={card.title}
