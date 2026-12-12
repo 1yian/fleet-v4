@@ -135,10 +135,7 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
         </button>
         <button type="button" aria-current={inboxActive ? "page" : undefined} onClick={() => onSelect({ kind: "inbox" })} className={navBtn(inboxActive)}>
           <span className="flex items-center gap-2.5"><Inbox aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Inbox</span>
-          <span className="flex items-center gap-1.5 tabular-nums">
-            {pulse.needsYou > 0 && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">{pulse.needsYou}</span>}
-            {pulse.snoozed > 0 && <span className="text-[11.5px] text-[var(--text-muted)]">{pulse.snoozed}z</span>}
-          </span>
+          {pulse.needsYou > 0 && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none tabular-nums">{pulse.needsYou}</span>}
         </button>
         <button type="button" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn(view.kind === "routines")}>
           <span className="flex items-center gap-2.5"><Repeat aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Routines</span>
