@@ -18,7 +18,7 @@ const SettingsView = lazy(() => import("./components/SettingsView.tsx").then((m)
 const upsert = <T extends { id: string; updatedAt: number }>(rows: T[], changed: T) =>
   [changed, ...rows.filter((r) => r.id !== changed.id)].sort((a, b) => b.updatedAt - a.updatedAt);
 
-type ChatTranscript = { messages: ChatMessage[]; captainDecisions: CaptainDecision[] };
+type ChatTranscript = { messages: ChatMessage[]; captainDecisions: CaptainDecision[]; previousReplyTs?: number };
 const mergeDecisions = (a: CaptainDecision[], b: CaptainDecision[]) => Array.from(new Map([...a, ...b].map((d) => [d.seq, d])).values()).sort((x, y) => x.seq - y.seq);
 
 function patchBoard(data: BootstrapPayload, event: LiveBusEvent & { pulse?: FleetPulse }): BootstrapPayload {
@@ -72,7 +72,7 @@ export function App() {
       do { from = oldest.current[mateId]; res = await api.getChat(mateId, from ? { from } : {}); if (request !== chatRequests.current[mateId]) return; } while (from !== oldest.current[mateId]);
       if (res.messages[0]) oldest.current[mateId] = res.messages[0].id; else delete oldest.current[mateId];
       setHasEarlier((p) => ({ ...p, [mateId]: res.hasEarlier }));
-      setChatHistory((p) => ({ ...p, [mateId]: { messages: res.messages, captainDecisions: mergeDecisions(p[mateId]?.captainDecisions ?? [], res.captainDecisions) } }));
+      setChatHistory((p) => ({ ...p, [mateId]: { messages: res.messages, previousReplyTs: res.previousReplyTs, captainDecisions: mergeDecisions(p[mateId]?.captainDecisions ?? [], res.captainDecisions) } }));
       if (res.stream) publishStream(res.stream, res.serverTime);
     } catch {}
   }, []);
@@ -85,7 +85,7 @@ export function App() {
     if (before !== oldest.current[mateId]) return;
     if (res.messages[0]) oldest.current[mateId] = res.messages[0].id; else if (res.reset) delete oldest.current[mateId];
     setHasEarlier((p) => ({ ...p, [mateId]: res.hasEarlier }));
-    setChatHistory((p) => ({ ...p, [mateId]: res.reset ? res : { messages: [...res.messages, ...(p[mateId]?.messages ?? [])], captainDecisions: mergeDecisions(res.captainDecisions, p[mateId]?.captainDecisions ?? []) } }));
+    setChatHistory((p) => ({ ...p, [mateId]: res.reset ? res : { messages: [...res.messages, ...(p[mateId]?.messages ?? [])], previousReplyTs: res.messages.length ? res.previousReplyTs : p[mateId]?.previousReplyTs, captainDecisions: mergeDecisions(res.captainDecisions, p[mateId]?.captainDecisions ?? []) } }));
   }, []);
   useEffect(() => { if (view.kind === "chat") void loadMateChat(view.mateId); }, [view, loadMateChat]);
   useEffect(() => {
@@ -115,7 +115,7 @@ export function App() {
           setChatHistory((prev) => {
             const t = prev[msg.mateId], rows = t?.messages ?? [], idx = rows.findIndex((r) => r.id === msg.id);
             const messages = idx < 0 ? [...rows, msg] : msg.ts > rows[idx]!.ts ? [...rows.slice(0, idx), ...rows.slice(idx + 1), msg] : rows.map((r) => (r.id === msg.id ? msg : r));
-            return { ...prev, [msg.mateId]: { captainDecisions: t?.captainDecisions ?? [], messages } };
+            return { ...prev, [msg.mateId]: { ...t, captainDecisions: t?.captainDecisions ?? [], messages } };
           });
           return;
         }
@@ -195,7 +195,7 @@ export function App() {
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
             <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
-              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments) => handleSendChat(activeMateId, text, attachments)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
+              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} previousReplyTs={chatHistory[activeMateId]?.previousReplyTs} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments) => handleSendChat(activeMateId, text, attachments)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
               {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "routines" && <RoutinesView routines={data.triggers} lanes={data.config.lanes} />}

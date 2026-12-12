@@ -22,7 +22,7 @@ export const api = {
   saveRoute: (tier: string, route: { chain?: string[] | null; useTypeSafe?: boolean }) => send("PUT", `/api/models/${enc(tier)}`, route),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
-  getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; captainDecisions: CaptainDecision[]; hasEarlier: boolean; reset?: boolean; serverTime: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),
+  getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; captainDecisions: CaptainDecision[]; previousReplyTs?: number; hasEarlier: boolean; reset?: boolean; serverTime: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),
   stopChat: (mateId: string) => send("POST", `/api/chats/${enc(mateId)}/stop`),
   withdrawChat: (mateId: string, id: string) => send("DELETE", `/api/chats/${enc(mateId)}/messages/${enc(id)}`),
   sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[]) => send<{ message: ChatMessage }>("POST", `/api/chats/${enc(mateId)}/messages`, { text, whenBusy, attachments }),

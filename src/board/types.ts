@@ -120,7 +120,7 @@ export interface Card {
 export interface Entry { readonly id: string; readonly cardId: string; readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal: boolean; readonly meta: Record<string, unknown> | null; readonly createdAt: number; }
 export interface BoardEvent { readonly seq: number; readonly type: string; readonly cardId: string | null; readonly payload: Record<string, unknown>; readonly createdAt: number; }
 export interface FleetPulse { readonly working: number; readonly needsYou: number; readonly snoozed: number; readonly queued: number; readonly waiting: number; readonly done: number; }
-export interface CaptainDecision { readonly seq: number; readonly ts: number; readonly card: Card; }
+export interface CaptainDecision { readonly seq: number; readonly ts: number; readonly card: Card; readonly emitted?: true; }
 
 export const REPORT_STATUSES = ["working", "note", "in-review", "ready-to-merge", "watching", "regressed", "done", "merged", "blocked", "needs-decision", "failed", "stopped"] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];

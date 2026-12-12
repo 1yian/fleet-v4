@@ -23,6 +23,8 @@ interface CreateCardInput {
 
 const normalizeAttachments = (raw: unknown): CardAttachment[] =>
   Array.isArray(raw) ? raw.map((a: Partial<CardAttachment>) => ({ id: a?.id ?? "", name: a?.name ?? "", mimeType: typeof a?.mimeType === "string" && a.mimeType ? a.mimeType : "application/octet-stream", url: a?.url ?? "", size: typeof a?.size === "number" ? a.size : 0, createdAt: typeof a?.createdAt === "number" ? a.createdAt : 0 })) : [];
+const isEmittedDecision = (type: string, payload: { readonly card?: Card; readonly emitted?: unknown }) =>
+  type === "card.created" ? payload.card?.kindSource === "mate:emit" : payload.emitted === true;
 const CAPTAIN_DECISION_EVENT = `type IN ('card.created', 'card.held') AND json_extract(payload_json, '$.card.holder') = 'captain' AND json_extract(payload_json, '$.card.state') = 'held' AND json_extract(payload_json, '$.sameDecision') IS NOT 1`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS initiatives (id TEXT PRIMARY KEY, mate TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -125,7 +127,7 @@ export class CardStore {
       this.db.query("INSERT INTO mate_inbox(seq, mate, note, quiet, terminal) VALUES (?, ?, ?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.replaceAll(/\s+/gu, " ").slice(0, 1200), wake.quiet ? 1 : 0, wake.terminal ? 1 : 0);
     }
     const card = payload.card as Card | undefined;
-    const decision = (type === "card.created" || type === "card.held") && payload.sameDecision !== true && card?.state === "held" && card.holder === "captain" ? { seq: Number(lastInsertRowid), ts } : undefined;
+    const decision = (type === "card.created" || type === "card.held") && payload.sameDecision !== true && card?.state === "held" && card.holder === "captain" ? { seq: Number(lastInsertRowid), ts, ...(isEmittedDecision(type, { ...payload, card }) ? { emitted: true } : {}) } : undefined;
     this.bus.publish(type, { cardId, ...payload, ...(cardId && !card ? { card: this.get(cardId) } : {}), ...(decision ? { decision } : {}) });
   }
 
@@ -322,16 +324,28 @@ export class CardStore {
     const conds = [CAPTAIN_DECISION_EVENT, "created_at >= ?"], params: (string | number)[] = [opts.since];
     if (opts.before !== undefined) { conds.push("created_at < ?"); params.push(opts.before); }
     if (opts.mate) { conds.push("json_extract(payload_json, '$.card.mate') = ?"); params.push(opts.mate); }
-    const rows = this.db.query(`SELECT seq, created_at, payload_json FROM events WHERE ${conds.join(" AND ")} ORDER BY seq ASC`).all(...params) as Row[];
+    const rows = this.db.query(`SELECT seq, type, created_at, payload_json FROM events WHERE ${conds.join(" AND ")} ORDER BY seq ASC`).all(...params) as Row[];
     if (opts.includeOpen) {
       const openConds = [CAPTAIN_DECISION_EVENT, "card_id IN (SELECT id FROM cards WHERE state = 'held' AND holder = 'captain')"], openParams: string[] = [];
       if (opts.mate) { openConds.push("json_extract(payload_json, '$.card.mate') = ?"); openParams.push(opts.mate); }
-      rows.push(...(this.db.query(`SELECT seq, created_at, payload_json FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE ${openConds.join(" AND ")} GROUP BY card_id) ORDER BY seq ASC`).all(...openParams) as Row[]));
+      rows.push(...(this.db.query(`SELECT seq, type, created_at, payload_json FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE ${openConds.join(" AND ")} GROUP BY card_id) ORDER BY seq ASC`).all(...openParams) as Row[]));
     }
+    return this.decodeCaptainDecisions(rows);
+  }
+
+  emittedDecisionsForReply(refs: ReadonlySet<string>, after: number | undefined, through: number): CaptainDecision[] {
+    const rows = this.db.query(`SELECT seq, type, created_at, payload_json FROM events WHERE seq IN (
+      SELECT (SELECT seq FROM events WHERE card_id = ref.value AND ${CAPTAIN_DECISION_EVENT} AND created_at > ? AND created_at <= ? ORDER BY seq DESC LIMIT 1)
+      FROM json_each(?) AS ref
+    )`).all(after ?? -1, through, JSON.stringify([...refs])) as Row[];
+    return this.decodeCaptainDecisions(rows).filter((decision) => decision.emitted);
+  }
+
+  private decodeCaptainDecisions(rows: Row[]): CaptainDecision[] {
     const bySeq = new Map<number, CaptainDecision>();
     for (const r of rows) {
-      const seq = r.seq as number, rawCard = parseJson<{ card?: Card }>(r.payload_json, {}).card;
-      if (rawCard && !bySeq.has(seq)) bySeq.set(seq, { seq, ts: r.created_at as number, card: { ...rawCard, attachments: normalizeAttachments(rawCard.attachments) } });
+      const seq = r.seq as number, payload = parseJson<{ card?: Card; emitted?: true }>(r.payload_json, {}), rawCard = payload.card;
+      if (rawCard && !bySeq.has(seq)) bySeq.set(seq, { seq, ts: r.created_at as number, card: { ...rawCard, attachments: normalizeAttachments(rawCard.attachments) }, ...(isEmittedDecision(r.type as string, payload) ? { emitted: true } : {}) });
     }
     return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
   }
@@ -508,7 +522,7 @@ export class CardStore {
     return (this.db.query("SELECT merge_approval FROM cards WHERE id = ?").get(id) as { merge_approval: number | null } | null)?.merge_approval ?? null;
   }
 
-  hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly title?: string; readonly searchDescription?: string; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string; readonly failed?: boolean; readonly wakeNote?: string }): Card | null {
+  hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly title?: string; readonly searchDescription?: string; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string; readonly failed?: boolean; readonly wakeNote?: string; readonly emitted?: true }): Card | null {
     return this.db.transaction(() => {
       const existing = this.get(id);
       if (!existing) return null;
@@ -523,7 +537,7 @@ export class CardStore {
       const card = this.get(id)!;
       if (opts?.failed) this.emit("card.failed", id, { card });
       const sameDecision = holder === "captain" && existing.state === "held" && existing.holder === holder && !opts?.cardUi;
-      this.emit("card.held", id, { card, holder, ...(sameDecision ? { sameDecision } : {}) }, holder !== "captain" && by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}`, terminal: true } : undefined);
+      this.emit("card.held", id, { card, holder, ...(sameDecision ? { sameDecision } : {}), ...(opts?.emitted ? { emitted: true } : {}) }, holder !== "captain" && by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}`, terminal: true } : undefined);
       return card;
     })();
   }

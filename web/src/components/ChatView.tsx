@@ -1,5 +1,5 @@
 import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
@@ -12,9 +12,11 @@ import type { CanvasAnnotation, CaptainAnswer, CaptainDecision, Card, ChatMessag
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
+import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
+import { bindInlineDecisions, placeDecisions, type ResolvedDecision } from "../inlineDecisions.ts";
 
 interface ChatProps {
-  mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; captainDecisions?: CaptainDecision[]; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
+  mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; captainDecisions?: CaptainDecision[]; previousReplyTs?: number; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
   streamKey?: string; composerKey?: `chat:${string}` | `card:${string}`; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: Array<{ ts: number; element: ReactElement }>;
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
@@ -29,7 +31,11 @@ interface ChatProps {
   onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
 }
 export type FleetNav = Partial<Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">>;
+type DecisionHandlers = Pick<ChatProps, "onResolveCard" | "onSnoozeCard" | "onUnsnoozeCard" | "onCardUiState" | "onOpenCard">;
 type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
+const renderDecisionCard = (d: ResolvedDecision, h: DecisionHandlers) => (
+  <DecisionCardSurface key={`decision-${d.seq}`} card={d.card} resolved={d.resolved} onResolve={h.onResolveCard!} onSnooze={h.onSnoozeCard!} onUnsnooze={h.onUnsnoozeCard} onUiStateChange={h.onCardUiState!} onOpenCard={h.onOpenCard} />
+);
 const fmtDur = (ms?: number) => (!ms || ms < 100 ? "<0.1s" : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
 const chatTime = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
 const fmtTime = (ts?: number) => ts ? chatTime.format(ts) : "";
@@ -39,9 +45,17 @@ function CopyButton({ text, label = "Copy", compact = false }: { text: string; l
   return <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1600); } catch {} }} title={copied ? "Copied" : label} aria-label={copied ? "Copied" : label} className={`fleet-press inline-flex items-center gap-1.5 rounded-lg text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer ${compact ? "p-1.5" : "px-2 py-1"}`}>{copied ? <Check className="h-3.5 w-3.5 text-[var(--ok)] fleet-pop-in" /> : <Copy className="h-3.5 w-3.5" />}{!compact && <span>{copied ? "Copied" : label}</span>}</button>;
 }
 
-export const MarkdownProse = memo(function MarkdownProse({ text, streaming = false }: { text: string; streaming?: boolean }) {
+const MarkdownDecisions = createContext<{ placements: ReadonlyMap<string, ResolvedDecision>; handlers: DecisionHandlers } | null>(null);
+
+function MarkdownDiv({ node, children, ...props }: React.ComponentProps<"div"> & ExtraProps) {
+  const context = useContext(MarkdownDecisions), decision = context?.placements.get(String(node?.properties.fleetDecision));
+  return decision && context ? <div className="fleet-inline-decision py-1">{renderDecisionCard(decision, context.handlers)}</div> : <div {...props}>{children}</div>;
+}
+
+export const MarkdownProse = memo(function MarkdownProse({ text, streaming = false, placement, decisionHandlers }: { text: string; streaming?: boolean; placement?: ReturnType<typeof placeDecisions>; decisionHandlers?: DecisionHandlers }) {
   if (streaming) return <div className="fleet-prose whitespace-pre-wrap break-words">{text}<span className="fleet-streaming-dot" aria-hidden="true" /></div>;
-  return <div className="fleet-prose"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+  return <MarkdownDecisions.Provider value={placement && decisionHandlers ? { placements: placement.placements, handlers: decisionHandlers } : null}><div className="fleet-prose"><ReactMarkdown remarkPlugins={placement ? [remarkGfm, placement.plugin] : [remarkGfm]} components={{
+    div: MarkdownDiv,
     code({ className, children, ...props }) {
       const match = /language-([\w-]+)/u.exec(className || ""), raw = String(children).replace(/\n$/u, "");
       if (match || String(children).endsWith("\n")) return <div className="my-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] overflow-hidden"><div className="flex items-center justify-between px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/45"><span className="font-mono text-[12px] text-[var(--text-muted)]">{match?.[1] || "text"}</span><CopyButton text={raw} label="Copy code" /></div><pre className="p-4 overflow-x-auto font-mono text-[13.5px] leading-[1.65] text-[var(--text-primary)] m-0"><code>{raw}</code></pre></div>;
@@ -50,7 +64,7 @@ export const MarkdownProse = memo(function MarkdownProse({ text, streaming = fal
     pre: ({ children }) => <>{children}</>,
     a: ({ href, children, ...props }) => <a href={href} target="_blank" rel="noreferrer" {...props}>{children}</a>,
     table: ({ children, ...props }) => <div className="fleet-table-wrap"><table {...props}>{children}</table></div>,
-  }}>{text}</ReactMarkdown></div>;
+  }}>{placement?.text ?? text}</ReactMarkdown></div></MarkdownDecisions.Provider>;
 });
 
 function ToolDetails({ tool }: { tool: ChatToolTrace }) {
@@ -131,8 +145,18 @@ function formatChatAnnotations(annotations: CanvasAnnotation[], reply?: string, 
   return lines.join("\n");
 }
 
-function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateName, onSend }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean; mateName?: string; onSend?: ChatProps["onSend"] }) {
+function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateName, onSend, inlineDecisions, decisionHandlers }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean; mateName?: string; onSend?: ChatProps["onSend"]; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers }) {
   const refs = new Set(blocks.flatMap((b) => (b.type === "tools" ? [b.callId] : []))), anchor = (t: ChatToolTrace) => t.parentCallId ?? t.id, chips = (tools: FleetTool[]) => tools.map((f) => <FleetToolChips key={f.tool.id} {...f} {...nav} />);
+  const renderedDecisions = new Set<number>();
+  const renderProse = (rawText: string, key: string | number, streaming = false) => {
+    const placement = inlineDecisions?.size && !streaming ? placeDecisions(rawText, (id) => {
+      const decision = inlineDecisions.get(id);
+      if (!decision || renderedDecisions.has(decision.seq)) return;
+      renderedDecisions.add(decision.seq);
+      return decision;
+    }) : undefined;
+    return <MarkdownProse key={key} text={rawText} streaming={streaming} placement={placement} decisionHandlers={decisionHandlers} />;
+  };
   const renderVisual = (partId: string, payload: VisualPayload) => (
     <GenerativeUI
       key={partId}
@@ -149,8 +173,8 @@ function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateNa
     {chips(fleet.filter(({ tool }) => !refs.has(anchor(tool))))}
     {blocks.map((b, i) => b.type === "tools" ? (() => { const t = fleet.filter(({ tool }) => anchor(tool) === b.callId); return t.length ? <div key={b.callId}>{chips(t)}</div> : null; })()
       : b.type === "visual" ? renderVisual(b.partId, b.payload)
-      : b.type === "text" ? <MarkdownProse key={b.partId ?? i} text={b.text} /> : null)}
-    {text && <MarkdownProse text={text} streaming={live} />}
+      : b.type === "text" ? renderProse(b.text, b.partId ?? i) : null)}
+    {text ? renderProse(text, "tail", live) : null}
   </div>;
 }
 
@@ -182,13 +206,11 @@ function cardDecisionDisplay(msg: ChatMessage) {
   return { label, body };
 }
 
-const msgCopyText = (m: ChatMessage) => (m.text?.trim() ? m.text : m.turnContent?.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n") ?? "");
 const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
   ? (m.id.endsWith("-card") && !!m.cardId && m.text.startsWith(`Dispatched ${m.cardId}: `)) || m.text.startsWith("Background board update for ")
   : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
-const isBackgroundMessage = (m: ChatMessage) => !!m.fleetWake || (m.role === "assistant" && !msgCopyText(m).trim() && !m.ui?.openui && !m.ui?.canvas && !m.turnContent?.some((b) => b.type === "visual"));
 const isPendingDelivery = (m: ChatMessage) => m.delivery === "steer" || m.delivery === "followUp";
-const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend }: { msg: ChatMessage; mateName: string; animate: boolean; last: boolean } & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
+const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, inlineDecisions, decisionHandlers }: { msg: ChatMessage; mateName: string; animate: boolean; last: boolean; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers } & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
   const enter = animate ? "fleet-msg-enter" : "";
   if (msg.fleetWake) return <FleetWakeRow msg={msg} wake={msg.fleetWake} mateName={mateName} enter={enter} />;
   if (msg.role === "system") {
@@ -221,7 +243,7 @@ const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOp
   const copy = msgCopyText(msg), time = fmtTime(msg.ts);
   const { fleet, other, hiddenSummaries } = splitTools(msg.tools);
   return <div className={`group space-y-3 ${enter}`}>
-    <div><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} /><TurnContent fleet={fleet} blocks={msg.turnContent} state={msg.ui?.uiState} patch={(p) => void onChatUiState?.(msg.id, p)} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} mateName={mateName} onSend={onSend} /></div>
+    <div><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} /><TurnContent fleet={fleet} blocks={msg.turnContent} state={msg.ui?.uiState} patch={(p) => void onChatUiState?.(msg.id, p)} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} mateName={mateName} onSend={onSend} inlineDecisions={inlineDecisions} decisionHandlers={decisionHandlers} /></div>
     {(msg.ui?.openui || msg.ui?.canvas) && (
       <GenerativeUI
         openui={msg.ui.openui}
@@ -252,9 +274,9 @@ function FleetActivityGroup({ messages, children }: { messages: ChatMessage[]; c
 }
 
 type DecisionRow = { ts: number; element: React.ReactElement };
-const ChatMessages = memo(function ChatMessages({ messages, decisions, animateAfterId, mateId, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; animateAfterId?: string } & Pick<ChatProps, "mateId" | "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
+const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, mateId, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string } & Pick<ChatProps, "mateId" | "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
   const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
-  const render = (msg: ChatMessage) => <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} {...rest} />;
+  const render = (msg: ChatMessage) => <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} inlineDecisions={inlineByMessage.get(msg.id)} decisionHandlers={decisionHandlers} {...rest} />;
   const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
   const output: React.ReactElement[] = [];
   let background: ChatMessage[] = [];
@@ -324,14 +346,17 @@ export function ChatView(p: ChatProps) {
   const scrollRef = useRef<HTMLDivElement>(null), contentRef = useRef<HTMLDivElement>(null), chatRef = useRef<HTMLDivElement>(null), pinned = useRef(true), lastScrollTop = useRef(0), initialTail = useRef<string | undefined>(undefined);
   const delivered: ChatMessage[] = [], pending: ChatMessage[] = [];
   for (const msg of p.messages) (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
-  const captainDecisions = p.captainDecisions ?? [], cardList = p.cards ?? [];
-  const latest = new Map(captainDecisions.map(({ card, seq }) => [card.id, seq])), cards = new Map(cardList.map((c) => [c.id, c])), since = delivered[0]?.ts ?? p.messages[0]?.ts ?? Infinity;
+  const decisionHandlers: DecisionHandlers = { onResolveCard: p.onResolveCard, onSnoozeCard: p.onSnoozeCard, onUnsnoozeCard: p.onUnsnoozeCard, onCardUiState: p.onCardUiState, onOpenCard: p.onOpenCard };
+  const { inlineByMessage, floating } = bindInlineDecisions({
+    mateId: p.mateId,
+    messages: delivered,
+    firstMessage: delivered[0] ?? p.messages[0],
+    previousReplyTs: p.previousReplyTs,
+    cards: p.cards ?? [],
+    captainDecisions: p.captainDecisions ?? [],
+  });
   const decisions: DecisionRow[] = [
-    ...captainDecisions.flatMap(({ seq, ts, card }) => {
-      if (p.mateId !== "firstmate" && card.mate !== p.mateId) return [];
-      const current = cards.get(card.id), pendingDecision = latest.get(card.id) === seq && current?.state === "held" && current.holder === "captain" && current.cardUi?.promptId === card.cardUi?.promptId;
-      return !pendingDecision && ts < since ? [] : [{ ts, element: <DecisionCardSurface key={`decision-${seq}`} card={pendingDecision ? current : card} resolved={!pendingDecision} onResolve={p.onResolveCard!} onSnooze={p.onSnoozeCard!} onUnsnooze={p.onUnsnoozeCard!} onUiStateChange={p.onCardUiState!} onOpenCard={p.onOpenCard} /> }];
-    }),
+    ...floating.map((d) => ({ ts: d.ts, element: renderDecisionCard(d, decisionHandlers) })),
     ...(p.inlineItems ?? []),
   ];
   const isEmpty = p.messages.length === 0 && !busy && !p.hasEarlier && decisions.length === 0;
@@ -414,7 +439,7 @@ export function ChatView(p: ChatProps) {
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
-            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
+            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} inlineByMessage={inlineByMessage} decisionHandlers={decisionHandlers} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
             <MateReply streamKey={streamKey} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
             {pending.map((msg) => <MessageRow key={msg.id} msg={msg} mateName={p.mateName} animate last={false} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />)}
           </ActivityTranscript>

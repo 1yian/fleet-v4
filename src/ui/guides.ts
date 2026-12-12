@@ -26,6 +26,7 @@ The entire UI supports opt-in annotation via the **Annotate** toggle at the top 
 - Surface a primarily visual decision / planning / merge-review card to Captain's Inbox (\`--summary\` is optional when a visual is attached - omit it or keep it to a 1-line plain-text fallback):
   \`fleet emit --title "..." --openui '...' [--card <id>] [--actions '[...]']\`
   \`fleet emit --title "..." --tsx '...' | --file <path> [--card <id>] [--actions '[...]']\`
+  In First Mate's reply, write \`[[card:<id>]]\` on its own line to render that decision card inline at that spot; omit it to keep the card above your reply.
 - Worker visual attachment:
   \`fleet-worker ui --openui '...' | --tsx '...' | --html '...' | --file <path>\`
 
