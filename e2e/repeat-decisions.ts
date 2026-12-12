@@ -58,7 +58,7 @@ try {
   runtime.cards.updateExecution(first.id, { prUrl: replacementPr });
   assert.match(await cli(...firstEmit), /status: surfaced/u, "A pre-upgrade approval must not inherit a later PR");
   const approve = async (id: string, reply?: string, uiState?: Record<string, unknown>) => {
-    const response = await fetch(`${url}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actionId: "approve", reply, uiState }) });
+    const response = await fetch(`${url}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: runtime.cards.get(id)?.cardUi?.promptId, actionId: "approve", reply, uiState }) });
     assert.equal(response.status, 200);
     const { card } = await response.json();
     assert.equal(card.state, "held");

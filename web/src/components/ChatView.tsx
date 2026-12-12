@@ -394,7 +394,7 @@ export function ChatView(p: ChatProps) {
   const projectCount = p.projectCount ?? 0, machineCount = p.machineCount ?? 0;
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
-  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
+  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
   return <div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>

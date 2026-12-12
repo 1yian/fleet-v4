@@ -20,7 +20,7 @@ const enc = encodeURIComponent;
 const send = <T>(method: string, path: string, body?: unknown) =>
   req<T>(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 
-async function sendChatMessage<T>(path: string, body: { text: string; whenBusy?: "steer" | "followUp"; attachments?: string[] }): Promise<T | undefined> {
+async function sendChatMessage<T>(path: string, body: object, receiptPath = path): Promise<T | undefined> {
   const clientId = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("");
   try {
     return await send<T>("POST", path, { ...body, clientId });
@@ -28,7 +28,7 @@ async function sendChatMessage<T>(path: string, body: { text: string; whenBusy?:
     if (err instanceof HttpError && err.status < 500) throw err;
     const started = Date.now(), deadline = started + 30_000;
     for (let remaining = deadline - Date.now(); remaining > 0; remaining = deadline - Date.now()) {
-      const receipt = await req<{ stored: boolean }>(`${path}/receipt/${clientId}`, {
+      const receipt = await req<{ stored: boolean }>(`${receiptPath}/receipt/${clientId}`, {
         cache: "no-store", signal: AbortSignal.timeout(Math.min(2_000, remaining)),
       }).catch(() => undefined);
       if (receipt?.stored === true) return;
@@ -57,6 +57,7 @@ export const api = {
   getCardDiff: (cardId: string) => req<{ diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null }>(`/api/cards/${enc(cardId)}/diff`),
   getWorkerTrace: (cardId: string, through: number) => req<{ cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null }>(`/api/cards/${enc(cardId)}/trace?through=${through}`),
   sendCardMessage: (cardId: string, text: string, attachments?: string[]) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/messages`, { text, attachments }),
+  sendCardDecision: (cardId: string, promptId: string, reply: string, attachments?: string[]) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/resolve`, { promptId, reply, attachments }, `/api/cards/${enc(cardId)}/messages`),
   stopCard: (cardId: string) => send<{ ok: boolean }>("POST", `/api/cards/${enc(cardId)}/stop`),
   replyCard: (cardId: string, text: string, attachments?: string[]) => send<{ entry: EntryRecord; card: Card }>("POST", `/api/cards/${enc(cardId)}/reply`, { text, attachments }),
   assignCardInitiative: (cardId: string, initiativeId: string | null) => send<{ card: Card }>("PATCH", `/api/cards/${enc(cardId)}/initiative`, { initiativeId }),

@@ -61,10 +61,7 @@ try {
     assert.match(await page.eval<string>(`${read(`${checkRow} dl time`)}.dateTime`), /^\d{4}-\d\d-\d\dT/u);
     await expectText(`${checkRow} dl time`, "in ");
     await page.clickSelector(`${checkRow} summary`);
-    const candidate = runtime.cards.create({ title: "Release", body: "Release", mate: "release", project: "fleet-v4", state: "running" });
-    runtime.cards.recordWorkerReport(candidate.id, candidate.epoch, { status: "ready-to-merge", summary: "Release verified" });
-    runtime.cards.returnWorker(candidate.id, "release", "Land the release", { approve: true });
-    const card = runtime.cards.claimCard(candidate.id)!;
+    const card = runtime.cards.create({ title: "Release", body: "Release", mate: "release", project: "fleet-v4", state: "running" });
     const token = runtime.mintAxiToken({ role: "worker", mateId: "release", cardId: card.id, epoch: card.epoch, convId: card.id });
     const report = await runtime.executeAxi(token, ["report", "--status", "merged", "--summary", "Landed", "--commit", "0123456789abcdef0123456789abcdef01234567"]);
     assert.equal(report.exitCode, 0, report.stdout);

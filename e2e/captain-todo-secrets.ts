@@ -159,7 +159,7 @@ try {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ promptId: todoCard.cardUi?.promptId, actionId: "secret-saved" }),
   });
-  assert.equal(forgedResolve.status, 200);
+  assert.equal(forgedResolve.status, 400);
   const afterForged = runtime.cards.get(todoCard.id)!;
   assert.equal(afterForged.state, "held", "/resolve must not complete a secret request without a save for this prompt");
   assert.equal(afterForged.holder, "captain");

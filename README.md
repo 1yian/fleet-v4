@@ -23,6 +23,10 @@ bun run src/cli.ts lock --slots 2 -- <heavy command>
 
 Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `lane`, and `worker`. The bundled `principles` skill is available to mates and workers, who can read it via `fleet skill principles [file]`. SSH hosts use rsync to make the bundled files available to remote worker tools.
 
+## Captain decisions
+
+Decision answers are saved on the card and sent to First Mate. If chat storage or model access is unavailable when Fleet accepts an answer, restore access and restart Fleet to resume delivery.
+
 ## Worker delivery and mate-authorized merging
 
 Workers run in isolated Git worktrees (local or over SSH on remote machines) with copy-on-write dependency caches, project startup scripts, and write-only secrets scrubbed from all outputs. Workers run builds, tests, browsers, `git`, `gh`, and review pipelines (such as `no-mistakes`) directly rather than through an OS sandbox or built-in merge/PR engine.

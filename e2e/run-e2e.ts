@@ -321,7 +321,7 @@ async function verifyJarvisCore() {
             }
             resumedZoom = ctx.lastToolResult;
             const command = user.includes("Run the smoke check now.")
-              ? `echo v3 > app.txt && ${workerCommit} && fleet-worker report --status done --summary "Smoke check complete"`
+              ? `echo v3 > app.txt && ${workerCommit} && fleet-worker report --status merged --summary "Smoke check complete" --commit "$(git rev-parse HEAD)"`
               : 'fleet-worker report --status blocked --summary "Read deploy instructions and need a follow-up"';
             return fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" });
           }
@@ -386,10 +386,6 @@ async function verifyJarvisCore() {
     assert(removedLock.exitCode === 2 && removedLock.stdout.includes("unknown command 'lock'"), `Expected removed merge lock CLI to be rejected: ${removedLock.stdout}`);
 
     const claimedA = runtime.cards.claimCard(cardA.id)!;
-    const workerToken = runtime.mintAxiToken({ role: "worker", cardId: cardA.id, mateId: "firstmate", convId: "unapproved-test", epoch: claimedA.epoch });
-    const unapproved = await runtime.executeAxi(workerToken, ["report", "--status", "merged", "--summary", "Unapproved landing", "--commit", fixture.git(repoSrc, "rev-parse", "HEAD").trim()]);
-    assert(unapproved.exitCode !== 0 && unapproved.stdout.includes("explicit mate approval"), `Unapproved merged report must be rejected: ${unapproved.stdout}`);
-    assert(runtime.cards.get(cardA.id)?.state === "running" && runtime.cards.get(depCard.id)?.state === "waiting", "Rejected merge must leave the worker and dependent unchanged");
     await runtime.runWorkerCard(claimedA);
     assert(capturedCaptainZoomText.includes(`${captainId}+1|user: ${exactCaptainPhrase}`), `Worker captain_zoom did not receive verbatim captain text: ${capturedCaptainZoomText}`);
     assert(dispatchBrowse.includes(`Dispatch anchor: #${captainId}\n`), `Worker browse did not show the captain dispatch anchor: ${dispatchBrowse}`);
@@ -432,7 +428,7 @@ async function verifyJarvisCore() {
     runtime.cards.hold(blockCard.id, "captain", { by: "firstmate", reason: "Which branch has the deploy helper?" });
     renameSync(archiveLog, `${archiveLog}.bak`);
     mkdirSync(archiveLog);
-    assert((await post(`/api/cards/${blockCard.id}/resolve`, { actionId: "reply", reply: cardAnswer })).ok, "Captain card reply failed during archive outage");
+    assert((await post(`/api/cards/${blockCard.id}/resolve`, { promptId: runtime.cards.get(blockCard.id)?.cardUi?.promptId, actionId: "reply", reply: cardAnswer })).ok, "Captain card reply failed during archive outage");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === answerAck), "First Mate card answer acknowledgement");
     const answerId = runtime.optchat.latestId("firstmate") - 1;
     assert(runtime.optchat.zoom("firstmate", answerId + 1, 1) === `${answerId + 1}+1|talk: ${answerAck}`, "First Mate acknowledgement must follow the archived answer");
@@ -523,13 +519,13 @@ async function verifyJarvisCore() {
     resumedZoom = "";
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
     assert(resumedZoom.includes(`${laterId}+1|user: ${laterInstruction}`), `Independent return did not follow the captain correction sent after return: ${resumedZoom}`);
-    assert(runtime.cards.get(blockCard.id)?.state === "held" && runtime.cards.listEntries(blockCard.id).some((e) => e.text === "Smoke check complete" && readReport(e)?.status === "done"), "Worker did not finish after the independent return");
+    assert(runtime.cards.get(blockCard.id)?.state === "done", "Worker did not finish after the independent return");
     console.log(`  Held reply #${ordinaryId}, queued reply #${queuedId}, and claimed reply #${claimedId} are used once; independent return reads captain correction #${laterId}`);
 
     const directCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Direct answer resume test", body: "Verify return resumes worker" });
     await runtime.runWorkerCard(runtime.cards.claimCard(directCard.id)!);
     runtime.cards.hold(directCard.id, "captain", { by: "firstmate", reason: "Which branch has the rollback script?" });
-    assert((await post(`/api/cards/${directCard.id}/resolve`, { actionId: "reply", reply: directAnswer })).ok, "Captain card reply for direct resume failed");
+    assert((await post(`/api/cards/${directCard.id}/resolve`, { promptId: runtime.cards.get(directCard.id)?.cardUi?.promptId, actionId: "reply", reply: directAnswer })).ok, "Captain card reply for direct resume failed");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === directAck), "First Mate direct answer acknowledgement");
     const directAnswerId = runtime.optchat.latestId("firstmate") - 1;
     assert(runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.get(directCard.id)?.holder === "firstmate" && directZoom === "", "Answer must not resume an existing worker conversation");
@@ -661,7 +657,7 @@ async function run() {
   try {
     await runtime.start();
     const secretPlain = "sk-fleet-e2e-SUPERSECRET-99887766", secretB64 = Buffer.from(secretPlain).toString("base64");
-    const multiplyTask = { title: "Add multiply helper with test", body: "In src/math.ts, add `export function multiply(a: number, b: number): number { return a * b; }`, add a bun test in src/math.test.ts, run `bun test`, commit, and report ready-to-merge. Merge only after explicit approval." };
+    const multiplyTask = { title: "Add multiply helper with test", body: "In src/math.ts, add `export function multiply(a: number, b: number): number { return a * b; }`, add a bun test in src/math.test.ts, run `bun test`, commit, merge to main, and report merged." };
     const decisionCard = runtime.cards.create({
       mate: "firstmate", title: "Connect remote build machine?", body: "Detected build-box on Tailscale with 16 cores. Connect it as an SSH worker host?", state: "held", holder: "captain",
       cardUi: { summary: "build-box is online on Tailscale and has spare cores for heavy builds.", recommendation: "Connect build-box and keep the laptop for iOS / macOS work.", consequences: "Web app and Linux tasks run remotely over SSH without heating your laptop.", actions: [{ id: "approve", label: "Connect build-box", style: "primary", isDefault: true, declines: false, effect: "approve" }, { id: "decline", label: "Stay local only", style: "danger", isDefault: false, declines: true, effect: "decline" }], uiState: {} },
@@ -691,19 +687,13 @@ async function run() {
     const repoAndWorkerPromise = (async () => {
       const { managedPath, peersCount, startupPromise } = await repoReadyPromise;
       const workerCardId = (await apiJson<{ card: { id: string } }>("/api/cards", { method: "POST", body: JSON.stringify({ mate: "firstmate", project: "demo-app", ...multiplyTask }) })).card.id;
-      let sawInReview = false, approved = false;
+      let sawInReview = false;
       const workerDonePromise = new Promise<void>((resolveDone, rejectDone) => {
         const timer = setTimeout(() => { unsub(); rejectDone(new Error(`Worker timed out in state=${runtime.cards.get(workerCardId)?.state}`)); }, LIVE ? 180_000 : 15_000);
         const check = () => {
           const c = runtime.cards.get(workerCardId);
           if (!c) return;
           if (c.workerStatus === "in-review") sawInReview = true;
-          if (c.workerStatus === "ready-to-merge" && !approved) {
-            approved = true;
-            void runtime.executeAxi(runtime.getOperatorToken(), ["return", c.id, "--approve", "--summary", "Land the approved multiply change."]).then((result) => {
-              if (result.exitCode !== 0) { clearTimeout(timer); unsub(); rejectDone(new Error(result.stdout)); }
-            }, (err) => { clearTimeout(timer); unsub(); rejectDone(err); });
-          }
           if (c.state === "done") { clearTimeout(timer); unsub(); resolveDone(); }
         };
         const unsub = runtime.bus.subscribe(({ type, data }) => { if (type === "card.entry" && data.cardId === workerCardId && readReport(data.entry as Entry)?.status === "in-review") sawInReview = true; check(); });

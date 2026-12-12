@@ -229,12 +229,14 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     }
   }, [cardId, conversationId, earlier]);
 
+  const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
   const handleSend = useCallback(async (text: string, attachments?: string[]) => {
     setError(null);
-    const res = await api.sendCardMessage(cardId, text, attachments);
+    if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
+    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments) : await api.sendCardMessage(cardId, text, attachments);
     if (res) setCard(res.card);
     await onRefresh();
-  }, [cardId, onRefresh]);
+  }, [cardId, onRefresh, isCaptainHeld, promptId]);
 
   const handleStop = useCallback(() => {
     void api.stopCard(cardId).then(() => onRefresh()).catch(() => {});
@@ -251,7 +253,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
 
   if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">Loading {cardId}...</div>;
 
-  const isCaptainHeld = card.state === "held" && card.holder === "captain", isOpen = card.state !== "done" && card.state !== "canceled";
+  const isOpen = card.state !== "done" && card.state !== "canceled";
   const inlineItems: Array<{ ts: number; element: ReactElement }> = [];
   if (conversationId && streamStatus !== "connected") {
     const notice = streamStatus === "unavailable" ? "Worker transcript unavailable." : streamStatus === "reconnecting" ? "Reconnecting to worker transcript..." : "Loading worker transcript...";
@@ -286,7 +288,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       mateId={card.id}
       mateName={card.id}
       streamKey={streamKey}
-      composerKey={`card:${card.id}`}
+      composerKey={`card:${card.id}${promptId ? `:${promptId}` : ""}`}
       composerLabel={isCaptainHeld ? "Send decision to First Mate" : undefined}
       messages={messages}
       inlineItems={inlineItems}

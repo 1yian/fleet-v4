@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { z } from "zod";
+import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
 import { chatReplyDecisionRefs, previousChatReplyTs } from "../harness/chatTranscript.ts";
 import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
@@ -236,11 +237,18 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/stop$/u, async ({ m }) => { await runtime.stopCardWorker(dec(m)); return json({ ok: true }); }],
     ["POST", /^\/api\/cards\/([^/]+)\/reply$/u, async ({ req, m }) => {
-      const { text, attachments } = await readJson<{ text?: string; attachments?: string[] }>(req);
-      const result = runtime.replyToCard(dec(m), text ?? "", attachments);
-      return result.card ? json(result) : notFound("Card not found");
+      const id = dec(m); if (!runtime.cards.get(id)) return notFound("Card not found");
+      const b = await readJson<{ text?: string; attachments?: string[] }>(req), attachments = resolveAttachments(b.attachments), text = attachedText(b.text ?? "", attachments);
+      if (!text) return json({ error: "Reply text required" }, 400);
+      const entry = runtime.cards.addEntry(id, { by: "captain", kind: "reply", text, meta: attachments.length ? { attachments } : null });
+      return json({ entry, card: runtime.cards.get(id) });
     }],
-    ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => { const { card } = runtime.resolveCaptainCard(dec(m), await readJson(req)); return card ? json({ card }) : notFound("Card not found"); }],
+    ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => {
+      const input = await readJson<Parameters<FleetRuntime["resolveCaptainCard"]>[1]>(req);
+      if (input.clientId !== undefined && !validChatClientId(input.clientId)) return json({ error: "Invalid chat client ID" }, 400);
+      const card = runtime.resolveCaptainCard(dec(m), input);
+      return card ? json({ card }) : notFound("Card not found");
+    }],
     ["POST", /^\/api\/cards\/([^/]+)\/open-link$/u, ({ m, url }) => {
       const card = runtime.cards.get(dec(m));
       const link = card?.state === "held" && card.holder === "captain" && url.searchParams.get("prompt") === card.cardUi?.promptId ? card.cardUi?.todo?.secretLink : undefined;
