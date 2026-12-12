@@ -46,6 +46,8 @@ const uncertainTitle = "Do not redo work after a failed continuation", uncertain
 let expectUncertainAck = false, stopAckPhase: "off" | "block" | "answer" = "off";
 const stopAckTitle = "Keep the stopped acknowledgement pending", stopAckReply = "Recovered the stopped acknowledgement without repeating work.";
 const stopOrigTitle = "Resume after stopping the original decision", stopOrigAck = "The stopped decision was acknowledged once without repeating its work.";
+const markedQuestion = "Where is the marked decision?", afterwardsQuestion = "Say something afterwards", afterwardsReply = "Afterwards reply.";
+let markedCardId = "";
 const unrelatedChat = "Unrelated chat before the restart", unrelatedReply = "Unrelated chat answered.";
 const pinTitle = "Choose the rollback owner", pinSummary = "Pick who owns the rollback.", pinComment = "Name a backup owner too", pinNote = "Go with Dana";
 const targetTitle = "Confirm the deploy target", targetLabel = "Confirm target";
@@ -138,6 +140,8 @@ const start = async (firstMateAvailable = true) => {
             return fauxAssistantMessage("The stopped decision was replayed.");
           }
           if (text.startsWith("The captain's card reply needs a visible acknowledgement") && text.includes(stopOrigTitle)) return fauxAssistantMessage(stopOrigAck);
+          if (text === markedQuestion) return fauxAssistantMessage(`Here is the decision: [[card:${markedCardId}]]`);
+          if (text === afterwardsQuestion) return fauxAssistantMessage(afterwardsReply);
           if (text === unrelatedChat) return fauxAssistantMessage(unrelatedReply);
           if (stopAckPhase !== "off" && text.startsWith("The captain's card reply needs a visible acknowledgement") && text.includes(stopAckTitle)) {
             if (stopAckPhase === "answer") return fauxAssistantMessage(stopAckReply);
@@ -817,24 +821,73 @@ try {
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${revCard.id} `) && text.includes('"$target":"production"')), "The replacement form's confirmation carries its own default");
   const chatRevTitle = "Confirm the chat revision", chatRevLabel = "Confirm chat revision";
   const chatRevProgram = (value: string) => `$target = "${value}"\nroot = Col([Title("Chat revision target"), SegmentedControl($target, ["staging", "production"], "Target")])`;
-  const chatRevCard = fixture.runtime.cards.create({ mate: "firstmate", title: chatRevTitle, body: "Confirm the chat revision.", state: "held", holder: "captain", cardUi: {
+  const chatRevCard = fixture.runtime.cards.create({ mate: "firstmate", title: chatRevTitle, body: "Confirm the chat revision.", state: "held", holder: "captain", kindSource: "mate:emit", cardUi: {
     summary: "Pick the chat revision target.", actions: [{ id: "confirm", label: chatRevLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {}, openui: chatRevProgram("staging"),
   } });
+  markedCardId = chatRevCard.id;
+  await fixture.runtime.sendChatMessage("firstmate", markedQuestion);
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(`[[card:${chatRevCard.id}]]`)), "The marked reply is saved");
+  await fixture.runtime.sendChatMessage("firstmate", afterwardsQuestion);
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text === afterwardsReply), "The later reply is saved");
+  const decisionAboveLaterReply = () => page!.eval<boolean>(`(() => {
+    const article = Array.from(document.querySelectorAll("main article")).find((a) => a.querySelector("h3")?.textContent?.includes(${JSON.stringify(chatRevTitle)}));
+    const later = Array.from(document.querySelectorAll("main *")).find((e) => e.children.length === 0 && e.textContent?.trim() === ${JSON.stringify(afterwardsReply)});
+    return Boolean(article && later && article.getBoundingClientRect().top < later.getBoundingClientRect().top);
+  })()`);
   await page.clickText(nav, "Home");
   await page.waitForText(chatRevLabel);
+  assert.equal(await decisionAboveLaterReply(), true, "The marked decision renders at its marker");
   await page.clickText('main article button[role="switch"]', "Annotate");
   await page.clickText("main article [data-fleet-openui] h3", "Chat revision target");
   await page.waitForSelector('input[aria-label="Annotation comment"]');
   await page.fill('input[aria-label="Annotation comment"]', "Unfinished pin for the old prompt");
   const chatRevPrompt = chatRevCard.cardUi?.promptId;
+  await page.fill('input[aria-label="Decision reply"]', "Reply typed for the old prompt");
+  const storedDraft = () => page!.eval<boolean>(`Object.keys(sessionStorage).concat(Object.keys(localStorage)).some((key) => key.includes(${JSON.stringify(chatRevPrompt)}))`);
+  await page.waitFor(`Object.keys(sessionStorage).concat(Object.keys(localStorage)).some((key) => key.includes(${JSON.stringify(chatRevPrompt)}))`, "The unsent reply is stored for its prompt");
   const chatRevised = fixture.runtime.cards.updateCardUi(chatRevCard.id, { openui: chatRevProgram("production") })!;
   assert.notEqual(chatRevised.cardUi?.promptId, chatRevPrompt);
   await page.waitFor(`document.querySelectorAll('input[aria-label="Annotation comment"]').length === 0`, "The unfinished pin of the replaced prompt is gone");
+  await page.waitFor(`!Object.keys(sessionStorage).concat(Object.keys(localStorage)).some((key) => key.includes(${JSON.stringify(chatRevPrompt)}))`, "The replaced prompt's stored draft is retired");
+  assert.equal(await storedDraft(), false);
+  assert.equal(await decisionAboveLaterReply(), true, "The revised decision keeps its marker placement live");
   await page.reload();
   await page.waitForText(chatRevLabel);
-  assert.equal(await page.eval<number>(`document.querySelectorAll('main article').length >= 1 ? 1 : 0`), 1, "The revised decision stays in the chat after a reload");
+  assert.equal(await decisionAboveLaterReply(), true, "The revised decision keeps its marker placement after a reload");
   await page.clickText("main article button", chatRevLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${chatRevCard.id} `) && text.includes('"$target":"production"')), "The revised inline decision is actionable in chat");
+  const reloadedChat = await (await fetch(`${fixture.url}/api/chats/firstmate`)).json() as { captainDecisions: { card: { id: string; cardUi?: { promptId?: string; openui?: string } } }[] };
+  const reloadedDecision = reloadedChat.captainDecisions.find((decision) => decision.card.id === chatRevCard.id);
+  assert.equal(reloadedDecision?.card.cardUi?.promptId, chatRevised.cardUi?.promptId, "The reloaded decision carries the revised prompt");
+  assert(reloadedDecision?.card.cardUi?.openui?.includes('$target = "production"'), "The reloaded decision carries the revised visual");
+  const buttonTitle = "Confirm the button form", buttonLabel = "Confirm button form";
+  const buttonCard = fixture.runtime.cards.create({ mate: "firstmate", title: buttonTitle, body: "Confirm the button form.", state: "held", holder: "captain", cardUi: {
+    actions: [{ id: "confirm", label: buttonLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {},
+    openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target"), Button("Use production", Action([@Set($target, "production")]), "primary"), Button("Reset form", Action([@Reset($target)]))])',
+  } });
+  await openDetail(buttonTitle, buttonLabel);
+  await page.clickText("main article button", "Use production");
+  await waitUntil(() => fixture!.runtime.cards.get(buttonCard.id)?.cardUi?.uiState["$target"] === "production", "A Set button edit is saved");
+  await page.clickText("main article button", "Reset form");
+  await waitUntil(() => fixture!.runtime.cards.get(buttonCard.id)?.cardUi?.uiState["$target"] === "staging", "A Reset button edit is saved");
+  await page.clickText("main article button", "Use production");
+  await page.clickText("main article button", buttonLabel);
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${buttonCard.id} `) && text.includes('"$target":"production"')), "A button-driven form edit is delivered");
+  const histTitle = "Confirm the revised canvas", histLabel = "Confirm revised canvas";
+  const histCard = fixture.runtime.cards.create({ mate: "firstmate", title: histTitle, body: "Confirm the revised canvas.", state: "held", holder: "captain", cardUi: {
+    actions: [{ id: "confirm", label: histLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {},
+  } });
+  const canvasSource = (version: string) => `export default function Plan() { return <div>${version}</div>; }`;
+  fixture.runtime.cards.updateCardUi(histCard.id, { canvas: fixture.runtime.canvas.save(histCard.id, { kind: "tsx", source: canvasSource("first plan") }) });
+  fixture.runtime.cards.updateCardUi(histCard.id, { canvas: fixture.runtime.canvas.save(histCard.id, { kind: "tsx", source: canvasSource("second plan") }) });
+  await openDetail(histTitle, histLabel);
+  await page.clickText("main article button", "v1");
+  assert.equal(await page.eval<boolean>(`Array.from(document.querySelectorAll("main article button")).find((b) => b.innerText.includes(${JSON.stringify(histLabel)}))?.disabled ?? false`), true, "The decision button is disabled on an earlier revision");
+  await Bun.sleep(800);
+  assert.equal(fixture.runtime.cards.listEntries(histCard.id).filter((entry) => entry.kind === "decision").length, 0, "A decision cannot be confirmed while an earlier revision is shown");
+  await page.clickText("main article button", "v2");
+  await page.clickText("main article button", histLabel);
+  await waitUntil(() => fixture!.runtime.cards.listEntries(histCard.id).some((entry) => entry.kind === "decision"), "The latest revision can be confirmed");
   const modalTitle = "Review the modal actions", modalTodoTitle = "Finish the modal checklist";
   fixture.runtime.cards.create({ mate: "firstmate", title: modalTitle, body: "Review the modal actions.", state: "held", holder: "captain", cardUi: {
     actions: [], uiState: {}, openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',

@@ -3,7 +3,7 @@ import { useContext, useEffect, useId, useMemo, useState } from "react";
 import { ArrowUpRight, CheckSquare, Clock, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip } from "lucide-react";
 import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
-import { formEditValues, nextFormEditId, useComposerDraft } from "../composerDrafts.ts";
+import { formEditValues, nextFormEditId, retireSupersededDrafts, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
@@ -53,12 +53,14 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
       };
     }), () => {});
   };
-  const review = useReview(card.cardUi?.canvas, { pins: draft.pins ?? [], onChange: (next) => composer.patch(() => ({ pins: next.length ? next : undefined })) });
+  const review = useReview(card.cardUi?.canvas, { pins: draft.pins ?? [], onChange: (next) => composer.patch(() => ({ pins: next.length ? next : undefined })), version: draft.version, onVersionChange: (version) => composer.patch(() => ({ version: version === card.cardUi?.canvas?.version ? undefined : version })) });
   const { pins: annotations, annotateMode, setAnnotateMode, expanded, setExpanded } = review;
   const { composer: pinComposer, requestPin, cancelPin } = usePinComposer(review);
   const snoozePresence = usePresence(showSnooze, 150);
 
   const isCaptainHeld = !resolved && card.state === "held" && card.holder === "captain", isSnoozed = cardStatus(card) === "snoozed";
+  const draftKey = decisionDraftKey(card.id, card.cardUi?.promptId);
+  useEffect(() => { if (isCaptainHeld) retireSupersededDrafts(draftKey); }, [isCaptainHeld, draftKey]);
   useEffect(() => { if (hidden || isSnoozed) setShowSnooze(false); }, [hidden, isSnoozed]);
   const actions = decisionActions(card.cardUi);
   const todo = card.cardUi?.todo;
@@ -70,6 +72,8 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const hasVisual = Boolean(card.cardUi?.openui || card.cardUi?.canvas);
   const showVisual = !resolved && hasVisual;
   const annotateActive = isCaptainHeld && (!showVisual || annotateMode);
+  const latestVersion = card.cardUi?.canvas?.version;
+  const viewingHistory = isCaptainHeld && latestVersion !== undefined && review.activeVersion !== latestVersion;
   const handleAnnotateChange = (next: boolean) => {
     setAnnotateMode(next);
     if (!next) cancelPin();
@@ -79,7 +83,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   useEffect(() => { onFeedbackPendingChange?.(feedbackPending); }, [feedbackPending, onFeedbackPendingChange]);
 
   const handleAction = async (actionId?: string) => {
-    if (busy || draft.uploading) return;
+    if (busy || viewingHistory || draft.uploading) return;
     setBusy(true);
     try {
       await onResolve(card.id, {
@@ -190,7 +194,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               targetMateLabel={targetMateLabel}
               title={card.title}
               decision={{
-                actions: card.cardUi?.actions ?? [], onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
+                actions: card.cardUi?.actions ?? [], locked: viewingHistory, onPinRequest: requestPin, onAnnotateModeChange: handleAnnotateChange,
                 onResolve: isCaptainHeld ? handleAction : undefined,
               }}
             />
@@ -313,7 +317,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-stretch gap-2 flex-wrap min-w-0 max-w-full">
-                <DecisionButtons actions={actions} todo={!!todo} busy={busy} count={annotations.length} onAction={handleAction} />
+                <DecisionButtons actions={actions} todo={!!todo} busy={busy || viewingHistory} count={annotations.length} onAction={handleAction} />
               </div>
               <div className="flex items-center gap-3 ml-auto">
                 {annotateActive && annotations.length === 0 && !secretRequest && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
@@ -330,7 +334,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
             </div>
             <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || annotations.length > 0) void handleAction(); }} className="fleet-field-shell flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 focus-within:border-[var(--border-strong)] transition-colors">
               <ReplyField composer={composer} label="Decision reply" placeholder={annotations.length > 0 ? `Optional overall note (sent with your ${annotations.length} annotation${annotations.length === 1 ? "" : "s"})...` : secretRequest ? "Need help or link expired? Reply to First Mate (do not paste secrets here)..." : "Send your decision to First Mate..."} />
-              <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && annotations.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">Send <CornerDownLeft className="h-3.5 w-3.5" /></button>
+              <button type="submit" disabled={busy || viewingHistory || !!draft.uploading || (!hasReply && annotations.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">Send <CornerDownLeft className="h-3.5 w-3.5" /></button>
             </form>
           </div>
         )}

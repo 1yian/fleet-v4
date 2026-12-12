@@ -231,15 +231,16 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   }, [cardId, conversationId, earlier]);
 
   const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
-  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), { pins, edits } = decisionDraft.draft, clearDecisionDraft = decisionDraft.patch;
+  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), { pins, edits, version } = decisionDraft.draft, clearDecisionDraft = decisionDraft.patch, latestVersion = card?.cardUi?.canvas?.version;
   const handleSend = useCallback(async (text: string, attachments?: string[]) => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
+    if (promptId && version !== undefined && latestVersion !== undefined && version !== latestVersion) throw new Error("Return to the latest revision to send the decision.");
     const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, formEditValues(edits)) : await api.sendCardMessage(cardId, text, attachments);
     if (promptId) clearDecisionDraft(() => ({ pins: undefined, edits: undefined }));
     if (res) setCard(res.card);
     await onRefresh();
-  }, [cardId, onRefresh, isCaptainHeld, promptId, pins, edits, clearDecisionDraft]);
+  }, [cardId, onRefresh, isCaptainHeld, promptId, pins, edits, version, latestVersion, clearDecisionDraft]);
 
   const handleStop = useCallback(() => {
     void api.stopCard(cardId).then(() => onRefresh()).catch(() => {});

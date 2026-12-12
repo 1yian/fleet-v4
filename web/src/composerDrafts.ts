@@ -7,12 +7,13 @@ export const nextFormEditId = () => ++formEditId;
 export const formEditValues = (edits: Draft["edits"]): Record<string, unknown> => Object.fromEntries(Object.entries(edits ?? {}).map(([key, edit]) => [key, edit.value]));
 const saveChains = new Map<string, Promise<unknown>>();
 export type DraftKey = `${"chat" | "card"}:${string}`;
-type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string; pins?: CanvasAnnotation[]; edits?: Record<string, { readonly value: unknown; readonly id: number }>; saved?: { readonly state: Record<string, unknown>; readonly at: number } };
+type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string; pins?: CanvasAnnotation[]; edits?: Record<string, { readonly value: unknown; readonly id: number }>; saved?: { readonly state: Record<string, unknown>; readonly at: number }; version?: number };
 type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
 const storageKey = (key: DraftKey) => `fleet-composer-draft:${key}`;
 const storageKinds = ["sessionStorage", "localStorage"] as const;
 const emptyDraft: Draft = { text: "" };
-type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "length" | "key">;
+const supersededPrefix = (key: string) => /^(card:.+:)[^:]*:decision$/u.exec(key)?.[1];
 
 export function createDraftStore(getStorage: (kind: typeof storageKinds[number]) => DraftStorage, debounceMs = 300) {
   const entries = new Map<DraftKey, Entry>();
@@ -54,12 +55,33 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
       for (const l of entry.listeners) l();
       return next;
     },
+    retireSuperseded(key: DraftKey) {
+      const prefix = supersededPrefix(key);
+      if (!prefix) return;
+      for (const [other, entry] of entries) if (other !== key && other.startsWith(prefix) && other.endsWith(":decision")) { clearTimeout(entry.timer); entries.delete(other); }
+      for (const kind of storageKinds) {
+        try {
+          const s = getStorage(kind), stale: string[] = [];
+          for (let i = 0; i < s.length; i++) {
+            const name = s.key(i) ?? "", bare = name.replace(/^fleet-composer-draft:/u, "").replace(/:files$/u, "");
+            if (name.startsWith("fleet-composer-draft:") && bare !== key && bare.startsWith(prefix) && bare.endsWith(":decision")) stale.push(name);
+          }
+          for (const name of stale) s.removeItem(name);
+        } catch {}
+      }
+    },
     flushPending() { for (const [k, e] of entries) if (e.timer !== undefined) flush(k, e); },
   };
 }
 
 const store = createDraftStore((kind) => window[kind]);
 if (typeof window !== "undefined") window.addEventListener("pagehide", store.flushPending);
+
+export function retireSupersededDrafts(key: DraftKey) {
+  store.retireSuperseded(key);
+  const prefix = supersededPrefix(key);
+  if (prefix) for (const other of saveChains.keys()) if (other !== key && other.startsWith(prefix) && other.endsWith(":decision")) saveChains.delete(other);
+}
 
 export function useComposerDraft(key: DraftKey) {
   const subscribe = useCallback((l: () => void) => store.subscribe(key, l), [key]);

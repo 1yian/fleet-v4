@@ -389,14 +389,14 @@ export class CardStore {
     const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
     const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: {} } : {}) });
     const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
-    this.emit("card.updated", id, { card: updated, ...(rotatesPrompt ? { decision: this.rebindDecision(id, merged.promptId!) } : {}) });
+    this.emit("card.updated", id, { card: updated, ...(rotatesPrompt ? { decision: this.rebindDecision(id, merged) } : {}) });
     return updated;
   }
 
-  private rebindDecision(cardId: string, promptId: string): { readonly seq: number; readonly ts: number; readonly emitted?: true } | undefined {
+  private rebindDecision(cardId: string, cardUi: CardUiPayload): { readonly seq: number; readonly ts: number; readonly emitted?: true } | undefined {
     const row = this.db.query(`SELECT seq, type, payload_json, created_at FROM events WHERE card_id = ? AND ${CAPTAIN_DECISION_EVENT} ORDER BY seq DESC LIMIT 1`).get(cardId) as Row | null;
     if (!row) return undefined;
-    this.db.query("UPDATE events SET payload_json = json_set(payload_json, '$.card.cardUi.promptId', ?) WHERE seq = ?").run(promptId, row.seq as number);
+    this.db.query("UPDATE events SET payload_json = json_set(payload_json, '$.card.cardUi', json(?)) WHERE seq = ?").run(JSON.stringify(cardUi), row.seq as number);
     return { seq: row.seq as number, ts: row.created_at as number, ...(isEmittedDecision(row.type as string, parseJson<{ card?: Card; emitted?: unknown }>(row.payload_json, {})) ? { emitted: true as const } : {}) };
   }
 

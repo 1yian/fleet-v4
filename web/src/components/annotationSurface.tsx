@@ -9,7 +9,7 @@ export type PendingPin = Omit<CanvasAnnotation, "id" | "comment"> & { anchor?: P
 type HoverBox = Pick<DOMRect, "left" | "top" | "width" | "height">;
 type SurfaceEvent = React.MouseEvent<HTMLDivElement>;
 
-export function useReview(canvas?: CanvasMeta, controlled?: { pins: CanvasAnnotation[]; onChange: (next: CanvasAnnotation[]) => void }) {
+export function useReview(canvas?: CanvasMeta, controlled?: { pins: CanvasAnnotation[]; onChange: (next: CanvasAnnotation[]) => void; version?: number; onVersionChange: (version: number) => void }) {
   const [localPins, setLocalPins] = useState<CanvasAnnotation[]>([]);
   const pins = controlled?.pins ?? localPins;
   const setPins = (next: CanvasAnnotation[] | ((prev: CanvasAnnotation[]) => CanvasAnnotation[])) => {
@@ -18,10 +18,11 @@ export function useReview(canvas?: CanvasMeta, controlled?: { pins: CanvasAnnota
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
   const [annotateMode, setAnnotateMode] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [version, setVersion] = useState(canvas?.version);
+  const [localVersion, setLocalVersion] = useState(canvas?.version);
+  const version = controlled ? controlled.version : localVersion, setVersion = controlled ? controlled.onVersionChange : setLocalVersion;
   const inlineRevealPin = useRef<(selector: string) => void>(null);
   const modalRevealPin = useRef<(selector: string) => void>(null);
-  useEffect(() => { if (canvas?.version) setVersion(canvas.version); }, [canvas?.version]);
+  useEffect(() => { if (canvas?.version) setLocalVersion(canvas.version); }, [canvas?.version]);
 
   const activeVersion = version ?? canvas?.version ?? 1;
   const selectPin = (pin: CanvasAnnotation) => {

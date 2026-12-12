@@ -23,6 +23,7 @@ interface Props {
 interface Decision {
   actions: readonly CardAction[];
   onResolve?: (actionId?: string) => Promise<void>;
+  locked?: boolean;
   onPinRequest: (pin: PendingPin) => void;
   onAnnotateModeChange: (next: boolean) => void;
 }
@@ -233,7 +234,7 @@ export function Visuals({
 
   const hasFeedback = pins.length > 0 || !!generalReply.trim();
   const submit = async (actionId?: string) => {
-    if (busy || (actionId === undefined && !hasFeedback)) return;
+    if (busy || decision?.locked || (actionId === undefined && !hasFeedback)) return;
     setBusy(true);
     setFeedbackSent(null);
     try {
@@ -358,7 +359,7 @@ export function Visuals({
                 {feedbackSent && <div className="text-[12px] text-[var(--ok)]">{feedbackSent}</div>}
                 <div className="flex flex-col gap-2">
                   {decision && onResolve && (
-                    <DecisionButtons modal actions={decision.actions} busy={busy} count={pins.length} showSend={hasFeedback} onAction={submit} />
+                    <DecisionButtons modal actions={decision.actions} busy={busy || !!decision.locked} count={pins.length} showSend={hasFeedback} onAction={submit} />
                   )}
                   {onIterate && (
                     <button type="button" disabled={busy || !hasFeedback} onClick={() => void submit()} className={`${modalButton} w-full ${secondary}`}>

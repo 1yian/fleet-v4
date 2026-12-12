@@ -479,7 +479,7 @@ const renderers: { [Name in FleetOpenUiName]: Renderer<Name> } = {
           : "border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]";
     const pad = props.size === "xs" ? "px-2 py-1 text-[11.5px]" : props.size === "md" ? "px-3.5 py-2 text-[13px]" : "px-3 py-1.5 text-[12.5px]";
     return (
-      <button {...bindSource?.()} type="button" onClick={() => void trigger(props.label, undefined, props.action)} className={`inline-flex items-center justify-center rounded-lg font-medium transition-colors cursor-pointer ${cls} ${pad}`}>
+      <button {...bindSource?.()} type="button" onClick={() => edit(() => void trigger(props.label, undefined, props.action))} className={`inline-flex items-center justify-center rounded-lg font-medium transition-colors cursor-pointer ${cls} ${pad}`}>
         {props.label}
       </button>
     );
