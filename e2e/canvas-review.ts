@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { chromium, type Browser, type Locator } from "playwright";
 import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
@@ -90,11 +91,16 @@ h1{margin:0;font-size:clamp(22px,4vw,34px);line-height:1.12}
 ${Array.from({ length: 10 }, (_, i) => `<section class="box"><h2>Block ${i + 1}</h2><div class="shot"></div><p>Row ${i + 1} content.</p></section>`).join("")}
 </main>`;
 
+const annotationAck = "I received both annotations and will review the plan before making changes.";
 const runtime = await createFleetInstance({
   fleetHome: home,
   pollIntervalMs: 600_000,
   peerDiscovery: () => [],
-  beforeStart: (inst) => { installFauxE2eProviders(inst.router.models, {}); },
+  beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
+    scenario: (text) => {
+      if (text.startsWith("Captain message from card ") && text.includes("Canvas Rollout Plan") && text.includes("Tighten Phase 2 and document rollback switch") && text.includes("Include mobile viewport screenshot too") && text.includes('"$rollout":"staged"')) return fauxAssistantMessage(annotationAck);
+    },
+  }),
 });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const baseUrl = server.url.href.replace(/\/$/u, "");
@@ -244,7 +250,11 @@ try {
   await page.clickText("button", "Close");
   await page.clickText('button[role="switch"]', "Annotate");
   await page.waitForText("Send 2 annotations");
+  const dependent = runtime.cards.create({ mate: "firstmate", title: "Implement the rollout plan", body: "Wait for approval of the plan.", needs: [card!.id] });
   await page.clickText("button", "Send 2 annotations");
+  await page.waitForText(annotationAck);
+  await page.waitForText("You decided: Annotations (2)");
+  assert(runtime.cards.get(dependent.id)?.state === "waiting" && !runtime.cards.listEntries(dependent.id).some((entry) => entry.by === "captain"), "First Mate receives the pins without starting or forwarding them to dependent work");
 
   await page.waitFor<boolean>(`(async () => {
     const r = await fetch('/api/cards/' + ${JSON.stringify(card!.id)});

@@ -220,7 +220,7 @@ try {
   assert.equal(confirmRes.status, 200);
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(confirmAck)), "confirm decision ack");
   const confirmBubble = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === confirmCard.id);
-  assert.equal(confirmBubble?.cardReply?.kind, "decided");
+  assert.equal(confirmBubble?.cardReply?.kind, "picked", "Confirm is a selection because a button was clicked");
   assert.equal(confirmBubble?.text, confirmLabel);
   const confirmEntry = fixture.runtime.cards.listEntries(confirmCard.id).find((entry) => entry.kind === "decision")!;
   assert.equal(confirmBubble?.ts, confirmEntry.createdAt, "Decision bubbles keep the board entry timestamp");
@@ -311,13 +311,13 @@ try {
   await page.clickText(nav, "Home");
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(defaultApproveAck)), "default approve ack");
   const approveBubble = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === defaultApproveCard.id);
-  assert.equal(approveBubble?.cardReply?.kind, "decided");
+  assert.equal(approveBubble?.cardReply?.kind, "picked");
   assert.equal(approveBubble?.text, "Approve");
   await page.reload();
   await page.waitForText(defaultApproveAck);
   const approveTimeline = await page.eval<string>("document.querySelector('main').innerText");
   assert.equal(approveTimeline.split(defaultApproveAck).length, 2, "Default Approve produces one visible First Mate acknowledgement");
-  assert(approveTimeline.includes(`You decided: Approve\n${defaultApproveCard.id} · ${defaultApproveTitle}`), "Default Approve renders as You decided: Approve");
+  assert(approveTimeline.includes(`You picked: Approve\n${defaultApproveCard.id} · ${defaultApproveTitle}`), "Default Approve renders as a button selection");
   if (shots) await page.screenshot(join(shots, "approve-first-mate.png"));
   await fixture.close();
   const entriesBeforeMissingNewline = optchatVerbatimEntries(fixture.runtime, "firstmate");

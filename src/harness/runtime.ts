@@ -101,17 +101,8 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
 
 const MATE_COMPACT_TOKENS = 240_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000, STALE_CARD_SWEEP_MS = 45 * 60_000, SILENT_WAKE_MARKER = "FLEET_SILENT";
 const fixedReplyId = (requestId: string) => `${requestId}-a`;
-const GENERIC_DECISION_LABELS = new Set(["approve", "confirm", "decline", "cancel", "reject"]);
+const DEFAULT_CARD_ANSWER_LABELS: ReadonlyMap<string, string> = new Map([["approve", "Approve"], ["decline", "Decline"]]);
 const isSilentWakeReply = (text: string) => { const t = text.trim().replace(/^`+|`+$/gu, "").trim(); return !t || t.toUpperCase() === SILENT_WAKE_MARKER; };
-
-function formatCardAnswer(actions: readonly CardAction[], action: CardAction | undefined, actionId: string | undefined, reply: string | undefined, defaultLabel?: string): { readonly kind: "picked" | "decided"; readonly summary: string } {
-  const isPicked = Boolean(action && actions.length >= 2 && !GENERIC_DECISION_LABELS.has(action.label.trim().toLowerCase()));
-  const fallbackLabel = actionId === "approve" ? "Approve" : actionId === "decline" ? "Decline" : actionId === "reply" ? undefined : (actionId ?? defaultLabel);
-  const label = action?.label ?? fallbackLabel;
-  const cleanReply = reply?.trim() || "";
-  const summary = cleanReply ? (label ? `${label}: ${cleanReply}` : cleanReply) : (label ?? "Reply");
-  return { kind: isPicked ? "picked" : "decided", summary };
-}
 
 export class FleetRuntime {
   readonly configStore: ConfigStore; readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
@@ -1343,17 +1334,18 @@ export class FleetRuntime {
     if (!card || card.state !== "held" || (!iterate && card.holder !== "captain")) return { card };
     if (card.cardUi?.promptId && input.promptId !== undefined && input.promptId !== card.cardUi.promptId) return { card };
     const actions = card.cardUi?.actions ?? [], todo = card.cardUi?.todo;
-    const action = actions.find((a) => a.id === input.actionId);
-    if (!secretSaved && input.actionId && !action && input.actionId !== "reply" && (actions.length || Boolean(todo?.secretRequest) || (input.actionId !== "approve" && input.actionId !== "decline"))) return { card };
+    const selectedLabel = secretSaved || !input.actionId ? undefined : actions.find((action) => action.id === input.actionId)?.label
+      ?? (!actions.length && !todo?.secretRequest ? DEFAULT_CARD_ANSWER_LABELS.get(input.actionId) : undefined);
+    if (!secretSaved && input.actionId && input.actionId !== "reply" && selectedLabel === undefined) return { card };
 
     const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
     const attachments = secretSaved ? [] : resolveAttachments(input.attachments);
     const reply = attachments.length ? attachedText(input.reply ?? "", attachments) : input.reply;
     const feedback = this.scrub(this.formatFeedbackBody(card, { reply, annotations, uiState: input.uiState }));
     if (iterate && !feedback) return { card };
-    const { kind: decisionKind, summary } = secretSaved
-      ? { kind: "decided" as const, summary: `Saved secret ${secretSaved.name} (scope: ${secretSaved.scope})` }
-      : formatCardAnswer(actions, action, input.actionId, feedback, annotations.length ? `Annotations (${annotations.length})` : undefined);
+    const decisionKind = selectedLabel === undefined ? "decided" : "picked";
+    const label = selectedLabel ?? (annotations.length ? `Annotations (${annotations.length})` : undefined);
+    const summary = secretSaved ? `Saved secret ${secretSaved.name} (scope: ${secretSaved.scope})` : [label, feedback].filter(Boolean).join(": ") || "Reply";
     const updated = (input.uiState && !secretSaved ? this.cards.updateUiState(cardId, input.uiState) : null) ?? card;
     const repeatQuestion = iterate || todo ? undefined : this.repeatQuestion(this.repeatTarget(updated), updated.title, updated.body, updated.cardUi, this.cardCanvasSource(updated), this.cards.repeatTargets(cardId));
     if (!iterate && card.cardUi) this.cards.updateCardUi(cardId, { actions: [], todo: undefined });
