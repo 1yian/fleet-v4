@@ -169,57 +169,51 @@ export const createWebFetchExtension = (scrubber: SecretScrubber): Extension => 
   })],
 });
 
-export const createHistoryExtension = (opts: { readonly optchat: OptChatManager; readonly scrubber: SecretScrubber; readonly getMeta: (id: string) => ConversationMeta | undefined }): Extension => {
-  const scopeOf = (id: unknown) => {
-    const k = String(id), m = opts.getMeta(k);
-    return m?.role === "mate" ? m.mateId : m?.role === "dreamer" ? "dreamer" : k;
-  };
-  return defineExtension({
-    name: "history",
-    tools: [
-      defineTool({
-        name: "zoom", description: "Inspect your own OptChat history tree. Omit id for the full folded view, or pass id and n (power of 2; n=1 returns the full verbatim message).",
-        parameters: obj({ id: opt(num()), n: opt(num()), offset: opt(num()), limit: opt(num()) }), replay: "safe",
-        execute: async (a, api) => {
-          const scope = scopeOf(api.conversationId);
-          if (a.id === undefined) return textOut(opts.scrubber.scrubText(opts.optchat.renderView(scope) || "(empty history)"));
-          return textOut(opts.scrubber.scrubText(opts.optchat.zoom(scope, Math.floor(a.id), Math.floor(a.n ?? 1), a.offset, a.limit)));
-        },
-      }),
-      defineTool({
-        name: "date", description: "Return the ISO timestamp of a message in your OptChat history.",
-        parameters: obj({ id: num() }), replay: "safe",
-        execute: async (a, api) => textOut(opts.optchat.date(scopeOf(api.conversationId), Math.floor(a.id))),
-      }),
-    ],
-    sections: [section("history", (i) => {
-      const m = opts.getMeta(String(i.conversationId));
-      if (m?.role !== "mate" && m?.role !== "dreamer") return undefined;
-      const scope = m.role === "dreamer" ? "dreamer" : m.mateId, view = opts.optchat.renderView(scope);
-      return view ? `OptChat ${m.role === "dreamer" ? "dreamer run" : "conversation"} history (use zoom(id, n) to inspect verbatim entries):\n${view}` : undefined;
-    })],
-  });
-};
+type HistoryOptions = Pick<FleetHarnessCallbacks, "getMeta"> & { readonly optchat: OptChatManager; readonly scrubber: SecretScrubber };
 
-export const createCaptainZoomExtension = (opts: { readonly optchat: OptChatManager; readonly scrubber: SecretScrubber; readonly getMeta: (id: string) => ConversationMeta | undefined }): Extension => defineExtension({
-  name: "captain-zoom",
-  tools: [
+const ownScope = (id: string, meta?: ConversationMeta) => meta?.role === "mate" ? meta.mateId : meta?.role === "dreamer" ? "dreamer" : id;
+
+function historyTools({ optchat, scrubber, getMeta }: HistoryOptions, target: "own" | "captain") {
+  const captain = target === "captain";
+  return [
     defineTool({
-      name: "captain_zoom", description: "Read-only zoom into the captain's First Mate OptChat history for exact intent and context. Omit id to browse the folded tree (with your dispatch anchor), or pass id and n=1 for the full verbatim message.",
+      name: captain ? "captain_zoom" : "zoom",
+      description: captain ? "Read-only zoom into the captain's First Mate OptChat history for exact intent and context. Omit id to browse the folded tree (with your dispatch anchor), or pass id and n=1 for the full verbatim message."
+        : "Inspect your own OptChat history tree. Omit id for the full folded view, or pass id and n (power of 2; n=1 returns the full verbatim message).",
       parameters: obj({ id: opt(num()), n: opt(num()), offset: opt(num()), limit: opt(num()) }), replay: "safe",
       execute: async (a, api) => {
-        const m = opts.getMeta(String(api.conversationId));
-        if (a.id === undefined) {
-          const anchor = m?.dispatchCaptainMsgId !== undefined && m.dispatchCaptainMsgId !== null ? `Dispatch anchor: #${m.dispatchCaptainMsgId}\n\n` : "";
-          return textOut(opts.scrubber.scrubText(`${anchor}${opts.optchat.renderView("firstmate")}`));
-        }
-        return textOut(opts.scrubber.scrubText(opts.optchat.zoom("firstmate", Math.floor(a.id), Math.floor(a.n ?? 1), a.offset, a.limit)));
+        const id = String(api.conversationId), meta = getMeta(id), history = captain ? "firstmate" : ownScope(id, meta);
+        if (a.id !== undefined) return textOut(scrubber.scrubText(optchat.zoom(history, Math.floor(a.id), Math.floor(a.n ?? 1), a.offset, a.limit)));
+        const anchor = meta?.dispatchCaptainMsgId;
+        const prefix = captain && anchor != null ? `Dispatch anchor: #${anchor}\n\n` : "";
+        const view = optchat.renderView(history);
+        return textOut(scrubber.scrubText(captain ? prefix + view : view || "(empty history)"));
       },
     }),
     defineTool({
-      name: "captain_date", description: "Return the ISO timestamp of a message in the captain's First Mate OptChat history.",
+      name: captain ? "captain_date" : "date",
+      description: captain ? "Return the ISO timestamp of a message in the captain's First Mate OptChat history." : "Return the ISO timestamp of a message in your OptChat history.",
       parameters: obj({ id: num() }), replay: "safe",
-      execute: async (a) => textOut(opts.optchat.date("firstmate", Math.floor(a.id))),
+      execute: async (a, api) => {
+        const id = String(api.conversationId);
+        return textOut(optchat.date(captain ? "firstmate" : ownScope(id, getMeta(id)), Math.floor(a.id)));
+      },
     }),
-  ],
+  ];
+}
+
+export const createHistoryExtension = (opts: HistoryOptions): Extension => defineExtension({
+  name: "history",
+  tools: historyTools(opts, "own"),
+  sections: [section("history", (i) => {
+    const id = String(i.conversationId), m = opts.getMeta(id);
+    if (m?.role !== "mate" && m?.role !== "dreamer") return undefined;
+    const view = opts.optchat.renderView(ownScope(id, m));
+    return view ? `OptChat ${m.role === "dreamer" ? "dreamer run" : "conversation"} history (use zoom(id, n) to inspect verbatim entries):\n${view}` : undefined;
+  })],
+});
+
+export const createCaptainZoomExtension = (opts: HistoryOptions): Extension => defineExtension({
+  name: "captain-zoom",
+  tools: historyTools(opts, "captain"),
 });

@@ -31,6 +31,7 @@ Preserve exact names, card IDs, paths, numbers, and errors. Tag each item with i
 const key = ({ l, i }: OptChatPart) => l * 2 ** 40 + i;
 const start = ({ l, i }: OptChatPart) => i * 2 ** l;
 const end = (p: OptChatPart) => start(p) + 2 ** p.l;
+const children = (p: OptChatPart) => [0, 1].map((offset) => ({ l: p.l - 1, i: p.i * 2 + offset }));
 const byteLen = (s: string) => Buffer.byteLength(s, "utf8");
 const flat = (s: string) => s.replaceAll(/[\r\n]+/gu, " ").trim();
 const cutBytes = (s: string, limit = OPTCHAT_NODE_BYTES) => Buffer.from(s, "utf8").subarray(0, limit).toString("utf8").replace(/\uFFFD+$/u, "");
@@ -85,7 +86,6 @@ class SawtoothView {
 export class OptChatMemory {
   readonly entries: OptChatEntry[] = [];
   readonly tree = new Map<number, OptChatSummary>();
-  private readonly dir: string;
   private readonly logPath: string;
   private readonly treePath: string;
   private readonly viewPath: string;
@@ -109,7 +109,6 @@ export class OptChatMemory {
     readonly budget = OPTCHAT_DEFAULT_BUDGET,
     private readonly jobs = 4,
   ) {
-    this.dir = dir;
     mkdirSync(dir, { recursive: true });
     this.logPath = join(dir, "log.jsonl");
     this.treePath = join(dir, "tree.jsonl");
@@ -202,7 +201,8 @@ export class OptChatMemory {
     }
   }
 
-  private textOf(p: OptChatPart) { return this.tree.get(key(p))?.text ?? UNBUILT; }
+  private textOf(p: OptChatPart) { return flat(this.tree.get(key(p))?.text ?? UNBUILT); }
+  private summaryLine = (p: OptChatPart) => `${start(p)}+${2 ** p.l}|${this.textOf(p)}`;
   private fit(total = this.entries.length, force = false): boolean {
     const merged = this.chat.fit(total, force);
     const compacted = this.compaction.fit(total, merged || force);
@@ -252,12 +252,11 @@ export class OptChatMemory {
   }
 
   get latestId(): number { return this.entries.length - 1; }
-  get view(): readonly OptChatPart[] { return this.chat.parts; }
   get ready(): boolean { return this.chat.parts.every((p) => this.tree.has(key(p))); }
 
   renderView(): string {
     if (!this.chat.parts.length) return "<chat>\n(empty)\n</chat>";
-    return `<chat>\n${this.chat.parts.map((p) => `${start(p)}+${2 ** p.l}|${flat(this.textOf(p))}`).join("\n")}\n</chat>`;
+    return `<chat>\n${this.chat.parts.map(this.summaryLine).join("\n")}\n</chat>`;
   }
 
   private compactionContext(part: OptChatPart): string {
@@ -265,7 +264,7 @@ export class OptChatMemory {
     const lines: string[] = [];
     for (const p of this.compaction.parts) {
       if (end(p) > boundary) break;
-      lines.push(`${start(p)}+${2 ** p.l}|${flat(this.textOf(p))}`);
+      lines.push(this.summaryLine(p));
     }
     return `<chat>\n${lines.join("\n")}\n</chat>`;
   }
@@ -305,7 +304,7 @@ export class OptChatMemory {
     if (this.stopped) return;
     const source = part.l === 0
       ? `${this.entries[part.i]!.kind}: ${this.entries[part.i]!.text}`
-      : [0, 1].map((off) => flat(this.textOf({ l: part.l - 1, i: 2 * part.i + off }))).join("\n");
+      : children(part).map((child) => this.textOf(child)).join("\n");
     let text = flat(source);
     if (part.l > 0 || byteLen(source) > OPTCHAT_NODE_BYTES) {
       const produced = await this.compress(this.compactionContext(part), capSource(source), part);
@@ -368,11 +367,7 @@ export class OptChatMemory {
       return `${id}+1|${e.kind}: ${e.text.slice(from, to)}\n[showing characters ${from}-${to} of ${e.text.length}${to < e.text.length ? `; next page: offset ${to}` : ""}]`;
     }
     if (offset !== undefined) throw new Error("offset and limit only apply when n = 1.");
-    const l = Math.log2(n) - 1, base = (2 * id) / n;
-    return [0, 1].map((off) => {
-      const part: OptChatPart = { l, i: base + off };
-      return `${start(part)}+${2 ** l}|${flat(this.textOf(part))}`;
-    }).join("\n");
+    return children({ l: Math.log2(n), i: id / n }).map(this.summaryLine).join("\n");
   }
 
   date(id: number): string {
