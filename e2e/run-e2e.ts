@@ -148,6 +148,7 @@ async function verifyFluidPlacement() {
     const wip = fixture.git(movedPath, "rev-parse", "HEAD");
     fixture.git(repo.path, "update-ref", `refs/fleet-managed/${moved.id}`, wip);
     fixture.git(repo.path, "worktree", "remove", "--force", movedPath);
+    fixture.git(repo.path, "branch", "-f", movedBranch, `${wip}~1`);
     runtime.cards.updateExecution(moved.id, { conversationId: null });
     movedCheck = `test "$(git -C ${shellQuote(repo.path)} rev-parse refs/fleet-managed/${moved.id})" = ${shellQuote(wip)} && test -f wip.txt && git status --porcelain | grep -q wip.txt && touch moved-ok.txt && `;
     runtime.cards.queue(moved.id);
@@ -158,6 +159,17 @@ async function verifyFluidPlacement() {
     movedCheck = "";
     assert(recovered.state === "held" && !!recovered.worktreePath && readFileSync(join(recovered.worktreePath, "wip.txt"), "utf8") === "checkpoint only\n" && existsSync(join(recovered.worktreePath, "moved-ok.txt")), `Moved card did not recover its checkpoint-only edit: state=${recovered.state}`);
     console.log("PASS: A moved card keeps its WIP checkpoint snapshot until the restored worktree is published, and the edit survives the handoff.");
+    const surviving = await runPlaced("Surviving branch recovery");
+    fixture.git(repo.path, "worktree", "remove", "--force", surviving.worktreePath!);
+    try { fixture.git(repo.path, "update-ref", "-d", `refs/fleet-managed/${surviving.id}`); } catch {}
+    runtime.cards.updateExecution(surviving.id, { conversationId: null });
+    runtime.cards.queue(surviving.id);
+    const resurrected = runtime.cards.claimCard(surviving.id);
+    assert(resurrected, "Surviving-branch card could not be claimed");
+    await runtime.runWorkerCard(resurrected);
+    const survived = runtime.cards.get(surviving.id)!;
+    assert(survived.state === "held" && !!survived.worktreePath && existsSync(survived.worktreePath), `A missing worktree with no snapshot did not recover from its surviving branch: state=${survived.state}`);
+    console.log("PASS: A missing local worktree with no snapshot is rebuilt from its surviving branch.");
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remote, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     const boot = await runtime.bootstrapHostById("peer");
     assert(!boot.error, boot.error ?? "Review bootstrap failed");

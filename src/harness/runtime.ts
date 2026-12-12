@@ -2000,10 +2000,12 @@ export class FleetRuntime {
         const managedParent = parent?.host && (parent.host !== home.id || parent.host !== host.id);
         if (managedParent && (parent.host === home.id || this.activeWorkers.has(parent.id)) && !await this.saveManagedBranch(parent, parentBound)) throw Error("Parent branch snapshot could not be refreshed on its original machine.");
         const snapshotRef = async (id: string) => {
-          const ref = `refs/fleet-managed/${id}`;
-          return (await runOnHost(home, `git show-ref --verify --quiet ${shellQuote(ref)}`, { cwd: canonical.path })).ok ? ref : `refs/heads/fleet-managed/${id}`;
+          for (const ref of [`refs/fleet-managed/${id}`, `refs/heads/fleet-managed/${id}`]) if ((await runOnHost(home, `git show-ref --verify --quiet ${shellQuote(ref)}`, { cwd: canonical.path })).ok) return ref;
+          return null;
         };
         const parentRef = managedParent ? await snapshotRef(parent.id) : parent?.branchName, snapshot = moved ? await snapshotRef(card.id) : null;
+        if (managedParent && !parentRef) throw Error("The parent branch snapshot is unavailable.");
+        if (moved && host.id !== home.id && !snapshot) throw Error("The checkpoint snapshot for this card is unavailable, so it cannot move to another machine.");
         if (this.targetStale(checkpointTarget) || (parentBound && this.targetStale(parentBound))) { requeue(); return; }
         if (host.id !== home.id) {
           const origin = { host: home, path: canonical.path }, to = { host, path: repo.path };
