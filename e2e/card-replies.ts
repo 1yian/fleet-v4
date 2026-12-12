@@ -815,6 +815,26 @@ try {
   assert.equal((await resolveCard(revCard.id, { promptId: revPrompt, actionId: "confirm" })).status, 400, "An old tab cannot confirm the replacement form");
   assert.equal((await resolveCard(revCard.id, { promptId: revised.cardUi?.promptId, actionId: "confirm" })).status, 200);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${revCard.id} `) && text.includes('"$target":"production"')), "The replacement form's confirmation carries its own default");
+  const chatRevTitle = "Confirm the chat revision", chatRevLabel = "Confirm chat revision";
+  const chatRevProgram = (value: string) => `$target = "${value}"\nroot = Col([Title("Chat revision target"), SegmentedControl($target, ["staging", "production"], "Target")])`;
+  const chatRevCard = fixture.runtime.cards.create({ mate: "firstmate", title: chatRevTitle, body: "Confirm the chat revision.", state: "held", holder: "captain", cardUi: {
+    summary: "Pick the chat revision target.", actions: [{ id: "confirm", label: chatRevLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {}, openui: chatRevProgram("staging"),
+  } });
+  await page.clickText(nav, "Home");
+  await page.waitForText(chatRevLabel);
+  await page.clickText('main article button[role="switch"]', "Annotate");
+  await page.clickText("main article [data-fleet-openui] h3", "Chat revision target");
+  await page.waitForSelector('input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', "Unfinished pin for the old prompt");
+  const chatRevPrompt = chatRevCard.cardUi?.promptId;
+  const chatRevised = fixture.runtime.cards.updateCardUi(chatRevCard.id, { openui: chatRevProgram("production") })!;
+  assert.notEqual(chatRevised.cardUi?.promptId, chatRevPrompt);
+  await page.waitFor(`document.querySelectorAll('input[aria-label="Annotation comment"]').length === 0`, "The unfinished pin of the replaced prompt is gone");
+  await page.reload();
+  await page.waitForText(chatRevLabel);
+  assert.equal(await page.eval<number>(`document.querySelectorAll('main article').length >= 1 ? 1 : 0`), 1, "The revised decision stays in the chat after a reload");
+  await page.clickText("main article button", chatRevLabel);
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${chatRevCard.id} `) && text.includes('"$target":"production"')), "The revised inline decision is actionable in chat");
   const modalTitle = "Review the modal actions", modalTodoTitle = "Finish the modal checklist";
   fixture.runtime.cards.create({ mate: "firstmate", title: modalTitle, body: "Review the modal actions.", state: "held", holder: "captain", cardUi: {
     actions: [], uiState: {}, openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',

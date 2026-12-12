@@ -29,7 +29,7 @@ function patchBoard(data: BootstrapPayload, event: LiveBusEvent & { pulse?: Flee
   if (!card) return data;
   const cards = upsert(data.cards, card), held = cards.filter((c) => c.state === "held" && c.holder === "captain"), now = Date.now();
   const decision = event.data.decision as Omit<CaptainDecision, "card"> | undefined, captainDecisions = data.captainDecisions ?? [];
-  return { ...data, cards, pulse: event.pulse ?? data.pulse, captainDecisions: decision && !captainDecisions.some((d) => d.seq === decision.seq) ? [...captainDecisions, { ...decision, card }] : captainDecisions, inbox: held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= now), snoozed: held.filter((c) => c.snoozeUntil && c.snoozeUntil > now) };
+  return { ...data, cards, pulse: event.pulse ?? data.pulse, captainDecisions: decision ? (captainDecisions.some((d) => d.seq === decision.seq) ? captainDecisions.map((d) => d.seq === decision.seq ? { ...d, card } : d) : [...captainDecisions, { ...decision, card }]) : captainDecisions, inbox: held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= now), snoozed: held.filter((c) => c.snoozeUntil && c.snoozeUntil > now) };
 }
 
 export function App() {

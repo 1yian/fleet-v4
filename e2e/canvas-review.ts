@@ -247,9 +247,26 @@ try {
   await page.waitForText("v2");
   console.log("PASS: Live canvas revision v2 pushed via AXI and reflected in UI.");
 
-  await page.clickText("button", "Close");
+  assert(await page.eval<boolean>(`!document.body.innerText.includes("Send 2 annotations")`), "A revised visual replaces the prompt, so unsent pins on the old one are gone");
   await page.clickText('button[role="switch"]', "Annotate");
+  await page.waitForText("Click anything or highlight text to annotate");
+  await page.clickText("[data-fleet-openui] h3", "Rollout Metrics");
+  await page.waitForSelector('[data-fleet-pin-popover] input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', "Tighten Phase 2 and document rollback switch");
+  await page.clickText("button", "Add pin");
+  await page.waitForText("Tighten Phase 2 and document rollback switch");
+  await page.clickText('[data-section="Suites"]', "7 passing");
+  await page.waitForSelector('[data-fleet-pin-popover] input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', "Include mobile viewport screenshot too");
+  await page.clickText("button", "Add pin");
+  await page.waitForText("Include mobile viewport screenshot too");
   await page.waitForText("Send 2 annotations");
+  await page.clickText("button", "staged");
+  await page.waitFor<boolean>(`(async () => {
+    const r = await fetch('/api/cards/' + ${JSON.stringify(card!.id)});
+    const j = await r.json();
+    return j.card?.cardUi?.uiState?.["$rollout"] === 'staged';
+  })()`, "The revised prompt saves its own form state", 10_000);
   const dependent = runtime.cards.create({ mate: "firstmate", title: "Implement the rollout plan", body: "Wait for approval of the plan.", needs: [card!.id] });
   await page.clickText("button", "Send 2 annotations");
   await page.waitForText(annotationAck);

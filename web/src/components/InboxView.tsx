@@ -275,6 +275,7 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
       {(isExpanded || mounted) && (
         <div hidden={!isExpanded}>
           <DecisionCardSurface
+            key={card.cardUi?.promptId ?? card.id}
             embedded
             hidden={!isExpanded}
             onFeedbackPendingChange={setFeedbackPending}
