@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
@@ -56,6 +56,9 @@ try {
   });
 
   const mateToken = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+  const mediaDir = join(runtime.configStore.attachmentsDir, "media-demo");
+  mkdirSync(mediaDir, { recursive: true });
+  copyFileSync(join(import.meta.dir, "fixtures", "sample-clip.webm"), join(mediaDir, "demo.webm"));
 
   stubbedIcon = "view";
   const todoEmit = await runtime.executeAxi(mateToken, [
@@ -135,6 +138,20 @@ try {
   ]);
   assert.equal(secondaryOnlyEmit.exitCode, 0, secondaryOnlyEmit.stdout);
 
+  const inPlaceTitle = "Approve the staging deploy";
+  stubbedIcon = "approve";
+  const inPlaceEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--title", inPlaceTitle,
+    "--summary", "Plain decision that later gains a visual in place.",
+    "--actions", JSON.stringify([
+      { id: "approve", label: "Deploy staging", style: "primary", isDefault: true, declines: false, effect: "approve" },
+      { id: "wait", label: "Wait", style: "secondary", isDefault: false, declines: false, effect: "reply" },
+    ]),
+    "--force-ask",
+  ]);
+  assert.equal(inPlaceEmit.exitCode, 0, inPlaceEmit.stdout);
+
   const escalatedCard = runtime.cards.create({
     mate: "firstmate",
     title: "No dashed outline when Annotate is off: approve to merge",
@@ -183,12 +200,13 @@ try {
   assert.equal(iconByTitle[visualCard.title], "task");
   assert.equal(iconByTitle["Choose rollout channel for Friday"], "approve");
   assert.equal(iconByTitle[secondaryOnlyTitle], "reply");
-  const secondaryOnlyCard = activeInbox.find((c) => c.title === secondaryOnlyTitle)!;
+  assert.equal(iconByTitle[inPlaceTitle], "approve");
+  const inPlaceCard = activeInbox.find((c) => c.title === inPlaceTitle)!;
   const callsBeforeAttach = iconCalls;
-  const attachRes = await runtime.executeAxi(mateToken, ["ui", "--card", secondaryOnlyCard.id, "--openui", openui]);
+  const attachRes = await runtime.executeAxi(mateToken, ["ui", "--card", inPlaceCard.id, "--openui", openui]);
   assert.equal(attachRes.exitCode, 0, attachRes.stdout);
   await new Promise((r) => setTimeout(r, 300));
-  assert.equal(runtime.cards.get(secondaryOnlyCard.id)?.cardUi?.rowIcon, undefined, "Adding a visual in place must drop the stale row icon");
+  assert.equal(runtime.cards.get(inPlaceCard.id)?.cardUi?.rowIcon, undefined, "Adding a visual in place must drop the stale row icon");
   assert.equal(iconCalls, callsBeforeAttach, "Attaching a visual must not send the card's existing text to the classifier");
   assert.equal(iconByTitle[escalatedCard.title], "reply");
   assert.equal(iconByTitle[unclassifiedTitle], undefined, "When Jev fails, rowIcon must stay absent");
@@ -245,13 +263,14 @@ try {
     ["Paste VinSolutions Connect Event secret", "view"],
     [visualCard.title, "task"],
     ["Choose rollout channel for Friday", "approve"],
+    [secondaryOnlyTitle, "reply"],
     [escalatedCard.title, "reply"],
   ] as const) {
     const glyphClass = (await pillIcon(title).getAttribute("class")) ?? "";
     assert(glyphClass.split(/\s+/u).includes(glyphByIcon[icon]!), `Pill of "${title}" must render ${glyphByIcon[icon]} for "${icon}", got "${glyphClass}"`);
   }
   assert.equal(await pillIcon(unclassifiedTitle).count(), 0, "Unclassified row must render no pill icon");
-  assert.equal(await pillIcon(secondaryOnlyTitle).count(), 0, "Row whose visual was attached in place must render no stale pill icon");
+  assert.equal(await pillIcon(inPlaceTitle).count(), 0, "Row whose visual was attached in place must render no stale pill icon");
 
   assert.equal(await page.getByRole("article", { name: visualCard.title, exact: true }).getByRole("button", { name: "Open", exact: true }).count(), 1, "Visual card must show Open pill, not quick-resolve");
   assert.equal(await page.getByRole("article", { name: secondaryOnlyTitle, exact: true }).getByRole("button", { name: "Open", exact: true }).count(), 1, "Secondary-only actions must show Open pill, not list[0] promotion");
@@ -361,6 +380,42 @@ try {
   await peekRow.getByRole("button", { name: "Close", exact: true }).click();
   assert.equal(await peekPill.count(), 0, "A committed pin must stop one-click resolution");
   assert.equal(await peekRow.getByRole("button", { name: "Open", exact: true }).count(), 1);
+
+  const playTitle = "Review the demo clip";
+  const playEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--title", playTitle,
+    "--summary", "Playable clip used to prove hidden reviews stop playing.",
+    "--openui", `root = Col([Title("Demo clip", "md"), Video("/api/attachments/media-demo/demo.webm", "Demo clip")])`,
+    "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" }]),
+    "--force-ask",
+  ]);
+  assert.equal(playEmit.exitCode, 0, playEmit.stdout);
+  const playCard = runtime.cards.listInbox("active").find((c) => c.title === playTitle)!;
+  const playRow = page.getByRole("article", { name: playTitle, exact: true });
+  const play = (video: import("playwright").Locator) => video.evaluate(async (node: HTMLVideoElement) => {
+    node.muted = true;
+    node.loop = true;
+    await node.play();
+    await new Promise<void>((resolve) => { const check = () => (node.currentTime > 0.12 ? resolve() : setTimeout(check, 50)); check(); });
+  });
+  const nothingPlaying = () => page.evaluate(() => [...document.querySelectorAll("video")].every((v) => v.paused));
+  await playRow.getByRole("button", { name: "Open", exact: true }).click();
+  await play(playRow.locator("video"));
+  assert.equal(await nothingPlaying(), false, "Fixture video must be playing before the row closes");
+  await playRow.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await nothingPlaying(), true, "Closing a row must stop its media");
+
+  await playRow.getByRole("button", { name: "Open", exact: true }).click();
+  await playRow.getByRole("button", { name: "Expand", exact: true }).click();
+  const playDialog = page.getByRole("dialog", { name: `Canvas: ${playTitle}` });
+  await play(playDialog.locator("video"));
+  runtime.cards.snooze(playCard.id, Date.now() + 3_600_000, "Deferred 1 hour");
+  await playDialog.waitFor({ state: "detached" });
+  assert.equal(await nothingPlaying(), true, "Deferring a review elsewhere must close its fullscreen view and stop its media");
+  runtime.cards.unsnooze(playCard.id);
+  await runtime.resolveCaptainCard(playCard.id, { promptId: runtime.cards.get(playCard.id)?.cardUi?.promptId, actionId: "approve" });
+  await playRow.waitFor({ state: "detached" });
 
   const draftRow = page.getByRole("article", { name: unclassifiedTitle, exact: true });
   await draftRow.locator("h3").click();

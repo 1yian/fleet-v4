@@ -238,7 +238,7 @@ export function GenerativeUI({
 
   const modalAnnotator = useDomAnnotator({
     rootRef: modalRootRef,
-    enabled: annotateActive && expanded,
+    enabled: annotateActive && expanded && !hidden,
     defaultSource: "openui",
     onPinRequest: handlePinRequest,
   });
@@ -327,7 +327,7 @@ export function GenerativeUI({
   const showAnnotationDetails = annotateActive || pins.length > 0;
   const canSendFeedback = Boolean(onSendAnnotations || onIterate || onApproveAction);
 
-  const modal = expanded && typeof document !== "undefined" && createPortal(
+  const modal = expanded && !hidden && typeof document !== "undefined" && createPortal(
     <div role="dialog" aria-modal="true" aria-label={title ? `Canvas: ${title}` : "Fleet Interactive Canvas"} className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-chrome)]">
       <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 sm:px-5 py-2.5 min-h-14 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
         <div className="flex items-center gap-2.5 min-w-0 flex-1 basis-[180px]">
