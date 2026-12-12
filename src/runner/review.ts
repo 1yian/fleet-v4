@@ -63,6 +63,16 @@ linked() {
 
 const repairGate = `
 saved_file=$(git rev-parse --git-path fleet-no-mistakes-urls)
+backup_urls() {
+  ( umask 077
+    {
+      git config --local --get-all remote.no-mistakes.url | while IFS= read -r value; do printf 'url %s\\n' "$value"; done
+      git config --local --get-all remote.no-mistakes.pushurl | while IFS= read -r value; do printf 'push %s\\n' "$value"; done
+    } > "$saved_file.tmp" ) || return 1
+  mv "$saved_file.tmp" "$saved_file" || return 1
+  [ "$(git config --local --get-all remote.no-mistakes.url)" = "$(sed -n 's/^url //p' "$saved_file")" ] || { rm -f "$saved_file"; return 1; }
+  [ "$(git config --local --get-all remote.no-mistakes.pushurl)" = "$(sed -n 's/^push //p' "$saved_file")" ] || { rm -f "$saved_file"; return 1; }
+}
 restore_urls() {
   [ -f "$saved_file" ] || return 0
   git config --local --unset-all remote.no-mistakes.url
@@ -85,32 +95,26 @@ relink() {
     git remote add no-mistakes "$gate" || exit 26
   fi
 }
+fail_restoring() { restore_urls || exit 25; exit "$1"; }
 restore_urls || exit 25
 registered=false
 if inspect; then registered=true; fi
 if [ "$registered" = false ] || ! linked; then
+  backup_urls || exit 25
   if [ "$registered" = true ]; then
     relink
   elif [ -n "$gate" ]; then
     relink
-    no-mistakes init --skip-user-skill >/dev/null || exit 26
+    no-mistakes init --skip-user-skill >/dev/null || fail_restoring 26
   else
-    {
-      git config --local --get-all remote.no-mistakes.url | while IFS= read -r value; do printf 'url %s\\n' "$value"; done
-      git config --local --get-all remote.no-mistakes.pushurl | while IFS= read -r value; do printf 'push %s\\n' "$value"; done
-    } > "$saved_file.tmp"
-    mv "$saved_file.tmp" "$saved_file"
     git config --local --unset-all remote.no-mistakes.url
     git config --local --unset-all remote.no-mistakes.pushurl
-    if ! no-mistakes init --skip-user-skill >/dev/null; then
-      restore_urls || exit 25
-      exit 26
-    fi
-    rm -f "$saved_file"
-    inspect || exit 27
+    no-mistakes init --skip-user-skill >/dev/null || fail_restoring 26
+    inspect || fail_restoring 27
     relink
   fi
-  inspect && linked || exit 27
+  inspect && linked || fail_restoring 27
+  rm -f "$saved_file"
 fi`;
 
 function reviewGate(host: HostConfig, path: string, repair: boolean, optional = false) {
@@ -128,12 +132,17 @@ if git rev-parse --verify HEAD >/dev/null 2>&1; then no-mistakes axi status >/de
   return repair ? shareCheckoutSetup("review", { host, path }, check) : check();
 }
 
-export async function prepareProjectReview(host: HostConfig, path: string, worktree?: { readonly path: string; readonly branch: string }) {
+const SUPERSEDED = "The machine or project configuration changed during the review check. Run it again.";
+
+export async function prepareProjectReview(host: HostConfig, path: string, worktree?: { readonly path: string; readonly branch: string }, current: () => boolean = () => true) {
+  if (!current()) throw Error(SUPERSEDED);
   await reviewService(host, true);
+  if (!current()) throw Error(SUPERSEDED);
   await reviewGate(host, path, true);
+  if (!current()) throw Error(SUPERSEDED);
   if (worktree) await reviewCommand(host, `
 cd ${resolveRemotePathExpr(worktree.path)} || exit 23
-[ "$(git symbolic-ref --quiet --short HEAD)" = ${shellQuote(worktree.branch)} ] || exit 30
+[ "$(git symbolic-ref --quiet HEAD)" = ${shellQuote(`refs/heads/${worktree.branch}`)} ] || exit 30
 ${inspectGate}
 inspect && linked || exit 27
 no-mistakes axi status >/dev/null || exit 28`, worktree.path);
@@ -144,21 +153,28 @@ function projectReview(store: ConfigStore, repo: RepoConfig, host: HostConfig, r
   return replica || store.isManagedRepo(repo) ? reviewGate(host, store.executionRepo(repo, host.id).path, repair, replica) : Promise.resolve();
 }
 
-export async function prepareHostForProject(store: ConfigStore, repo: RepoConfig, host: HostConfig) {
+export async function prepareHostForProject(store: ConfigStore, repo: RepoConfig, host: HostConfig, current: () => boolean = () => true) {
   if (store.getHost(repo.cloneHostId ?? repo.hostId).id === host.id && !store.isManagedRepo(repo)) return;
+  if (!current()) throw Error(SUPERSEDED);
   await reviewService(host, true);
+  if (!current()) throw Error(SUPERSEDED);
   await projectReview(store, repo, host, true);
 }
 
-export async function machineReview(store: ConfigStore, host: HostConfig, repair: boolean) {
+export async function machineReview(store: ConfigStore, host: HostConfig, repair: boolean, current: () => boolean = () => true) {
+  const repos = store.get().repos;
+  if (repair && !current()) throw Error(SUPERSEDED);
   await reviewService(host, repair);
   const errors: string[] = [];
-  for (const repo of store.get().repos) await projectReview(store, repo, host, repair).catch((error: Error) => { errors.push(error.message); });
+  for (const repo of repos) {
+    if (repair && !current()) throw Error(SUPERSEDED);
+    await projectReview(store, repo, host, repair).catch((error: Error) => { errors.push(error.message); });
+  }
   if (errors.length) throw Error(errors.join("; "));
 }
 
-export async function probeReview(store: ConfigStore, host: HostConfig, probe: HostProbeResult, bootstrap: boolean): Promise<HostProbeResult> {
+export async function probeReview(store: ConfigStore, host: HostConfig, probe: HostProbeResult, bootstrap: boolean, current: () => boolean = () => true): Promise<HostProbeResult> {
   if (!probe.reachable || probe.error) return probe;
-  try { await machineReview(store, host, bootstrap); return probe; }
+  try { await machineReview(store, host, bootstrap, current); return probe; }
   catch (error) { return { ...probe, error: (error as Error).message }; }
 }

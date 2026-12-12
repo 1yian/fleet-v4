@@ -83,7 +83,7 @@ export class DiagnosticsEngine {
         if (observation.signature !== this.signatureOf(host.id)) continue;
         const connection = await probeHost(host);
         if (observation.signature !== this.signatureOf(host.id)) continue;
-        const probe = await probeReview(this.deps.configStore, host, connection, setup), accepted = this.recordHostProbe(probe, observation, setup);
+        const probe = await probeReview(this.deps.configStore, host, connection, setup, () => observation.signature === this.signatureOf(host.id)), accepted = this.recordHostProbe(probe, observation, setup);
         if (accepted) own++;
         const current = accepted ? probe : this.cached(host.id);
         if (current) { hostProbes.push(current); probedAt.push(current.checkedAt); }
