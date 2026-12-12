@@ -2,12 +2,37 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { createPortal } from "react-dom";
 import { Check, Pin, Trash2, X } from "lucide-react";
 import { readSourceTarget } from "@openuidev/react-lang";
-import type { CanvasAnnotation } from "../types.ts";
+import type { CanvasAnnotation, CanvasMeta } from "../types.ts";
 
 type Point = { x: number; y: number };
 export type PendingPin = Omit<CanvasAnnotation, "id" | "comment"> & { anchor?: Point };
 type HoverBox = Pick<DOMRect, "left" | "top" | "width" | "height">;
 type SurfaceEvent = React.MouseEvent<HTMLDivElement>;
+
+export function useReview(canvas?: CanvasMeta) {
+  const [pins, setPins] = useState<CanvasAnnotation[]>([]);
+  const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
+  const [annotateMode, setAnnotateMode] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [version, setVersion] = useState(canvas?.version);
+  const inlineRevealPin = useRef<(selector: string) => void>(null);
+  const modalRevealPin = useRef<(selector: string) => void>(null);
+  useEffect(() => { if (canvas?.version) setVersion(canvas.version); }, [canvas?.version]);
+
+  const activeVersion = version ?? canvas?.version ?? 1;
+  const selectPin = (pin: CanvasAnnotation) => {
+    setFocusedPinId(pin.id);
+    if (pin.source === "canvas" && pin.selector && (pin.version === undefined || pin.version === activeVersion)) {
+      (expanded ? modalRevealPin : inlineRevealPin).current?.(pin.selector);
+    }
+  };
+  return {
+    pins, setPins, focusedPinId, setFocusedPinId, selectPin, inlineRevealPin, modalRevealPin,
+    annotateMode, setAnnotateMode, expanded, setExpanded, activeVersion, setVersion,
+  };
+}
+
+export type Review = ReturnType<typeof useReview>;
 
 const INTERACTIVE = `
   button, a[href], input, select, textarea, option, optgroup, label, summary, video, audio,
@@ -64,7 +89,7 @@ function domTargetLabel(el: Element, fallback: string): string {
   return sec || txt || fallback;
 }
 
-export function useDomAnnotator(enabled: boolean, defaultSource: "openui" | "card", onPinRequest: (pin: PendingPin) => void) {
+export function useDomAnnotator(review: Review, enabled: boolean, defaultSource: "openui" | "card", onPinRequest: (pin: PendingPin) => void) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [hoverBox, setHoverBox] = useState<HoverBox | null>(null);
   const downRef = useRef<Point | null>(null);
@@ -129,22 +154,16 @@ export function useDomAnnotator(enabled: boolean, defaultSource: "openui" | "car
   };
 
   const handlers = enabled ? { onPointerDown, onMouseMove, onMouseLeave, onMouseUp, onClickCapture } : {};
-  return { bindings: { ref: rootRef, ...handlers }, overlay: { rootRef, hoverBox } };
+  const overlay = <DomAnnotationOverlay review={review} rootRef={rootRef} hoverBox={hoverBox} />;
+  return { bindings: { ref: rootRef, ...handlers }, overlay };
 }
 
-export function DomAnnotationOverlay({
-  rootRef,
-  hoverBox,
-  pins,
-  focusedPinId,
-  onFocusPin,
-}: {
+function DomAnnotationOverlay({ review, rootRef, hoverBox }: {
+  review: Review;
   rootRef: RefObject<HTMLDivElement | null>;
   hoverBox: HoverBox | null;
-  pins: readonly CanvasAnnotation[];
-  focusedPinId: string | null;
-  onFocusPin: (id: string) => void;
 }) {
+  const { pins, focusedPinId, setFocusedPinId } = review;
   type Dot = { id: string; num: number; left: number; top: number; label: string };
   const [dots, setDots] = useState<Dot[]>([]);
 
@@ -197,7 +216,7 @@ export function DomAnnotationOverlay({
           data-fleet-pin-ui
           title={d.label}
           aria-label={`Annotation ${d.num}: ${d.label}`}
-          onClick={(e) => { e.stopPropagation(); onFocusPin(d.id); }}
+          onClick={(e) => { e.stopPropagation(); setFocusedPinId(d.id); }}
           className={`absolute z-30 grid h-5 w-5 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-[var(--bg-surface)] text-[10.5px] font-bold shadow cursor-pointer transition-transform hover:scale-110 ${focusedPinId === d.id ? "bg-[var(--brand)] text-white ring-2 ring-[var(--text-primary)]/70 scale-110" : "bg-[var(--brand)] text-white"}`}
           style={{ left: d.left, top: d.top }}
         >
@@ -214,14 +233,35 @@ function popoverOffset(anchor: number, size: number, viewport: number) {
   return Math.max(12, Math.min(limit, preferred > limit ? anchor - size - 14 : preferred));
 }
 
-export function PinComposer({
-  pendingPin,
-  pinNumber,
-  draft,
-  onDraftChange,
-  onCommit,
-  onCancel,
-}: {
+export function usePinComposer(review: Review) {
+  const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
+  const [draft, setDraft] = useState("");
+  const requestPin = (pin: PendingPin | null) => {
+    setPendingPin(pin);
+    setDraft("");
+  };
+  const cancelPin = () => requestPin(null);
+  const commitPin = () => {
+    const comment = draft.trim();
+    if (!pendingPin || !comment) return;
+    const { source, version, targetLabel, selector, quote } = pendingPin;
+    const pin: CanvasAnnotation = {
+      id: `pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      source, ...(version ? { version } : {}), targetLabel,
+      ...(selector ? { selector } : {}), ...(quote ? { quote } : {}), comment,
+    };
+    review.setPins((pins) => [...pins, pin]);
+    cancelPin();
+    review.setFocusedPinId(pin.id);
+  };
+  const composer = pendingPin && (
+    <PinComposer pendingPin={pendingPin} pinNumber={review.pins.length + 1} draft={draft}
+      onDraftChange={setDraft} onCommit={commitPin} onCancel={cancelPin} />
+  );
+  return { composer, requestPin, cancelPin };
+}
+
+function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, onCancel }: {
   pendingPin: PendingPin;
   pinNumber: number;
   draft: string;
@@ -340,32 +380,21 @@ export function AnnotateToggle({
   );
 }
 
-export function AnnotationsTray({
-  pins,
-  focusedPinId,
-  onFocusPin,
-  onRemovePin,
-  onClearAll,
-}: {
-  pins: readonly CanvasAnnotation[];
-  focusedPinId: string | null;
-  onFocusPin: (pin: CanvasAnnotation) => void;
-  onRemovePin: (id: string) => void;
-  onClearAll?: () => void;
-}) {
+export function AnnotationsTray({ review }: { review: Review }) {
+  const { pins, setPins, focusedPinId, selectPin } = review;
   if (pins.length === 0) return null;
   return (
     <div data-fleet-pin-ui className="space-y-1.5">
-      {onClearAll && pins.length > 1 && (
+      {pins.length > 1 && (
         <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)] px-0.5">
           <span>{pins.length} annotations ready to send together</span>
-          <button type="button" onClick={onClearAll} className="hover:text-[var(--text-primary)] underline underline-offset-2 cursor-pointer">Clear all</button>
+          <button type="button" onClick={() => setPins([])} className="hover:text-[var(--text-primary)] underline underline-offset-2 cursor-pointer">Clear all</button>
         </div>
       )}
       {pins.map((pin, idx) => (
         <div
           key={pin.id}
-          onClick={() => onFocusPin(pin)}
+          onClick={() => selectPin(pin)}
           className={`flex items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-[12px] cursor-pointer transition-colors ${focusedPinId === pin.id ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"}`}
         >
           <div className="flex items-start gap-2 min-w-0">
@@ -376,7 +405,7 @@ export function AnnotationsTray({
               {pin.quote && <div className="text-[11px] text-[var(--text-muted)] mt-0.5 line-clamp-1 italic">"{pin.quote}"</div>}
             </div>
           </div>
-          <button type="button" aria-label={`Remove pin ${idx + 1}`} onClick={(e) => { e.stopPropagation(); onRemovePin(pin.id); }} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"><Trash2 className="h-3.5 w-3.5" /></button>
+          <button type="button" aria-label={`Remove pin ${idx + 1}`} onClick={(e) => { e.stopPropagation(); setPins((prev) => prev.filter((p) => p.id !== pin.id)); }} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"><Trash2 className="h-3.5 w-3.5" /></button>
         </div>
       ))}
     </div>
