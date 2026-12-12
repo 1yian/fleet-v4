@@ -16,6 +16,8 @@ const failures: Record<number, string> = {
   28: "Cannot access the local review from this branch. Check no-mistakes axi status.",
   29: "Configure a Git author and committer identity for this checkout.",
   30: "The retained worktree is not on its card branch.",
+  31: "Another Fleet process is repairing this checkout. Retry shortly.",
+  32: "The retained worktree belongs to a different repository than its project checkout.",
 };
 
 async function runLocalReview(script: string) {
@@ -63,6 +65,12 @@ linked() {
 
 const repairGate = `
 saved_file=$(git rev-parse --git-path fleet-no-mistakes-urls)
+exec 9>"$(git rev-parse --git-common-dir)/fleet-review.lock" || exit 25
+if command -v flock >/dev/null 2>&1; then
+  flock -w 20 9 || exit 31
+else
+  perl -MFcntl=:flock -e '$SIG{ALRM} = sub { exit 1 }; alarm 20; open(my $fh, ">&=", 9) or exit 1; flock($fh, LOCK_EX) or exit 1' || exit 31
+fi
 backup_urls() {
   ( umask 077
     {
@@ -105,11 +113,11 @@ if [ "$registered" = false ] || ! linked; then
     relink
   elif [ -n "$gate" ]; then
     relink
-    no-mistakes init --skip-user-skill >/dev/null || fail_restoring 26
+    no-mistakes init --skip-user-skill >/dev/null 9>&- || fail_restoring 26
   else
     git config --local --unset-all remote.no-mistakes.url
     git config --local --unset-all remote.no-mistakes.pushurl
-    no-mistakes init --skip-user-skill >/dev/null || fail_restoring 26
+    no-mistakes init --skip-user-skill >/dev/null 9>&- || fail_restoring 26
     inspect || fail_restoring 27
     relink
   fi
@@ -141,7 +149,10 @@ export async function prepareProjectReview(host: HostConfig, path: string, workt
   await reviewGate(host, path, true);
   if (!current()) throw Error(SUPERSEDED);
   if (worktree) await reviewCommand(host, `
+expected=$(git -C ${resolveRemotePathExpr(path)} rev-parse --path-format=absolute --git-common-dir) || exit 23
 cd ${resolveRemotePathExpr(worktree.path)} || exit 23
+actual=$(git rev-parse --path-format=absolute --git-common-dir) || exit 23
+[ "$(cd "$expected" && pwd -P)" = "$(cd "$actual" && pwd -P)" ] || exit 32
 [ "$(git symbolic-ref --quiet HEAD)" = ${shellQuote(`refs/heads/${worktree.branch}`)} ] || exit 30
 ${inspectGate}
 inspect && linked || exit 27

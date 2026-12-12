@@ -104,6 +104,17 @@ try {
   git(worktree, "switch", "-q", "-c", "other-branch");
   await assert.rejects(prepareProjectReview(host, live, { path: worktree, branch: "card-branch" }), /not on its card branch/);
   console.log("PASS: A retained worktree must be on its card branch before it is reviewed.");
+  const other = join(fixture.root, "other"), foreign = join(fixture.root, "foreign-worktree");
+  mkdirSync(other); fixture.init(other); git(other, "commit", "--allow-empty", "-qm", "initial");
+  fixture.worktree(other, foreign, "card-branch");
+  await assert.rejects(prepareProjectReview(host, live, { path: foreign, branch: "card-branch" }), /different repository/);
+  console.log("PASS: A retained worktree from another repository is rejected even on a same-named branch.");
+  const holder = Bun.spawn(["perl", "-MFcntl=:flock", "-e", 'open(F, ">>", $ARGV[0]) or die; flock(F, LOCK_EX) or die; $| = 1; print "held\n"; sleep 3', join(gitDir, "fleet-review.lock")], { stdout: "pipe", stderr: "ignore" });
+  await holder.stdout.getReader().read();
+  const waitStart = Date.now(), waited = await fleet.bootstrapHostById(host.id);
+  assert.ok(Date.now() - waitStart >= 2000 && !waited.error, `Repair did not wait for another process holding the checkout lock: ${waited.error}`);
+  await holder.exited;
+  console.log("PASS: Repair waits for another process that is repairing the same checkout.");
   fixture.clone(live, replica);
   git(replica, "remote", "set-url", "--push", "origin", legacy.path);
   git(legacy.path, "config", "receive.denyCurrentBranch", "ignore");
