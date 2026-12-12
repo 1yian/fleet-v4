@@ -88,10 +88,14 @@ export const CardTodoSchema = z.object({
 });
 export type CardTodo = z.infer<typeof CardTodoSchema>;
 
+export const INBOX_ROW_ICONS = ["approve", "reply", "view", "task"] as const;
+export type InboxRowIcon = (typeof INBOX_ROW_ICONS)[number];
+
 export const CardUiPayloadSchema = z.object({
   promptId: z.string().optional(), summary: z.string().optional(), recommendation: z.string().optional(), consequences: z.string().optional(),
   openui: z.string().optional(), canvas: CanvasMetaSchema.optional(),
   todo: CardTodoSchema.optional(),
+  rowIcon: z.enum(INBOX_ROW_ICONS).optional(),
   actions: z.array(CardActionSchema).default([]),
   uiState: z.record(z.string(), z.unknown()).default({}),
 });

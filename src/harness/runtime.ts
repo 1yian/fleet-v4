@@ -20,6 +20,7 @@ import {
   CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
   type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
 } from "../board/types.ts";
+import { quickResolveAction } from "../board/quickResolve.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
 import { validateOpenUi } from "../ui/openuiSpec.ts";
@@ -449,7 +450,7 @@ export class FleetRuntime {
       dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }, p.mateId),
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
       addNeeds: (cardId, needs) => { try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; } catch (err) { return fail(`Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}`); } },
-      routeHold: (id, mate, command, summary, opts) => {
+      routeHold: async (id, mate, command, summary, opts) => {
         const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
         if (command !== "return" && (approve || resumeWatch)) throw new Error("Only return accepts --approve or --resume-watch.");
         if (approve && resumeWatch) throw new Error("Cannot combine --approve and --resume-watch.");
@@ -474,7 +475,9 @@ export class FleetRuntime {
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
         const text = this.scrub(summary?.trim() || card.cardUi?.summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.title);
-        return this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: card.cardUi?.uiState ?? {} }, reason: text, by: mate })!;
+        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: card.cardUi?.uiState ?? {}, rowIcon: undefined }, reason: text, by: mate })!;
+        await this.attachRowIcon(held);
+        return held;
       },
       emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", args, p.mateId),
       closeCard: (p, cardId, result) => {
@@ -503,7 +506,7 @@ export class FleetRuntime {
           const existing = this.cards.get(targetCardId);
           if (!existing) throw new Error(`Card ${targetCardId} not found.`);
           const savedCanvas = cleanCanvas ? this.canvas.save(targetCardId, cleanCanvas) : undefined;
-          this.cards.updateCardUi(targetCardId, { ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}) });
+          this.cards.updateCardUi(targetCardId, { ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}), rowIcon: undefined });
           return savedCanvas ? `Canvas v${savedCanvas.version} (${savedCanvas.kind}) attached to card ${targetCardId}.` : `OpenUI visual attached to card ${targetCardId}.`;
         }
         const sink = p.convId && this.visualSink.get(p.convId);
@@ -1181,6 +1184,28 @@ export class FleetRuntime {
     };
   }
 
+  private inboxIconInput(card: Card) {
+    const ui = card.cardUi;
+    if (!ui) return null;
+    return {
+      title: this.scrub(card.title),
+      summary: this.scrub(ui.summary?.trim() || ui.todo?.steps.join(" ") || ""),
+      primaryAction: this.scrub(quickResolveAction(ui)?.label ?? "Open"),
+      hasVisual: Boolean(ui.openui || ui.canvas),
+      hasTodo: Boolean(ui.todo),
+    };
+  }
+
+  private async attachRowIcon(card: Card): Promise<void> {
+    const promptId = card.cardUi?.promptId, input = this.inboxIconInput(card);
+    if (!promptId || !input || card.state !== "held" || card.holder !== "captain") return;
+    const answer = await this.decisions.classifyInboxRowIcon(input);
+    if (answer.outcome !== "answered") return;
+    const live = this.cards.get(card.id);
+    if (!live || JSON.stringify(this.inboxIconInput(live)) !== JSON.stringify(input)) return;
+    this.cards.setRowIcon(card.id, promptId, answer.value);
+  }
+
   private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary?: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly todo?: CardTodo; readonly visual?: VisualInput; readonly forceAsk?: boolean }, mateId: string): Promise<ActionReply> {
     const targetCardId = args.cardId ?? this.conversationMeta.get(convId)?.cardId, blockIds = [...new Set((args.blocks ?? []).map((id) => id.trim()).filter(Boolean))].sort();
     if (blockIds.length && targetCardId) return fail("Use either --card or --blocks, not both.");
@@ -1233,8 +1258,9 @@ export class FleetRuntime {
       const live = readTargets();
       if (typeof live === "string") return fail(live);
       targets = live;
+      const uiWithoutRowIcon = (ui: CardUiPayload | null | undefined) => ui ? { ...ui, rowIcon: undefined } : ui;
       if (match && live.existing?.prUrl === existing?.prUrl && live.existing?.state === existing?.state && live.existing?.holder === existing?.holder
-        && JSON.stringify(live.existing?.cardUi) === JSON.stringify(existing?.cardUi)
+        && JSON.stringify(uiWithoutRowIcon(live.existing?.cardUi)) === JSON.stringify(uiWithoutRowIcon(existing?.cardUi))
         && live.blockedTargets?.every((target, i) => target.prUrl === blockedTargets?.[i]?.prUrl) !== false) {
         this.bus.publish("decision.repeat_bounced", { cardId: reviewTarget.cardId, priorCardId: match.cardId });
         return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`);
@@ -1267,6 +1293,7 @@ export class FleetRuntime {
       }
       for (const b of blockedCards) this.cards.addNeeds(b.id, [card.id]);
     }
+    await this.attachRowIcon(card);
     return { status: "surfaced", card: card.id, holder: card.holder, title: card.title, ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}), message: `Surfaced ${cleanTodo ? "to-do" : "decision"} card ${card.id} ("${card.title}") to captain Inbox.` };
   }
 

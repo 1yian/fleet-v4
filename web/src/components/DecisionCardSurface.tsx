@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, CheckSquare, Clock, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip, Send } from "lucide-react";
 import { api } from "../api.ts";
+import { DeferringCards } from "../deferralLock.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CanvasAnnotation, CaptainAnswer, Card } from "../types.ts";
@@ -18,13 +19,16 @@ import {
 import { usePresence } from "./ui.tsx";
 
 interface Props {
-  card: Card; compact?: boolean; resolved?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
+  card: Card; compact?: boolean; embedded?: boolean; resolved?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard?: (cardId: string) => void;
+  hidden?: boolean;
+  deferBusy?: boolean;
+  onFeedbackPendingChange?: (pending: boolean) => void;
 }
 
-const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; reason: string }> = [
+export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; reason: string }> = [
   { label: "In 1 hour", durationMs: () => 3600_000, reason: "Deferred 1 hour" },
   { label: "Later today (+3h)", durationMs: () => 3 * 3600_000, reason: "Deferred 3 hours" },
   { label: "Tomorrow 9am", durationMs: () => { const t = new Date(); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return Math.max(3600_000, t.getTime() - Date.now()); }, reason: "Deferred until tomorrow 9am" },
@@ -32,8 +36,9 @@ const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; re
   { label: "Park (no timer)", durationMs: () => null, reason: "Parked indefinitely" },
 ];
 
-export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
+export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy, onFeedbackPendingChange }: Props) {
   const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
+  const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
@@ -51,6 +56,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
   useEffect(() => { if (card.cardUi?.canvas?.version) setSelectedVersion(card.cardUi.canvas.version); }, [card.cardUi?.canvas?.version]);
 
   const isCaptainHeld = !resolved && card.state === "held" && card.holder === "captain", isSnoozed = cardStatus(card) === "snoozed";
+  useEffect(() => { if (hidden || isSnoozed) setShowSnooze(false); }, [hidden, isSnoozed]);
   const actions = card.cardUi?.actions ?? [];
   const todo = card.cardUi?.todo;
   const secretRequest = todo?.secretRequest;
@@ -73,10 +79,13 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
 
   const domAnnotator = useDomAnnotator({
     rootRef: bodyRef,
-    enabled: annotateActive && !expanded,
+    enabled: annotateActive && !expanded && !hidden,
     defaultSource: "card",
     onPinRequest: (pin) => { setPendingPin(pin); setPinDraft(""); },
   });
+
+  const feedbackPending = annotations.length > 0 || !!pendingPin;
+  useEffect(() => { onFeedbackPendingChange?.(feedbackPending); }, [feedbackPending, onFeedbackPendingChange]);
 
   const commitPin = () => {
     const comment = pinDraft.trim();
@@ -137,54 +146,74 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
 
   const summaryText = todo ? card.cardUi?.summary?.trim() : (card.cardUi?.summary || card.body);
 
-  return (
-    <article aria-labelledby={headingId} className="fleet-msg-enter rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-visible transition-colors">
-      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2.5 border-b border-[var(--border-subtle)] px-5 py-3.5 bg-[var(--bg-elevated)]/60 rounded-t-2xl">
-        <div className="min-w-0 flex-1 basis-[220px]">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
-            {resolved ? <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-[12px] font-medium text-[var(--text-secondary)]">Resolved</span> : <CardStatusLabel card={card} pill />}
-            {todo && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
-                <CheckSquare className="h-3 w-3 text-[var(--text-muted)]" /> To-do
-              </span>
-            )}
-            {card.branchName && <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-muted)]"><GitBranch className="h-3.5 w-3.5" /> {card.branchName}</span>}
-            {pullUrl && (
-              <a href={pullUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2">
-                GitHub PR <ArrowUpRight className="h-3 w-3" />
-              </a>
-            )}
-          </div>
-          <h3 id={headingId} className="mt-1.5 wrap-anywhere text-[15.5px] font-semibold text-[var(--text-primary)] tracking-tight">{card.title}</h3>
-        </div>
-        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0 max-w-full">
-          {showVisual && revisions.length > 0 && (
-            <div className="inline-flex items-center gap-1 mr-0.5">
-              {revisions.map((r) => (
-                <button key={r.version} type="button" onClick={() => setSelectedVersion(r.version)} className={`rounded px-1.5 py-0.5 text-[11px] font-mono cursor-pointer ${activeVersion === r.version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"}`}>
-                  v{r.version}
-                </button>
-              ))}
-            </div>
-          )}
-          {showVisual && isCaptainHeld && (
-            <AnnotateToggle enabled={annotating} onChange={handleAnnotateChange} />
-          )}
-          {showVisual && (
-            <button type="button" onClick={() => setExpanded(true)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
-              <Expand className="h-3.5 w-3.5" /> Expand
-            </button>
-          )}
-          {onOpenCard && (
-            <button type="button" onClick={() => onOpenCard(card.id)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
-              Inspect <ArrowUpRight className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
+  const metaBadges = (
+    <div className="flex items-center gap-2 flex-wrap">
+      <span className="font-mono text-[12px] text-[var(--text-muted)]">{card.id}</span>
+      {!embedded && (resolved ? <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-[12px] font-medium text-[var(--text-secondary)]">Resolved</span> : <CardStatusLabel card={card} pill />)}
+      {todo && (
+        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+          <CheckSquare className="h-3 w-3 text-[var(--text-muted)]" /> To-do
+        </span>
+      )}
+      {card.branchName && <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-muted)]"><GitBranch className="h-3.5 w-3.5" /> {card.branchName}</span>}
+      {pullUrl && (
+        <a href={pullUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2">
+          GitHub PR <ArrowUpRight className="h-3 w-3" />
+        </a>
+      )}
+    </div>
+  );
 
-      <div className="p-5 space-y-4">
+  const toolbar = (
+    <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0 max-w-full">
+      {showVisual && revisions.length > 0 && (
+        <div className="inline-flex items-center gap-1 mr-0.5">
+          {revisions.map((r) => (
+            <button key={r.version} type="button" onClick={() => setSelectedVersion(r.version)} className={`rounded px-1.5 py-0.5 text-[11px] font-mono cursor-pointer ${activeVersion === r.version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"}`}>
+              v{r.version}
+            </button>
+          ))}
+        </div>
+      )}
+      {showVisual && isCaptainHeld && (
+        <AnnotateToggle enabled={annotating} onChange={handleAnnotateChange} />
+      )}
+      {showVisual && (
+        <button type="button" onClick={() => setExpanded(true)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
+          <Expand className="h-3.5 w-3.5" /> Expand
+        </button>
+      )}
+      {onOpenCard && (
+        <button type="button" onClick={() => onOpenCard(card.id)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
+          Inspect <ArrowUpRight className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
+
+  const Container = embedded ? "div" : "article";
+
+  return (
+    <Container
+      aria-labelledby={embedded ? undefined : headingId}
+      className={embedded ? "mt-4 pt-3.5 border-t border-[var(--border-subtle)] space-y-4 overflow-visible" : "fleet-msg-enter rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-visible transition-colors"}
+    >
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          {metaBadges}
+          {toolbar}
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2.5 border-b border-[var(--border-subtle)] px-5 py-3.5 bg-[var(--bg-elevated)]/60 rounded-t-2xl">
+          <div className="min-w-0 flex-1 basis-[220px]">
+            {metaBadges}
+            <h3 id={headingId} className="mt-1.5 wrap-anywhere text-[15.5px] font-semibold text-[var(--text-primary)] tracking-tight">{card.title}</h3>
+          </div>
+          {toolbar}
+        </div>
+      )}
+
+      <div className={embedded ? "space-y-4" : "p-5 space-y-4"}>
         <div ref={bodyRef} {...domAnnotator.handlers} className="relative space-y-4">
           {showVisual ? (
             <GenerativeUI
@@ -200,6 +229,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
               annotateMode={annotating}
               onAnnotateModeChange={handleAnnotateChange}
               expanded={expanded}
+              hidden={hidden}
               onExpandedChange={setExpanded}
               selectedVersion={activeVersion}
               onSelectVersion={setSelectedVersion}
@@ -266,7 +296,7 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           )}
         </div>
 
-        {annotateActive && pendingPin && !expanded && (
+        {annotateActive && pendingPin && !expanded && !hidden && (
           <PinComposer
             pendingPin={pendingPin}
             pinNumber={annotations.length + 1}
@@ -394,11 +424,11 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
               <div className="flex items-center gap-3 ml-auto">
                 {annotateActive && annotations.length === 0 && !secretRequest && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
                 <div className="relative">
-                  <button type="button" disabled={busy} aria-expanded={isSnoozed ? undefined : showSnooze} onClick={() => (isSnoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze((v) => !v))} className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] leading-snug text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Clock className="h-4 w-4 shrink-0" />{isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
+                  <button type="button" disabled={busy || deferBusy || deferring} aria-expanded={isSnoozed ? undefined : showSnooze} onClick={() => (isSnoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze((v) => !v))} className="fleet-press inline-flex min-h-[44px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-[13px] leading-snug text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Clock className="h-4 w-4 shrink-0" />{isSnoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
                   {snoozePresence.mounted && (
-                    <div data-state={snoozePresence.state} className="fleet-popover absolute right-0 bottom-11 z-30 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5" style={{ boxShadow: "var(--shadow-popover)" }}>
+                    <div data-state={snoozePresence.state} inert={!showSnooze} className="fleet-popover absolute right-0 bottom-11 z-30 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5" style={{ boxShadow: "var(--shadow-popover)" }}>
                       <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">Deferral only - keeps card held, wakes no agent</div>
-                      {SNOOZE_PRESETS.map((p) => <button key={p.label} type="button" onClick={() => void handleSnoozePick(p.durationMs(), p.reason)} className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">{p.label}</button>)}
+                      {SNOOZE_PRESETS.map((p) => <button key={p.label} type="button" disabled={deferring} onClick={() => void handleSnoozePick(p.durationMs(), p.reason)} className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">{p.label}</button>)}
                     </div>
                   )}
                 </div>
@@ -413,6 +443,6 @@ export function DecisionCardSurface({ card, compact, resolved, onResolve, onSnoo
           </div>
         )}
       </div>
-    </article>
+    </Container>
   );
 }

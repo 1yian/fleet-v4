@@ -26,6 +26,7 @@ interface Props {
   onAnnotateModeChange?: (next: boolean) => void;
   frameless?: boolean;
   expanded?: boolean;
+  hidden?: boolean;
   onExpandedChange?: (next: boolean) => void;
   selectedVersion?: number;
   onSelectVersion?: (v: number) => void;
@@ -150,7 +151,7 @@ function CanvasIframe({
 export function GenerativeUI({
   openui, canvas, uiState = {}, onStateChange, annotations: controlledPins, onAnnotationsChange,
   annotatable = true, annotateMode: controlledAnnotateMode, onAnnotateModeChange,
-  frameless = false, expanded: controlledExpanded, onExpandedChange,
+  frameless = false, expanded: controlledExpanded, hidden = false, onExpandedChange,
   selectedVersion: controlledVersion, onSelectVersion, onPinRequest: externalPinRequest,
   focusedPinId: externalFocusedPinId, onFocusPin: externalFocusPin,
   targetMateLabel = "First Mate", title, actions, onSendAnnotations, onIterate, onApproveAction, selectPinRef,
@@ -179,8 +180,8 @@ export function GenerativeUI({
   const setPins = (next: CanvasAnnotation[]) => { if (onAnnotationsChange) onAnnotationsChange(next); else setLocalPins(next); };
   const expanded = controlledExpanded ?? localExpanded;
   useEffect(() => {
-    if (expanded) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
-  }, [expanded]);
+    if (expanded || hidden) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
+  }, [expanded, hidden]);
   const setExpanded = (next: boolean) => { if (onExpandedChange) onExpandedChange(next); else setLocalExpanded(next); };
   const activeVersion = controlledVersion ?? localVersion ?? canvas?.version ?? 1;
   const setVersion = (v: number) => { if (onSelectVersion) onSelectVersion(v); else setLocalVersion(v); };
@@ -237,7 +238,7 @@ export function GenerativeUI({
 
   const modalAnnotator = useDomAnnotator({
     rootRef: modalRootRef,
-    enabled: annotateActive && expanded,
+    enabled: annotateActive && expanded && !hidden,
     defaultSource: "openui",
     onPinRequest: handlePinRequest,
   });
@@ -277,7 +278,7 @@ export function GenerativeUI({
   if (!openui && !canvas) return null;
 
   const renderVisualBlocks = (fullscreen: boolean) => {
-    const inactive = expanded && !fullscreen;
+    const inactive = (expanded || hidden) && !fullscreen;
     return (
       <div
         ref={fullscreen ? undefined : inlineVisualsRef}
@@ -326,7 +327,7 @@ export function GenerativeUI({
   const showAnnotationDetails = annotateActive || pins.length > 0;
   const canSendFeedback = Boolean(onSendAnnotations || onIterate || onApproveAction);
 
-  const modal = expanded && typeof document !== "undefined" && createPortal(
+  const modal = expanded && !hidden && typeof document !== "undefined" && createPortal(
     <div role="dialog" aria-modal="true" aria-label={title ? `Canvas: ${title}` : "Fleet Interactive Canvas"} className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-chrome)]">
       <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 sm:px-5 py-2.5 min-h-14 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
         <div className="flex items-center gap-2.5 min-w-0 flex-1 basis-[180px]">

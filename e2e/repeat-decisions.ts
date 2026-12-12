@@ -74,7 +74,9 @@ try {
     await page.goto(url);
     await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
     await page.getByRole("tab", { name: "Needs you (1)" }).waitFor();
-    await page.getByRole("article", { name: secondTitle, exact: true }).getByRole("button", { name: "Approve as is" }).waitFor();
+    const secondArticle = page.getByRole("article", { name: secondTitle, exact: true });
+    await secondArticle.getByRole("button", { name: "Open", exact: true }).click();
+    await secondArticle.getByRole("button", { name: "Approve as is" }).waitFor();
     if (process.argv.includes("--shots")) {
       mkdirSync("artifacts", { recursive: true });
       await page.screenshot({ path: "artifacts/repeat-decisions-inbox.png", animations: "disabled" });

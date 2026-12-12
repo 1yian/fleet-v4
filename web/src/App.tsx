@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
+import { DeferringCards } from "./deferralLock.ts";
 import type { BootstrapPayload, CaptainAnswer, CaptainDecision, Card, ChatMessage, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { ProjectView } from "./components/WorkspaceViews.tsx";
@@ -16,7 +17,7 @@ import { FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/
 
 const SettingsView = lazy(() => import("./components/SettingsView.tsx").then((m) => ({ default: m.SettingsView })));
 const upsert = <T extends { id: string; updatedAt: number }>(rows: T[], changed: T) =>
-  [changed, ...rows.filter((r) => r.id !== changed.id)].sort((a, b) => b.updatedAt - a.updatedAt);
+  [...rows.filter((r) => r.id !== changed.id), changed].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
 
 type ChatTranscript = { messages: ChatMessage[]; captainDecisions: CaptainDecision[]; previousReplyTs?: number };
 const mergeDecisions = (a: CaptainDecision[], b: CaptainDecision[]) => Array.from(new Map([...a, ...b].map((d) => [d.seq, d])).values()).sort((x, y) => x.seq - y.seq);
@@ -52,7 +53,7 @@ export function App() {
   const navigationPrefs = useNavigationPrefs(), [chatHistory, setChatHistory] = useState<Record<string, ChatTranscript>>({});
   const oldest = useRef<Record<string, string>>({}), [hasEarlier, setHasEarlier] = useState<Record<string, boolean>>({});
   const activeView = useRef(view); activeView.current = view;
-  const patches = useRef<LiveBusEvent[] | null>(null), [refreshTick, setRefreshTick] = useState(0), [charterRevision, setCharterRevision] = useState(0);
+  const patches = useRef<LiveBusEvent[] | null>(null), [refreshTick, setRefreshTick] = useState(0), [boardUpdatedAt, setBoardUpdatedAt] = useState(Date.now), [boardRefreshFailed, setBoardRefreshFailed] = useState(false), [charterRevision, setCharterRevision] = useState(0);
 
   const snapshotRequest = useRef(0);
   const refreshBootstrap = useCallback(async () => {
@@ -60,8 +61,8 @@ export function App() {
     try {
       const b = await api.bootstrap();
       if (reqId !== snapshotRequest.current) return;
-      setData((patches.current ?? []).reduce(patchBoard, b)); patches.current = null; setError(null); setRefreshTick((t) => t + 1);
-    } catch (err) { if (reqId === snapshotRequest.current) { patches.current = null; setError(err instanceof Error ? err.message : String(err)); } }
+      setData((patches.current ?? []).reduce(patchBoard, b)); patches.current = null; setError(null); setRefreshTick((t) => t + 1); setBoardUpdatedAt(Date.now()); setBoardRefreshFailed(false);
+    } catch (err) { if (reqId === snapshotRequest.current) { patches.current = null; setBoardRefreshFailed(true); setError(err instanceof Error ? err.message : String(err)); } }
   }, []);
 
   const chatRequests = useRef<Record<string, number>>({});
@@ -121,7 +122,7 @@ export function App() {
         }
         if (parsed.type === "chat.ui_state") { void loadMateChat(String(parsed.data["mateId"] ?? "firstmate")); return; }
         if (parsed.data["card"] || parsed.type === "initiative.updated") {
-          patches.current?.push(parsed); setData((prev) => prev && patchBoard(prev, parsed));
+          patches.current?.push(parsed); setData((prev) => prev && patchBoard(prev, parsed)); setBoardUpdatedAt(Date.now());
           const card = parsed.data.card as Card | undefined, decision = parsed.data.decision as Omit<CaptainDecision, "card"> | undefined;
           if (card && decision) setChatHistory((prev) => { const next = { ...prev }; for (const mateId of new Set(["firstmate", card.mate])) if (prev[mateId]) next[mateId] = { ...prev[mateId], captainDecisions: mergeDecisions(prev[mateId].captainDecisions, [{ ...decision, card }]) }; return next; });
           if (activeView.current.kind === "card") setRefreshTick((t) => t + 1);
@@ -144,8 +145,14 @@ export function App() {
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
   const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => { await api.resolveCard(cardId, payload); await refreshBootstrap(); };
-  const handleSnoozeCard = async (cardId: string, durationMs: number | null, reason: string) => { await api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }); await refreshBootstrap(); };
-  const handleUnsnoozeCard = async (cardId: string) => { await api.unsnoozeCard(cardId); await refreshBootstrap(); };
+  const deferringRef = useRef(new Set<string>()), [deferring, setDeferring] = useState<ReadonlySet<string>>(new Set());
+  const lockDeferral = async (cardId: string, send: () => Promise<unknown>) => {
+    if (deferringRef.current.has(cardId)) throw new Error("A deferral for this card is still in flight.");
+    deferringRef.current.add(cardId); setDeferring(new Set(deferringRef.current));
+    try { await send(); void refreshBootstrap(); } finally { deferringRef.current.delete(cardId); setDeferring(new Set(deferringRef.current)); }
+  };
+  const handleSnoozeCard = (cardId: string, durationMs: number | null, reason: string) => lockDeferral(cardId, () => api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }));
+  const handleUnsnoozeCard = (cardId: string) => lockDeferral(cardId, () => api.unsnoozeCard(cardId));
   const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => { await api.patchCardUiState(cardId, patch); };
   const handleCreateLane = async (name: string) => {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -174,6 +181,7 @@ export function App() {
 
   return (
     <BoardCardStatus.Provider value={boardCardStatus(data.cards, new Set(data.config.lanes.map((l) => l.id)))}>
+      <DeferringCards.Provider value={deferring}>
       <SidebarToggleContext.Provider value={sidebarToggle.context}>
         <div className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
           <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
@@ -197,7 +205,7 @@ export function App() {
             <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
               {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} previousReplyTs={chatHistory[activeMateId]?.previousReplyTs} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments) => handleSendChat(activeMateId, text, attachments)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
-              {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
+              {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} updatedAt={boardUpdatedAt} refreshFailed={boardRefreshFailed} onRefresh={refreshBootstrap} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "routines" && <RoutinesView routines={data.triggers} lanes={data.config.lanes} />}
               {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} cardId={view.cardId} refreshTick={refreshTick} onBack={() => selectView({ kind: "chat", mateId: "firstmate" })} onOpenCard={openCard} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onOpenLane={(laneId) => selectView({ kind: "chat", mateId: laneId })} onToggleTheme={setTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
@@ -207,6 +215,7 @@ export function App() {
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} lanes={data.config.lanes} cards={data.cards} theme={theme} onSelect={selectView} onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />
         </div>
       </SidebarToggleContext.Provider>
+      </DeferringCards.Provider>
     </BoardCardStatus.Provider>
   );
 }

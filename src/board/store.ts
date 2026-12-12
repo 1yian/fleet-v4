@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   CardUiPayloadSchema, EventBus, formatReportLine, latestWorkerReport, REPORT_EFFECTS, reportIsTerminal,
   type BoardEvent, type CaptainDecision, type Card, type CardAttachment, type CardState, type CardUiPayload,
-  type DeployWatch, type Entry, type EntryKind, type FleetPulse, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
+  type DeployWatch, type Entry, type EntryKind, type FleetPulse, type InboxRowIcon, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
 } from "./types.ts";
 
 type Row = Record<string, unknown>;
@@ -314,11 +314,11 @@ export class CardStore {
     if (filter?.state) { conds.push("c.state = ?"); params.push(filter.state); }
     if (filter?.project) { conds.push("c.project = ?"); params.push(filter.project); }
     if (filter?.initiativeId !== undefined) { if (filter.initiativeId === null) conds.push("c.initiative_id IS NULL"); else { conds.push("c.initiative_id = ?"); params.push(filter.initiativeId); } }
-    return (this.db.query(`${CARD_SELECT}${conds.length ? ` WHERE ${conds.join(" AND ")}` : ""} ORDER BY c.updated_at DESC`).all(...params) as Row[]).map((r) => this.mapCard(r));
+    return (this.db.query(`${CARD_SELECT}${conds.length ? ` WHERE ${conds.join(" AND ")}` : ""} ORDER BY c.updated_at DESC, c.id DESC`).all(...params) as Row[]).map((r) => this.mapCard(r));
   }
-  listInbox(mode: "active" | "snoozed"): Card[] {
-    const now = Date.now(), cmp = mode === "active" ? "(c.snooze_until IS NULL OR c.snooze_until <= ?)" : "(c.snooze_until IS NOT NULL AND c.snooze_until > ?)";
-    return (this.db.query(`${CARD_SELECT} WHERE c.state = 'held' AND c.holder = 'captain' AND ${cmp} ORDER BY c.updated_at DESC`).all(now) as Row[]).map((r) => this.mapCard(r));
+  listInbox(mode: "active" | "snoozed", now = Date.now()): Card[] {
+    const cmp = mode === "active" ? "(c.snooze_until IS NULL OR c.snooze_until <= ?)" : "(c.snooze_until IS NOT NULL AND c.snooze_until > ?)";
+    return (this.db.query(`${CARD_SELECT} WHERE c.state = 'held' AND c.holder = 'captain' AND ${cmp} ORDER BY c.updated_at DESC, c.id DESC`).all(now) as Row[]).map((r) => this.mapCard(r));
   }
   listCaptainDecisions(opts: { readonly since: number; readonly before?: number; readonly mate?: string; readonly includeOpen?: boolean }): CaptainDecision[] {
     const conds = [CAPTAIN_DECISION_EVENT, "created_at >= ?"], params: (string | number)[] = [opts.since];
@@ -367,6 +367,15 @@ export class CardStore {
     if (!card) return null;
     const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch });
     const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
+    this.emit("card.updated", id, { card: updated });
+    return updated;
+  }
+
+  setRowIcon(id: string, promptId: string, rowIcon: InboxRowIcon): Card | null {
+    const card = this.get(id);
+    if (card?.state !== "held" || card.holder !== "captain" || card.cardUi?.promptId !== promptId) return null;
+    this.db.query("UPDATE cards SET card_ui_json = ? WHERE id = ?").run(JSON.stringify({ ...card.cardUi, rowIcon }), id);
+    const updated = this.get(id)!;
     this.emit("card.updated", id, { card: updated });
     return updated;
   }
