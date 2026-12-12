@@ -849,7 +849,7 @@ try {
     window.nativeFetch ??= window.fetch;
     const send = window.nativeFetch;
     window.heldUploads = [];
-    window.fetch = (url, init) => String(url).endsWith("/api/attachments") ? new Promise((resolve) => { window.heldUploads.push(() => send(url, init).then(resolve)); }) : send(url, init);
+    window.fetch = (url, init) => String(url).endsWith("/api/attachments") ? new Promise((resolve) => { window.heldUploads.push(() => send(url, init).then((response) => { const read = response.json.bind(response); response.json = async () => { const value = await read(); window.uploadBodyRead = true; return value; }; resolve(response); })); }) : send(url, init);
     const input = document.querySelector('main article input[type="file"]');
     const data = new DataTransfer();
     data.items.add(new File(["late"], "late.txt", { type: "text/plain" }));
@@ -863,7 +863,8 @@ try {
   await page.waitFor(`!Object.keys(sessionStorage).concat(Object.keys(localStorage)).some((key) => key.includes(${JSON.stringify(chatRevPrompt)}))`, "The replaced prompt's stored draft is retired");
   assert.equal(await storedDraft(), false);
   await page.eval(`window.heldUploads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
-  await Bun.sleep(1000);
+  await page.waitFor(`window.uploadBodyRead === true`, "The late upload response is processed");
+  await page.eval(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { window.dispatchEvent(new Event("pagehide")); resolve(true); })))`);
   assert.equal(await storedDraft(), false, "A late upload cannot resurrect the replaced prompt's draft");
   assert.equal(await decisionAboveLaterReply(), true, "The revised decision keeps its marker placement live");
   await page.reload();
@@ -903,6 +904,18 @@ try {
   await page.clickText("main article button", "v2");
   await page.clickText("main article button", histLabel);
   await waitUntil(() => fixture!.runtime.cards.listEntries(histCard.id).some((entry) => entry.kind === "decision"), "The latest revision can be confirmed");
+  const stateTitle = "Confirm the stateful canvas", stateLabel = "Confirm stateful canvas";
+  const stateCard = fixture.runtime.cards.create({ mate: "firstmate", title: stateTitle, body: "Confirm the stateful canvas.", state: "held", holder: "captain", cardUi: {
+    actions: [{ id: "confirm", label: stateLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {},
+  } });
+  const stateSource = (key: string) => `<p>revision</p><script>setTimeout(() => window.fleetCanvas?.setState({ ${key}: "from-${key}" }), 600)</script>`;
+  fixture.runtime.cards.updateCardUi(stateCard.id, { canvas: fixture.runtime.canvas.save(stateCard.id, { kind: "html", source: stateSource("oldRevision") }) });
+  fixture.runtime.cards.updateCardUi(stateCard.id, { canvas: fixture.runtime.canvas.save(stateCard.id, { kind: "html", source: stateSource("latestRevision") }) });
+  await openDetail(stateTitle, stateLabel);
+  await waitUntil(() => fixture!.runtime.cards.get(stateCard.id)?.cardUi?.uiState["latestRevision"] === "from-latestRevision", "The current Canvas saves its form state");
+  await page.clickText("main article button", "v1");
+  await Bun.sleep(2500);
+  assert.equal(fixture.runtime.cards.get(stateCard.id)?.cardUi?.uiState["oldRevision"], undefined, "An earlier Canvas revision cannot write into the active prompt");
   const secretHistTitle = "Save the revised secret", secretHistCard = fixture.runtime.cards.create({ mate: "firstmate", title: secretHistTitle, body: "Save the secret.", state: "held", holder: "captain", cardUi: {
     actions: [], uiState: {}, todo: { steps: ["Paste the key"], secretRequest: { scope: "global", name: "HISTORY_SECRET_KEY" } },
   } });

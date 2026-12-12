@@ -288,7 +288,7 @@ export function Visuals({
               onPinRequest={handlePinRequest}
               onPinFocus={setFocusedPinId}
               revealPinRef={fullscreen ? modalRevealPin : inlineRevealPin}
-              onStateChange={onStateChange}
+              onStateChange={(patch) => { if (activeVersion === canvas.version) onStateChange(patch); }}
             />
           </div>
         )}
