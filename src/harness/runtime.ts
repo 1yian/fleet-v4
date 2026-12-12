@@ -35,7 +35,7 @@ import {
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult, type PeerDiscovery,
 } from "../runner/hosts.ts";
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
-import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, provisionWorktree, transferBranch } from "../runner/worktree.ts";
+import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
@@ -277,6 +277,10 @@ export class FleetRuntime {
   }
 
   async start(beforeResume?: () => void): Promise<void> {
+    for (const repo of this.configStore.get().repos) {
+      const home = this.homeHost(repo);
+      if (!home.sshTarget && this.configStore.isManagedRepo(repo)) await protectManagedCheckout(home, repo.path);
+    }
     ensureRoleShims(this.configStore.shimsDir);
     const secretsDir = join(this.configStore.fleetHome, "secrets"), tokenPath = join(secretsDir, "axi.token");
     mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
@@ -1756,10 +1760,14 @@ export class FleetRuntime {
       if (!placed) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
       const moved = !!placed.branchName && !placed.worktreePath, settled = await this.settleRename(placed.id) ?? placed; card = settled; workspace = settled;
       const host = this.configStore.getHost(card.host), repo = this.configStore.executionRepo(canonical, host.id), home = this.homeHost(canonical);
+      const managed = this.configStore.isManagedRepo(canonical);
+      if (home.sshTarget && managed) await protectManagedCheckout(home, canonical.path);
+      if (host.id !== home.id) await initializeReplica({ host, path: repo.path }, { host: home, path: canonical.path });
       let { worktreePath, branchName } = card;
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         renew(WORKER_TOOL_LEASE_MS, true);
-        await fetchOriginBase(canonical, home).catch(() => {});
+        const refresh = await fetchOriginBase(canonical, home, managed);
+        if (!refresh.ok) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(refresh.reason)}` });
         const parent = card.branchFrom ? await this.settleRename(card.branchFrom).catch(() => undefined) : null;
         if (parent === undefined) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); return; }
         if (card.branchFrom && !parent?.branchName) throw Error("Parent branch is unavailable.");
@@ -1772,7 +1780,7 @@ export class FleetRuntime {
         const parentRef = managedParent ? await snapshotRef(parent.id) : parent?.branchName, snapshot = moved ? await snapshotRef(card.id) : null;
         if (host.id !== home.id) {
           const origin = { host: home, path: canonical.path }, to = { host, path: repo.path };
-          await initializeReplica(to, origin); await transferBranch(origin, to, repo.baseBranch);
+          await transferBranch(origin, to, repo.baseBranch);
           if (parentRef) await transferBranch(origin, to, parentRef, `refs/fleet-parent/${card.id}`);
           if (snapshot) await transferBranch(origin, to, snapshot, `refs/fleet-managed/${card.id}`);
         }

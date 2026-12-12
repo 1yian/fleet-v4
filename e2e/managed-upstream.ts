@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createFleetInstance } from "../src/cli.ts";
+import { fetchOriginBase, initializeReplica } from "../src/runner/worktree.ts";
+import { createGitFixture } from "../test-support/gitFixture.ts";
+
+const fixture = createGitFixture(), { git } = fixture;
+const upstream = join(fixture.root, "upstream"), mirror = join(fixture.root, "mirror"), replica = join(fixture.root, "replica"), cache = join(fixture.root, "cache");
+const fleet = await createFleetInstance({ fleetHome: join(fixture.root, "fleet"), peerDiscovery: () => [], startScheduler: false });
+try {
+  mkdirSync(upstream); fixture.init(upstream);
+  writeFileSync(join(upstream, "sidebar"), "old"); git(upstream, "add", "."); git(upstream, "commit", "-qm", "original sidebar");
+  fixture.clone(upstream, mirror);
+  const { repo } = await fleet.addOrCloneRepo({ id: "dashboard", source: upstream });
+  const { repo: legacy } = await fleet.addOrCloneRepo({ id: "legacy", source: upstream });
+  const live = repo.path, host = fleet.configStore.getLocalHost(), original = git(upstream, "rev-parse", "HEAD");
+  fixture.clone(live, replica);
+  git(replica, "remote", "set-url", "--push", "origin", legacy.path);
+  git(legacy.path, "config", "receive.denyCurrentBranch", "ignore");
+  git(live, "config", "receive.denyCurrentBranch", "ignore");
+  git(upstream, "switch", "-c", "publisher"); git(mirror, "switch", "-c", "publisher"); git(replica, "switch", "-c", "feature");
+  writeFileSync(join(replica, "sidebar"), "pinned"); git(replica, "commit", "-qam", "pin sidebar");
+  const landed = git(replica, "rev-parse", "HEAD");
+  git(replica, "push", "origin", "HEAD:main");
+  const assertStale = () => {
+    assert.equal(git(legacy.path, "rev-parse", "HEAD"), landed);
+    assert.equal(git(legacy.path, "show", ":sidebar"), "old");
+    assert.equal(readFileSync(join(legacy.path, "sidebar"), "utf8"), "old");
+  };
+  assertStale();
+  console.log("Reproduced: legacy push advanced main but left the index and sidebar behind.");
+
+  await fleet.start();
+  git(replica, "remote", "set-url", "--push", "origin", live);
+  assert.throws(() => git(replica, "push", "origin", "HEAD:main"), /checked out/iu);
+  git(live, "config", "--add", "remote.origin.url", mirror);
+  git(live, "config", "--add", "remote.origin.pushurl", upstream);
+  git(live, "config", "--add", "remote.origin.pushurl", mirror);
+  const canonical = { host, path: live };
+  await Promise.all([replica, cache, cache, replica].map(path => initializeReplica({ host, path }, canonical)));
+  for (const path of [replica, cache]) {
+    assert.deepEqual(git(path, "remote", "get-url", "--all", "origin").split("\n"), [upstream, mirror]);
+    assert.deepEqual(git(path, "remote", "get-url", "--push", "--all", "origin").split("\n"), [upstream, mirror]);
+  }
+  git(replica, "push", "origin", "HEAD:main");
+  assert.equal(git(upstream, "rev-parse", "main"), landed); assert.equal(git(mirror, "rev-parse", "main"), landed);
+  assert.equal(git(live, "rev-parse", "HEAD"), original);
+  assert.equal(readFileSync(join(live, "sidebar"), "utf8"), "old");
+  assert.equal(git(live, "status", "--porcelain"), "");
+
+  assert.deepEqual(await fetchOriginBase(legacy, host, true), { ok: false, reason: `Managed checkout on ${host.id} is dirty; left unchanged.` });
+  assertStale();
+  assert.deepEqual(await fetchOriginBase(repo, host, true), { ok: true });
+  assert.equal(git(live, "rev-parse", "HEAD"), landed);
+  assert.equal(readFileSync(join(live, "sidebar"), "utf8"), "pinned");
+  assert.equal(git(live, "status", "--porcelain"), "");
+
+  git(live, "config", "--replace-all", "remote.origin.url", "https://reader:local-fetch-token@example.invalid/source");
+  git(live, "config", "--replace-all", "remote.origin.pushurl", "https://local-push-token@example.invalid/publish");
+  await initializeReplica({ host, path: cache }, canonical);
+  assert.equal(git(cache, "config", "--local", "--get-all", "remote.origin.url"), "https://example.invalid/source");
+  assert.equal(git(cache, "config", "--local", "--get-all", "remote.origin.pushurl"), "https://example.invalid/publish");
+  git(live, "config", "--unset-all", "remote.origin.pushurl");
+  await initializeReplica({ host, path: cache }, canonical);
+  assert.equal(git(cache, "remote", "get-url", "--push", "--all", "origin"), "https://example.invalid/source");
+  assert.equal(git(cache, "config", "--local", "--name-only", "--list").split("\n").includes("remote.origin.pushurl"), false);
+  git(replica, "fetch", "origin", "main");
+  assert.equal(git(replica, "rev-parse", "origin/main"), landed);
+  git(live, "remote", "remove", "origin");
+  const freshReplica = join(fixture.root, "fresh-replica");
+  for (const path of [replica, freshReplica]) {
+    await assert.rejects(initializeReplica({ host, path }, canonical), /has no origin remote/u);
+  }
+  assert.equal(existsSync(freshReplica), false);
+  assert.deepEqual(git(replica, "remote", "get-url", "--all", "origin").split("\n"), [upstream, mirror]);
+  assert.deepEqual(git(replica, "remote", "get-url", "--push", "--all", "origin").split("\n"), [upstream, mirror]);
+  assert.equal(git(replica, "rev-parse", "origin/main"), landed);
+  console.log("PASS: Fleet protects managed checkouts, syncs replicas without copying credentials, and preserves replicas when canonical origin is missing.");
+} finally { await fleet.stop(); fleet.cards.close(); fixture.close(); }
