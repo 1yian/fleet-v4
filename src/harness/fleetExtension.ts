@@ -64,6 +64,7 @@ export interface ConversationMeta {
   readonly repoId?: string;
   readonly worktreePath?: string;
   readonly branchName?: string;
+  readonly reviewKey?: string | null;
   readonly dispatchCaptainMsgId?: number | null;
 }
 

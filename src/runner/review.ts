@@ -1,7 +1,7 @@
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import { resolveLocalBash } from "../harness/bashTool.ts";
-import { resolveRemotePathExpr, runOnHost, type HostProbeResult } from "./hosts.ts";
+import { resolveRemotePathExpr, runOnHost, shellQuote, type HostProbeResult } from "./hosts.ts";
 import { shareCheckoutSetup } from "./worktree.ts";
 
 const failures: Record<number, string> = {
@@ -15,6 +15,7 @@ const failures: Record<number, string> = {
   27: "Check the local gate registration, post-receive hook and no-mistakes remote.",
   28: "Cannot access the local review from this branch. Check no-mistakes axi status.",
   29: "Configure a Git author and committer identity for this checkout.",
+  30: "The retained worktree is not on its card branch.",
 };
 
 async function runLocalReview(script: string) {
@@ -64,25 +65,27 @@ const repairGate = `
 saved_file=$(git rev-parse --git-path fleet-no-mistakes-urls)
 restore_urls() {
   [ -f "$saved_file" ] || return 0
-  if [ -z "$(git config --local --get-all remote.no-mistakes.url)" ]; then
-    while IFS= read -r line; do
-      case "$line" in
-        'url '*) git config --local --add remote.no-mistakes.url "\${line#url }" ;;
-        'push '*) git config --local --add remote.no-mistakes.pushurl "\${line#push }" ;;
-      esac
-    done < "$saved_file"
-  fi
+  git config --local --unset-all remote.no-mistakes.url
+  git config --local --unset-all remote.no-mistakes.pushurl
+  while IFS= read -r line; do
+    case "$line" in
+      'url '*) git config --local --add remote.no-mistakes.url "\${line#url }" || return 1 ;;
+      'push '*) git config --local --add remote.no-mistakes.pushurl "\${line#push }" || return 1 ;;
+    esac
+  done < "$saved_file"
+  [ "$(git config --local --get-all remote.no-mistakes.url)" = "$(sed -n 's/^url //p' "$saved_file")" ] || return 1
+  [ "$(git config --local --get-all remote.no-mistakes.pushurl)" = "$(sed -n 's/^push //p' "$saved_file")" ] || return 1
   rm -f "$saved_file"
 }
 relink() {
   if git remote get-url no-mistakes >/dev/null 2>&1; then
-    git config --local --unset-all remote.no-mistakes.pushurl || true
     git config --local --replace-all remote.no-mistakes.url "$gate" || exit 25
+    git config --local --unset-all remote.no-mistakes.pushurl || true
   else
     git remote add no-mistakes "$gate" || exit 26
   fi
 }
-restore_urls
+restore_urls || exit 25
 registered=false
 if inspect; then registered=true; fi
 if [ "$registered" = false ] || ! linked; then
@@ -100,7 +103,7 @@ if [ "$registered" = false ] || ! linked; then
     git config --local --unset-all remote.no-mistakes.url
     git config --local --unset-all remote.no-mistakes.pushurl
     if ! no-mistakes init --skip-user-skill >/dev/null; then
-      restore_urls
+      restore_urls || exit 25
       exit 26
     fi
     rm -f "$saved_file"
@@ -125,14 +128,15 @@ if git rev-parse --verify HEAD >/dev/null 2>&1; then no-mistakes axi status >/de
   return repair ? shareCheckoutSetup("review", { host, path }, check) : check();
 }
 
-export async function prepareProjectReview(host: HostConfig, path: string, worktree?: string) {
+export async function prepareProjectReview(host: HostConfig, path: string, worktree?: { readonly path: string; readonly branch: string }) {
   await reviewService(host, true);
   await reviewGate(host, path, true);
   if (worktree) await reviewCommand(host, `
-cd ${resolveRemotePathExpr(worktree)} || exit 23
+cd ${resolveRemotePathExpr(worktree.path)} || exit 23
+[ "$(git symbolic-ref --quiet --short HEAD)" = ${shellQuote(worktree.branch)} ] || exit 30
 ${inspectGate}
 inspect && linked || exit 27
-no-mistakes axi status >/dev/null || exit 28`, worktree);
+no-mistakes axi status >/dev/null || exit 28`, worktree.path);
 }
 
 function projectReview(store: ConfigStore, repo: RepoConfig, host: HostConfig, repair: boolean) {
