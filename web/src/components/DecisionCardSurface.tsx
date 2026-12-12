@@ -37,7 +37,7 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
 
 export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
   const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, annotationDraft = useComposerDraft(annotationDraftKey(card.id, card.cardUi?.promptId)), { setAnnotations } = annotationDraft, annotations = annotationDraft.draft.annotations ?? NO_ANNOTATIONS, pendingPin = annotationDraft.draft.pin ?? null, pinDraft = annotationDraft.draft.text, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
-  const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
+  const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false), [actionError, setActionError] = useState<string | null>(null);
   const secretDraft = useComposerDraft(secretDraftKey(card.id, card.cardUi?.promptId)), secretValue = secretDraft.draft.text, setSecretValue = secretDraft.setDraft;
   const [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
@@ -101,6 +101,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
   const handleAction = async (actionId?: string, override?: { annotations?: CanvasAnnotation[]; reply?: string; uiState?: Record<string, unknown> }) => {
     if (busy || (!compact && draft.uploading)) return;
     setBusy(true);
+    setActionError(null);
     try {
       const pins = override?.annotations ?? annotations;
       await onResolve(card.id, {
@@ -114,7 +115,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
       });
       annotationDraft.setDraft("", undefined, { annotations: [], pin: undefined });
       if (!compact && !override) setReply("", draft, { files: [] });
-    } finally { setBusy(false); }
+    } catch (err) { setActionError(err instanceof Error ? err.message : "Could not send that answer. Try again."); } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
     const promptId = card.cardUi?.promptId;
@@ -428,6 +429,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
                 <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && annotations.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer">Send <CornerDownLeft className="h-3.5 w-3.5" /></button>
               </form>
             )}
+            {actionError && <p role="alert" className="text-[12.5px] text-[var(--danger)] m-0">{actionError}</p>}
           </div>
         )}
       </div>

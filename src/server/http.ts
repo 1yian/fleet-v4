@@ -5,7 +5,7 @@ import { z } from "zod";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
 import { chatReplyDecisionRefs, previousChatReplyTs } from "../harness/chatTranscript.ts";
-import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
+import { InvalidCardAction, StaleCardDecision, type FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
 import { TIERS, type TierId } from "../router/modelRouter.ts";
 import { PiTiersError } from "../router/piTiers.ts";
@@ -392,6 +392,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       } catch (err) {
         if (voiceRoute) return Response.json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, { status: 422 });
         if (privateRoute) return Response.json({ error: "Account request failed" }, { status: 500 });
+        if (err instanceof StaleCardDecision) return json({ error: err.message }, 409);
         if (err instanceof InvalidAttachment || err instanceof InvalidCardAction) return json({ error: err.message }, 400);
         return json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, 500);
       }

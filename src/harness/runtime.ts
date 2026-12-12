@@ -59,6 +59,7 @@ export interface ChatToolTrace {
 type FleetWake = { readonly status: "screening" | "pending" | "delivered" | "quiet" | "incomplete" }
   | { readonly status: "skipped"; readonly source: string; readonly reason: string };
 export class InvalidCardAction extends Error {}
+export class StaleCardDecision extends Error {}
 
 export interface CardReplyMeta {
   readonly id: string; readonly title: string; readonly kind?: "picked" | "decided"; readonly routed?: true;
@@ -1316,10 +1317,11 @@ export class FleetRuntime {
   async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly CanvasAnnotation[]; readonly mode?: "iterate" | "resolve" }, secretSaved?: SecretRef): Promise<Card | null> {
     const card = this.cards.get(cardId);
     if (!card || card.state === "done" || card.state === "canceled") return card;
+    if (input.promptId !== undefined && card.cardUi?.promptId !== input.promptId) throw new StaleCardDecision("This decision has changed. Reopen the card and answer the current one.");
     const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
     const attachments = resolveAttachments(input.attachments);
     const replyWithFiles = attachments.length ? attachedText(input.reply ?? "", attachments) : input.reply;
-    const uiState = input.uiState ?? (input.mode === "iterate" || secretSaved ? undefined : card.cardUi?.uiState);
+    const uiState = input.uiState ?? (input.mode === "iterate" || secretSaved || !input.actionId || input.actionId === "reply" ? undefined : card.cardUi?.uiState);
     const feedbackText = this.scrub(this.formatFeedbackBody(card, { reply: replyWithFiles, annotations, uiState }));
     if (input.mode === "iterate") {
       if (!feedbackText) return card;
@@ -1331,7 +1333,6 @@ export class FleetRuntime {
       return this.cards.get(cardId);
     }
     if (card.state !== "held" || card.holder !== "captain") return card;
-    if (card.cardUi?.promptId && input.promptId !== undefined && input.promptId !== card.cardUi.promptId) return card;
     const actions = cardActionList(card.cardUi);
     const todo = card.cardUi?.todo;
     const action = actions.find((a) => a.id === input.actionId);

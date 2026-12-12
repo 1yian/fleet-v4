@@ -145,19 +145,28 @@ export function App() {
     try { await api.sendChat(mateId, text, "steer", attachments); } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
-  const pendingCardUiPatches = useRef(new Map<string, Promise<void>>()), failedCardUiPatches = useRef(new Set<string>());
+  const pendingCardUiPatches = useRef(new Map<string, Promise<void>>()), failedCardUiPatches = useRef(new Map<string, Record<string, unknown>>());
   const handleCardUiState = async (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => {
     const key = `${cardId}:${promptId ?? ""}`;
     const prev = pendingCardUiPatches.current.get(key) ?? Promise.resolve();
     const next = prev.catch(() => {}).then(() => api.patchCardUiState(cardId, promptId, patch)).then(() => {});
     pendingCardUiPatches.current.set(key, next);
-    try { await next; } catch (err) { failedCardUiPatches.current.add(key); throw err; } finally { if (pendingCardUiPatches.current.get(key) === next) pendingCardUiPatches.current.delete(key); }
+    try {
+      await next;
+      const failed = failedCardUiPatches.current.get(key);
+      if (failed) {
+        const unsaved = Object.fromEntries(Object.entries(failed).filter(([field]) => !(field in patch)));
+        if (Object.keys(unsaved).length) failedCardUiPatches.current.set(key, unsaved); else failedCardUiPatches.current.delete(key);
+      }
+    } catch (err) { failedCardUiPatches.current.set(key, { ...failedCardUiPatches.current.get(key), ...patch }); throw err; } finally { if (pendingCardUiPatches.current.get(key) === next) pendingCardUiPatches.current.delete(key); }
   };
   const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => {
     const key = `${cardId}:${payload.promptId ?? ""}`;
     await pendingCardUiPatches.current.get(key)?.catch(() => {});
-    if (failedCardUiPatches.current.delete(key) && !payload.uiState) throw new Error("A change to this card was not saved. Open the card and apply it again.");
+    const unsaved = failedCardUiPatches.current.get(key);
+    if (unsaved && !Object.entries(unsaved).every(([field, value]) => JSON.stringify(payload.uiState?.[field]) === JSON.stringify(value))) throw new Error("A change to this card was not saved. Open the card and apply it again.");
     await api.resolveCard(cardId, payload);
+    failedCardUiPatches.current.delete(key);
     await refreshBootstrap();
   };
   const handleSnoozeCard = async (cardId: string, durationMs: number | null, reason: string) => { await api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }); await refreshBootstrap(); };

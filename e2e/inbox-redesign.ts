@@ -329,6 +329,13 @@ try {
   const stalePatch = await fetch(`${baseUrl}/api/cards/${approveCard.id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: stalePromptId, patch: { leaked: true } }) });
   assert.equal(stalePatch.status, 409, "A ui-state write from a replaced decision must be rejected");
   assert.equal(runtime.cards.get(approveCard.id)?.cardUi?.uiState?.["leaked"], undefined, "A stale ui-state write must not reach the replacement decision");
+  const postResolve = (id: string, body: Record<string, unknown>) => fetch(`${baseUrl}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const entriesBeforeStale = runtime.cards.listEntries(approveCard.id).length;
+  assert.equal((await postResolve(approveCard.id, { promptId: stalePromptId, mode: "iterate", reply: "Feedback on the replaced prompt", uiState: { leaked: true } })).status, 409, "Visual feedback on a replaced decision must be rejected");
+  assert.equal((await postResolve(approveCard.id, { promptId: stalePromptId, actionId: "approve" })).status, 409, "An answer to a replaced decision must be rejected");
+  assert.equal(runtime.cards.get(approveCard.id)?.cardUi?.uiState?.["leaked"], undefined, "Stale feedback must not write canvas state into the replacement");
+  assert.equal(runtime.cards.listEntries(approveCard.id).length, entriesBeforeStale, "Stale feedback must not reach the mate or the card history");
+  assert.equal(runtime.cards.get(approveCard.id)?.holder, "captain", "A stale answer must not resolve the replacement decision");
   await pinRow.locator("h3").click();
   await pinRow.getByRole("button", { name: "Close", exact: true }).waitFor();
   assert.equal(await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).count(), 0, "Committed pins must not carry over to a replacement prompt");
@@ -385,9 +392,17 @@ try {
   await failingRow.getByRole("button", { name: "Close", exact: true }).click();
   await failingRow.getByRole("button", { name: "Looks good", exact: true }).click();
   await failingRow.getByRole("alert").waitFor();
-  await page.unroute(`**/api/cards/${failingCard.id}/ui-state`);
+  await failingRow.getByRole("button", { name: "Close", exact: true }).click();
+  await failingRow.getByRole("button", { name: "Looks good", exact: true }).click();
+  await failingRow.getByRole("button", { name: "Close", exact: true }).waitFor();
   assert.equal(runtime.cards.get(failingCard.id)?.holder, "captain", "A collapsed action must not submit an edit that failed to save");
-  assert.equal(runtime.cards.listEntries(failingCard.id).some((e) => e.kind === "decision"), false, "No decision may be recorded from stale saved state");
+  assert.equal(runtime.cards.listEntries(failingCard.id).some((e) => e.kind === "decision"), false, "A second attempt must not submit the previous saved state either");
+  await page.unroute(`**/api/cards/${failingCard.id}/ui-state`);
+  await failingRow.getByRole("checkbox", { name: "Keep compact density" }).click();
+  await failingRow.getByRole("button", { name: "Close", exact: true }).click();
+  await failingRow.getByRole("button", { name: "Looks good", exact: true }).click();
+  for (let i = 0; i < 50 && runtime.cards.get(failingCard.id)?.holder === "captain"; i++) await page.waitForTimeout(100);
+  assert.deepEqual(runtime.cards.listEntries(failingCard.id).find((e) => e.kind === "decision")?.meta?.["uiState"], { $keepCompact: true }, "Re-applying the failed edit saves it and the action records it");
 
   const patchUiState = (id: string, body: Record<string, unknown>) => fetch(`${baseUrl}/api/cards/${id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   assert.equal((await patchUiState(approveCard.id, { patch: { leaked: true } })).status, 400, "A ui-state write must state which decision it observed");
@@ -398,16 +413,39 @@ try {
   assert.equal((await patchUiState(bareCard.id, { promptId: null, patch: { late: true } })).status, 409, "A write observed before the first decision must not land on it");
   assert.equal(runtime.cards.get(bareCard.id)?.cardUi?.uiState?.["late"], undefined);
 
+  stubbedIcon = "reply";
+  const replyOnlyEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--title", "Pick the rollout ring",
+    "--summary", "Choose the ring for the rollout.",
+    "--openui", `$ring = "canary"\nroot = Col([TextInput($ring, "Ring")])`,
+    "--actions", JSON.stringify([{ id: "go", label: "Go", style: "primary", isDefault: true, declines: false, effect: "approve" }]),
+    "--force-ask",
+  ]);
+  assert.equal(replyOnlyEmit.exitCode, 0, replyOnlyEmit.stdout);
+  const replyOnlyCard = runtime.cards.listInbox("active").find((c) => c.title === "Pick the rollout ring")!;
+  runtime.cards.updateUiState(replyOnlyCard.id, { ring: "internal" });
+  assert.equal((await postResolve(replyOnlyCard.id, { promptId: replyOnlyCard.cardUi?.promptId, actionId: "reply", reply: "Which ring is safest?" })).status, 200);
+  const replyOnlyDecision = runtime.cards.listEntries(replyOnlyCard.id).find((e) => e.kind === "decision");
+  assert.equal(replyOnlyDecision?.meta?.["uiState"], undefined, "A text-only reply must not attach saved canvas inputs");
+  assert.equal(/Interactive state/u.test(replyOnlyDecision?.text ?? ""), false, "A text-only reply must not format saved canvas inputs");
+
   const blockedWork = runtime.cards.create({ mate: "firstmate", title: "Ship the billing migration", body: "Waiting on a go decision.", state: "held", holder: "firstmate" });
   const gateEmit = await runtime.executeAxi(mateToken, ["emit", "--blocks", blockedWork.id, "--title", "Go-ahead for billing migration?", "--summary", "Confirm the billing migration may start.", "--force-ask"]);
   assert.equal(gateEmit.exitCode, 0, gateEmit.stdout);
+  assert.equal(runtime.cards.get(blockedWork.id)?.state, "waiting", "The blocked work waits on the decision before it is declined");
   const gateCard = runtime.cards.listInbox("active").find((c) => c.title === "Go-ahead for billing migration?")!;
   const gateRow = page.getByRole("article", { name: gateCard.title, exact: true });
   await gateRow.getByRole("button", { name: "More actions", exact: true }).click();
   await gateRow.getByRole("button", { name: "Decline", exact: true }).click();
   for (let i = 0; i < 50 && runtime.cards.get(gateCard.id)?.state === "held"; i++) await page.waitForTimeout(100);
   assert.equal(runtime.cards.get(gateCard.id)?.state, "canceled", "A fallback Decline must reject the decision instead of closing it as approved");
-  assert.notEqual(runtime.cards.get(blockedWork.id)?.state, "done", "A declined gate must not release the work it blocks");
+  const heldWork = runtime.cards.get(blockedWork.id);
+  assert.equal(heldWork?.state, "held", "A declined gate must hold the work it blocks");
+  assert.equal(heldWork?.holder, "firstmate", "A declined gate hands the blocked work back to its mate");
+  const workEntries = runtime.cards.listEntries(blockedWork.id);
+  assert.equal(workEntries.some((e) => e.by === "captain"), false, "A declined gate must not forward a captain answer to the work it blocks");
+  assert.equal(workEntries.some((e) => e.kind === "escalation" && /was canceled/u.test(e.text)), true, "The mate is told the prerequisite was canceled");
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(150);
