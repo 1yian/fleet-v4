@@ -2,7 +2,7 @@
 
 Set `deploy` on a repo in `fleet.yaml`, or use First Mate's `fleet setup update-repo --id <project> --deploy '<json>'`. Pass `null` to disable future watches. Existing watches keep the commands and deadlines they started with. Existing cards from before this feature finish under the old workflow.
 
-The watch commands run in the managed checkout on its clone host. `liveVersion` must print a single deployed Git SHA; Fleet resolves it there and accepts only the landed commit or a descendant. Use read-only `health` and `smoke` commands that exit nonzero on failure. `timeoutMinutes` is measured from the merged report; `windowMinutes` starts when Fleet first confirms deployment and `endsAt` stays fixed for that watch. Both default to 30 minutes. Checks, waking reasons, and evidence resume from durable card state after a Fleet restart.
+The watch commands run in the managed checkout on its clone host. If that host is missing, Fleet reports it as unavailable instead of verifying on another machine. `liveVersion` must print a single deployed Git SHA; Fleet resolves it there and accepts only the landed commit or a descendant. Use read-only `health` and `smoke` commands that exit nonzero on failure. `timeoutMinutes` is measured from the merged report; `windowMinutes` starts when Fleet first confirms deployment and `endsAt` stays fixed for that watch. Both default to 30 minutes. Checks, waking reasons, and evidence resume from durable card state after a Fleet restart.
 
 ## Pre-landing failures and timeout resume
 

@@ -172,6 +172,14 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
         assert.equal(app.runtime.cards.get(task.id)?.state, "running");
 
         rmSync(join(repo.path, "unhealthy"), { force: true });
+        const configured = app.runtime.configStore.getRepo(repo.id)!;
+        app.runtime.configStore.upsertRepo({ ...configured, cloneHostId: "removed-release-host" });
+        try {
+          const missing = await axiHttp(workerToken, ["report", "--status", "watching", "--summary", "Substitute machine cannot confirm recovery", "--evidence", "Local checks pass"]);
+          assert.equal(missing.status, 422, missing.text);
+          assert.match(missing.text, /Deployment machine unavailable for fresh verification/u);
+          assert.equal(app.runtime.cards.get(task.id)?.state, "running");
+        } finally { app.runtime.configStore.upsertRepo(configured); }
         await app.runtime.runWorkerCard(claimed);
         const recovered = app.runtime.cards.get(task.id)!;
         assert.equal(recovered.conversationId, ready.conversationId);
@@ -381,6 +389,17 @@ done
         } else if (mode === "deleted-host") {
           assert.equal(fixture.git(live, "rev-parse", `origin/${base}`), trackingBefore, "A deleted clone host must not cause a local fetch");
           assert(app.runtime.cards.listEntries(task.id).some(e => e.text === "Base checkout not updated: Clone host 'release-host' is not registered."));
+          fixture.git(live, "fetch", source, base);
+          writeFileSync(deployedFile, upstream);
+          app.runtime.configStore.upsertRepo({ ...registered, cloneHostId: "release-host" });
+          try {
+            await app.runtime.checkDeployments();
+            const pending = app.runtime.cards.get(task.id)!;
+            assert.equal(pending.state, "watching");
+            assert.equal(pending.watch?.reason, "pending");
+            assert.equal(pending.watch?.live, null);
+            assert.equal(pending.watch?.evidence, "Deployment machine unavailable");
+          } finally { app.runtime.configStore.upsertRepo(registered); }
         } else if (mode === "dirty") {
           assert.equal(readFileSync(join(live, "releases"), "utf8"), "local edit");
           assert(app.runtime.cards.listEntries(task.id).some(e => e.text.includes("is dirty; left unchanged")));
@@ -401,7 +420,7 @@ done
           assert.match(landed.watch?.evidence ?? "", /Smoke ok/u);
         }
       }
-      console.log("PASS: An opted-in P620 merge deploys the configured branch without a Maverick task; legacy and watch-only projects do not trigger it. Dirty and switched checkouts, a failed fetch, and a deleted clone host leave the release unchanged.");
+      console.log("PASS: An opted-in P620 merge deploys the configured branch without a Maverick task; legacy and watch-only projects do not trigger it. Dirty and switched checkouts, a failed fetch, and a deleted clone host leave the release unchanged. A substitute checkout cannot verify landing or recovery.");
     } finally { process.env["PATH"] = path; }
   } finally { await app.stop(); fixture.close(); }
 }
