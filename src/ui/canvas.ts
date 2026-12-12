@@ -140,12 +140,66 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   if (isInline) document.documentElement.classList.add("fleet-inline");
   let state = {};
   let annotateMode = false;
-  let mediaInactive = window.__fleetMediaInactive === true;
-  delete window.__fleetMediaInactive;
+  const nativePlay = typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement.prototype.play : null;
+  const nativePause = typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement.prototype.pause : null;
+  const managedInline = Boolean(channel && isInline && window.parent !== window);
+  let mediaState = managedInline && params.get("mediaGate") === "1" ? "pending" : "active";
+  const pendingPlays = [];
+  const pendingAutoplays = [];
   let pins = [];
   let pointerDown = null;
   let suppressNextClick = false;
   const post = (payload) => window.parent && window.parent.postMessage({ ...payload, channel }, "*");
+
+  const abortPlayError = () => new DOMException("The play() request was interrupted by a call to pause().", "AbortError");
+  const pauseNative = (media) => {
+    if (nativePause) nativePause.call(media);
+    else media.pause();
+  };
+  const settleMediaStartup = (inactive) => {
+    if (mediaState !== "pending") return;
+    mediaState = inactive ? "inactive" : "active";
+    const queued = pendingPlays.splice(0);
+    const autoplays = pendingAutoplays.splice(0);
+    if (mediaState === "inactive") {
+      document.querySelectorAll("video, audio").forEach(pauseNative);
+      queued.forEach(({ media, reject }) => { pauseNative(media); reject(abortPlayError()); });
+      autoplays.forEach(pauseNative);
+    } else {
+      queued.forEach(({ media, resolve, reject }) => {
+        if (!nativePlay) { resolve(); return; }
+        Promise.resolve(nativePlay.call(media)).then(resolve, reject);
+      });
+      autoplays.forEach((media) => {
+        if (!nativePlay) return;
+        Promise.resolve(nativePlay.call(media)).catch(() => {});
+      });
+    }
+  };
+
+  if (nativePlay && nativePause) {
+    HTMLMediaElement.prototype.play = function () {
+      if (mediaState === "active") return nativePlay.call(this);
+      if (mediaState === "inactive") {
+        pauseNative(this);
+        return Promise.reject(abortPlayError());
+      }
+      return new Promise((resolve, reject) => {
+        pendingPlays.push({ media: this, resolve, reject });
+      });
+    };
+    HTMLMediaElement.prototype.pause = function () {
+      for (let i = pendingPlays.length - 1; i >= 0; i--) {
+        if (pendingPlays[i].media === this) {
+          const [entry] = pendingPlays.splice(i, 1);
+          entry.reject(abortPlayError());
+        }
+      }
+      const autoIdx = pendingAutoplays.indexOf(this);
+      if (autoIdx >= 0) pendingAutoplays.splice(autoIdx, 1);
+      return nativePause.call(this);
+    };
+  }
 
   window.fleetCanvas = {
     getState: () => ({ ...state }),
@@ -325,9 +379,14 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
       if (!annotateMode) ring.style.display = "none";
       renderPins();
     }
-    if (ev.source === window.parent && d.channel === channel && d.type === "fleet:media-inactive") {
-      mediaInactive = d.inactive === true;
-      if (mediaInactive) document.querySelectorAll("video, audio").forEach((media) => media.pause());
+    if (ev.source === window.parent && d.channel === channel && (d.type === "fleet:media-startup" || d.type === "fleet:media-inactive")) {
+      const nextInactive = d.inactive === true;
+      if (mediaState === "pending") {
+        settleMediaStartup(nextInactive);
+      } else {
+        mediaState = nextInactive ? "inactive" : "active";
+        if (mediaState === "inactive") document.querySelectorAll("video, audio").forEach(pauseNative);
+      }
     }
     if (d.type === "fleet:pins" && Array.isArray(d.pins)) { pins = d.pins; renderPins(); }
     if (d.type === "fleet:scroll-pin" && d.selector) {
@@ -340,12 +399,17 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     }
   });
 
+  if (managedInline) post({ type: "fleet:media-startup" });
+
   window.addEventListener("scroll", renderPins, { passive: true });
   window.addEventListener("resize", () => { renderPins(); reportHeight(); });
+  window.addEventListener("load", () => { reportHeight(); renderPins(); });
   document.addEventListener("DOMContentLoaded", () => { reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
   document.addEventListener("play", (ev) => {
     const media = ev.target;
-    if (mediaInactive && media instanceof HTMLMediaElement) media.pause();
+    if (!(media instanceof HTMLMediaElement) || mediaState === "active") return;
+    pauseNative(media);
+    if (mediaState === "pending" && !pendingAutoplays.includes(media)) pendingAutoplays.push(media);
   }, true);
   document.addEventListener("loadedmetadata", () => { reportHeight(); renderPins(); }, true);
   if (typeof ResizeObserver !== "undefined") {
@@ -371,31 +435,6 @@ const htmlTrivia = /(?:\s|<!--(?:(?!-->)[\s\S])*-->)*/u.source;
 const tagAttributes = /(?:[^"'<>]|"[^"]*"|'[^']*')*/u.source;
 const htmlStart = new RegExp(`^${htmlTrivia}<!doctype\\s+html\\b${tagAttributes}>`, "iu");
 const headStart = new RegExp(`${htmlStart.source}(?:${htmlTrivia}<html(?=[\\s/>])${tagAttributes}>)?(?:${htmlTrivia}<head(?=[\\s/>])${tagAttributes}>)?`, "iu");
-
-function awaitCanvasActivity(html: string): string {
-  const source = JSON.stringify(html).replaceAll("<", "\\u003c");
-  return `<!doctype html><script>
-(() => {
-  const channel = new URLSearchParams(location.search).get("channel");
-  const start = (inactive) => {
-    document.open();
-    window.__fleetMediaInactive = inactive;
-    document.write(${source});
-    document.close();
-  };
-  if (window.parent === window) {
-    addEventListener("DOMContentLoaded", () => start(false), { once: true });
-    return;
-  }
-  addEventListener("message", (event) => {
-    const data = event.data;
-    if (event.source !== window.parent || data?.channel !== channel || data.type !== "fleet:media-startup") return;
-    start(data.inactive === true);
-  });
-  window.parent.postMessage({ type: "fleet:media-startup", channel }, "*");
-})();
-</script>`;
-}
 
 export class CanvasStore {
   readonly rootDir: string;
@@ -456,18 +495,16 @@ export class CanvasStore {
     scopeId: string,
     version?: number,
     origin = "",
-    managed = false,
   ): Promise<string | null> {
     const found = this.readSource(scopeId, version);
     if (!found) return null;
     const { importMap } = await ensureCanvasSdk();
     const resolvedImports = Object.fromEntries(Object.entries(importMap).map(([k, v]) => [k, origin ? `${origin}${v}` : v]));
     const importMapTag = `<script type="importmap">${JSON.stringify({ imports: resolvedImports })}</script>`;
-    const render = (html: string) => managed ? awaitCanvasActivity(html) : html;
     const { revision, source } = found;
     if (revision.kind === "tsx") {
       const entryUrl = `${origin}/api/canvas/${encodeURIComponent(this.safeScope(scopeId))}/${revision.version}/entry.js`;
-      return render(`<!doctype html>
+      return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
@@ -504,12 +541,12 @@ try {
 }
 </script>
 </body>
-</html>`);
+</html>`;
     }
     const html = source.replace(/^\uFEFF/u, "");
     const doc = htmlStart.test(html) ? html : `<!doctype html>
 <html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body>${html}</body></html>`;
-    return render(doc.replace(headStart, (start) => `${start}\n${FLEET_THEME_CSS}\n${importMapTag}\n${FLEET_BRIDGE_JS}`));
+    return doc.replace(headStart, (start) => `${start}\n${FLEET_THEME_CSS}\n${importMapTag}\n${FLEET_BRIDGE_JS}`);
   }
 
   renderEntryModule(scopeId: string, version: number): string | null {

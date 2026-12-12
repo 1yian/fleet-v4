@@ -58,7 +58,7 @@ function CanvasIframe({
   const [ready, setReady] = useState(false);
   const [initialTheme] = useState(currentTheme);
   const mode = expanded ? "expanded" : "inline";
-  const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}`;
+  const src = `/api/canvas/${encodeURIComponent(canvas.scopeId)}/${version}?theme=${initialTheme}&mode=${mode}&channel=${encodeURIComponent(channel)}&mediaGate=1`;
   const latestRef = useRef({ annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch });
   latestRef.current = { annotateEnabled, pins, uiState, inactive, onPinRequest, onPinFocus, onStatePatch };
 
@@ -90,6 +90,7 @@ function CanvasIframe({
       }
       if (d.type === "fleet:ready") {
         setReady(true);
+        post({ type: "fleet:media-inactive", inactive: latestRef.current.inactive });
         post({ type: "fleet:theme", theme: currentTheme() });
         post({ type: "fleet:init-state", state: latestRef.current.uiState });
         post({ type: "fleet:annotate-mode", enabled: latestRef.current.annotateEnabled });
