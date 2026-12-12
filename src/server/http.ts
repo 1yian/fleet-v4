@@ -4,6 +4,7 @@ import { extname, join, resolve } from "node:path";
 import { z } from "zod";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
+import { chatReplyDecisionRefs, previousChatReplyTs } from "../harness/chatTranscript.ts";
 import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
 import { TIERS, type TierId } from "../router/modelRouter.ts";
@@ -16,6 +17,22 @@ import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } 
 import { voiceService } from "./voice.ts";
 
 const CHAT_PAGE_SIZE = 16;
+function chatDecisions(runtime: FleetRuntime, history: ReturnType<FleetRuntime["getChatHistory"]>, start: number, end: number, mateId: string, includeOpen = false) {
+  const firstMate = mateId === "firstmate";
+  const previousReplyTs = firstMate ? previousChatReplyTs(history, start) : undefined;
+  const decisions = (start < end || includeOpen) ? runtime.cards.listCaptainDecisions({
+    since: history[start]?.ts ?? Number.MAX_SAFE_INTEGER,
+    before: history[end]?.ts,
+    mate: firstMate ? undefined : mateId,
+    includeOpen,
+  }) : [];
+  const bySeq = new Map(decisions.map((decision) => [decision.seq, decision]));
+  if (firstMate) for (const { msg, refs, after } of chatReplyDecisionRefs(history.slice(start, end), previousReplyTs)) {
+    for (const decision of runtime.cards.emittedDecisionsForReply(refs, after, msg.ts)) bySeq.set(decision.seq, decision);
+  }
+  return { previousReplyTs, captainDecisions: [...bySeq.values()].sort((a, b) => a.seq - b.seq) };
+}
+
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".pdf": "application/pdf", ".json": "application/json; charset=utf-8", ".webmanifest": "application/manifest+json; charset=utf-8", ".woff2": "font/woff2" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
@@ -144,8 +161,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
-      const cards = runtime.cards.list(), history = runtime.getChatHistory("firstmate"), since = history[Math.max(0, history.length - CHAT_PAGE_SIZE)]?.ts ?? Number.MAX_SAFE_INTEGER;
-      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), captainDecisions: runtime.cards.listCaptainDecisions({ since, includeOpen: true }), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40) });
+      const cards = runtime.cards.list(), history = runtime.getChatHistory("firstmate"), { captainDecisions } = chatDecisions(runtime, history, Math.max(0, history.length - CHAT_PAGE_SIZE), history.length, "firstmate", true);
+      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active"), snoozed: runtime.cards.listInbox("snoozed"), captainDecisions, accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40) });
     }],
     ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
     ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
@@ -167,8 +184,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       let start = limit > 0 ? Math.max(0, end - Math.ceil(limit)) : 0;
       if (from) { const idx = history.findIndex((msg) => msg.id === from); if (idx >= 0) start = Math.min(start, idx); }
       const messages = history.slice(start, end);
-      const captainDecisions = messages.length ? runtime.cards.listCaptainDecisions({ since: messages[0]!.ts, before: history[end]?.ts, mate: id === "firstmate" ? undefined : id }) : [];
-      return json({ mateId: id, messages, captainDecisions, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
+      const { previousReplyTs, captainDecisions } = chatDecisions(runtime, history, start, end, id);
+      return json({ mateId: id, messages, captainDecisions, previousReplyTs, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
     }],
     ["POST", /^\/api\/chats\/([^/]+)\/messages$/u, async ({ req, m }) => {
       const { text, whenBusy, attachments } = await readJson<{ text?: string; attachments?: string[]; whenBusy?: "steer" | "followUp" }>(req);

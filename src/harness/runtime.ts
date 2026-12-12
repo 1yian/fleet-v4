@@ -1253,7 +1253,7 @@ export class FleetRuntime {
     if (existing) {
       if (project && !existing.project) this.cards.assignCardProject(existing.id, project);
       const savedCanvas = cleanCanvas ? this.canvas.save(existing.id, cleanCanvas) : existing.cardUi?.canvas;
-      card = this.cards.hold(existing.id, "captain", { cardUi: { ...cardUi, ...(savedCanvas ? { canvas: savedCanvas } : {}) }, title, searchDescription, reason: bodyText, by: mateId })!;
+      card = this.cards.hold(existing.id, "captain", { cardUi: { ...cardUi, ...(savedCanvas ? { canvas: savedCanvas } : {}) }, title, searchDescription, reason: bodyText, by: mateId, emitted: true })!;
     } else {
       card = this.cards.create({ mate: mateId, title, searchDescription, body: bodyText, state: "held", holder: "captain", project, initiativeId, cardUi, createdBy: mateId, kindSource: "mate:emit", repeatTargets: blockedTargets, captainMsgId: this.captainAnchorId() });
       if (cleanCanvas) {

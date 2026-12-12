@@ -30,7 +30,7 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
   - `done` closes a watched card with evidence at window end, or holds a non-watched card for the owning mate alongside `blocked`, `needs-decision`, `failed`, and `stopped`.
 
 ### 3. Decision Cards, OpenUI & Interactive Canvas
-- Approvals, proposals, plans, and merge reviews are unified, primarily visual decision cards (`fleet emit` / `fleet escalate`) rendered inline in chat and in the Inbox. When a visual surface is attached, it renders directly as the card body rather than an embedded widget under prose walls:
+- Approvals, proposals, plans, and merge reviews are unified, primarily visual decision cards (`fleet emit` / `fleet escalate`) rendered in chat and in the Inbox (First Mate can place emitted cards inside a reply with a standalone `[[card:<id>]]` line, or omit the marker to keep them timestamp-ordered above the reply). When a visual surface is attached, it renders directly as the card body rather than an embedded widget under prose walls:
   - **OpenUI (`--openui`)**: Declarative, reactive OpenUI Lang 1.0 components rendered natively in Fleet's React DOM with `$variables` and source provenance.
   - **Interactive Canvas (`--tsx` / `--html` / `--file`)**: File-backed versioned (`v1`, `v2`, ...) sandboxed TSX/HTML artifacts transpiled by Bun with pre-bundled `react`, `lucide-react`, `@ui-sdk/core`, and `@ui-sdk/react`, synced Fleet light/dark CSS tokens, auto-height, and an opt-in click-element / text-highlight annotation bridge.
 - All UI syntax, catalog, `@ui-sdk` behaviors, and visual playbooks live behind the AXI (`fleet ui guide [topic]` / `fleet-worker ui guide [topic]`) rather than bloating base system prompts.
@@ -49,4 +49,4 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 
 ### 6. Structured Action Chips & Web UI
 - Fleet AXI commands emit typed `StructuredAction` metadata directly onto the active `ChatToolTrace.actions` - no shell-command scraping.
-- Real-time SSE updates, paginated chat with timestamp-ordered inline captain decisions, live worker traces, multi-machine SSH management, write-only secrets, memory/dreaming controls, and model routing/account management.
+- Real-time SSE updates, paginated chat with inline and timestamp-ordered captain decisions, live worker traces, multi-machine SSH management, write-only secrets, memory/dreaming controls, and model routing/account management.

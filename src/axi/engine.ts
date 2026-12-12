@@ -346,7 +346,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     try { const card = backend.routeHold(p.pos[0], principal.mateId, returning ? "return" : "escalate", p.f.summary as string | undefined, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true }); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: returning ? "return" : "escalate", text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
   }
   if (cmd === "emit" || cmd === "decide") {
-    const p = parseCmd(rest, `${bin} emit --title "..." [--openui '...' | --tsx '...' | --html '...' | --file <path> | --step "..." | --secret-scope <scope> --secret-name <NAME> | --summary "..."] [flags]`, "Surface a primarily visual decision, plan, merge-review, or captain to-do card to captain's Inbox", {
+    const p = parseCmd(rest, `${bin} emit --title "..." [--openui '...' | --tsx '...' | --html '...' | --file <path> | --step "..." | --secret-scope <scope> --secret-name <NAME> | --summary "..."] [flags]`, "Surface a primarily visual decision, plan, merge-review, or captain to-do card to captain's Inbox. In First Mate's reply, write [[card:<id>]] on its own line to place the card inline instead of above your message.", {
       title: ["string!", "Short title"],
       summary: ["string", "Concise 1-line plain-text fallback (required only when no visual or to-do step, secret, or link is attached)"],
       card: ["string", "Existing card id"],
