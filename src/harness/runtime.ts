@@ -237,7 +237,7 @@ export class FleetRuntime {
   async addAndBootstrapHost(input: { readonly id?: string; readonly label?: string; readonly sshTarget: string; readonly fleetHome?: string; readonly maxConcurrentWorkers?: number; readonly heavyCommandSlots?: number; readonly tags?: readonly string[] }): Promise<{ readonly host: HostConfig; readonly probe: HostProbeResult }> {
     const clean = input.sshTarget.trim(), id = (input.id?.trim() || clean.replace(/^[^@]+@/u, "").split(".")[0] || "remote").toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-");
     const host = HostConfigSchema.parse({ id, label: input.label?.trim() || id, sshTarget: clean, fleetHome: input.fleetHome?.trim() || "~/.fleet-v4", enabled: true, tags: input.tags ? [...input.tags] : ["ssh"], maxConcurrentWorkers: input.maxConcurrentWorkers ?? 8, heavyCommandSlots: input.heavyCommandSlots ?? 2 });
-    this.configStore.upsertHost(host); const probe = await this.bootstrapHostById(host.id); await this.notifyConfig("host", host.id); return { host, probe };
+    this.configStore.upsertHost(host); const probe = await this.bootstrapHostById(host.id); this.bus.publish("config.updated", { kind: "host", id: host.id }); return { host, probe };
   }
 
   async addOrCloneRepo(input: Partial<Omit<RepoConfig, "path" | "lastSync" | "cowPaths">> & { readonly source: string; readonly cowPaths?: readonly string[]; readonly useDirectPath?: boolean }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {

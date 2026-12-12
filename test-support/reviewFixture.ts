@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 export function installReviewFixture(bin: string) {
   mkdirSync(bin, { recursive: true });
@@ -29,4 +29,10 @@ case "$*" in
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
+}
+
+export function installServiceManagerShims(bin: string) {
+  mkdirSync(bin, { recursive: true });
+  const shim = resolve(import.meta.dirname, "serviceManagerShim.ts");
+  for (const tool of ["systemctl", "launchctl"]) writeFileSync(join(bin, tool), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shim)} ${tool} "$@"\n`, { mode: 0o755 });
 }

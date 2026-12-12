@@ -159,11 +159,13 @@ async function verifyFluidPlacement() {
     const childHead = fixture.git(child.worktreePath!, "rev-parse", "HEAD");
     assert(gatePath.startsWith(join(remote, "review-fixture") + "/") && childHead !== parentHead && fixture.git(gatePath, "rev-parse", child.branchName!) === childHead && fixture.git(gatePath, "show", `${childHead}:done.txt`) === child.branchName, "Remote worker did not send its committed implementation to review on its own machine");
     assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === child.worktreePath, "Review did not run in the SSH worktree");
+    fixture.git(child.worktreePath!, "update-ref", "refs/remotes/no-mistakes/keep", childHead); fixture.git(child.worktreePath!, "config", "remote.no-mistakes.tagOpt", "--no-tags");
     fixture.git(child.worktreePath!, "remote", "set-url", "no-mistakes", "ssh://other.invalid/old-gate");
     renameSync(join(gatePath, "registered"), join(gatePath, "lost-registration"));
     runtime.cards.cancelCard(blocker.id, "done", "captain");
     const handoffCard = await runPlaced("Remote attachment handoff");
     assert(fixture.git(child.worktreePath!, "remote", "get-url", "no-mistakes") === gatePath && readFileSync(join(gatePath, "registered"), "utf8") === "init\n", "Missing registration on the SSH replica was not repaired");
+    assert(fixture.git(child.worktreePath!, "rev-parse", "refs/remotes/no-mistakes/keep") === childHead && fixture.git(child.worktreePath!, "config", "remote.no-mistakes.tagOpt") === "--no-tags", "Repair lost unrelated state on the SSH replica remote");
     console.log("PASS: Remote worker pushed to its machine-local review gate; inherited SSH remote and missing registration repaired.");
     assert(handoffCard.host === "peer" && handoffCard.state === "held", "Attachment scenario must start with a held remote card");
     const origin = `http://127.0.0.1:${server.port}`;

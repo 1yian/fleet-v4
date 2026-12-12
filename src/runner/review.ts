@@ -55,27 +55,41 @@ linked() {
 }`;
 
 const repairGate = `
+relink() {
+  if git remote get-url no-mistakes >/dev/null 2>&1; then
+    git config --local --unset-all remote.no-mistakes.pushurl || true
+    git config --local --replace-all remote.no-mistakes.url "$gate" || exit 25
+  else
+    git remote add no-mistakes "$gate" || exit 26
+  fi
+}
 registered=false
 if inspect; then registered=true; fi
 if [ "$registered" = false ] || ! linked; then
-  if [ -n "$gate" ]; then
-    if git remote get-url no-mistakes >/dev/null 2>&1; then
-      git config --local --unset-all remote.no-mistakes.pushurl || true
-      git config --local --replace-all remote.no-mistakes.url "$gate" || exit 25
-    else
-      git remote add no-mistakes "$gate" || exit 26
+  if [ "$registered" = true ]; then
+    relink
+  elif [ -n "$gate" ]; then
+    relink
+    no-mistakes init --skip-user-skill >/dev/null || exit 26
+  else
+    held=
+    if git remote get-url no-mistakes >/dev/null 2>&1; then git remote rename no-mistakes fleet-held-no-mistakes >/dev/null 2>&1 || exit 25; held=1; fi
+    no-mistakes init --skip-user-skill >/dev/null; code=$?
+    if [ -n "$held" ]; then
+      git remote remove no-mistakes >/dev/null 2>&1
+      git remote rename fleet-held-no-mistakes no-mistakes >/dev/null 2>&1 || exit 25
     fi
-  elif git remote get-url no-mistakes >/dev/null 2>&1; then
-    git remote remove no-mistakes || exit 25
+    [ "$code" = 0 ] || exit 26
+    inspect || exit 27
+    relink
   fi
-  if [ "$registered" = false ]; then no-mistakes init --skip-user-skill >/dev/null || exit 26; fi
   inspect && linked || exit 27
 fi`;
 
 function reviewGate(host: HostConfig, path: string, repair: boolean, optional = false) {
   const check = () => reviewCommand(host, `
 p=${resolveRemotePathExpr(path)}
-${optional ? 'test -d "$p/.git" || exit 0' : ""}
+${optional ? 'test -e "$p" || test -L "$p" || exit 0' : ""}
 test -d "$p/.git" && ! test -L "$p" && cd "$p" && git remote get-url origin >/dev/null || exit 23
 ${inspectGate}
 ${repair ? repairGate : "inspect && linked || exit 27"}

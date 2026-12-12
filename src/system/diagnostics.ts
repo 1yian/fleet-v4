@@ -25,6 +25,7 @@ export class DiagnosticsEngine {
   private serverAddress: { host: string; port: number } | null = null;
   private readonly hostProbes = new Map<string, HostProbeResult>();
   private lastReport: DiagnosticsReport | null = null;
+  private reportStale = false;
 
   constructor(private readonly deps: { readonly configStore: ConfigStore; readonly router: ModelRouter; readonly decisions: DecisionLayer; readonly secretStore: SecretStore; readonly cards: CardStore; readonly peerDiscovery?: PeerDiscovery }) {}
 
@@ -32,9 +33,9 @@ export class DiagnosticsEngine {
   private addr() { const cfg = this.deps.configStore.get(); return { host: this.serverAddress?.host ?? cfg.host, port: this.serverAddress?.port ?? cfg.port }; }
   getLocalApiUrl() { const { host, port } = this.addr(); return `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`; }
   getRemoteApiUrl() { const { host, port } = this.addr(), ts = getLocalTailscaleInfo(); return (host === "0.0.0.0" || host === ts.ip) && ts.ip ? `http://${ts.ip}:${port}` : host !== "127.0.0.1" && host !== "localhost" && host !== "0.0.0.0" ? `http://${host}:${port}` : `http://127.0.0.1:${port}`; }
-  recordHostProbe(probe: HostProbeResult) { this.hostProbes.set(probe.hostId, probe); }
+  recordHostProbe(probe: HostProbeResult) { this.hostProbes.set(probe.hostId, probe); this.reportStale = true; }
   getCachedHostProbes = () => [...this.hostProbes.values()];
-  getLastReport = () => this.lastReport;
+  current = (): Promise<DiagnosticsReport> => { const last = this.lastReport; return last && !this.reportStale && Date.now() - last.checkedAt < 30_000 ? Promise.resolve(last) : this.run(); };
 
   discoverPeers(onError?: (detail: string) => void): DiscoveredPeer[] {
     try {
@@ -91,6 +92,7 @@ export class DiagnosticsEngine {
       { id: "repo", label: "First project cloned into Fleet", done: repoHealths.some((r) => r.cloneExists), detail: repoHealths.length ? `${repoHealths.length} project(s) configured` : "No projects yet" },
       { id: "work", label: "First task dispatched", done: cardCount > 0, detail: cardCount ? `${cardCount} card(s)` : "Ask First Mate to build or fix something" },
     ];
+    this.reportStale = false;
     return (this.lastReport = {
       overallStatus: issues.some((i) => i.severity === "error") ? "degraded" : !repoHealths.length || !healthyAccounts.length ? "needs_setup" : "healthy",
       server: { running: this.serverAddress !== null, url: `http://${bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost}:${bindPort}`, tailscaleUrl: this.serverAddress && (bindHost === "0.0.0.0" || bindHost === ts.ip) && ts.hostName ? `http://${ts.hostName}:${bindPort}` : null, localHostId: localHost.id },

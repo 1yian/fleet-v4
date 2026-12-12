@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { FLEET_AXI_VERSION } from "./axi/shims.ts";
 import { CardStore } from "./board/store.ts";
 import { EventBus } from "./board/types.ts";
 import { ConfigStore, resolveFleetHome } from "./config/store.ts";
-import { acquireInstanceLock, getDaemonStatus, installDaemon, restartDaemon, showDaemonLogs, startDaemon, stopDaemon, uninstallDaemon } from "./daemon.ts";
+import { acquireInstanceLock, getDaemonStatus, installDaemon, restartDaemon, serviceUrl, showDaemonLogs, startDaemon, stopDaemon, uninstallDaemon } from "./daemon.ts";
 import { DecisionLayer } from "./decisions/decide.ts";
 import type { BashPolicyConfig } from "./harness/bashTool.ts";
 import { FleetRuntime } from "./harness/runtime.ts";
@@ -56,9 +57,15 @@ export async function serveFleet(fleetHome: string, host: string, port: number, 
   } catch (err) { await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err; }
 }
 
-async function installedReviewFailure(url: string, hostId: string): Promise<string | null> {
+const BootstrapReview = z.object({ instance: z.object({ pid: z.number() }), diagnostics: z.object({ hosts: z.array(z.object({ hostId: z.string(), reachable: z.boolean(), error: z.string().optional() })) }) });
+
+async function installedReviewFailure(status: { readonly host: string | null; readonly port: number | null; readonly pid: number | null }, hostId: string): Promise<string | null> {
+  if (!status.host || !status.port || !status.pid) return "the service did not report its address and process";
   try {
-    const { diagnostics } = await (await fetch(`${url}/api/bootstrap`, { signal: AbortSignal.timeout(60_000) })).json() as { diagnostics: { hosts: { hostId: string; reachable: boolean; error?: string }[] } };
+    const res = await fetch(`${serviceUrl(status.host, status.port)}/api/bootstrap`, { signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) return `the service answered HTTP ${res.status}`;
+    const { instance, diagnostics } = BootstrapReview.parse(await res.json());
+    if (instance.pid !== status.pid) return `${status.host}:${status.port} is answered by another process (${instance.pid}), not the installed service (${status.pid})`;
     const probe = diagnostics.hosts.find((h) => h.hostId === hostId);
     return !probe ? "the service did not check this machine" : probe.error ?? (probe.reachable ? null : "this machine is unreachable");
   } catch (error) { return (error as Error).message; }
@@ -95,7 +102,7 @@ async function main(): Promise<void> {
       await machineReview(store, store.getLocalHost(), true);
       const status = await installDaemon({ fleetHome, host, port }); console.log(JSON.stringify(status, null, 2));
       if (!status.healthy) { process.exitCode = 1; return; }
-      const failure = await installedReviewFailure(status.url!, store.getLocalHost().id);
+      const failure = await installedReviewFailure(status, store.getLocalHost().id);
       if (failure) { console.error(`Fleet is installed but its service cannot run local review: ${failure}`); process.exitCode = 1; }
       return;
     }

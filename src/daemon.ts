@@ -65,7 +65,8 @@ function parseUnitHostPort(unitPath: string): { host: string | null; port: numbe
   return { host: h?.[1] ?? null, port: p ? Number(p[1]) : null };
 }
 
-const probeHealth = async (host: string, port: number, timeoutMs = 1500) => { try { return (await fetch(`http://${host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host}:${port}/api/bootstrap`, { signal: AbortSignal.timeout(timeoutMs) })).ok; } catch { return false; } };
+export const serviceUrl = (host: string, port: number) => { const target = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host; return `http://${target.includes(":") ? `[${target}]` : target}:${port}`; };
+const probeHealth = async (host: string, port: number, timeoutMs = 1500) => { try { return (await fetch(`${serviceUrl(host, port)}/api/bootstrap`, { signal: AbortSignal.timeout(timeoutMs) })).ok; } catch { return false; } };
 const waitUntil = async (ms: number, step: number, check: () => Promise<boolean> | boolean) => { const end = Date.now() + ms; while (Date.now() < end) { if (await check()) return; await sleep(step); } };
 const lockGone = (fh: string) => () => { const l = readInstanceLock(fh); return !l || !isPidAlive(l.pid); };
 
