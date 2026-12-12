@@ -59,10 +59,10 @@ export async function serveFleet(fleetHome: string, host: string, port: number, 
 
 const ServiceCheck = z.object({ pid: z.number(), hostId: z.string(), error: z.string().nullable() });
 
-async function installedReviewFailure(status: { readonly host: string | null; readonly port: number | null; readonly pid: number | null }, hostId: string): Promise<string | null> {
+async function installedReviewFailure(status: { readonly host: string | null; readonly port: number | null; readonly pid: number | null }, hostId: string, projects: number): Promise<string | null> {
   if (!status.host || !status.port || !status.pid) return "the service did not report its address and process";
   try {
-    const res = await fetch(`${serviceUrl(status.host, status.port)}/api/service-check`, { signal: AbortSignal.timeout(60_000) });
+    const res = await fetch(`${serviceUrl(status.host, status.port)}/api/service-check`, { signal: AbortSignal.timeout(30_000 * (projects + 2)) });
     if (!res.ok) return `the service answered HTTP ${res.status}`;
     const check = ServiceCheck.parse(await res.json());
     if (check.pid !== status.pid) return `${status.host}:${status.port} is answered by another process (${check.pid}), not the installed service (${status.pid})`;
@@ -101,7 +101,7 @@ async function main(): Promise<void> {
       await machineReview(store, store.getLocalHost(), true);
       const status = await installDaemon({ fleetHome, host, port }); console.log(JSON.stringify(status, null, 2));
       if (!status.healthy) { process.exitCode = 1; return; }
-      const failure = await installedReviewFailure(status, store.getLocalHost().id);
+      const failure = await installedReviewFailure(status, store.getLocalHost().id, store.get().repos.length);
       if (failure) { console.error(`Fleet is installed but its service cannot run local review: ${failure}`); process.exitCode = 1; }
       return;
     }

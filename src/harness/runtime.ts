@@ -552,7 +552,9 @@ export class FleetRuntime {
           return c as Card & { branchName: string; worktreePath: string; project: string };
         };
         const card = authorize();
-        const repo = this.configStore.getRepo(card.project)!, home = this.homeHost(repo), owner = this.configStore.getHost(card.host);
+        const repo = this.configStore.getRepo(card.project)!, bound = this.activeTargets.get(card.id) ?? this.executionTarget(card);
+        if (!bound || bound.host.id !== card.host || this.targetStale(bound)) throw Error("The machine or checkout for this card changed. Try again after it restarts.");
+        const home = bound.home, owner = bound.host;
         const checkout = { host: owner, path: card.worktreePath };
         const inventories = async () => { const own = await branchInventory(checkout, true); return { own, upstream: home.id !== owner.id ? await branchInventory({ host: home, path: repo.path }, true) : own }; };
         const rule = await branchRule(checkout, repo.baseBranch, (await inventories()).own.remote);
@@ -566,8 +568,8 @@ export class FleetRuntime {
           const apply = applyRename(checkout, live.branchName, name);
           this.branchRenames.set(live.id, apply);
           let failure: unknown;
-          try { await apply; } catch (err) { failure = err; if (err instanceof RenameRefused && await this.currentBranch(live) === live.branchName) this.cards.updateExecution(live.id, { pendingBranchName: null }); }
-          try { const settled = await this.settleRename(live.id); if (failure && settled?.branchName !== name) throw failure; } finally { if (this.branchRenames.get(live.id) === apply) this.branchRenames.delete(live.id); }
+          try { await apply; } catch (err) { failure = err; if (err instanceof RenameRefused && await this.currentBranch(live, owner) === live.branchName && !this.targetStale(bound) && this.cards.pendingBranch(live.id) === name) this.cards.updateExecution(live.id, { pendingBranchName: null }); }
+          try { const settled = await this.settleRename(live.id, bound); if (failure && settled?.branchName !== name) throw failure; } finally { if (this.branchRenames.get(live.id) === apply) this.branchRenames.delete(live.id); }
           const meta = this.conversationMeta.get(p.convId);
           if (meta) this.conversationMeta.set(p.convId, { ...meta, branchName: name });
         } finally { reservation.release(); }
@@ -1843,8 +1845,12 @@ export class FleetRuntime {
     await this.branchRenames.get(id)?.catch(() => {});
     const card = this.cards.get(id), pending = this.cards.pendingBranch(id);
     if (!card || !pending) return card;
-    if (target && this.targetStale(target)) throw Error(`The machine for ${id} changed before its branch rename could be confirmed.`);
-    if (await this.currentBranch(card, target?.host) !== pending) throw Error(`Could not confirm the branch rename for ${id}.`);
+    const bound = target ?? this.executionTarget(card);
+    if (bound && this.targetStale(bound)) throw Error(`The machine for ${id} changed before its branch rename could be confirmed.`);
+    const observed = await this.currentBranch(card, bound?.host);
+    const live = this.cards.get(id);
+    if (observed !== pending) throw Error(`Could not confirm the branch rename for ${id}.`);
+    if (!live || live.host !== card.host || live.worktreePath !== card.worktreePath || this.cards.pendingBranch(id) !== pending || (bound && this.targetStale(bound))) throw Error(`The machine for ${id} changed while its branch rename was being confirmed.`);
     return this.cards.updateExecution(id, { branchName: pending, branchRenameAvailable: false, pendingBranchName: null }) ?? card;
   }
 

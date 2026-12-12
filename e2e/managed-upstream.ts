@@ -129,16 +129,22 @@ try {
   console.log("PASS: A retained worktree from another repository is rejected even on a same-named branch.");
   git(live, "config", "--replace-all", "remote.no-mistakes.url", origin1);
   const holder = Bun.spawn(["perl", "-MFcntl=:flock", "-e", 'open(F, ">>", $ARGV[0]) or die; flock(F, LOCK_EX) or die; $| = 1; print "held\\n"; <STDIN>', lockPath], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
-  await holder.stdout.getReader().read();
-  let finished = false;
-  const pending = fleet.bootstrapHostById(host.id).finally(() => { finished = true; });
-  await Bun.sleep(1500);
-  assert.equal(finished, false, "Repair finished while another process held the checkout lock");
-  assert.equal(git(live, "remote", "get-url", "no-mistakes"), origin1);
-  holder.stdin.end();
-  const waited = await pending;
-  assert.ok(!waited.error, waited.error);
-  assert.equal(git(live, "remote", "get-url", "no-mistakes"), gate);
+  let finished = false, pending: Promise<{ error?: string }> | undefined;
+  try {
+    await holder.stdout.getReader().read();
+    pending = fleet.bootstrapHostById(host.id).finally(() => { finished = true; });
+    await Bun.sleep(1500);
+    assert.equal(finished, false, "Repair finished while another process held the checkout lock");
+    assert.equal(git(live, "remote", "get-url", "no-mistakes"), origin1);
+    holder.stdin.end();
+    const waited = await pending;
+    assert.ok(!waited.error, waited.error);
+    assert.equal(git(live, "remote", "get-url", "no-mistakes"), gate);
+  } finally {
+    holder.stdin.end();
+    await holder.exited;
+    await pending?.catch(() => {});
+  }
   console.log("PASS: Repair cannot touch a conflicting URL while another process holds the checkout lock, and proceeds after release.");
   fixture.clone(live, replica);
   git(replica, "remote", "set-url", "--push", "origin", legacy.path);
