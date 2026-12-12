@@ -72,18 +72,19 @@ export class DiagnosticsEngine {
     } catch (err) { onError?.(err instanceof Error ? err.message : String(err)); return []; }
   }
 
-  async run(opts?: { readonly probeRemoteHosts?: boolean; readonly setupReview?: boolean }): Promise<DiagnosticsReport> {
+  async run(opts?: { readonly probeRemoteHosts?: boolean; readonly setupReview?: boolean; readonly signal?: AbortSignal }): Promise<DiagnosticsReport> {
     const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), writesAtStart = this.writes, configAtStart = this.configKey(), sweep = ++this.clock, [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
     const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now(), probedAt: number[] = [now];
     let own = 0;
     for (const host of cfg.hosts) {
+      if (opts?.signal?.aborted) break;
       const cached = this.cached(host.id), refreshable = !host.sshTarget, setup = Boolean(opts?.setupReview && host.enabled);
       if (opts?.probeRemoteHosts || setup || (!cached && (!host.sshTarget || host.enabled)) || (refreshable && cached && now - cached.checkedAt >= 30_000)) {
         const observation = { stamp: sweep, signature: this.signatureIn(cfg, host.id) };
         if (observation.signature !== this.signatureOf(host.id)) continue;
         const connection = await probeHost(host);
         if (observation.signature !== this.signatureOf(host.id)) continue;
-        const probe = await probeReview(this.deps.configStore, host, connection, setup, () => observation.signature === this.signatureOf(host.id)), accepted = this.recordHostProbe(probe, observation, setup);
+        const probe = await probeReview(this.deps.configStore, host, connection, setup, () => !opts?.signal?.aborted && observation.signature === this.signatureOf(host.id)), accepted = this.recordHostProbe(probe, observation, setup);
         if (accepted) own++;
         const current = accepted ? probe : this.cached(host.id);
         if (current) { hostProbes.push(current); probedAt.push(current.checkedAt); }

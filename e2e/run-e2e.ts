@@ -148,7 +148,7 @@ async function verifyFluidPlacement() {
     const wip = fixture.git(movedPath, "rev-parse", "HEAD");
     fixture.git(repo.path, "update-ref", `refs/fleet-managed/${moved.id}`, wip);
     fixture.git(repo.path, "worktree", "remove", "--force", movedPath);
-    runtime.cards.updateExecution(moved.id, { worktreePath: null, conversationId: null });
+    runtime.cards.updateExecution(moved.id, { conversationId: null });
     movedCheck = `test "$(git -C ${shellQuote(repo.path)} rev-parse refs/fleet-managed/${moved.id})" = ${shellQuote(wip)} && test -f wip.txt && git status --porcelain | grep -q wip.txt && touch moved-ok.txt && `;
     runtime.cards.queue(moved.id);
     const reclaimed = runtime.cards.claimCard(moved.id);

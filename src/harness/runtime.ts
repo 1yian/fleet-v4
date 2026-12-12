@@ -146,7 +146,7 @@ export class FleetRuntime {
   private dreamingBusy = false; private lastStaleSweepAt = Date.now(); private lastAttachmentCleanup = 0;
   private backgroundTicks = new Set<Promise<void>>();
   private pollTimer: ReturnType<typeof setInterval> | null = null; private stopped = false; private draining = false;
-  private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve(); private readonly restoredReview = new Map<string, string>(); private readonly activeTargets = new Map<string, ExecutionTarget>();
+  private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve(); private readonly shutdown = new AbortController(); private startupSweep: Promise<void> = Promise.resolve(); private readonly restoredReview = new Map<string, string>(); private readonly activeTargets = new Map<string, ExecutionTarget>();
   private readonly chatLogDir: string; private readonly convMapPath: string; private readonly hostId: string;
 
   constructor(deps: {
@@ -314,7 +314,7 @@ export class FleetRuntime {
     chmodSync(tokenPath, 0o600);
     this.axiTokens.set(this.operatorToken, { role: "mate", mateId: "firstmate", captain: true });
 
-    void this.diagnostics.run({ setupReview: true }).catch(() => undefined);
+    this.startupSweep = this.diagnostics.run({ setupReview: true, signal: this.shutdown.signal }).then(() => undefined, () => undefined);
     const [storage, images] = await Promise.all([openNodeSqliteStorage(join(this.configStore.fleetHome, "harness", "durable.db")), createNodePhotonImages().catch(() => undefined)]);
     const registry = createRegistry();
     const updateTools = (convId: string, mutate: (map: Map<string, ChatToolTrace>) => void) => {
@@ -661,6 +661,7 @@ export class FleetRuntime {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    this.shutdown.abort();
     for (const [mateId, history] of this.chatMessages) {
       const tools = this.getLiveStream(mateId).activeTools.filter((t) => t.status === "running").map((t) => t.summary);
       for (const saved of history.filter((m) => m.awaitingReply)) {
@@ -672,6 +673,7 @@ export class FleetRuntime {
     this.stopGrouping?.(); this.stopDreamCardWatch?.();
     await Promise.allSettled([...this.cardChatTurns.keys()].map((id) => this.stopCardChat(id)));
     await Promise.allSettled(this.backgroundTicks);
+    await this.startupSweep;
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.shellJobs.killAll().catch(() => {});
@@ -1975,8 +1977,9 @@ export class FleetRuntime {
       const placement = await this.placeWorker(card, canonical), placed = placement?.card;
       if (!placed) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
       const placedTarget = placement!.target ?? this.executionTarget(placed);
-      const moved = !!placed.branchName && !placed.worktreePath, settled = await this.settleRename(placed.id, placedTarget) ?? placed; card = settled; workspace = settled;
+      const settled = await this.settleRename(placed.id, placedTarget) ?? placed; card = settled; workspace = settled;
       const host = placement!.target?.host ?? this.configStore.getHost(card.host), repo = this.configStore.executionRepo(canonical, host.id), home = this.homeHost(canonical), reviewed = placement!.target?.key ?? this.reviewKey(canonical, host);
+      const moved = !!card.branchName && (!card.worktreePath || (!host.sshTarget && !existsSync(card.worktreePath)));
       checkpointTarget = { host, home, repoId: canonical.id, key: reviewed }; this.activeTargets.set(card.id, checkpointTarget);
       const requeue = () => { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } };
       if (this.targetStale(checkpointTarget)) { requeue(); return; }
