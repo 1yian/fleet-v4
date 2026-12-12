@@ -29,10 +29,11 @@ function RunningClock({ active, children }: { active: boolean; children: ReactNo
   return <Now.Provider value={now}>{children}</Now.Provider>;
 }
 
+const META_CLS = "shrink-0 whitespace-nowrap text-[11px] font-normal tabular-nums text-[var(--text-muted)]";
 const formatElapsed = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1_000)); if (s < 60) return `${s}s`; const m = Math.floor(s / 60); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
-const CardTime = ({ since, tooltip }: { since: number; tooltip: string }) => {
+const CardTime = ({ since, tooltip, text }: { since: number; tooltip: string; text?: string }) => {
   const label = formatElapsed(useContext(Now) - since);
-  return <span title={`${tooltip} · Running for ${label}`} className="shrink-0 whitespace-nowrap text-[11px] font-normal tabular-nums text-[var(--text-muted)]"><span className="sr-only">Running for </span>{label}</span>;
+  return <span title={`${tooltip} · Running for ${label}`} className={META_CLS}>{text ?? <><span className="sr-only">Running for </span>{label}</>}</span>;
 };
 const isExpanded = (n: NavNode, prefs: Record<string, boolean>) => prefs[n.key] !== false;
 
@@ -116,9 +117,8 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, vie
             <button type="button" aria-current={active ? "page" : undefined} onClick={() => onSelect({ kind: "card", cardId: card.id })} title={tooltip} style={{ paddingLeft: dotInset(rail?.depth ?? 0), paddingTop: ROW_PADDING_TOP }} className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 pb-1.5 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg">
               <span style={{ marginTop: DOT_MARGIN_TOP }} className="flex shrink-0"><CardStatusGlyph status={status} /></span>
               <span className="min-w-0 flex-1">
-                <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>{runningSince !== null && <CardTime since={runningSince} tooltip={tooltip} />}</span>
+                <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>{status === "in-review" ? (runningSince !== null ? <CardTime since={runningSince} tooltip={tooltip} text="In review" /> : <span className={META_CLS}>In review</span>) : runningSince !== null && <CardTime since={runningSince} tooltip={tooltip} />}</span>
                 {status === "watching" && <span className="block text-[11px] text-[var(--text-muted)]"><WatchLabel card={card} /></span>}
-                {status === "in-review" && <span className="block text-[11px] text-[var(--info)]">In review</span>}
                 {status === "ready-to-merge" && <span className="block text-[11px] text-[var(--ok)]">Ready to merge</span>}
                 {detail && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{detail}</span>}
                 {waiting && waiting !== detail && <span className="sr-only">{waiting}</span>}
