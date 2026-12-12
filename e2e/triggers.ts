@@ -42,7 +42,10 @@ export async function verifyTriggers(root: string) {
     await app.expectWake("Watch ready");
     const land = async (project: string) => {
       const { runtime } = app;
-      const card = runtime.cards.create({ title: "Feature", body: "Feature", mate: "firstmate", project, state: "running" });
+      const candidate = runtime.cards.create({ title: "Feature", body: "Feature", mate: "firstmate", project, state: "running" });
+      runtime.cards.recordWorkerReport(candidate.id, candidate.epoch, { status: "ready-to-merge", summary: "Feature verified" });
+      runtime.cards.returnWorker(candidate.id, "firstmate", "Land the feature", { approve: true });
+      const card = runtime.cards.claimCard(candidate.id)!;
       const token = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, epoch: card.epoch, convId: card.id });
       const report = await runtime.executeAxi(token, ["report", "--status", "merged", "--summary", "Landed", "--commit", "0123456789abcdef0123456789abcdef01234567"]);
       assert.equal(report.exitCode, 0, report.stdout); return card.id;

@@ -25,12 +25,6 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
       msg = toolResults === 0
         ? fauxAssistantMessage([fauxThinking("Checking live Fleet status and rendering overview metrics tiles."), fauxToolCall("bash", { command: "fleet status" }), fauxToolCall("bash", { command: `fleet ui --openui '${openui}'` })], { stopReason: "toolUse" })
         : fauxAssistantMessage("Fleet is healthy with the demo machine online and Demo App cloned cleanly. Ready to dispatch work whenever you are.");
-    } else if (userText.includes("Escalation proof: choose export format")) {
-      msg = fauxAssistantMessage([fauxToolCall("bash", { command: `fleet-worker handoff --summary 'Choose an export format' --actions '[{"id":"csv","label":"Use CSV","effect":"reply"},{"id":"json","label":"Use JSON","effect":"reply"}]'` })], { stopReason: "toolUse" });
-    } else if (userText.includes("Captain answered: Use CSV")) {
-      msg = toolResults === 0
-        ? fauxAssistantMessage([fauxToolCall("bash", { command: `printf 'CSV\\n' > format.txt && ${workerCommit} && git diff --check HEAD^ HEAD` })], { stopReason: "toolUse" })
-        : fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status merged --summary "Committed CSV selection" --commit "$(git rev-parse HEAD)"' })], { stopReason: "toolUse" });
     } else if (userText.includes("Call the codemode tool once")) {
       msg = toolResults === 0
         ? fauxAssistantMessage([fauxToolCall("codemode", { code: 'const r = await tools.bash({ command: "fleet cards" }); return { exitCode: r.exitCode, len: r.output.length };' })], { stopReason: "toolUse" })
@@ -44,13 +38,11 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
           fauxToolCall("write", { path: "src/math.ts", content: "export function add(a: number, b: number): number {\n  return a + b;\n}\n\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n" }),
           fauxToolCall("write", { path: "src/math.test.ts", content: 'import { expect, test } from "bun:test";\nimport { add, multiply } from "./math.ts";\ntest("add works", () => {\n  expect(add(2, 3)).toBe(5);\n});\ntest("multiply works", () => {\n  expect(multiply(3, 4)).toBe(12);\n});\n' }),
         ], { stopReason: "toolUse" });
-      } else if (toolResults <= 2) {
-        msg = fauxAssistantMessage([fauxToolCall("bash", { command: `bun test && ${workerCommit} && fleet-worker report --status in-review --summary "Tests passed; landing to main" && managed="$(git rev-parse --git-common-dir)/.." && git -C "$managed" merge --ff-only "$(git rev-parse HEAD)" && echo 'Multiply verification and merge completed'` })], { stopReason: "toolUse" });
-      } else if (!lastToolResult.includes("Multiply verification and merge completed")) {
-        msg = fauxAssistantMessage(`Multiply verification or merge failed: ${lastToolResult}`);
       } else {
-        msg = fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status merged --summary "Added multiply, tested, and merged to main" --commit "$(git rev-parse HEAD)" --evidence "bun test passed"' })], { stopReason: "toolUse" });
+        msg = fauxAssistantMessage([fauxToolCall("bash", { command: `bun test && ${workerCommit} && fleet-worker report --status in-review --summary "Tests passed" && fleet-worker report --status ready-to-merge --summary "Multiply change is ready" --commit "$(git rev-parse HEAD)" --evidence "bun test passed"` })], { stopReason: "toolUse" });
       }
+    } else if (userText.includes("Land the approved multiply change.")) {
+      msg = fauxAssistantMessage([fauxToolCall("bash", { command: 'managed="$(git rev-parse --git-common-dir)/.." && git -C "$managed" merge --ff-only "$(git rev-parse HEAD)" && fleet-worker report --status merged --summary "Added multiply, tested, and merged to main" --commit "$(git rev-parse HEAD)" --evidence "bun test passed"' })], { stopReason: "toolUse" });
     } else if (userText.includes("OAuth token rotation")) {
       let ids: string[] = [];
       try {

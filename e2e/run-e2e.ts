@@ -299,7 +299,7 @@ async function verifyJarvisCore() {
             return fauxAssistantMessage(answerAck);
           }
           if (user.startsWith("Captain message from card ") && user.endsWith(directAnswer)) return fauxAssistantMessage(directAck);
-          if (user.includes(`Captain answered: ${directAnswer}`)) {
+          if (user.includes("Continue with the release rollback script.")) {
             if (tools === 0) {
               const id = Number(/call captain_zoom\((\d+), 1\) before acting/u.exec(user)?.[1] ?? 0);
               return fauxAssistantMessage([fauxToolCall("captain_zoom", { id, n: 1 })], { stopReason: "toolUse" });
@@ -315,7 +315,7 @@ async function verifyJarvisCore() {
             }
             resumedZoom = ctx.lastToolResult;
             const command = user.includes("Run the smoke check now.")
-              ? `echo v3 > app.txt && ${workerCommit} && fleet-worker report --status merged --summary "Smoke check complete" --commit "$(git rev-parse HEAD)"`
+              ? `echo v3 > app.txt && ${workerCommit} && fleet-worker report --status done --summary "Smoke check complete"`
               : 'fleet-worker report --status blocked --summary "Read deploy instructions and need a follow-up"';
             return fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" });
           }
@@ -380,6 +380,10 @@ async function verifyJarvisCore() {
     assert(removedLock.exitCode === 2 && removedLock.stdout.includes("unknown command 'lock'"), `Expected removed merge lock CLI to be rejected: ${removedLock.stdout}`);
 
     const claimedA = runtime.cards.claimCard(cardA.id)!;
+    const workerToken = runtime.mintAxiToken({ role: "worker", cardId: cardA.id, mateId: "firstmate", convId: "unapproved-test", epoch: claimedA.epoch });
+    const unapproved = await runtime.executeAxi(workerToken, ["report", "--status", "merged", "--summary", "Unapproved landing", "--commit", fixture.git(repoSrc, "rev-parse", "HEAD").trim()]);
+    assert(unapproved.exitCode !== 0 && unapproved.stdout.includes("explicit mate approval"), `Unapproved merged report must be rejected: ${unapproved.stdout}`);
+    assert(runtime.cards.get(cardA.id)?.state === "running" && runtime.cards.get(depCard.id)?.state === "waiting", "Rejected merge must leave the worker and dependent unchanged");
     await runtime.runWorkerCard(claimedA);
     assert(capturedCaptainZoomText.includes(`${captainId}+1|user: ${exactCaptainPhrase}`), `Worker captain_zoom did not receive verbatim captain text: ${capturedCaptainZoomText}`);
     assert(dispatchBrowse.includes(`Dispatch anchor: #${captainId}\n`), `Worker browse did not show the captain dispatch anchor: ${dispatchBrowse}`);
@@ -414,7 +418,7 @@ async function verifyJarvisCore() {
     const chipRes = await runtime.executeAxi(opTok, ["dispatch", "--title", "Chip proof", "--body", "Verify structured action"]);
     assert(chipRes.exitCode === 0 && chipRes.action?.kind === "dispatch" && Boolean(chipRes.action.cardId), `Expected structured action chip: ${JSON.stringify(chipRes.action)}`);
 
-    const blockCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Blocked worker resume test", body: "Verify return resumes worker", directResume: false });
+    const blockCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Blocked worker resume test", body: "Verify return resumes worker" });
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
     const heldBlock = runtime.cards.get(blockCard.id)!;
     assert(heldBlock.state === "held" && heldBlock.holder === "firstmate" && Boolean(heldBlock.conversationId), `Expected blocked card held by firstmate: ${JSON.stringify(heldBlock)}`);
@@ -425,7 +429,6 @@ async function verifyJarvisCore() {
     assert((await post(`/api/cards/${blockCard.id}/resolve`, { actionId: "reply", reply: cardAnswer })).ok, "Captain card reply failed during archive outage");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === answerAck), "First Mate card answer acknowledgement");
     const answerId = runtime.optchat.latestId("firstmate") - 1;
-    assert(runtime.bus.recent().some((event) => event.type === "chat.archive_error" && event.data.mateId === "firstmate"), "Decision should encounter an archive write failure before acknowledgement");
     assert(runtime.optchat.zoom("firstmate", answerId + 1, 1) === `${answerId + 1}+1|talk: ${answerAck}`, "First Mate acknowledgement must follow the archived answer");
     assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated captain request failed");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === unrelatedAck), "First Mate acknowledgement of unrelated request");
@@ -514,7 +517,7 @@ async function verifyJarvisCore() {
     resumedZoom = "";
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
     assert(resumedZoom.includes(`${laterId}+1|user: ${laterInstruction}`), `Independent return did not follow the captain correction sent after return: ${resumedZoom}`);
-    assert(runtime.cards.get(blockCard.id)?.state === "done", "Worker did not finish after the independent return");
+    assert(runtime.cards.get(blockCard.id)?.state === "held" && runtime.cards.listEntries(blockCard.id).some((e) => e.text === "Smoke check complete" && readReport(e)?.status === "done"), "Worker did not finish after the independent return");
     console.log(`  Held reply #${ordinaryId}, queued reply #${queuedId}, and claimed reply #${claimedId} are used once; independent return reads captain correction #${laterId}`);
 
     const directCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Direct answer resume test", body: "Verify return resumes worker" });
@@ -523,11 +526,15 @@ async function verifyJarvisCore() {
     assert((await post(`/api/cards/${directCard.id}/resolve`, { actionId: "reply", reply: directAnswer })).ok, "Captain card reply for direct resume failed");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === directAck), "First Mate direct answer acknowledgement");
     const directAnswerId = runtime.optchat.latestId("firstmate") - 1;
-    await until(() => runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.listEntries(directCard.id, false).some((entry) => readReport(entry)?.status === "done" && entry.text === "Read the release answer"), "direct worker completion report and hold");
+    assert(runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.get(directCard.id)?.holder === "firstmate" && directZoom === "", "Answer must not resume an existing worker conversation");
+    const routed = await runtime.executeAxi(opTok, ["return", directCard.id, "--summary", "Continue with the release rollback script."]);
+    assert(routed.exitCode === 0, routed.stdout);
+    await runtime.runWorkerCard(runtime.cards.claimCard(directCard.id)!);
+    assert(runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.listEntries(directCard.id).some((e) => e.text === "Read the release answer" && readReport(e)?.status === "done"), "Worker completes only after explicit return");
     const publicAnswerEntries = runtime.cards.listEntries(directCard.id, false).filter((entry) => entry.by === "captain");
     assert(publicAnswerEntries.length === 1 && publicAnswerEntries[0]?.kind === "decision" && publicAnswerEntries[0].text === directAnswer, `Expected one public captain decision: ${JSON.stringify(publicAnswerEntries)}`);
-    assert(directZoom.includes(`${directAnswerId}+1|user: From card ${directCard.id} · ${directCard.title}\n${directAnswer}`), `Direct resume did not give the worker the exact card answer: ${directZoom}`);
-    console.log(`  Direct resume: worker zoom points to captain's card answer #${directAnswerId}, not the acknowledgement`);
+    assert(directZoom.includes(`${directAnswerId}+1|user: From card ${directCard.id} · ${directCard.title}\n${directAnswer}`), `Explicit return did not give the worker the exact card answer: ${directZoom}`);
+    console.log(`  Explicit return: worker zoom points to captain's card answer #${directAnswerId}, not the acknowledgement`);
 
     const legacyCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Legacy dispatch anchor", body: "Verify captain_zoom and ready-to-merge", captainMsgId: captainId + 1 });
     capturedCaptainZoomText = "";
@@ -643,7 +650,7 @@ async function run() {
   try {
     await runtime.start();
     const secretPlain = "sk-fleet-e2e-SUPERSECRET-99887766", secretB64 = Buffer.from(secretPlain).toString("base64");
-    const multiplyTask = { title: "Add multiply helper with test", body: "In src/math.ts, add `export function multiply(a: number, b: number): number { return a * b; }`, add a bun test in src/math.test.ts, run `bun test`, commit, merge to main, and report merged." };
+    const multiplyTask = { title: "Add multiply helper with test", body: "In src/math.ts, add `export function multiply(a: number, b: number): number { return a * b; }`, add a bun test in src/math.test.ts, run `bun test`, commit, and report ready-to-merge. Merge only after explicit approval." };
     const decisionCard = runtime.cards.create({
       mate: "firstmate", title: "Connect remote build machine?", body: "Detected build-box on Tailscale with 16 cores. Connect it as an SSH worker host?", state: "held", holder: "captain",
       cardUi: { summary: "build-box is online on Tailscale and has spare cores for heavy builds.", recommendation: "Connect build-box and keep the laptop for iOS / macOS work.", consequences: "Web app and Linux tasks run remotely over SSH without heating your laptop.", actions: [{ id: "approve", label: "Connect build-box", style: "primary", isDefault: true, declines: false, effect: "approve" }, { id: "decline", label: "Stay local only", style: "danger", isDefault: false, declines: true, effect: "decline" }], uiState: {} },
@@ -673,13 +680,19 @@ async function run() {
     const repoAndWorkerPromise = (async () => {
       const { managedPath, peersCount, startupPromise } = await repoReadyPromise;
       const workerCardId = (await apiJson<{ card: { id: string } }>("/api/cards", { method: "POST", body: JSON.stringify({ mate: "firstmate", project: "demo-app", ...multiplyTask }) })).card.id;
-      let sawInReview = false;
+      let sawInReview = false, approved = false;
       const workerDonePromise = new Promise<void>((resolveDone, rejectDone) => {
         const timer = setTimeout(() => { unsub(); rejectDone(new Error(`Worker timed out in state=${runtime.cards.get(workerCardId)?.state}`)); }, LIVE ? 180_000 : 15_000);
         const check = () => {
           const c = runtime.cards.get(workerCardId);
           if (!c) return;
           if (c.workerStatus === "in-review") sawInReview = true;
+          if (c.workerStatus === "ready-to-merge" && !approved) {
+            approved = true;
+            void runtime.executeAxi(runtime.getOperatorToken(), ["return", c.id, "--approve", "--summary", "Land the approved multiply change."]).then((result) => {
+              if (result.exitCode !== 0) { clearTimeout(timer); unsub(); rejectDone(new Error(result.stdout)); }
+            }, (err) => { clearTimeout(timer); unsub(); rejectDone(err); });
+          }
           if (c.state === "done") { clearTimeout(timer); unsub(); resolveDone(); }
         };
         const unsub = runtime.bus.subscribe(({ type, data }) => { if (type === "card.entry" && data.cardId === workerCardId && readReport(data.entry as Entry)?.status === "in-review") sawInReview = true; check(); });
@@ -1088,7 +1101,9 @@ async function run() {
       const decisionId = /card:\s*(c-\d+)/u.exec(sharedEmit.stdout)?.[1];
       assert(sharedEmit.exitCode === 0 && decisionId && autoRt.cards.listInbox("active").some((c) => c.id === decisionId) && autoRt.cards.get(blockedA.id)?.state === "waiting" && autoRt.cards.get(blockedB.id)?.state === "waiting" && autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Shared emit failed");
       await autoRt.resolveCaptainCard(decisionId, { promptId: autoRt.cards.get(decisionId)?.cardUi?.promptId, reply: "Santa Barbara Honda" });
-      assert(autoRt.cards.get(decisionId)?.state === "done" && autoRt.cards.get(blockedA.id)?.state === "queued" && autoRt.cards.get(blockedB.id)?.state === "queued" && autoRt.cards.listEntries(blockedA.id).some((e) => e.by === "captain" && e.text.includes("Santa Barbara Honda")), "Shared decision resolution failed");
+      assert(autoRt.cards.get(decisionId)?.holder === "firstmate" && autoRt.cards.get(blockedA.id)?.state === "waiting" && autoRt.cards.get(blockedB.id)?.state === "waiting" && !autoRt.cards.listEntries(blockedA.id).some((e) => e.by === "captain"), "Shared answer must stay with First Mate");
+      const closedDecision = await autoRt.executeAxi(autoMateToken, ["close", decisionId, "--result", "Santa Barbara Honda"]);
+      assert(closedDecision.exitCode === 0 && autoRt.cards.get(blockedA.id)?.state === "queued" && autoRt.cards.get(blockedB.id)?.state === "queued", "Explicit close should unblock both cards");
       autoRt.cards.cancelCard(blockedA.id, "Cleanup", "captain"); autoRt.cards.cancelCard(blockedB.id, "Cleanup", "captain");
       const landedCard = autoRt.cards.create({ mate: "firstmate", title: "Quiet landing check", body: "Verify landing wakes stay quiet", project: "demo-app", state: "running" });
       autoRt.cards.closeCard(landedCard.id, "Merged cleanly", "system:landing");

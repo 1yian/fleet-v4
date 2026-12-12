@@ -19,7 +19,7 @@ const exportTitle = "Choose a format for the release export", choice = "Continue
 const isExportDecisionPrompt = (text: string) => text.startsWith("Captain message from card ") && text.includes(exportTitle) && text.endsWith(`\n\n${choice}`);
 const rolloutTitle = "Choose a rollout plan", direction = "Start with the pilot group and show me their feedback.";
 const confirmTitle = "Confirm worker restart policy", confirmLabel = "Confirm";
-const defaultApproveTitle = "Approve default action card", defaultApproveAck = "Approved via the default card button.";
+const defaultApproveTitle = "Approve default action card", defaultApproveAck = "I received your answer and will review the card before taking action.";
 const exportAck = "CSV selected. I’ll bring the sample export back for review.";
 const retentionFollowUp = "When will the sample export be ready?", retentionFollowUpReply = "The sample export will be ready this afternoon.";
 const modelRequests: { text: string; firstMate: boolean }[] = [];
@@ -28,8 +28,7 @@ const confirmAck = "Confirmed. Workers will stay pinned to their machine across 
 const midTurnTitle = "Pick the Fleet logo (6 options)", midTurnChoice = "6 Meridian";
 const midTurnAck = "Checked the pipeline and locked in 6 Meridian for the logo.";
 const laneDecisionTitle = "Approve ops staging deploy", laneDecisionReply = "Proceed with staging";
-const laneDecisionAck = "Passed your approval to Ops for the staging deploy.";
-const laneDecisionWakeReply = "Ops lane received staging approval and resumed the deploy.";
+const laneDecisionAck = "I received your staging decision and will keep the card here for review.";
 const laneReplyTitle = "Watch ops canary rollout", laneReplyText = "Keep canary at 10 percent";
 const laneReplyAck = "Forwarded your canary instruction to Ops.";
 const laneReplyWakeReply = "Ops lane received canary guidance and held at 10 percent.";
@@ -38,9 +37,8 @@ const restartAckTitle = "Resolve incomplete records", restartAckReply = "Proceed
 const restartAckVisible = "Recovered after restart and confirmed next steps.";
 const dependencyTitle = "Choose a region for the dependent rollout", dependencyChoice = "Deploy in Dublin";
 const dependentTitle = "Rollout waiting for a region", dependentAck = "Ops can now start the dependent rollout.";
-const outageDependentTitle = `${dependentTitle} during a chat outage`, outageDependentAck = "Ops received the decision despite the chat outage.";
-const feedbackText = "Use a larger legend in the preview.", feedbackAck = "Ops received the visual feedback.";
-let routedDecisionPrompts = 0;
+const feedbackText = "Use a larger legend in the preview.", feedbackAck = "First Mate received the visual feedback.";
+const dependencyAck = "I received your choice. The rollout is still waiting.";
 const extractionPrompts: string[] = [];
 
 let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -74,6 +72,10 @@ const start = async () => {
           owesExportAck = false;
           return fauxAssistantMessage(exportAck);
         }
+        if (text.startsWith("Captain message from card ") && text.includes("Confirm another rollout region")) {
+          if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
+          return fauxAssistantMessage("Kept the decision on file.");
+        }
         if (text === retentionFollowUp) return fauxAssistantMessage(retentionFollowUpReply);
         if (text.startsWith("Captain message from card ") && text.includes(rolloutTitle) && text.endsWith(direction)) return fauxAssistantMessage(rolloutAck);
         if (text.startsWith("Captain message from card ") && text.includes(confirmTitle) && text.endsWith(confirmLabel)) {
@@ -90,15 +92,10 @@ const start = async () => {
           midTurnArchivedDuringOwnTurn = optchatVerbatimEntries(inst, "firstmate").some((e) => e.includes(midTurnChoice));
           return fauxAssistantMessage(midTurnAck);
         }
-        if (text.startsWith("Captain message from card ") && text.includes(dependencyTitle)) {
-          routedDecisionPrompts++;
-          return fauxAssistantMessage("Redundant First Mate acknowledgement.");
-        }
-        if (text.startsWith("Fleet inbox for ops") && text.includes(outageDependentTitle)) return fauxAssistantMessage(outageDependentAck);
+        if (text.startsWith("Captain message from card ") && text.includes(dependencyTitle)) return fauxAssistantMessage(dependencyAck);
         if (text.startsWith("Fleet inbox for ops") && text.includes(dependentTitle)) return fauxAssistantMessage(dependentAck);
-        if (text.startsWith("Fleet inbox for ops") && text.includes(feedbackText)) return fauxAssistantMessage(feedbackAck);
+        if (text.startsWith("Captain message from card ") && text.includes(feedbackText)) return fauxAssistantMessage(feedbackAck);
         if (text.startsWith("Captain message from card ") && text.includes(laneDecisionTitle)) return fauxAssistantMessage(laneDecisionAck);
-        if (text.startsWith("Fleet inbox for ops") && text.includes(laneDecisionTitle)) return fauxAssistantMessage(laneDecisionWakeReply);
         if (text.startsWith("Captain message from card ") && text.includes(laneReplyTitle)) return fauxAssistantMessage(laneReplyAck);
         if (text.startsWith("Fleet inbox for ops") && text.includes(laneReplyTitle)) return fauxAssistantMessage(laneReplyWakeReply);
         if (text.startsWith("Captain message from card ") && text.includes(abortTitle) && round === 0) {
@@ -304,10 +301,14 @@ try {
   const defaultApproveCard = fixture.runtime.cards.create({
     mate: "firstmate", title: defaultApproveTitle, body: "Default approve/decline buttons.", state: "held", holder: "captain",
   });
-  const defaultApproveRes = await fetch(`${fixture.url}/api/cards/${defaultApproveCard.id}/resolve`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actionId: "approve" }),
-  });
-  assert.equal(defaultApproveRes.status, 200);
+  await page.setViewport(1440, 900, shots ? 2 : 1);
+  await page.clickText(nav, "Inbox");
+  await page.clickText("main article h3", defaultApproveTitle);
+  await page.clickText("main article button", "Approve");
+  await page.waitForText("Nothing waiting on you");
+  assert.equal(fixture.runtime.cards.get(defaultApproveCard.id)?.state, "held");
+  assert.equal(fixture.runtime.cards.get(defaultApproveCard.id)?.holder, "firstmate");
+  await page.clickText(nav, "Home");
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(defaultApproveAck)), "default approve ack");
   const approveBubble = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === defaultApproveCard.id);
   assert.equal(approveBubble?.cardReply?.kind, "decided");
@@ -317,6 +318,7 @@ try {
   const approveTimeline = await page.eval<string>("document.querySelector('main').innerText");
   assert.equal(approveTimeline.split(defaultApproveAck).length, 2, "Default Approve produces one visible First Mate acknowledgement");
   assert(approveTimeline.includes(`You decided: Approve\n${defaultApproveCard.id} · ${defaultApproveTitle}`), "Default Approve renders as You decided: Approve");
+  if (shots) await page.screenshot(join(shots, "approve-first-mate.png"));
   await fixture.close();
   const entriesBeforeMissingNewline = optchatVerbatimEntries(fixture.runtime, "firstmate");
   fixture = undefined;
@@ -381,7 +383,7 @@ try {
   assert.equal(laneReplyBubble?.cardReply?.kind, undefined, "Ordinary card comments do not get a decision caption");
   assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.endsWith(commentArchive)).length, 1, "Acknowledging a comment does not archive it again");
 
-  const laneEscalated = fixture.runtime.cards.create({ mate: "ops", title: laneDecisionTitle, body: "Escalated ops card.", state: "held", holder: "ops", directResume: false });
+  const laneEscalated = fixture.runtime.cards.create({ mate: "ops", title: laneDecisionTitle, body: "Escalated ops card.", state: "held", holder: "ops" });
   fixture.runtime.cards.hold(laneEscalated.id, "firstmate", { by: "ops", reason: "Needs captain approval." });
   fixture.runtime.cards.hold(laneEscalated.id, "captain", { by: "firstmate", reason: "Needs captain approval." });
   const laneResolveRes = await fetch(`${fixture.url}/api/cards/${laneEscalated.id}/resolve`, {
@@ -389,7 +391,11 @@ try {
   });
   assert.equal(laneResolveRes.status, 200);
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(laneDecisionAck)), "firstmate ack for escalated lane decision");
-  await waitUntil(() => fixture!.runtime.getChatHistory("ops").some((m) => m.role === "assistant" && m.text.includes(laneDecisionWakeReply)), "ops wake for escalated lane decision");
+  assert.equal(fixture.runtime.cards.get(laneEscalated.id)?.holder, "firstmate");
+  assert(!modelRequests.some(({ text }) => text.startsWith("Fleet inbox for ops") && text.includes(laneDecisionTitle)), "The lane does not wake when the captain answers");
+  const returned = await fixture.runtime.executeAxi(fixture.runtime.getOperatorToken(), ["return", laneEscalated.id, "--summary", "Plan staging, but do not deploy yet."]);
+  assert.equal(returned.exitCode, 0, returned.stdout);
+  assert.equal(fixture.runtime.cards.get(laneEscalated.id)?.holder, "ops");
 
   const abortCard = fixture.runtime.cards.create({ mate: "firstmate", title: abortTitle, body: "Abort test.", state: "held", holder: "firstmate" });
   entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
@@ -496,19 +502,26 @@ try {
   const resolveCard = (id: string, input: Record<string, unknown>) => fetch(`${fixture!.url}/api/cards/${id}/resolve`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
   });
+  await page.clickText(nav, "Inbox");
+  await page.clickText("main article button", dependencyChoice);
+  await page.waitForText("Nothing waiting on you");
   assert.equal((await resolveCard(source.id, { actionId: "dublin" })).status, 200);
-  assert.equal((await resolveCard(source.id, { actionId: "dublin" })).status, 200);
-  assert.equal(fixture.runtime.cards.get(source.id)?.state, "done");
+  await page.clickText(nav, "Home");
+  await page.waitForText(dependencyAck);
+  assert.equal(fixture.runtime.cards.get(source.id)?.state, "held");
+  assert.equal(fixture.runtime.cards.get(source.id)?.holder, "firstmate");
+  assert.equal(fixture.runtime.cards.get(dependent.id)?.state, "waiting");
+  assert(!fixture.runtime.cards.listEntries(dependent.id).some((e) => e.by === "captain"));
+  assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${source.id} `) && text.endsWith(dependencyChoice)).length, 1);
+  const closed = await fixture.runtime.executeAxi(fixture.runtime.getOperatorToken(), ["close", source.id, "--result", "Deploy in Dublin"]);
+  assert.equal(closed.exitCode, 0, closed.stdout);
   assert.equal(fixture.runtime.cards.get(dependent.id)?.state, "held");
-  assert.deepEqual(fixture.runtime.cards.listEntries(dependent.id).filter((e) => e.kind === "decision").map((e) => e.text.split("\n").at(-1)), [
-    `Captain answered (${source.id} - ${dependencyTitle}): ${dependencyChoice}`,
-  ], "The waiting mate receives the source decision once on its own card");
-  await waitUntil(() => fixture!.runtime.getChatHistory("ops").some((m) => m.text === dependentAck), "dependent mate wake");
+  await waitUntil(() => fixture!.runtime.getChatHistory("ops").some((m) => m.text === dependentAck), "dependent mate wake after explicit close");
   await page.reload();
   await page.waitForText(`You picked: ${dependencyChoice}`);
   assert.deepEqual((await page.eval<string[]>(`Array.from(document.querySelectorAll('main .fleet-user-message')).map(el => el.innerText)`)).filter((text) => text.includes(dependencyTitle)), [
     `You picked: ${dependencyChoice}\n${source.id} · ${dependencyTitle}`,
-  ], "A routed decision renders a single captioned source bubble");
+  ], "A decision renders a single captioned source bubble");
   const extractionStart = extractionPrompts.length;
   const dreamResponse = await fetch(`${fixture.url}/api/chats/firstmate/messages`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "/dream" }),
@@ -516,13 +529,13 @@ try {
   assert.equal(dreamResponse.status, 200, await dreamResponse.text());
   const firstMateTranscripts = extractionPrompts.slice(extractionStart).map((prompt) => prompt.split("\n")).filter((lines) => lines.includes(`user: ${restartAckReply}`));
   assert(firstMateTranscripts.length > 0, "Memory extraction received the direct decision transcript");
-  assert(firstMateTranscripts.every((lines) => !lines.includes(`user: ${dependencyChoice}`)), "The routed bubble stays out of the model-bound transcript");
+  assert(firstMateTranscripts.some((lines) => lines.includes(`user: ${dependencyChoice}`)), "The answer stays in First Mate’s transcript");
 
   const blockedOrdinary = fixture.runtime.cards.create({ mate: "firstmate", title: "Select a maintenance window", body: "Choose when to pause traffic.", state: "held", holder: "captain",
     cardUi: { actions: [{ id: "midnight", label: "Pause at midnight", effect: "reply", style: "primary", isDefault: true, declines: false }], uiState: {} } });
   const blockedComment = fixture.runtime.cards.create({ mate: "firstmate", title: "Discuss maintenance coverage", body: "Leave a comment for First Mate.", state: "held", holder: "firstmate" });
   const blockedSource = fixture.runtime.cards.create({ mate: "firstmate", title: `${dependencyTitle} during a chat outage`, body: "Select a region without a writable chat transcript.", state: "held", holder: "captain" });
-  const blockedDependent = fixture.runtime.cards.create({ mate: "ops", title: outageDependentTitle, body: "Deploy after approval.", needs: [blockedSource.id] });
+  const blockedDependent = fixture.runtime.cards.create({ mate: "ops", title: "Rollout waiting during a chat outage", body: "Deploy after approval.", needs: [blockedSource.id] });
   const chatBeforeOutage = readFileSync(chatFile, "utf8");
   mkdirSync(chatTempPath);
   try {
@@ -536,12 +549,10 @@ try {
     assert.deepEqual(fixture.runtime.cards.get(blockedOrdinary.id)?.cardUi?.actions, []);
     assert.equal((await resolveCard(blockedSource.id, { actionId: "approve" })).status, 200);
     assert.equal((await resolveCard(blockedSource.id, { actionId: "approve" })).status, 200);
-    assert.equal(fixture.runtime.cards.get(blockedSource.id)?.state, "done");
-    assert.equal(fixture.runtime.cards.get(blockedDependent.id)?.state, "held");
+    assert.equal(fixture.runtime.cards.get(blockedSource.id)?.holder, "firstmate");
+    assert.equal(fixture.runtime.cards.get(blockedDependent.id)?.state, "waiting");
     assert.deepEqual(fixture.runtime.cards.listEntries(blockedSource.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Approve"]);
-    assert.deepEqual(fixture.runtime.cards.listEntries(blockedDependent.id).filter((e) => e.kind === "decision").map((e) => e.text.split("\n").at(-1)), [
-      `Captain answered (${blockedSource.id} - ${blockedSource.title}): Approve`,
-    ]);
+    assert(!fixture.runtime.cards.listEntries(blockedDependent.id).some((e) => e.by === "captain"));
     assert.equal(readFileSync(chatFile, "utf8"), chatBeforeOutage);
     for (const id of [blockedOrdinary.id, blockedSource.id]) {
       assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === id), "An unsaved bubble never enters live history");
@@ -551,9 +562,8 @@ try {
   } finally { rmdirSync(chatTempPath); }
   assert.equal((await resolveCard(blockedOrdinary.id, { actionId: "midnight" })).status, 200);
   assert.deepEqual(fixture.runtime.cards.listEntries(blockedOrdinary.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Pause at midnight"], "Retry after chat recovery does not accept the decision twice");
-  await waitUntil(() => fixture!.runtime.getChatHistory("ops").some((m) => m.text === outageDependentAck), "dependent mate wake during chat outage");
 
-  const visual = fixture.runtime.cards.create({ mate: "ops", title: "Preview rollout chart", body: "Revise the chart.", cardUi: { actions: [], uiState: {} } });
+  const visual = fixture.runtime.cards.create({ mate: "ops", state: "held", holder: "ops", title: "Preview rollout chart", body: "Revise the chart.", cardUi: { actions: [], uiState: {} } });
   renameSync(optchatLog, `${optchatLog}.bak`);
   mkdirSync(optchatLog);
   try {
@@ -561,14 +571,14 @@ try {
     assert.deepEqual(fixture.runtime.cards.get(visual.id)?.cardUi?.uiState, { legend: "large" });
     assert.deepEqual(fixture.runtime.cards.listEntries(visual.id).filter((e) => e.kind === "reply").map((e) => e.text.split("\n").at(-1)), [feedbackText]);
     assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.archive_error" && e.data["mateId"] === "firstmate"));
-    await waitUntil(() => fixture!.runtime.getChatHistory("ops").some((m) => m.text === feedbackAck), "visual feedback wake during archive outage");
+    assert.equal(fixture.runtime.cards.get(visual.id)?.holder, "firstmate");
+    await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.text === feedbackAck), "visual feedback reaches First Mate during archive outage");
   } finally {
     rmdirSync(optchatLog);
     renameSync(`${optchatLog}.bak`, optchatLog);
   }
   await fixture.close();
   fixture = undefined;
-  assert.equal(routedDecisionPrompts, 0, "Routing through the dependent does not also submit a First Mate decision turn");
 
   assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && isExportDecisionPrompt(text)).length, 1, "First Mate received the original export choice once before retention");
   const retentionRequestStart = modelRequests.length;
@@ -585,14 +595,18 @@ try {
   try { fixture = await start(); }
   finally { rmdirSync(chatTempPath); }
   assert.equal(fixture.runtime.getChatHistory("firstmate").find((m) => m.id === exportBubble.id)?.awaitingReply, exportBubble.id, "The startup outage leaves acknowledgement cleanup pending");
-  const retentionCard = fixture.runtime.cards.create({ mate: "firstmate", title: dependencyTitle, body: "Record one more decision.", state: "held", holder: "captain" });
+  const retentionCard = fixture.runtime.cards.create({ mate: "firstmate", title: "Confirm another rollout region", body: "Record one more decision.", state: "held", holder: "captain" });
   fixture.runtime.cards.create({ mate: "ops", title: dependentTitle, body: "Wait for the decision.", needs: [retentionCard.id] });
+  entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
   assert.equal((await resolveCard(retentionCard.id, { actionId: "approve" })).status, 200);
+  await entered.promise;
   const afterChurn = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
-  assert.equal(afterChurn.at(-1)?.cardReply?.id, retentionCard.id, "Resolving a routed decision appends a new chat row");
+  assert.equal(afterChurn.at(-1)?.cardReply?.id, retentionCard.id, "Resolving a decision appends a new chat row");
   assert.equal(afterChurn.filter((m) => m.id.startsWith("retention-")).length, 299, "The append applies the normal retention limit");
   assert.equal(afterChurn.find((m) => m.id === exportBubble.id)?.awaitingReply, exportBubble.id);
   assert.deepEqual(afterChurn.filter((m) => m.text === exportAck).map((m) => m.id), [exportAckId], "Retention keeps the original acknowledgement while cleanup is pending");
+  release.resolve();
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text === "Kept the decision on file."), "retention card acknowledgement");
   await fixture.close();
   fixture = undefined;
   fixture = await start();
@@ -606,12 +620,13 @@ try {
   assert.equal(followUp.status, 200, await followUp.text());
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text === retentionFollowUpReply), "First Mate follow-up after the retention restart");
   const retentionRequests = modelRequests.slice(retentionRequestStart).filter(({ firstMate }) => firstMate).map(({ text }) => text);
-  assert.deepEqual(retentionRequests, [retentionFollowUp], "Only the explicit follow-up reaches First Mate across both retention restarts");
+  assert.equal(retentionRequests.filter((text) => text.includes("Confirm another rollout region")).length, 2, "One decision turn and one tool response, with no replay after restart");
+  assert.equal(retentionRequests.at(-1), retentionFollowUp);
   const afterFollowUp = await (await fetch(`${fixture.url}/api/chats/firstmate?limit=0`)).json() as { messages: ChatMessage[] };
   const savedIds = new Set(afterChurn.map((m) => m.id));
-  assert.deepEqual(afterFollowUp.messages.filter((m) => m.role === "assistant" && !savedIds.has(m.id)).map((m) => m.text), [retentionFollowUpReply], "Only the follow-up adds an assistant row");
+  assert.deepEqual(afterFollowUp.messages.filter((m) => m.role === "assistant" && !savedIds.has(m.id)).map((m) => m.text), ["Kept the decision on file.", retentionFollowUpReply], "Only the new decision and follow-up add assistant rows");
   assert(!fixture.runtime.bus.recent().some((event) => event.type === "chat.message" && (event.data["message"] as ChatMessage | undefined)?.id === exportAckId), "Recovery does not republish the original acknowledgement");
-  console.log("PASS: Card captions, dependent routing, visual feedback, archive recovery, and restart acknowledgements.");
+  console.log("PASS: Card captions, explicit First Mate routing, visual feedback, archive recovery, and restart acknowledgements.");
 } finally {
   gate.stop(true);
   await page?.close();

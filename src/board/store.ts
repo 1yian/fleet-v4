@@ -16,7 +16,7 @@ interface CreateCardInput {
   readonly initiativeSource?: Card["initiativeSource"]; readonly id?: string; readonly initiativeId?: string | null;
   readonly branchFrom?: string | null; readonly mate: string; readonly title: string; readonly searchDescription?: string; readonly body: string;
   readonly state?: CardState; readonly holder?: string; readonly project?: string | null; readonly host?: string | null;
-  readonly needs?: readonly string[]; readonly directResume?: boolean; readonly cardUi?: CardUiPayload | null;
+  readonly needs?: readonly string[]; readonly cardUi?: CardUiPayload | null;
   readonly attachments?: readonly CardAttachment[]; readonly createdBy?: string; readonly kindSource?: Card["kindSource"];
   readonly captainMsgId?: number | null; readonly repeatTargets?: readonly RepeatTarget[];
 }
@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS idx_initiatives_mate ON initiatives(mate, updated_at 
 CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY, initiative_id TEXT, initiative_source TEXT NOT NULL DEFAULT 'auto', branch_from TEXT, mate TEXT NOT NULL, title TEXT NOT NULL,
   search_description TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, holder TEXT NOT NULL, project TEXT, host TEXT,
-  needs_json TEXT NOT NULL DEFAULT '[]', conversation_id TEXT, worktree_path TEXT, branch_name TEXT, pr_url TEXT, direct_resume INTEGER NOT NULL DEFAULT 1,
+  needs_json TEXT NOT NULL DEFAULT '[]', conversation_id TEXT, worktree_path TEXT, branch_name TEXT, pr_url TEXT,
   card_ui_json TEXT, attachments_json TEXT NOT NULL DEFAULT '[]', worker_status TEXT, captain_msg_id INTEGER, repeat_targets_json TEXT,
   snooze_until INTEGER, epoch INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0, claim_by TEXT, lease_until INTEGER,
   running_since INTEGER, result TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT 'firstmate', kind_source TEXT,
@@ -298,8 +298,8 @@ export class CardStore {
       const by = input.createdBy ?? input.mate;
       if (state === "held" && holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may emit to the captain; escalate it one level at a time.");
       const title = input.title.trim() || "Untitled card", searchDescription = (input.searchDescription ?? input.body.slice(0, 140)).trim().slice(0, 140);
-      this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, direct_resume, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
-        .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.directResume === false ? 0 : 1, input.cardUi ? uiJson(input.cardUi) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
+      this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
+        .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.cardUi ? uiJson(input.cardUi) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
       const card = this.get(id)!;
       this.emit("card.created", card.id, { card, holder: card.holder }, state === "held" && holder !== "captain" && by !== holder ? { mate: holder, note: `${card.id} ${card.title} - needs your attention (${by}).`, terminal: true } : undefined);
       return card;
@@ -422,7 +422,7 @@ export class CardStore {
         && (card.holder !== "worker" || card.state === "queued" || card.state === "watching" || (card.state === "running" && !this.hasSubmittedWorkerPrompt(card)))))
       ? card
       : null;
-    const targetMate = captainCard && (entry.kind === "decision" ? captainCard.mate : captainCard.holder !== "worker" ? captainCard.holder : null);
+    const targetMate = captainCard && (entry.kind === "decision" ? "firstmate" : captainCard.holder !== "worker" ? captainCard.holder : null);
     const autoWake = captainCard && targetMate && targetMate !== "firstmate"
       ? { mate: targetMate, note: `${captainCard.id} ${captainCard.title} - captain ${entry.kind}: ${entry.text.slice(0, 200)}`, terminal: true }
       : wake ?? undefined;
@@ -611,7 +611,7 @@ export class CardStore {
       let startedDeployWatch = false;
       const approval = this.mergeApproval(id);
       if (input.status === "ready-to-merge" && approval !== null) patch.merge_approval = -1;
-      if (input.status === "merged" && approval !== null && (opts?.deploy || approval !== 0 || live.watch)) {
+      if (input.status === "merged") {
         if (approval !== 1 || !input.commit) throw Error("Report the full merge commit after an explicit mate approval");
         patch.merge_approval = -1;
         const config = opts?.deploy ?? live.watch?.config;
@@ -766,7 +766,7 @@ export class CardStore {
       body: (r.body as string) ?? "", state: r.state as CardState, holder: r.holder as string, project: (r.project as string | null) ?? null,
       host: (r.host as string | null) ?? null, needs: parseJson<string[]>(r.needs_json, []), conversationId: (r.conversation_id as string | null) ?? null,
       worktreePath: (r.worktree_path as string | null) ?? null, branchRenameAvailable: Boolean(r.branch_rename_available), branchName: (r.branch_name as string | null) ?? null, prUrl: (r.pr_url as string | null) ?? null,
-      directResume: Boolean(r.direct_resume), cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
+      cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
       watch: parseJson<DeployWatch | null>(r.watch_json, null), workerStatus, captainMsgId: typeof r.captain_msg_id === "number" ? r.captain_msg_id : null,
       snoozeUntil: (r.snooze_until as number | null) ?? null, epoch: r.epoch as number, attempts: r.attempts as number,
       leaseUntil: (r.lease_until as number | null) ?? null, runningSince: (r.running_since as number | null) ?? null,

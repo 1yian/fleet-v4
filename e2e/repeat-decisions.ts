@@ -57,14 +57,14 @@ try {
   const replacementPr = "https://github.com/example/fleet/pull/84";
   runtime.cards.updateExecution(first.id, { prUrl: replacementPr });
   assert.match(await cli(...firstEmit), /status: surfaced/u, "A pre-upgrade approval must not inherit a later PR");
-  const approve = async (id: string, state = "done", reply?: string, uiState?: Record<string, unknown>) => {
+  const approve = async (id: string, reply?: string, uiState?: Record<string, unknown>) => {
     const response = await fetch(`${url}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actionId: "approve", reply, uiState }) });
     assert.equal(response.status, 200);
     const { card } = await response.json();
-    assert.equal(card.state, state);
-    console.log(`Captain approved ${id}; state: ${card.state}`);
+    assert.equal(card.state, "held");
+    assert.equal(card.holder, mate);
   };
-  await approve(first.id, "held");
+  await approve(first.id);
   assert.match(await cli(...secondEmit), /status: surfaced/u);
   assert.equal(requests.length, 0, "An unrelated approval must not be offered to the classifier");
 
@@ -85,6 +85,7 @@ try {
 
   assert.match(await cli(...firstEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${first.id}`, "u"));
   await approve(second.id);
+  assert.match(await cli("close", second.id, "--result", "Captain approved live dictation."), /status: done/u);
   assert.match(await cli(...secondEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${second.id}`, "u"));
   type Target = { cardId: string; prUrl: string | null; branch: string | null };
   type Details = { consequences: string | null; recommendation: string | null; actions: Array<{ label: string; effect: string }> };
@@ -113,7 +114,7 @@ try {
   assert.match(await cli(...firstEmit), /status: surfaced/u, "Approval must not follow the same held card and branch to another PR");
   assert.equal(requests.length, 2);
 
-  await approve(first.id, "held");
+  await approve(first.id);
   assert.match(await cli("emit", "--blocks", first.id, ...firstEmit.slice(3)), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${first.id}`, "u"));
   const linked = (requests as Request[]).at(-1)!;
   assert.equal(linked.newCard.cardId, first.id);
@@ -130,7 +131,7 @@ try {
   ] as const) {
     const emit = ["emit", "--card", first.id, "--title", firstTitle, "--summary", firstSummary, "--actions", actions, flag];
     assert.match(await cli(...emit, checklist("No migration"), "--force-ask"), /status: surfaced/u);
-    await approve(first.id, "held");
+    await approve(first.id);
     assert.match(await cli(...emit, checklist("No migration")), /Bounced by repeat-decision gate/u);
     assert.match(await cli(...emit, checklist("Destructive migration required")), /status: surfaced/u);
   }
@@ -138,7 +139,7 @@ try {
   const summaryReview = makeCard("Review the release checklist", 91, "fleet");
   const summaryEmit = ["emit", "--card", summaryReview.id, "--title", "Review the release checklist", "--actions", actions, "--html", "<p>Confirm release readiness</p>", "--summary"];
   assert.match(await cli(...summaryEmit, `${checklistPrefix}No migration`), /status: surfaced/u);
-  await approve(summaryReview.id, "held");
+  await approve(summaryReview.id);
   assert.match(await cli(...summaryEmit, `${checklistPrefix}No migration`), /Bounced by repeat-decision gate/u);
   const summaryRequest = (requests as Request[]).at(-1)!;
   assert.match(summaryRequest.newCard.summaryHash, /^[a-f0-9]{64}$/u);
@@ -153,7 +154,7 @@ try {
   assert.match(await askMaintenance("No downtime", "Deploy Friday", actions), /status: surfaced/u);
   const approvalCondition = "Do not deploy until backups are verified.";
   const longApproval = `${"The deployment checklist and rollout owner are confirmed. ".repeat(6)}${approvalCondition}`;
-  await approve(outageReview.id, "held", longApproval);
+  await approve(outageReview.id, longApproval);
   for (const [consequences, recommendation, choices] of [
     ["Requires a two-hour outage", "Deploy Friday", actions],
     ["No downtime", "Wait until Monday", actions],
@@ -195,7 +196,8 @@ try {
   const pairId = pairSource.match(/^card: (\S+)$/mu)?.[1];
   assert(pairId, pairSource);
   runtime.cards.updateExecution(secondBlocked.id, { prUrl: "https://github.com/example/fleet/pull/94" });
-  await approve(pairId, "done", longApproval);
+  await approve(pairId, longApproval);
+  assert.match(await cli("close", pairId, "--result", "Captain approved the coordinated release."), /status: done/u);
   assert.match(await cli("emit", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk), /status: surfaced/u, "Even a second target's replacement PR must surface, including if changed before approval");
   runtime.cards.updateExecution(secondBlocked.id, { prUrl: secondBlocked.prUrl });
   assert.match(await cli("emit", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk, "--consequences", "Requires a two-hour outage"), /status: surfaced/u, "A changed consequence must also surface for a linked ask");
@@ -208,7 +210,7 @@ try {
   assert.deepEqual(pair.previousDecisions.map(({ cardId, state, blockedTargets }) => ({ cardId, state, blockedTargets })), [{ cardId: pairId, state: "done", blockedTargets: expectedTargets }]);
   assert.match(await cli("emit", "--blocks", firstBlocked.id, ...pairAsk), /status: surfaced/u, "A subset must not reuse the pair’s approval");
   assert.match(await cli("emit", "--card", plan.id, ...policy, "--force-ask"), /status: surfaced/u);
-  await approve(plan.id, "held");
+  await approve(plan.id);
   runtime.cards.updateExecution(plan.id, { branchName: "shared-workflow" });
   assert.match(await cli("emit", "--card", plan.id, ...policy), /Bounced by repeat-decision gate/u, "Provisioning a branch does not invalidate a prior plan decision");
   const provisioned = (requests as Request[]).at(-1)!;
@@ -221,6 +223,7 @@ try {
   const source = sourceOutput.match(/^card: (\S+)$/mu)?.[1];
   assert(source, sourceOutput);
   await approve(source);
+  assert.match(await cli("close", source, "--result", "Captain chose the shared workflow."), /status: done/u);
   assert.match(await cli("emit", "--blocks", dependent.id, "--initiative", initiative.id, ...policy), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${source}`, "u"));
   const linkedRequestCount = requests.length;
   assert.deepEqual((requests as Request[]).at(-1)!.previousDecisions.map(({ cardId }) => cardId), [source]);
@@ -228,7 +231,7 @@ try {
     const response = await fetch(`${url}/api/cards/${id}/summary`);
     assert.equal(response.status, 200);
     const { entries } = await response.json();
-    assert(entries.some((entry: { kind: string }) => entry.kind === "decision"));
+    assert.equal(entries.some((entry: { kind: string }) => entry.kind === "decision"), id !== dependent.id, "Only the answered cards contain their captain decisions");
     assert(!JSON.stringify(entries).includes("repeatQuestion"), `Classifier context leaked into the entry history of ${id}`);
   }
   runtime.cards.addEntry(dependent.id, { by: "captain", kind: "decision", text: `[Captain chat anchor: #1]\nCaptain answered (${source} - Which approval workflow should all teams use?): Approve as is` });
@@ -238,13 +241,13 @@ try {
   const rolloutAsk = ["--title", "Approve the rollout?", "--summary", "Roll out the update to the first region.", "--actions", actions];
   const directAsk = ["emit", "--card", directRace.id, ...rolloutAsk];
   assert.match(await cli(...directAsk), /status: surfaced/u);
-  await approve(directRace.id, "held");
+  await approve(directRace.id);
   const directReplacement = "https://github.com/example/fleet/pull/97";
   onRepeatRequest = () => { runtime.cards.updateExecution(directRace.id, { prUrl: directReplacement }); };
   assert.match(await cli(...directAsk), /status: surfaced/u, "A direct match for the PR replaced during classification must not bounce");
   onRepeatRequest = undefined;
   assert.equal((requests as Request[]).at(-1)!.newCard.prUrl, directRace.prUrl);
-  await approve(directRace.id, "held");
+  await approve(directRace.id);
   assert.match(await cli(...directAsk), /Bounced by repeat-decision gate/u);
   assert.equal((requests as Request[]).at(-1)!.newCard.prUrl, directReplacement);
 
@@ -258,6 +261,7 @@ try {
   };
   const earlierAsk = surfacedId(await cli(...linkedRace));
   await approve(earlierAsk);
+  assert.match(await cli("close", earlierAsk, "--result", "Captain approved the original rollout."), /status: done/u);
   runtime.cards.queue(dashboard.id);
   const worker = runtime.cards.claimCard(dashboard.id);
   assert(worker);
@@ -279,7 +283,7 @@ try {
   const interactiveAsk = ["--title", "Approve the deployment environment?", "--summary", "Confirm the selected deployment environment.", "--openui", deploymentForm, "--actions", actions];
   assert.match(await cli("emit", "--card", interactive.id, ...interactiveAsk), /status: surfaced/u);
   const staging = { target: "staging-west-private" }, production = { target: "production-east-private" };
-  await approve(interactive.id, "held", undefined, staging);
+  await approve(interactive.id, undefined, staging);
   const saved = await fetch(`${url}/api/cards/${interactive.id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch: production }) });
   assert.equal(saved.status, 200);
   const beforeInteractive = requests.length;
@@ -287,7 +291,7 @@ try {
   const interactiveSummary = await fetch(`${url}/api/cards/${interactive.id}/summary`);
   assert.equal(interactiveSummary.status, 200);
   assert.deepEqual((await interactiveSummary.json()).card.cardUi.uiState, production);
-  await approve(interactive.id, "held");
+  await approve(interactive.id);
   assert.match(await cli("emit", "--blocks", interactive.id, ...interactiveAsk), /status: surfaced/u, "An ask without saved state cannot reuse an approval made with saved or submitted state");
   assert.equal(requests.length, beforeInteractive, "Stateful asks and approvals must stay out of the classifier");
   console.log("Verified approval identity, in-flight PR replacement, interactive state, repeat bounces, visual context, and public decision history.");

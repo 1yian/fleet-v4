@@ -26,7 +26,7 @@ if (import.meta.main) {
         }
         if (text.includes("Fleet restarted cleanly after your previous tool finished")) {
           return round === 0
-            ? fauxAssistantMessage([fauxToolCall("bash", { command: 'test "$FLEET_BRANCH" = feat/drain-tools && test "$(git branch --show-current)" = "$FLEET_BRANCH" && test "$(cat tool-output.txt)" = "Verified" && test "$(tail -n +2 README.md)" = edited && test "$(cat draft.txt)" = pending && test "$(git ls-files --others --exclude-standard draft.txt)" = draft.txt && ! git diff --quiet -- README.md && fleet-worker report --status merged --summary "Worker resumed after tool drain"' })], { stopReason: "toolUse" })
+            ? fauxAssistantMessage([fauxToolCall("bash", { command: 'test "$FLEET_BRANCH" = feat/drain-tools && test "$(git branch --show-current)" = "$FLEET_BRANCH" && test "$(cat tool-output.txt)" = "Verified" && test "$(tail -n +2 README.md)" = edited && test "$(cat draft.txt)" = pending && test "$(git ls-files --others --exclude-standard draft.txt)" = draft.txt && ! git diff --quiet -- README.md && fleet-worker report --status done --summary "Worker resumed after tool drain"' })], { stopReason: "toolUse" })
             : fauxAssistantMessage("Done.");
         }
       },
@@ -132,14 +132,13 @@ export async function verifyMateRestart(root: string) {
     child = start();
     chat = await ready();
     for (;;) {
-      const detail = (await (await fetch(`${baseUrl}/api/cards/${workerCard.id}/summary`)).json()) as { card: Card };
-      if (detail.card.state === "done") {
+      const detail = (await (await fetch(`${baseUrl}/api/cards/${workerCard.id}/summary`)).json()) as { card: Card; entries: { kind: string; text: string }[] };
+      if (detail.card.state === "held" && detail.entries.some((entry) => entry.kind === "report" && entry.text === "Worker resumed after tool drain")) {
         assert.equal(detail.card.branchName, before.branchName);
         assert.equal(detail.card.host, before.host);
         assert.equal(detail.card.worktreePath, before.worktreePath);
         assert.equal(detail.card.conversationId, before.conversationId);
         assert.equal(detail.card.epoch, before.epoch);
-        assert(detail.card.result?.includes("Worker resumed after tool drain"), `Unexpected worker result: ${detail.card.result}`);
         console.log("Mate & worker restart proof passed: same host, worktree, conversation and epoch with an idle peer; tracked and untracked worker edits survived SIGTERM.");
         return;
       }
