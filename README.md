@@ -64,8 +64,10 @@ See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
 
 ## End-to-End Verification
 
+Install the WebKit browser for the chat scroll regression with `bunx playwright install webkit` (add `--with-deps` on Linux if needed). The suite also requires Chrome or Chromium.
+
 ```bash
-bun run e2e        # builds the web bundle; runs fixture models, SSH aliases, tailnet peers, and real Chrome
+bun run e2e        # builds the web bundle; runs fixture models and browser checks in Chrome and WebKit
 bun run e2e:shots  # regenerate the demo screenshots in e2e/screenshots/
 bun run e2e:live   # opt in to real model accounts and local discovery
 ```
