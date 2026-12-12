@@ -1,5 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode, type Ref, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { createContext, createRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode, type Ref, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
+
+export const errorMessage = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 const MERIDIAN_PALETTE = {
   light: {
@@ -25,33 +27,21 @@ export function FleetMark({ theme, className = "h-[23px] w-[23px] shrink-0", svg
   const suffix = theme === "dark" ? "d" : "l";
   const c = MERIDIAN_PALETTE[theme];
   const id = (name: string) => `${uid}-${name}-${suffix}`;
+  const gradient = (name: string, [start, end]: readonly [string, string], coords?: { x1: number; y1: number; x2: number; y2: number }) => (
+    <linearGradient id={id(name)} gradientUnits={coords && "userSpaceOnUse"} {...(coords ?? { x1: "0%", y1: "0%", x2: "100%", y2: "100%" })}>
+      <stop offset="0%" stopColor={start} />
+      <stop offset="100%" stopColor={end} />
+    </linearGradient>
+  );
   return (
     <svg ref={svgRef} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true" data-fleet-mark={theme} className={className}>
       <defs>
-        <linearGradient id={id("ne-a")} x1="59" y1="5" x2="26" y2="30" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={c.neA[0]} />
-          <stop offset="100%" stopColor={c.neA[1]} />
-        </linearGradient>
-        <linearGradient id={id("ne-b")} x1="59" y1="5" x2="36" y2="38" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={c.neB[0]} />
-          <stop offset="100%" stopColor={c.neB[1]} />
-        </linearGradient>
-        <linearGradient id={id("sw-a")} x1="29" y1="26" x2="5" y2="59" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={c.swA[0]} />
-          <stop offset="100%" stopColor={c.swA[1]} />
-        </linearGradient>
-        <linearGradient id={id("sw-b")} x1="38" y1="35" x2="5" y2="59" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={c.swB[0]} />
-          <stop offset="100%" stopColor={c.swB[1]} />
-        </linearGradient>
-        <linearGradient id={id("fn-a")} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor={c.fnA[0]} />
-          <stop offset="100%" stopColor={c.fnA[1]} />
-        </linearGradient>
-        <linearGradient id={id("fn-b")} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor={c.fnB[0]} />
-          <stop offset="100%" stopColor={c.fnB[1]} />
-        </linearGradient>
+        {gradient("ne-a", c.neA, { x1: 59, y1: 5, x2: 26, y2: 30 })}
+        {gradient("ne-b", c.neB, { x1: 59, y1: 5, x2: 36, y2: 38 })}
+        {gradient("sw-a", c.swA, { x1: 29, y1: 26, x2: 5, y2: 59 })}
+        {gradient("sw-b", c.swB, { x1: 38, y1: 35, x2: 5, y2: 59 })}
+        {gradient("fn-a", c.fnA)}
+        {gradient("fn-b", c.fnB)}
       </defs>
       <g className="fleet-mark-needle">
         <polygon fill={`url(#${id("ne-a")})`} points="59,5 26,18 34.5,29.5" />
@@ -69,110 +59,61 @@ export function FleetMark({ theme, className = "h-[23px] w-[23px] shrink-0", svg
   );
 }
 
-interface SidebarToggleContextValue {
-  theme: "dark" | "light";
-  collapsed: boolean;
-  flightHidden: boolean;
-  toggle: () => void;
-  registerShell: (el: HTMLDivElement | null) => void;
-  registerSidebarMark: (el: SVGSVGElement | null) => void;
-  registerHeaderMark: (el: SVGSVGElement | null) => void;
-  registerSidebarButton: (el: HTMLButtonElement | null) => void;
-  registerHeaderButton: (el: HTMLButtonElement | null) => void;
-}
-
-export const SidebarToggleContext = createContext<SidebarToggleContextValue | null>(null);
+export const SidebarToggleContext = createContext<ReturnType<typeof useSidebarToggle>["context"] | null>(null);
 export const useSidebarToggleContext = () => useContext(SidebarToggleContext);
 
-interface MarkFlight {
-  id: number;
-  direction: "close" | "open";
-  fromX: number;
-  fromY: number;
-  toX: number;
-  toY: number;
-  size: number;
-}
+const toggleRefs = () => ({ button: createRef<HTMLButtonElement>(), mark: createRef<SVGSVGElement>() });
 
 export function useSidebarToggle(theme: "dark" | "light") {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("fleet-sidebar-collapsed") === "1");
-  const [flight, setFlight] = useState<MarkFlight | null>(null);
-  const shellRef = useRef<HTMLDivElement | null>(null);
-  const sidebarMarkRef = useRef<SVGSVGElement | null>(null);
-  const headerMarkRef = useRef<SVGSVGElement | null>(null);
-  const sidebarButtonRef = useRef<HTMLButtonElement | null>(null);
-  const headerButtonRef = useRef<HTMLButtonElement | null>(null);
-  const flightElRef = useRef<HTMLDivElement | null>(null);
-  const collapsedRef = useRef(collapsed);
-  collapsedRef.current = collapsed;
-  const prevCollapsedRef = useRef(collapsed);
-  const pendingFromRef = useRef<DOMRect | null>(null);
-  const restoreFocusRef = useRef(false);
-  const flightSeqRef = useRef(0);
+  const [flight, setFlight] = useState<{ id: number; direction: "close" | "open"; style: CSSProperties } | null>(null);
+  const [refs] = useState(() => ({ shell: createRef<HTMLDivElement>(), sidebar: toggleRefs(), header: toggleRefs() }));
+  const flightElRef = useRef<HTMLDivElement>(null);
+  const flightSeq = useRef(0);
+  const pending = useRef<{ from?: DOMRect; focus: boolean } | null>(null);
 
   useEffect(() => { localStorage.setItem("fleet-sidebar-collapsed", collapsed ? "1" : "0"); }, [collapsed]);
 
-  const setSidebarState = useCallback((next: boolean) => {
-    if (next === collapsedRef.current) return;
-    const active = document.activeElement;
-    const outgoingButton = collapsedRef.current ? headerButtonRef.current : sidebarButtonRef.current;
-    restoreFocusRef.current = Boolean(outgoingButton && active === outgoingButton && outgoingButton.matches(":focus-visible"));
-    const sourceEl = flightElRef.current ?? (collapsedRef.current ? headerMarkRef.current : sidebarMarkRef.current);
-    pendingFromRef.current = sourceEl ? sourceEl.getBoundingClientRect() : null;
-    setCollapsed(next);
-  }, []);
-
-  const toggle = useCallback(() => setSidebarState(!collapsedRef.current), [setSidebarState]);
-  const collapse = useCallback(() => setSidebarState(true), [setSidebarState]);
+  const current = useRef(collapsed);
+  current.current = collapsed;
+  const toggle = useCallback(() => {
+    const source = current.current ? refs.header : refs.sidebar;
+    const button = source.button.current;
+    pending.current = {
+      from: (flightElRef.current ?? source.mark.current)?.getBoundingClientRect(),
+      focus: !!button && document.activeElement === button && button.matches(":focus-visible"),
+    };
+    setCollapsed(!current.current);
+  }, [refs]);
 
   useLayoutEffect(() => {
-    if (prevCollapsedRef.current === collapsed) return;
-    prevCollapsedRef.current = collapsed;
-    const from = pendingFromRef.current;
-    pendingFromRef.current = null;
-    if (restoreFocusRef.current) {
-      restoreFocusRef.current = false;
-      (collapsed ? headerButtonRef.current : sidebarButtonRef.current)?.focus();
-    }
-    if (!from || !matchMedia("(min-width: 48rem)").matches || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!pending.current) return;
+    const { from, focus } = pending.current;
+    pending.current = null;
+    const target = collapsed ? refs.header : refs.sidebar;
+    if (focus) target.button.current?.focus();
+    const dest = target.mark.current?.getBoundingClientRect();
+    if (!from || !dest?.width || !matchMedia("(min-width: 48rem)").matches || matchMedia("(prefers-reduced-motion: reduce)").matches) {
       setFlight(null);
       return;
     }
-    if (collapsed) {
-      const dest = headerMarkRef.current?.getBoundingClientRect();
-      if (!dest || dest.width === 0) { setFlight(null); return; }
-      const shellWidth = shellRef.current?.getBoundingClientRect().width ?? 0;
-      setFlight({ id: ++flightSeqRef.current, direction: "close", fromX: from.left, fromY: from.top, toX: dest.left - shellWidth, toY: dest.top, size: dest.width });
-    } else {
-      const dest = sidebarMarkRef.current?.getBoundingClientRect();
-      if (!dest || dest.width === 0) { setFlight(null); return; }
-      setFlight({ id: ++flightSeqRef.current, direction: "open", fromX: from.left, fromY: from.top, toX: dest.left, toY: dest.top, size: dest.width });
-    }
-  }, [collapsed]);
+    const left = dest.left - (collapsed ? refs.shell.current?.getBoundingClientRect().width ?? 0 : 0);
+    const style = {
+      left, top: dest.top, width: dest.width, height: dest.width,
+      "--dx": `${from.left - left}px`,
+      "--dy": `${from.top - dest.top}px`,
+    };
+    setFlight({ id: ++flightSeq.current, direction: collapsed ? "close" : "open", style });
+  }, [collapsed, refs]);
 
+  const finish = useCallback(() => setFlight((current) => current === flight ? null : current), [flight]);
   useEffect(() => {
     if (!flight) return;
-    const timer = window.setTimeout(() => setFlight((cur) => (cur?.id === flight.id ? null : cur)), 340);
+    const timer = window.setTimeout(finish, 340);
     return () => window.clearTimeout(timer);
-  }, [flight]);
+  }, [flight, finish]);
 
-  const registerShell = useCallback((el: HTMLDivElement | null) => { shellRef.current = el; }, []);
-  const registerSidebarMark = useCallback((el: SVGSVGElement | null) => { sidebarMarkRef.current = el; }, []);
-  const registerHeaderMark = useCallback((el: SVGSVGElement | null) => { headerMarkRef.current = el; }, []);
-  const registerSidebarButton = useCallback((el: HTMLButtonElement | null) => { sidebarButtonRef.current = el; }, []);
-  const registerHeaderButton = useCallback((el: HTMLButtonElement | null) => { headerButtonRef.current = el; }, []);
-
-  const context = useMemo<SidebarToggleContextValue>(() => ({
-    theme,
-    collapsed,
-    flightHidden: flight !== null,
-    toggle,
-    registerShell,
-    registerSidebarMark,
-    registerHeaderMark,
-    registerSidebarButton,
-    registerHeaderButton,
-  }), [theme, collapsed, flight, toggle, registerShell, registerSidebarMark, registerHeaderMark, registerSidebarButton, registerHeaderButton]);
+  const context = useMemo(() => ({ ...refs, theme, collapsed, flightHidden: !!flight, toggle }), [refs, theme, collapsed, flight, toggle]);
 
   const overlay = flight ? (
     <div
@@ -180,22 +121,15 @@ export function useSidebarToggle(theme: "dark" | "light") {
       ref={flightElRef}
       aria-hidden="true"
       data-fleet-mark-flight={flight.direction}
-      onAnimationEnd={(e) => { if (e.target === e.currentTarget) setFlight((cur) => (cur?.id === flight.id ? null : cur)); }}
+      onAnimationEnd={(e) => { if (e.target === e.currentTarget) finish(); }}
       className="fleet-mark-flight pointer-events-none fixed z-50"
-      style={{
-        left: flight.toX,
-        top: flight.toY,
-        width: flight.size,
-        height: flight.size,
-        "--dx": `${flight.fromX - flight.toX}px`,
-        "--dy": `${flight.fromY - flight.toY}px`,
-      } as CSSProperties}
+      style={flight.style}
     >
       <FleetMark theme={theme} className="h-full w-full" />
     </div>
   ) : null;
 
-  return { collapsed, toggle, collapse, context, overlay };
+  return { collapsed, toggle, context, overlay };
 }
 
 export function SidebarOpenButton() {
@@ -203,7 +137,7 @@ export function SidebarOpenButton() {
   if (!ctx || !ctx.collapsed) return null;
   return (
     <button
-      ref={ctx.registerHeaderButton}
+      ref={ctx.header.button}
       type="button"
       onClick={ctx.toggle}
       title="Open sidebar (Cmd+B)"
@@ -212,8 +146,20 @@ export function SidebarOpenButton() {
       data-sidebar-toggle="open"
       className={`fleet-press fleet-sidebar-toggle hidden md:inline-flex items-center justify-center rounded-lg p-1.5 cursor-pointer${ctx.flightHidden ? "" : " hover:bg-[var(--bg-hover)]"}`}
     >
-      <FleetMark theme={ctx.theme} svgRef={ctx.registerHeaderMark} className={`h-[23px] w-[23px] shrink-0${ctx.flightHidden ? " opacity-0" : ""}`} />
+      <FleetMark theme={ctx.theme} svgRef={ctx.header.mark} className={`h-[23px] w-[23px] shrink-0${ctx.flightHidden ? " opacity-0" : ""}`} />
     </button>
+  );
+}
+
+export function PageFrame({ title, subtle, children }: { title: string; subtle?: boolean; children: ReactNode }) {
+  return (
+    <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
+      <header className={`h-14 shrink-0 px-4 sm:px-7 border-b ${subtle ? "border-transparent" : "border-[var(--border-hairline)]"} flex items-center gap-2`}>
+        <SidebarOpenButton />
+        <h1 className={`font-semibold tracking-tight ${subtle ? "m-0 text-[15px] text-[var(--text-secondary)]" : "text-[16px] text-[var(--text-primary)]"}`}>{title}</h1>
+      </header>
+      {children}
+    </div>
   );
 }
 
@@ -239,15 +185,15 @@ export function usePresence(open: boolean, exitMs = 180): { mounted: boolean; st
   return { mounted, state };
 }
 
-export const Collapsible = ({ open, children, className = "" }: { open: boolean; children: ReactNode; className?: string }) => (
-  <div className={`fleet-collapse ${className}`} data-open={open ? "true" : "false"} inert={!open}><div className="fleet-collapse-inner">{children}</div></div>
+export const Collapsible = ({ open, children }: { open: boolean; children: ReactNode }) => (
+  <div className="fleet-collapse" data-open={open ? "true" : "false"} inert={!open}><div className="fleet-collapse-inner">{children}</div></div>
 );
 
 export const ShimmerText = ({ active = true, className = "", children }: { active?: boolean; className?: string; children: ReactNode }) => (
   <span className={[active && "fleet-shimmer", className].filter(Boolean).join(" ")}>{children}</span>
 );
 
-export function SegmentedControl<T extends string>({ options, value, onChange, size = "sm", ariaLabel }: { options: Array<{ value: T; label: ReactNode }>; value: T; onChange: (value: T) => void; size?: "xs" | "sm"; ariaLabel?: string }) {
+export function SegmentedControl<T extends string>({ options, value, onChange, ariaLabel }: { options: Array<{ value: T; label: ReactNode }>; value: T; onChange: (value: T) => void; ariaLabel: string }) {
   const containerRef = useRef<HTMLDivElement>(null), itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [thumb, setThumb] = useState({ left: 0, width: 0, ready: false });
   useLayoutEffect(() => {
@@ -256,20 +202,19 @@ export function SegmentedControl<T extends string>({ options, value, onChange, s
     if (!containerRef.current || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure); ro.observe(containerRef.current); return () => ro.disconnect();
   }, [value, options]);
-  const pad = size === "xs" ? "px-3 py-1 text-[12.5px]" : "px-3.5 py-1.5 text-[13px]";
   return (
     <div ref={containerRef} role="tablist" aria-label={ariaLabel} className="relative inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 select-none">
       {thumb.ready && <span aria-hidden="true" className="absolute top-0.5 bottom-0.5 rounded-[9px] bg-[var(--bg-segment-thumb)] shadow-[var(--shadow-card)] pointer-events-none" style={{ width: thumb.width, transform: `translateX(${thumb.left - 2}px)`, transition: "transform 240ms var(--ease-enter), width 240ms var(--ease-enter)" }} />}
       {options.map((opt) => {
         const active = opt.value === value;
-        return <button key={opt.value} ref={(el) => { itemRefs.current[opt.value] = el; }} type="button" role="tab" aria-selected={active} onClick={() => onChange(opt.value)} className={`relative z-10 inline-flex items-center gap-1.5 rounded-[9px] font-medium transition-colors duration-150 cursor-pointer ${pad} ${active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}>{opt.label}</button>;
+        return <button key={opt.value} ref={(el) => { itemRefs.current[opt.value] = el; }} type="button" role="tab" aria-selected={active} onClick={() => onChange(opt.value)} className={`relative z-10 inline-flex items-center gap-1.5 rounded-[9px] font-medium transition-colors duration-150 cursor-pointer px-3 py-1 text-[12.5px] ${active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}>{opt.label}</button>;
       })}
     </div>
   );
 }
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-type ButtonSize = "xs" | "sm" | "md";
+type ButtonSize = "xs" | "sm";
 type Tone = "neutral" | "ok" | "warn" | "danger" | "info" | "brand";
 const BTN_V: Record<ButtonVariant, string> = {
   primary: "bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] border border-transparent",
@@ -277,7 +222,7 @@ const BTN_V: Record<ButtonVariant, string> = {
   ghost: "bg-transparent text-[var(--text-secondary)] border border-transparent hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
   danger: "bg-transparent text-[var(--danger)] border border-[var(--border-subtle)] hover:bg-[var(--danger-soft)] hover:border-transparent",
 };
-const BTN_S: Record<ButtonSize, string> = { xs: "h-8 px-3 text-[13px] rounded-lg gap-1.5", sm: "h-9 px-3.5 text-[13.5px] rounded-lg gap-2", md: "h-10 px-4 text-[14px] rounded-xl gap-2" };
+const BTN_S: Record<ButtonSize, string> = { xs: "h-8 px-3 text-[13px] rounded-lg gap-1.5", sm: "h-9 px-3.5 text-[13.5px] rounded-lg gap-2" };
 const BADGE_T: Record<Tone, string> = { neutral: "bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]", ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-transparent", warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-transparent", danger: "bg-[var(--danger-soft)] text-[var(--danger)] border-transparent", info: "bg-[var(--info-soft)] text-[var(--info)] border-transparent", brand: "bg-[var(--brand-soft)] text-[var(--brand)] border-[var(--brand-border)]" };
 const DOT_T: Record<Tone, string> = { neutral: "bg-[var(--text-muted)]", ok: "bg-[var(--ok)]", warn: "bg-[var(--warn)]", danger: "bg-[var(--danger)]", info: "bg-[var(--info)]", brand: "bg-[var(--brand)]" };
 const FIELD_BASE = "rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors";

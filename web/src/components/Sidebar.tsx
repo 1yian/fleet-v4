@@ -65,7 +65,7 @@ export function DesktopSidebar({ collapsed, ...props }: Props & { collapsed: boo
   useEffect(() => { const u = () => setMaxWidth(viewportMax()); window.addEventListener("resize", u); return () => window.removeEventListener("resize", u); }, []);
   useEffect(() => { if (!resizing) try { localStorage.setItem(WIDTH_KEY, String(preferredWidth)); } catch {} }, [preferredWidth, resizing]);
   return (
-    <div ref={sidebarToggle?.registerShell} className="fleet-sidebar-shell relative hidden md:flex h-full shrink-0" data-collapsed={collapsed} data-resizing={resizing} inert={collapsed} style={{ "--sidebar-width": `${width}px` } as CSSProperties}>
+    <div ref={sidebarToggle?.shell} className="fleet-sidebar-shell relative hidden md:flex h-full shrink-0" data-collapsed={collapsed} data-resizing={resizing} inert={collapsed} style={{ "--sidebar-width": `${width}px` } as CSSProperties}>
       <Sidebar {...props} />
       <div role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin={MIN_WIDTH} aria-valuemax={maxWidth} aria-valuenow={width} aria-valuetext={`${width} pixels`} tabIndex={0} title="Drag to resize; double-click to reset" className="fleet-sidebar-handle absolute inset-y-0 right-0 w-2 touch-none cursor-col-resize"
         onPointerDown={(e) => { if (e.button !== 0 || drag.current) return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = { pointerId: e.pointerId, x: e.clientX, width }; setResizing(true); }}
@@ -106,7 +106,7 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
     <aside className="fleet-sidebar w-[min(260px,90vw)] shrink-0 h-full overflow-hidden bg-[var(--bg-sidebar)] flex flex-col select-none">
       <div className="h-14 shrink-0 px-3 flex items-center justify-between gap-1">
         <button
-          ref={mobile ? undefined : sidebarToggle?.registerSidebarButton}
+          ref={mobile ? undefined : sidebarToggle?.sidebar.button}
           type="button"
           onClick={mobile ? () => onSelect({ kind: "chat", mateId: "firstmate" }) : onCollapse}
           title={mobile ? undefined : "Close sidebar (Cmd+B)"}
@@ -115,7 +115,7 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
           data-sidebar-toggle={mobile ? undefined : "close"}
           className={`fleet-press fleet-sidebar-toggle flex items-center gap-2 rounded-lg px-1.5 py-1 text-left cursor-pointer${!mobile && sidebarToggle?.flightHidden ? "" : " hover:bg-[var(--bg-hover)]"}`}
         >
-          <FleetMark theme={theme} svgRef={mobile ? undefined : sidebarToggle?.registerSidebarMark} className={`h-[23px] w-[23px] shrink-0${!mobile && sidebarToggle?.flightHidden ? " opacity-0" : ""}`} />
+          <FleetMark theme={theme} svgRef={mobile ? undefined : sidebarToggle?.sidebar.mark} className={`h-[23px] w-[23px] shrink-0${!mobile && sidebarToggle?.flightHidden ? " opacity-0" : ""}`} />
           <span className="fleet-brand-wordmark text-[15px] font-semibold tracking-tight text-[var(--text-primary)] [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
         </button>
         <div className="flex items-center gap-1">

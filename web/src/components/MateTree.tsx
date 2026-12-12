@@ -105,7 +105,7 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, vie
       const prerequisite = rail?.incoming ? needs[0]! : undefined;
       const waiting = prerequisite ? (prerequisite.problem ? `Blocked by ${prerequisite.title} (${prerequisite.problem})` : `Starts after ${prerequisite.title}`) : null;
       const detail = prerequisite?.problem ? waiting : null;
-      const tooltip = [card.id, n.title, CARD_STATUS_LABELS[status], card.host ? hostLabel(card.host) : null, waiting, detail !== waiting ? detail : null].filter(Boolean).join(" · ");
+      const tooltip = [card.id, n.title, CARD_STATUS_LABELS[status], card.host ? hostLabel(card.host) : null, waiting].filter(Boolean).join(" · ");
       return (
         <li key={n.key} data-card-id={card.id} className={`relative flex flex-col ${isClosed(card) ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]"}`}>
           <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : ""}`}>
@@ -119,11 +119,9 @@ export const MateTree = memo(function MateTree({ lanes, cards, repos, hosts, vie
                 {waiting && waiting !== detail && <span className="sr-only">{waiting}</span>}
               </span>
             </button>
-            {!!n.children.length && toggleBtn(n, expanded)}
           </div>
           {rail && <DependencyRail rail={rail} />}
           {!prerequisite && !!needs.length && <RelatedBadge needs={needs} onSelect={onSelect} />}
-          {renderChildren(n, expanded)}
         </li>
       );
     }

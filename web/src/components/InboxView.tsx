@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Check,
   CheckCircle2,
@@ -17,9 +17,9 @@ import {
 import { quickResolveAction } from "../../../src/board/quickResolve.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { DeferringCards } from "../deferralLock.ts";
-import type { CaptainAnswer, Card, InboxRowIcon } from "../types.ts";
+import type { Card, InboxRowIcon } from "../types.ts";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
-import { SegmentedControl, SidebarOpenButton, usePresence } from "./ui.tsx";
+import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
 
 const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
   approve: Check,
@@ -37,28 +37,11 @@ function formatUpdatedAgo(updatedAt: number, now: number): string {
   return hrs === 1 ? "Updated 1 hour ago" : `Updated ${hrs} hours ago`;
 }
 
-function rowSummary(card: Card): string {
-  const uiSummary = card.cardUi?.summary?.trim();
-  if (uiSummary) return uiSummary;
-  const steps = card.cardUi?.todo?.steps ?? [];
-  if (steps.length > 0) return steps.join(" ");
-  return card.body.trim();
-}
-
-function RowPillIcon({ icon }: { icon?: InboxRowIcon }) {
-  if (!icon) return null;
-  const Glyph = ROW_ICON_GLYPHS[icon];
-  return <Glyph aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />;
-}
-
-function CountChip({ count }: { count: number }) {
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--inbox-chip-bg)] px-1.5 py-[1px] text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
-      <Paperclip aria-hidden className="h-2.5 w-2.5 shrink-0" />
-      {count}
-    </span>
-  );
-}
+type InboxActions = Required<Pick<ComponentProps<typeof DecisionCardSurface>,
+  "onResolve" | "onSnooze" | "onUnsnooze" | "onUiStateChange" | "onOpenCard"
+>>;
+type Popover = "snooze" | "menu";
+const promptKey = (card: Card) => card.cardUi?.promptId ?? card.id;
 
 function TitleWithDot({ title, showDot }: { title: string; showDot: boolean }) {
   if (!showDot) return <>{title}</>;
@@ -75,37 +58,19 @@ function TitleWithDot({ title, showDot }: { title: string; showDot: boolean }) {
   );
 }
 
-function InboxRow({
-  card,
-  snoozedTab,
-  visible,
-  first,
-  last,
-  isExpanded,
-  openPopover,
-  onToggleExpand,
-  onTogglePopover,
-  onResolve,
-  onSnooze,
-  onUnsnooze,
-  onUiStateChange,
-  onOpenCard,
-}: {
+function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopover, onToggleExpand, onTogglePopover, actions }: {
   card: Card;
   snoozedTab: boolean;
   visible: boolean;
   first: boolean;
   last: boolean;
   isExpanded: boolean;
-  openPopover: "snooze" | "menu" | null;
+  openPopover: Popover | null;
   onToggleExpand: () => void;
-  onTogglePopover: (kind: "snooze" | "menu" | null) => void;
-  onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
-  onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
-  onUnsnooze: (cardId: string) => Promise<void>;
-  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
-  onOpenCard: (cardId: string) => void;
+  onTogglePopover: (kind: Popover | null) => void;
+  actions: InboxActions;
 }) {
+  const { onResolve, onSnooze, onUnsnooze, onOpenCard } = actions;
   const headingId = useId();
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null), [mounted, setMounted] = useState(false), [feedbackPending, setFeedbackPending] = useState(false);
@@ -139,7 +104,10 @@ function InboxRow({
   const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading;
   const eligibleAction = quickResolveAction(card.cardUi);
   const quickAction = snoozedTab || hasDraft || feedbackPending ? null : eligibleAction;
-  const summary = rowSummary(card);
+  const icon = snoozedTab || quickAction !== eligibleAction ? undefined : card.cardUi?.rowIcon;
+  const Glyph = icon && ROW_ICON_GLYPHS[icon];
+  const steps = card.cardUi?.todo?.steps;
+  const summary = card.cardUi?.summary?.trim() || (steps?.length ? steps.join(" ") : card.body.trim());
   const chipCount = card.attachments.length + (card.prUrl ? 1 : 0) + (card.cardUi?.todo?.secretLink ? 1 : 0);
 
   const run = async (action: () => Promise<void>, failure: string) => {
@@ -168,6 +136,46 @@ function InboxRow({
     return run(() => onUnsnooze(card.id), "Could not bring that card back. Try again.");
   };
 
+  const toggleRow = () => {
+    onTogglePopover(null);
+    onToggleExpand();
+  };
+
+  const trigger = (kind: Popover, label: string, Icon: typeof Moon) => {
+    const snooze = kind === "snooze", bringBack = snooze && snoozedTab;
+    const open = openPopover === kind;
+    return (
+      <button
+        ref={snooze ? snoozeTriggerRef : menuTriggerRef}
+        type="button"
+        disabled={busy || (snooze && deferring)}
+        title={label}
+        aria-label={label}
+        aria-expanded={bringBack ? undefined : open}
+        onClick={() => bringBack ? void runUnsnooze() : onTogglePopover(open ? null : kind)}
+        className={`fleet-press inline-grid size-[38px] sm:size-8 place-items-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer ${open ? "bg-[var(--bg-hover)] text-[var(--text-primary)]" : ""}`}
+      >
+        <Icon aria-hidden className="h-4 w-4" />
+        {snooze && <span className="sr-only">{label}</span>}
+      </button>
+    );
+  };
+
+  const itemClass = "fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer";
+  const popover = (kind: Popover, content: () => ReactNode) => {
+    const presence = kind === "snooze" ? snoozePresence : menuPresence;
+    return presence.mounted && (
+      <div
+        data-state={presence.state}
+        inert={openPopover !== kind}
+        className={`fleet-popover absolute right-0 top-10 z-30 ${kind === "snooze" ? "w-56" : "w-52"} rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5`}
+        style={{ boxShadow: "var(--shadow-popover)" }}
+      >
+        {content()}
+      </div>
+    );
+  };
+
   return (
     <article
       aria-labelledby={headingId}
@@ -181,16 +189,11 @@ function InboxRow({
           role="button"
           tabIndex={0}
           aria-expanded={isExpanded}
-          onClick={() => {
-            onTogglePopover(null);
-            onToggleExpand();
-          }}
+          onClick={toggleRow}
           onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              onTogglePopover(null);
-              onToggleExpand();
-            }
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            toggleRow();
           }}
           className="min-w-0 flex-1 text-left cursor-pointer rounded-md focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
         >
@@ -202,7 +205,10 @@ function InboxRow({
           )}
           {!isExpanded && chipCount > 0 && (
             <div className="mt-1.5">
-              <CountChip count={chipCount} />
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--inbox-chip-bg)] px-1.5 py-[1px] text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                <Paperclip aria-hidden className="h-2.5 w-2.5 shrink-0" />
+                {chipCount}
+              </span>
             </div>
           )}
         </div>
@@ -229,97 +235,36 @@ function InboxRow({
                 }}
                 className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50 cursor-pointer"
               >
-                <RowPillIcon icon={snoozedTab || quickAction !== eligibleAction ? undefined : card.cardUi?.rowIcon} />
+                {Glyph && <Glyph aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />}
                 <span className="truncate">{quickAction ? quickAction.label : "Open"}</span>
               </button>
 
               <div className="inline-flex items-center gap-0.5">
-                <button
-                  ref={snoozeTriggerRef}
-                  type="button"
-                  disabled={busy || deferring}
-                  title={snoozedTab ? "Bring back now" : "Not now"}
-                  aria-label={snoozedTab ? "Bring back now" : "Not now"}
-                  aria-expanded={snoozedTab ? undefined : openPopover === "snooze"}
-                  onClick={() => {
-                    if (snoozedTab) void runUnsnooze();
-                    else onTogglePopover(openPopover === "snooze" ? null : "snooze");
-                  }}
-                  className={`fleet-press inline-grid size-[38px] sm:size-8 place-items-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer ${openPopover === "snooze" ? "bg-[var(--bg-hover)] text-[var(--text-primary)]" : ""}`}
-                >
-                  {snoozedTab ? <RotateCcw aria-hidden className="h-4 w-4" /> : <Moon aria-hidden className="h-4 w-4" />}
-                  <span className="sr-only">{snoozedTab ? "Bring back now" : "Not now"}</span>
-                </button>
-
-                <button
-                  ref={menuTriggerRef}
-                  type="button"
-                  disabled={busy}
-                  title="More actions"
-                  aria-label="More actions"
-                  aria-expanded={openPopover === "menu"}
-                  onClick={() => onTogglePopover(openPopover === "menu" ? null : "menu")}
-                  className={`fleet-press inline-grid size-[38px] sm:size-8 place-items-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer ${openPopover === "menu" ? "bg-[var(--bg-hover)] text-[var(--text-primary)]" : ""}`}
-                >
-                  <MoreVertical aria-hidden className="h-4 w-4" />
-                </button>
+                {trigger("snooze", snoozedTab ? "Bring back now" : "Not now", snoozedTab ? RotateCcw : Moon)}
+                {trigger("menu", "More actions", MoreVertical)}
               </div>
 
-              {snoozePresence.mounted && (
-                <div
-                  data-state={snoozePresence.state}
-                  inert={openPopover !== "snooze"}
-                  className="fleet-popover absolute right-0 top-10 z-30 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5"
-                  style={{ boxShadow: "var(--shadow-popover)" }}
-                >
-                  <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">Deferral only - keeps card held, wakes no agent</div>
-                  {SNOOZE_PRESETS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      disabled={deferring}
-                      onClick={() => void runSnooze(p.durationMs(), p.reason)}
-                      className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {popover("snooze", () => <>
+                <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">Deferral only - keeps card held, wakes no agent</div>
+                {SNOOZE_PRESETS.map((p) => (
+                  <button key={p.label} type="button" disabled={deferring} className={itemClass} onClick={() => void runSnooze(p.durationMs(), p.reason)}>
+                    {p.label}
+                  </button>
+                ))}
+              </>)}
 
-              {menuPresence.mounted && (
-                <div
-                  data-state={menuPresence.state}
-                  inert={openPopover !== "menu"}
-                  className="fleet-popover absolute right-0 top-10 z-30 w-52 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5"
-                  style={{ boxShadow: "var(--shadow-popover)" }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onTogglePopover(null);
-                      onOpenCard(card.id);
-                    }}
-                    className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                  >
-                    Details
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || deferring}
-                    onClick={() => {
-                      if (snoozedTab) void runUnsnooze();
-                      else {
-                        snoozeTriggerRef.current?.focus();
-                        onTogglePopover("snooze");
-                      }
-                    }}
-                    className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                  >
-                    {snoozedTab ? "Bring back now" : "Snooze"}
-                  </button>
-                </div>
-              )}
+              {popover("menu", () => <>
+                <button type="button" className={itemClass} onClick={() => { onTogglePopover(null); onOpenCard(card.id); }}>
+                  Details
+                </button>
+                <button type="button" className={itemClass} disabled={busy || deferring} onClick={() => {
+                  if (snoozedTab) return void runUnsnooze();
+                  snoozeTriggerRef.current?.focus();
+                  onTogglePopover("snooze");
+                }}>
+                  {snoozedTab ? "Bring back now" : "Snooze"}
+                </button>
+              </>)}
             </>
           )}
         </div>
@@ -334,12 +279,10 @@ function InboxRow({
             hidden={!isExpanded}
             onFeedbackPendingChange={setFeedbackPending}
             card={card}
-            onResolve={onResolve}
+            {...actions}
             deferBusy={busy}
             onSnooze={(_cardId, durationMs, reason) => runSnooze(durationMs, reason)}
-            onUnsnooze={() => runUnsnooze()}
-            onUiStateChange={onUiStateChange}
-            onOpenCard={onOpenCard}
+            onUnsnooze={runUnsnooze}
           />
         </div>
       )}
@@ -347,53 +290,32 @@ function InboxRow({
   );
 }
 
-export function InboxView({
-  inbox,
-  snoozed,
-  updatedAt,
-  refreshFailed,
-  onRefresh,
-  onResolve,
-  onSnooze,
-  onUnsnooze,
-  onUiStateChange,
-  onOpenCard,
-}: {
+export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, onRefresh, ...actions }: InboxActions & {
   inbox: Card[];
   snoozed: Card[];
   updatedAt: number;
   refreshFailed: boolean;
   onRefresh: () => Promise<void>;
-  onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
-  onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
-  onUnsnooze: (cardId: string) => Promise<void>;
-  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
-  onOpenCard: (cardId: string) => void;
 }) {
   const [tab, setTab] = useState<"active" | "snoozed">("active");
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [openPopover, setOpenPopover] = useState<{ cardId: string; promptKey: string; kind: "snooze" | "menu" } | null>(null);
+  const [openPopover, setOpenPopover] = useState<{ cardId: string; promptKey: string; kind: Popover } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [now, setNow] = useState<number>(Date.now);
   const [refreshing, setRefreshing] = useState(false);
 
+  const list = tab === "active" ? inbox : snoozed;
   useEffect(() => {
-    const activeList = tab === "active" ? inbox : snoozed;
-    if (expandedId && !activeList.some((c) => c.id === expandedId)) setExpandedId(null);
-  }, [tab, inbox, snoozed, expandedId]);
-
-  useEffect(() => {
-    if (!openPopover) return;
-    const owner = (tab === "active" ? inbox : snoozed).find((c) => c.id === openPopover.cardId);
-    if (collapsed || !owner || (owner.cardUi?.promptId ?? owner.id) !== openPopover.promptKey) setOpenPopover(null);
-  }, [tab, inbox, snoozed, collapsed, openPopover]);
+    if (expandedId && !list.some((c) => c.id === expandedId)) setExpandedId(null);
+    if (openPopover && (collapsed || !list.some((c) => c.id === openPopover.cardId && promptKey(c) === openPopover.promptKey))) {
+      setOpenPopover(null);
+    }
+  }, [list, expandedId, collapsed, openPopover]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
-
-  const list = tab === "active" ? inbox : snoozed;
 
   const switchTab = (next: "active" | "snoozed") => {
     setTab(next);
@@ -414,41 +336,19 @@ export function InboxView({
   };
 
   return (
-    <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-14 shrink-0 px-4 sm:px-7 border-b border-transparent flex items-center gap-2">
-        <SidebarOpenButton />
-        <h1 className="m-0 text-[15px] font-semibold tracking-tight text-[var(--text-secondary)]">
-          Inbox
-        </h1>
-      </header>
+    <PageFrame title="Inbox" subtle>
       <div className="flex-1 overflow-y-auto px-4 sm:px-8 pt-1 sm:pt-3 pb-10">
         <div className="fleet-view-enter mx-auto max-w-[860px] space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-5">
             <h2 className="m-0 text-[25px] sm:text-[31px] font-bold leading-[1.2] tracking-[-0.028em] text-[var(--text-primary)]">
-              {inbox.length === 0 ? (
-                <>
-                  You&apos;re all caught up
-                  {snoozed.length > 0 && (
-                    <>
-                      , with <span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span>
-                    </>
-                  )}
-                  .
-                </>
-              ) : (
-                <>
-                  You have{" "}
-                  <span className="text-[var(--inbox-accent)]">
-                    {inbox.length} {inbox.length === 1 ? "card" : "cards"}
-                  </span>
-                  {snoozed.length > 0 && (
-                    <>
-                      {" "}and <span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span>
-                    </>
-                  )}
-                  <br className="hidden sm:inline" />
-                  <span className="sm:hidden"> </span>to catch up on.
-                </>
+              {inbox.length === 0 ? "You're all caught up" : (
+                <>You have{" "}<span className="text-[var(--inbox-accent)]">{inbox.length} {inbox.length === 1 ? "card" : "cards"}</span></>
+              )}
+              {snoozed.length > 0 && (
+                <>{inbox.length ? <>{" "}and </> : ", with "}<span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span></>
+              )}
+              {inbox.length === 0 ? "." : (
+                <><br className="hidden sm:inline" /><span className="sm:hidden"> </span>to catch up on.</>
               )}
             </h2>
 
@@ -471,7 +371,6 @@ export function InboxView({
               <nav aria-label="Inbox views">
                 <SegmentedControl
                   ariaLabel="Inbox views"
-                  size="xs"
                   value={tab}
                   onChange={switchTab}
                   options={[
@@ -507,13 +406,14 @@ export function InboxView({
               hidden={collapsed || list.length === 0}
               className="rounded-2xl border border-[var(--inbox-list-border)] bg-[var(--inbox-row-bg)] overflow-visible"
             >
-              {[...inbox.map((card) => ({ card, deferred: false })), ...snoozed.map((card) => ({ card, deferred: true }))].map(({ card, deferred }) => {
-                const inList = deferred === (tab === "snoozed");
-                const visible = inList && !collapsed;
-                const rowPopover = visible && openPopover?.cardId === card.id && openPopover.promptKey === (card.cardUi?.promptId ?? card.id) ? openPopover.kind : null;
+              {[...inbox, ...snoozed].map((card, index) => {
+                const key = promptKey(card);
+                const deferred = index >= inbox.length;
+                const visible = deferred === (tab === "snoozed") && !collapsed;
+                const rowPopover = visible && openPopover?.cardId === card.id && openPopover.promptKey === key ? openPopover.kind : null;
                 return (
                   <InboxRow
-                    key={card.cardUi?.promptId ?? card.id}
+                    key={key}
                     card={card}
                     snoozedTab={deferred}
                     visible={visible}
@@ -522,12 +422,8 @@ export function InboxView({
                     isExpanded={visible && expandedId === card.id}
                     openPopover={rowPopover}
                     onToggleExpand={() => setExpandedId((prev) => (prev === card.id ? null : card.id))}
-                    onTogglePopover={(kind) => setOpenPopover(kind ? { cardId: card.id, promptKey: card.cardUi?.promptId ?? card.id, kind } : null)}
-                    onResolve={onResolve}
-                    onSnooze={onSnooze}
-                    onUnsnooze={onUnsnooze}
-                    onUiStateChange={onUiStateChange}
-                    onOpenCard={onOpenCard}
+                    onTogglePopover={(kind) => setOpenPopover(kind ? { cardId: card.id, promptKey: key, kind } : null)}
+                    actions={actions}
                   />
                 );
               })}
@@ -556,6 +452,6 @@ export function InboxView({
           </section>
         </div>
       </div>
-    </div>
+    </PageFrame>
   );
 }
