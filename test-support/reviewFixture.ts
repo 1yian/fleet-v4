@@ -19,7 +19,12 @@ gate="$root/$id.git"
 case "$*" in
   status) if [ -f "$gate/registered" ]; then echo "  gate:  $gate"; else echo 'repo not initialized'; fi ;;
   'init --skip-user-skill')
-    [ ! -f "$root/init-kill" ] || kill -9 $PPID
+    if [ -f "$root/init-kill" ]; then
+      ( sleep 3; echo late >> "$root/late-writes" ) &
+      kill -9 $PPID
+      wait
+      exit 1
+    fi
     [ ! -f "$root/init-fails" ] || exit 1
     git init -q --bare "$gate"
     touch "$gate/hooks/post-receive"; chmod +x "$gate/hooks/post-receive"

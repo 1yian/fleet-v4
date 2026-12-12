@@ -37,7 +37,7 @@ import {
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult, type PeerDiscovery,
 } from "../runner/hosts.ts";
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
-import { prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
+import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../security/secretStore.ts";
@@ -146,7 +146,7 @@ export class FleetRuntime {
   private dreamingBusy = false; private lastStaleSweepAt = Date.now(); private lastAttachmentCleanup = 0;
   private backgroundTicks = new Set<Promise<void>>();
   private pollTimer: ReturnType<typeof setInterval> | null = null; private stopped = false; private draining = false;
-  private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve(); private readonly restoredReview = new Map<string, string>();
+  private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve(); private readonly restoredReview = new Map<string, string>(); private readonly activeTargets = new Map<string, ExecutionTarget>();
   private readonly chatLogDir: string; private readonly convMapPath: string; private readonly hostId: string;
 
   constructor(deps: {
@@ -1664,7 +1664,7 @@ export class FleetRuntime {
         const settled = await this.settleRename(card.id).catch(() => null);
         if (!settled) { await this.abortWorkerConversation(card.conversationId); this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); continue; }
         const { conversationId, branchName, worktreePath } = settled;
-        if (conversationId && branchName && worktreePath && (owner.sshTarget || existsSync(worktreePath)) && await restoreCheckpointCommit(owner, worktreePath, branchName).then(() => true, () => false)) {
+        if (conversationId && branchName && worktreePath && (owner.sshTarget || existsSync(worktreePath)) && await this.worktreeBelongs(owner, repo, worktreePath).then(() => restoreCheckpointCommit(owner, worktreePath, branchName)).then(() => true, () => false).then(() => true, () => false)) {
           resumable.push({ settled, repo, owner, conversationId, branchName, worktreePath, key });
           continue;
         }
@@ -1860,12 +1860,19 @@ export class FleetRuntime {
 
   private targetStale = (target: ExecutionTarget) => this.liveReviewKey(target.repoId, target.host.id) !== target.key;
 
-  private async saveManagedBranch(card: Card, target: ExecutionTarget | null) {
+  private worktreeBelongs(host: HostConfig, repo: RepoConfig, worktree: string) {
+    return assertWorktreeRepo(host, worktree, this.configStore.executionRepo(repo, host.id).path);
+  }
+
+  private async saveManagedBranch(card: Card, target: ExecutionTarget | null): Promise<boolean> {
     const canonical = card.project ? this.configStore.getRepo(card.project) : undefined;
-    if (!canonical || !card.host || !card.branchName || !card.worktreePath || !target || target.host.id !== card.host || this.targetStale(target)) return;
+    if (!canonical || !card.host || !card.branchName || !card.worktreePath) return true;
+    if (!target || target.host.id !== card.host || this.targetStale(target)) return false;
     const home = target.home, owner = target.host;
+    await this.worktreeBelongs(owner, canonical, card.worktreePath);
     if (home.id !== owner.id || !owner.sshTarget) await transferBranch({ host: owner, path: card.worktreePath }, { host: home, path: canonical.path }, card.branchName, `refs/fleet-managed/${card.id}`);
     else if (!(await runOnHost(home, `git update-ref ${shellQuote(`refs/fleet-managed/${card.id}`)} ${shellQuote(`refs/heads/${card.branchName}`)}`, { cwd: canonical.path })).ok) throw Error("Could not checkpoint the managed branch.");
+    return true;
   }
 
   private async checkpointWorkerFiles(card: Card, target: ExecutionTarget | null) {
@@ -1877,6 +1884,7 @@ export class FleetRuntime {
     }
     const host = target.host;
     if (!host.sshTarget && !existsSync(card.worktreePath)) return;
+    await this.worktreeBelongs(host, canonical, card.worktreePath);
     const note = await checkpointWorktree(host, card.worktreePath, card.branchName);
     if (note) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: note });
     await this.saveManagedBranch(card, target);
@@ -1949,7 +1957,7 @@ export class FleetRuntime {
       if (!placed) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
       const moved = !!placed.branchName && !placed.worktreePath, settled = await this.settleRename(placed.id, this.executionTarget(placed)) ?? placed; card = settled; workspace = settled;
       const host = this.configStore.getHost(card.host), repo = this.configStore.executionRepo(canonical, host.id), home = this.homeHost(canonical), reviewed = this.reviewKey(canonical, host);
-      checkpointTarget = { host, home, repoId: canonical.id, key: reviewed };
+      checkpointTarget = { host, home, repoId: canonical.id, key: reviewed }; this.activeTargets.set(card.id, checkpointTarget);
       const requeue = () => { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } };
       const managed = this.configStore.isManagedRepo(canonical);
       if (home.sshTarget && managed) await protectManagedCheckout(home, canonical.path);
@@ -1960,11 +1968,12 @@ export class FleetRuntime {
         if (this.targetStale(checkpointTarget)) { requeue(); return; }
         const refresh = await fetchOriginBase(canonical, home, managed);
         if (!refresh.ok) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(refresh.reason)}` });
-        const parent = card.branchFrom ? await this.settleRename(card.branchFrom, this.executionTarget(this.cards.get(card.branchFrom) ?? card)).catch(() => undefined) : null;
+        const parentCard = card.branchFrom ? this.cards.get(card.branchFrom) : undefined, parentBound = card.branchFrom ? this.activeTargets.get(card.branchFrom) ?? (parentCard ? this.executionTarget(parentCard) : null) : null;
+        const parent = card.branchFrom ? await this.settleRename(card.branchFrom, parentBound).catch(() => undefined) : null;
         if (parent === undefined) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); return; }
         if (card.branchFrom && !parent?.branchName) throw Error("Parent branch is unavailable.");
         const managedParent = parent?.host && (parent.host !== home.id || parent.host !== host.id);
-        if (managedParent && (parent.host === home.id || this.activeWorkers.has(parent.id))) await this.saveManagedBranch(parent, this.executionTarget(parent));
+        if (managedParent && (parent.host === home.id || this.activeWorkers.has(parent.id)) && !await this.saveManagedBranch(parent, parentBound)) throw Error("Parent branch snapshot could not be refreshed on its original machine.");
         const snapshotRef = async (id: string) => {
           const ref = `refs/fleet-managed/${id}`;
           return (await runOnHost(home, `git show-ref --verify --quiet ${shellQuote(ref)}`, { cwd: canonical.path })).ok ? ref : `refs/heads/fleet-managed/${id}`;
@@ -1999,7 +2008,7 @@ export class FleetRuntime {
         if (moved) await restoreCheckpointCommit(host, worktreePath, branchName);
         if (!prov.startupOk) { this.cards.hold(card.id, card.mate, { reason: `Startup script failed:\n${prov.startupLog}`, by: "system:runner" }); return; }
         renew(WORKER_ACTIVE_LEASE_MS, true);
-      } else if (!restored) await restoreCheckpointCommit(host, worktreePath, branchName);
+      } else if (!restored) { await this.worktreeBelongs(host, canonical, worktreePath); await restoreCheckpointCommit(host, worktreePath, branchName); }
 
       const targetUnchanged = () => {
         const live = this.cards.get(card.id);
@@ -2156,6 +2165,7 @@ export class FleetRuntime {
         else { this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: reason }); this.cards.queue(card.id); }
       }
     } finally {
+      this.activeTargets.delete(card.id);
       invalidate?.();
       stopMonitor?.();
       if (!workerConvKey && restored && card.conversationId && !this.stopped) await this.abortWorkerConversation(card.conversationId).catch(() => {});

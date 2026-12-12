@@ -113,11 +113,11 @@ if [ "$registered" = false ] || ! linked; then
     relink
   elif [ -n "$gate" ]; then
     relink
-    no-mistakes init --skip-user-skill >/dev/null 9>&- || fail_restoring 26
+    no-mistakes init --skip-user-skill >/dev/null || fail_restoring 26
   else
     git config --local --unset-all remote.no-mistakes.url
     git config --local --unset-all remote.no-mistakes.pushurl
-    no-mistakes init --skip-user-skill >/dev/null 9>&- || fail_restoring 26
+    no-mistakes init --skip-user-skill >/dev/null || fail_restoring 26
     inspect || fail_restoring 27
     relink
   fi
@@ -138,6 +138,11 @@ ${inspectGate}
 ${repair ? repairGate : "inspect && linked || exit 27"}
 if git rev-parse --verify HEAD >/dev/null 2>&1; then no-mistakes axi status >/dev/null || exit 28; fi`, path);
   return repair ? shareCheckoutSetup("review", { host, path }, check) : check();
+}
+
+export async function assertWorktreeRepo(host: HostConfig, worktree: string, checkout: string) {
+  const result = await runOnHost(host, `expected=$(git -C ${resolveRemotePathExpr(checkout)} rev-parse --path-format=absolute --git-common-dir) && actual=$(git -C ${resolveRemotePathExpr(worktree)} rev-parse --path-format=absolute --git-common-dir) && [ "$(cd "$expected" && pwd -P)" = "$(cd "$actual" && pwd -P)" ]`, { timeoutMs: 15_000 });
+  if (!result.ok) throw Error(failures[32]);
 }
 
 const SUPERSEDED = "The machine or project configuration changed during the review check. Run it again.";
