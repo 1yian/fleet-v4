@@ -1,9 +1,9 @@
 import { decisionActions } from "../../../src/board/decisionActions.ts";
-import { useContext, useEffect, useId, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useState } from "react";
 import { ArrowUpRight, CheckSquare, Clock, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip } from "lucide-react";
 import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
-import { useComposerDraft } from "../composerDrafts.ts";
+import { formEditValues, nextFormEditId, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
@@ -37,11 +37,13 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
-  const formEdits = draft.edits ?? {};
+  const formEdits = useMemo(() => formEditValues(draft.edits), [draft.edits]);
+  const formState = useMemo(() => ({ ...card.cardUi?.uiState, ...formEdits }), [card.cardUi?.uiState, formEdits]);
   const editForm = (patch: Record<string, unknown>) => {
-    composer.patch((d) => ({ edits: { ...d.edits, ...patch } }));
+    const id = nextFormEditId();
+    composer.patch((d) => ({ edits: { ...d.edits, ...Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, { value, id }])) } }));
     void onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined).then(() => composer.patch((d) => {
-      const outstanding = Object.fromEntries(Object.entries(d.edits ?? {}).filter(([key, value]) => !(key in patch) || JSON.stringify(value) !== JSON.stringify(patch[key])));
+      const outstanding = Object.fromEntries(Object.entries(d.edits ?? {}).filter(([key, edit]) => !(key in patch) || edit.id !== id));
       return { edits: Object.keys(outstanding).length ? outstanding : undefined };
     }), () => {});
   };
@@ -70,7 +72,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const feedbackPending = annotations.length > 0 || !!pinComposer;
   useEffect(() => { onFeedbackPendingChange?.(feedbackPending); }, [feedbackPending, onFeedbackPendingChange]);
 
-  const handleAction = async (actionId?: string, modalNote?: string) => {
+  const handleAction = async (actionId?: string) => {
     if (busy || draft.uploading) return;
     setBusy(true);
     try {
@@ -79,12 +81,12 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
         actionId,
         mode: "resolve",
         attachments: draft.files?.map((f) => f.id),
-        reply: modalNote || reply.trim() || undefined,
+        reply: reply.trim() || undefined,
         uiState: formEdits,
         ...(annotations.length ? { annotations } : {}),
       });
       cancelPin();
-      composer.patch(() => (modalNote === undefined ? { text: "", files: [], pins: undefined } : { pins: undefined }));
+      composer.patch(() => ({ text: "", files: [], pins: undefined }));
     } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
@@ -172,7 +174,10 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               review={review}
               openui={card.cardUi?.openui}
               canvas={card.cardUi?.canvas}
-              uiState={{ ...card.cardUi?.uiState, ...formEdits }}
+              uiState={formState}
+              stateControlled
+              reply={reply}
+              onReplyChange={(next) => composer.setDraft(next)}
               onStateChange={editForm}
               hidden={hidden}
               targetMateLabel={targetMateLabel}

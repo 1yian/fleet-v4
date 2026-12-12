@@ -4,7 +4,7 @@ import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, En
 import type { Attachment } from "../../../src/attachments.ts";
 import { api } from "../api.ts";
 import { publishStream } from "../liveStream.ts";
-import { useComposerDraft } from "../composerDrafts.ts";
+import { formEditValues, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { ChatView } from "./ChatView.tsx";
 import { DecisionCardSurface, decisionDraftKey } from "./DecisionCardSurface.tsx";
@@ -235,7 +235,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   const handleSend = useCallback(async (text: string, attachments?: string[]) => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
-    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, edits) : await api.sendCardMessage(cardId, text, attachments);
+    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, formEditValues(edits)) : await api.sendCardMessage(cardId, text, attachments);
     if (promptId) clearDecisionDraft(() => ({ pins: undefined, edits: undefined }));
     if (res) setCard(res.card);
     await onRefresh();
@@ -273,7 +273,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
           openui={card.cardUi.openui}
           canvas={card.cardUi.canvas}
           uiState={card.cardUi.uiState}
-          onStateChange={(p) => void onUiStateChange(card.id, p)}
+          onStateChange={(p) => void onUiStateChange(card.id, p).catch(() => {})}
           annotatable={isOpen}
           targetMateLabel={card.id}
           title={card.title}

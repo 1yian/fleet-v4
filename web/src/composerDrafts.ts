@@ -2,8 +2,11 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { Attachment } from "../../src/attachments.ts";
 import type { CanvasAnnotation } from "./types.ts";
 
+let formEditId = 0;
+export const nextFormEditId = () => ++formEditId;
+export const formEditValues = (edits: Draft["edits"]): Record<string, unknown> => Object.fromEntries(Object.entries(edits ?? {}).map(([key, edit]) => [key, edit.value]));
 export type DraftKey = `${"chat" | "card"}:${string}`;
-type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string; pins?: CanvasAnnotation[]; edits?: Record<string, unknown> };
+type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string; pins?: CanvasAnnotation[]; edits?: Record<string, { readonly value: unknown; readonly id: number }> };
 type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
 const storageKey = (key: DraftKey) => `fleet-composer-draft:${key}`;
 const storageKinds = ["sessionStorage", "localStorage"] as const;

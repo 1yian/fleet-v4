@@ -153,7 +153,7 @@ export function App() {
   };
   const handleSnoozeCard = (cardId: string, durationMs: number | null, reason: string) => lockDeferral(cardId, () => api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }));
   const handleUnsnoozeCard = (cardId: string) => lockDeferral(cardId, () => api.unsnoozeCard(cardId));
-  const handleCardUiState = async (cardId: string, patch: Record<string, unknown>, promptId?: string) => { await api.patchCardUiState(cardId, patch, promptId).catch(refreshBootstrap); };
+  const handleCardUiState = async (cardId: string, patch: Record<string, unknown>, promptId?: string) => { await api.patchCardUiState(cardId, patch, promptId).catch((error) => { void refreshBootstrap(); throw error; }); };
   const handleCreateLane = async (name: string) => {
     const id = await createLane(name);
     if (!id) return;

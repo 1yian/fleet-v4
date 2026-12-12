@@ -12,6 +12,8 @@ type StateProps = { uiState: UiState; onStateChange: (patch: UiState) => void };
 interface Props {
   openui?: string;
   canvas?: CanvasMeta;
+  reply?: string;
+  onReplyChange?: (next: string) => void;
   annotatable?: boolean;
   targetMateLabel?: string;
   title?: string;
@@ -20,7 +22,7 @@ interface Props {
 
 interface Decision {
   actions: readonly CardAction[];
-  onResolve?: (actionId: string | undefined, note: string) => Promise<void>;
+  onResolve?: (actionId?: string) => Promise<void>;
   onPinRequest: (pin: PendingPin) => void;
   onAnnotateModeChange: (next: boolean) => void;
 }
@@ -193,7 +195,7 @@ export function GenerativeUI({ uiState = {}, onStateChange, ...props }: Props & 
 }
 
 export function Visuals({
-  openui, canvas, uiState, onStateChange, annotatable = true, hidden = false,
+  openui, canvas, uiState, onStateChange, annotatable = true, hidden = false, reply, onReplyChange,
   targetMateLabel = "First Mate", title, onIterate, decision, review,
 }: Omit<Props, "onIterate"> & StateProps & { review: Review; hidden?: boolean } & (
   | { decision: Decision; onIterate?: undefined }
@@ -202,7 +204,9 @@ export function Visuals({
   const baseChannel = useId();
   const { pins, setPins, setFocusedPinId, inlineRevealPin, modalRevealPin, annotateMode, expanded, setExpanded, activeVersion } = review;
   const { composer, requestPin, cancelPin } = usePinComposer(review);
-  const [generalReply, setGeneralReply] = useState("");
+  const [localReply, setLocalReply] = useState("");
+  const generalReply = reply ?? localReply;
+  const setGeneralReply = (next: string) => { if (onReplyChange) onReplyChange(next); else setLocalReply(next); };
   const [busy, setBusy] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
   const inlineVisualsRef = useRef<HTMLDivElement>(null);
@@ -231,7 +235,7 @@ export function Visuals({
     setFeedbackSent(null);
     try {
       const note = generalReply.trim();
-      if (onResolve) await onResolve(actionId, note);
+      if (onResolve) await onResolve(actionId);
       else if (onIterate) await onIterate({ annotations: pins, reply: note || undefined, uiState });
       setPins([]);
       setGeneralReply("");

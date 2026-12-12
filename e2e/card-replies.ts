@@ -665,6 +665,67 @@ try {
   assert.equal((await patchForm(targetCard.id, { $target: "staging" }, targetCard.cardUi?.promptId)).status, 200);
   await page.clickText("main article button", targetLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${targetCard.id} `) && text.includes('Interactive state: {"$target":"staging"}')), "A saved edit is not replayed over the other tab's newer saved value");
+  const targetUi = (label: string) => ({
+    actions: [{ id: "confirm", label, effect: "approve" as const, style: "primary" as const, isDefault: true, declines: false }], uiState: { $target: "staging" },
+    openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',
+  });
+  const openDetail = async (title: string, label: string) => {
+    await page!.clickText(nav, "Inbox");
+    await page!.clickText("main article h3", title);
+    await page!.clickText("main article button", "Inspect");
+    await page!.waitForText(label);
+  };
+  const planPatches = (handler: string) => page!.eval(`(() => {
+    window.nativeFetch ??= window.fetch; const send = window.nativeFetch, handle = ${handler};
+    window.fetch = (url, init) => {
+      if (String(url).includes("/api/bootstrap")) { window.bootstrapsInFlight = (window.bootstrapsInFlight ?? 0) + 1; return send(url, init).finally(() => { window.bootstrapsInFlight -= 1; }); }
+      if (!String(url).endsWith("/ui-state") || init?.method !== "PATCH") return send(url, init);
+      return handle(send, url, init, JSON.parse(init.body)) ?? send(url, init);
+    };
+  })()`);
+  const deliveredState = (cardId: string, state: string) => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardId} `) && text.includes(`Interactive state: {"$target":"${state}"}`));
+  const failTitle = "Confirm the failover target", failLabel = "Confirm failover";
+  const failCard = fixture.runtime.cards.create({ mate: "firstmate", title: failTitle, body: "Confirm the failover target.", state: "held", holder: "captain", cardUi: targetUi(failLabel) });
+  await openDetail(failTitle, failLabel);
+  await planPatches(`() => { window.rejected = true; return Promise.resolve(new Response(JSON.stringify({ error: "save failed" }), { status: 500, headers: { "Content-Type": "application/json" } })); }`);
+  await page.clickText("main article button", "production");
+  await page.waitFor(`window.rejected === true`, "The form save is rejected");
+  await Bun.sleep(300);
+  await page.waitFor(`!window.bootstrapsInFlight`, "The page settles after the rejected save");
+  assert.equal(fixture.runtime.cards.get(failCard.id)?.cardUi?.uiState["$target"], "staging", "The rejected save never reached the card");
+  await page.clickText("main article button", failLabel);
+  await waitUntil(() => deliveredState(failCard.id, "production"), "A rejected form save stays an unsaved edit and travels with the decision");
+  const raceTitle = "Confirm the replica target", raceLabel = "Confirm replica";
+  const raceCard = fixture.runtime.cards.create({ mate: "firstmate", title: raceTitle, body: "Confirm the replica target.", state: "held", holder: "captain", cardUi: targetUi(raceLabel) });
+  await openDetail(raceTitle, raceLabel);
+  await planPatches(`(() => {
+    let first = true;
+    return (send, url, init, body) => {
+      if (window.holdUnsent) { window.held = (window.held ?? 0) + 1; return new Promise(() => {}); }
+      if (first && body.patch.$target === "production") { first = false; return send(url, init).then((response) => new Promise((resolve) => { window.releaseFirst = () => resolve(response); })); }
+    };
+  })()`);
+  await page.clickText("main article button", "production");
+  await waitUntil(() => fixture!.runtime.cards.get(raceCard.id)?.cardUi?.uiState["$target"] === "production", "The first save reaches the card");
+  await page.clickText("main article button", "staging");
+  await waitUntil(() => fixture!.runtime.cards.get(raceCard.id)?.cardUi?.uiState["$target"] === "staging", "The second save reaches the card");
+  await page.eval(`window.holdUnsent = true`);
+  await page.clickText("main article button", "production");
+  await page.waitFor(`window.held > 0`, "The last save is held before reaching the card");
+  await page.eval(`window.releaseFirst()`);
+  await Bun.sleep(300);
+  await page.clickText("main article button", raceLabel);
+  await waitUntil(() => deliveredState(raceCard.id, "production"), "A delayed response to an equal earlier value cannot retire the newest unsaved edit");
+  const noteTitle = "Confirm the archive target", noteLabel = "Confirm archive", cardNote = "Only if the backup is verified.", modalNote = `${cardNote} Page Dana first.`;
+  const noteCard = fixture.runtime.cards.create({ mate: "firstmate", title: noteTitle, body: "Confirm the archive target.", state: "held", holder: "captain", cardUi: targetUi(noteLabel) });
+  await openDetail(noteTitle, noteLabel);
+  await page.fill('input[aria-label="Decision reply"]', cardNote);
+  await page.clickText("main article button", "Expand");
+  await page.waitForSelector('[role="dialog"] [aria-label="Overall feedback note"]');
+  assert.equal(await page.eval(`document.querySelector('[role="dialog"] [aria-label="Overall feedback note"]').value`), cardNote, "The expanded visual shows the same decision reply as the card");
+  await page.fill('[role="dialog"] [aria-label="Overall feedback note"]', modalNote);
+  await page.clickText('[role="dialog"] button', noteLabel);
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${noteCard.id} `) && text.endsWith(modalNote)), "The card and the expanded visual share one decision reply");
   const oldPrompt = newVisual.cardUi?.promptId;
   assert.equal((await patchForm(detailCard.id, { note: "already-consumed" }, oldPrompt)).status, 400);
   const staleReply = { promptId: oldPrompt, reply: "Do not forward this stale answer." };
