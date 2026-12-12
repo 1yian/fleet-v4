@@ -26,7 +26,15 @@ Chromium on p620 sent the same ten-second synthetic English clip three times to 
 
 A separate CUDA phase measurement identified the RTX 3090, took 3.48 s to load and copy 2,242 MiB of weights to the GPU, and 0.45 s to create a session and decode. Model load dominated, not ffmpeg (0.04 s) or single-clip inference. The first Metal run before kernel caches had been exercised was slower (7.24 s direct; an earlier browser run was 8.80 s compared with repeats of 1.28 s and 0.79 s). These are single synthetic clip results, not accuracy benchmarks or guarantees for conversational speech.
 
-## Run the browser check
+## Dictate in chat
+
+On a phone, hold the microphone until **Release to send** appears, then speak and let go to send. If you reach the two-minute limit, Fleet stops listening and waits for you to release before sending. Cancel to discard the recording, even after the limit.
+
+On desktop, click the microphone to start. **Stop recording** or reaching the two-minute limit adds the transcript to your editable draft. **Send dictated message** stops recording and sends just the new transcript, leaving your existing draft and attachments in place. Both Local and Groq transcribe the finished clip; Fleet sends only the final text to chat.
+
+Run `bun run build:web && bun e2e/voice-gestures.ts` to check desktop and phone gestures in Chrome with a simulated microphone and a local Groq stand-in. No SSH, model download, or production API key is needed.
+
+## Run the transcription provider browser check
 
 Install `uv`, `curl`, `ffmpeg` and `perl` (Fleet uses it for a destination lock that serializes runtime setup, model transfer and deletion across SSH disconnects) on the local and SSH machines. Fleet creates a Python 3.12 environment under each machine's Fleet home (`voice/`, one directory per Fleet machine ID) on the first download. Internet access to Hugging Face and the runtime distribution is needed for setup. Browser recordings are POSTed to Fleet; the local provider pipes them to the selected machine without creating an audio file there. The hosted provider sends the recording to Groq. The mic stops after two minutes.
 

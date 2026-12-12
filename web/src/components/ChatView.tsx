@@ -6,7 +6,7 @@ import { serverNow, useMateStream } from "../liveStream.ts";
 import { api, UnconfirmedChatSend } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
 import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
-import { VoiceMic } from "./VoiceMic.tsx";
+import { VoiceMic, type VoiceMicHandle, type VoicePhase } from "./VoiceMic.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
 import type { CanvasAnnotation, CaptainAnswer, CaptainDecision, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, StructuredAction, VisualPayload } from "../types.ts";
 import { GenerativeUI } from "./GenerativeUI.tsx";
@@ -309,26 +309,36 @@ function MateReply({ streamKey, ...nav }: { streamKey: string } & FleetNav) {
 }
 
 function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: ChatProps["onSend"]; busy: boolean }; stopChat: () => void; onSubmit: () => void }) {
-  const { draft, setDraft, restoreCursor, restoreFailedSend } = composer, input = draft.text, [sendError, setSendError] = useState<string>(), textarea = useRef<HTMLTextAreaElement>(null);
+  const { draft, setDraft, restoreCursor, restoreFailedSend } = composer, [sendError, setSendError] = useState<string>(), textarea = useRef<HTMLTextAreaElement>(null);
+  const [voice, setVoice] = useState<VoicePhase>("idle"), voiceMic = useRef<VoiceMicHandle>(null);
+  const dictating = voice !== "idle", voiceSend = voice === "recording", input = draft.text;
   const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => { textarea.current = el; restoreCursor(el); }, [restoreCursor]);
   useEffect(() => { const el = textarea.current; if (!el || CSS.supports("field-sizing", "content")) return; el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; }, [input]);
-  const content = draft.files?.length ? "attachment" : input, action = composerAction(chat.busy, content), stopping = action === "stop";
-  return <form onSubmit={async (e) => {
-    e.preventDefault(); const trimmed = input.trim();
-    if ((!trimmed && !draft.files?.length) || draft.uploading || !setDraft("", draft, { files: [], error: undefined })) return;
+  const content = draft.files?.length ? "attachment" : draft.text;
+  const action = voiceSend ? "send" : composerAction(chat.busy, dictating ? "" : content), stopping = action === "stop";
+  const submit = async (text: string, files: string[] | undefined, restore: () => void) => {
     setSendError(undefined); onSubmit();
-    try { await chat.onSend(trimmed, draft.files?.map((f) => f.id)); } catch (err) {
-      restoreFailedSend(draft);
+    try { await chat.onSend(text, files); } catch (err) {
+      restore();
       setSendError(err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : "Message not sent. Your draft is ready to resend.");
     }
+  };
+  return <form onSubmit={(e) => {
+    e.preventDefault();
+    if (voiceSend) { voiceMic.current?.send(); return; }
+    if (dictating) return;
+    const trimmed = draft.text.trim();
+    if ((!trimmed && !draft.files?.length) || draft.uploading || !setDraft("", draft, { files: [], error: undefined })) return;
+    void submit(trimmed, draft.files?.map(f => f.id), () => restoreFailedSend(draft));
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
     {sendError && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError}</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
-    <textarea ref={attachTextarea} value={input} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (composerAction(chat.busy, content, "enter") === "send") e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={`Message ${chat.label}`} placeholder={`Message ${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
+    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (voiceSend || (!dictating && composerAction(chat.busy, content, "enter") === "send")) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={`Message ${chat.label}`} placeholder={`Message ${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
-      <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} /></div>
-      <button type={stopping ? "button" : "submit"} onClick={stopping ? stopChat : undefined} disabled={action === "none" || (!stopping && !!draft.uploading)} aria-label={stopping ? "Stop" : "Send message"} aria-keyshortcuts={stopping ? "Escape" : "Enter"} title={stopping ? "Stop (Esc)" : chat.busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"} className="fleet-press grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer">
+      <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={text => void submit(text, undefined, () => composer.appendTranscript(text))} /></div>
+      {voiceSend && chat.busy && <button type="button" onClick={stopChat} aria-label="Stop reply" title="Stop reply (Esc)" className="fleet-press grid size-11 sm:size-9 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"><span aria-hidden="true" className="size-3 rounded-[2px] bg-current" /></button>}
+      <button type={stopping ? "button" : "submit"} onClick={stopping ? stopChat : undefined} disabled={action === "none" || (!voiceSend && !stopping && !!draft.uploading)} aria-label={stopping ? "Stop" : voiceSend ? "Send dictated message" : "Send message"} aria-keyshortcuts={stopping ? "Escape" : "Enter"} title={stopping ? "Stop (Esc)" : voiceSend ? "Stop recording and send (Enter)" : chat.busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"} className="fleet-press grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer">
         <ArrowUp aria-hidden="true" className={`col-start-1 row-start-1 h-4.5 w-4.5 transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-0" : "opacity-100"}`} />
         <span aria-hidden="true" className={`col-start-1 row-start-1 h-3 w-3 rounded-[2px] bg-current transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-100" : "opacity-0"}`} />
       </button>
