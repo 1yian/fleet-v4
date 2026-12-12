@@ -1,4 +1,4 @@
-import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
@@ -332,25 +332,28 @@ class PreservePageAnchor extends Component<AnchorProps> {
   render() { return this.props.children; }
 }
 
+const SCROLL_END_TOLERANCE = 2;
+
 export function ChatView(p: ChatProps) {
   const streamKey = p.streamKey ?? p.mateId, composerKey = p.composerKey ?? `chat:${p.mateId}`;
   const busy = useMateStream(streamKey, (s) => !!s?.busy), streamStartedAt = useMateStream(streamKey, (s) => (s?.busy ? s.startedAt : undefined)), loadingEarlier = useRef(false), [scrolled, setScrolled] = useState(false), [showScrollBottom, setShowScrollBottom] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null), contentRef = useRef<HTMLDivElement>(null), chatRef = useRef<HTMLDivElement>(null), pinned = useRef(true), lastScrollTop = useRef(0), initialTail = useRef<string | undefined>(undefined);
-  const delivered: ChatMessage[] = [], pending: ChatMessage[] = [];
-  for (const msg of p.messages) (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
-  const decisionHandlers: DecisionHandlers = { onResolveCard: p.onResolveCard, onSnoozeCard: p.onSnoozeCard, onUnsnoozeCard: p.onUnsnoozeCard, onCardUiState: p.onCardUiState, onOpenCard: p.onOpenCard };
-  const { inlineByMessage, floating } = bindInlineDecisions({
-    mateId: p.mateId,
-    messages: delivered,
-    firstMessage: delivered[0] ?? p.messages[0],
-    previousReplyTs: p.previousReplyTs,
-    cards: p.cards ?? [],
-    captainDecisions: p.captainDecisions ?? [],
-  });
-  const decisions: DecisionRow[] = [
-    ...floating.map((d) => ({ ts: d.ts, element: renderDecisionCard(d, decisionHandlers) })),
-    ...(p.inlineItems ?? []),
-  ];
+  const { messages, mateId, cards, captainDecisions, previousReplyTs, inlineItems, onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
+  const { delivered, pending } = useMemo(() => {
+    const delivered: ChatMessage[] = [], pending: ChatMessage[] = [];
+    for (const msg of messages) (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
+    return { delivered, pending };
+  }, [messages, streamStartedAt]);
+  const decisionHandlers = useMemo<DecisionHandlers>(() => ({ onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard }), [onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
+  const firstMessage = delivered[0] ?? messages[0];
+  const { inlineByMessage, decisions } = useMemo(() => {
+    const { inlineByMessage, floating } = bindInlineDecisions({ mateId, messages: delivered, firstMessage, previousReplyTs, cards: cards ?? [], captainDecisions: captainDecisions ?? [] });
+    const decisions: DecisionRow[] = [
+      ...floating.map((d) => ({ ts: d.ts, element: renderDecisionCard(d, decisionHandlers) })),
+      ...(inlineItems ?? []),
+    ];
+    return { inlineByMessage, decisions };
+  }, [mateId, delivered, firstMessage, previousReplyTs, cards, captainDecisions, decisionHandlers, inlineItems]);
   const isEmpty = p.messages.length === 0 && !busy && !p.hasEarlier && decisions.length === 0;
   initialTail.current ??= delivered.at(-1)?.id;
   const scrollToBottom = useCallback(() => { pinned.current = true; setShowScrollBottom(false); const vp = scrollRef.current; if (vp) { vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; } }, []);
@@ -358,10 +361,12 @@ export function ChatView(p: ChatProps) {
     pinned.current = true; setShowScrollBottom(false);
     const vp = scrollRef.current, content = contentRef.current;
     if (!vp || !content) { setScrolled(false); return; }
-    const follow = () => { if (!pinned.current) return; vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; };
-    follow(); const ro = new ResizeObserver(follow); ro.observe(vp); ro.observe(content); return () => ro.disconnect();
-  }, [isEmpty]);
-  const { hasEarlier, onEarlier, mateId, historyHead } = p;
+    const follow = () => {
+      if (pinned.current && vp.scrollHeight - vp.clientHeight - vp.scrollTop > SCROLL_END_TOLERANCE) scrollToBottom();
+    };
+    scrollToBottom(); const ro = new ResizeObserver(follow); ro.observe(vp); ro.observe(content); return () => ro.disconnect();
+  }, [isEmpty, scrollToBottom]);
+  const { hasEarlier, onEarlier, historyHead } = p;
   const [failedPage, setFailedPage] = useState<{ load: ChatProps["onEarlier"]; head?: string }>();
   const earlierFailed = hasEarlier && failedPage?.load === onEarlier && failedPage?.head === historyHead && failedPage !== undefined;
   const loadEarlier = useCallback((retry = false) => {
@@ -421,13 +426,14 @@ export function ChatView(p: ChatProps) {
         )
       ) : <div ref={scrollRef} onScroll={() => {
         const el = scrollRef.current; if (!el) return;
-        setScrolled(el.scrollTop > 4); const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-        if (dist <= 1) pinned.current = true;
-        else if (el.scrollTop < lastScrollTop.current) pinned.current = false;
-        lastScrollTop.current = el.scrollTop;
-        if (el.scrollTop < 240 && (dist > 96 || !pinned.current)) loadEarlier();
+        const maxScroll = el.scrollHeight - el.clientHeight, top = Math.max(0, Math.min(el.scrollTop, maxScroll)), dist = maxScroll - top;
+        setScrolled(top > 4);
+        if (dist <= SCROLL_END_TOLERANCE) pinned.current = true;
+        else if (top < lastScrollTop.current) pinned.current = false;
+        lastScrollTop.current = top;
+        if (top < 240 && (dist > 96 || !pinned.current)) loadEarlier();
         setShowScrollBottom(!pinned.current);
-      }} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 sm:px-7 flex flex-col">
+      }} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
@@ -437,9 +443,11 @@ export function ChatView(p: ChatProps) {
           </ActivityTranscript>
           <div className="h-1" />
         </div>
+        <div className="sticky bottom-0 z-20 h-0 shrink-0 self-center">
+          <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
+        </div>
       </div>}
       <div className="relative w-full shrink-0">
-        {!isEmpty && <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} tabIndex={showScrollBottom ? 0 : -1} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-14 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>}
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>
       {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => void p.onSend(prompt)} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
