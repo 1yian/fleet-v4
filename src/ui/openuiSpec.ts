@@ -1,169 +1,100 @@
-import { createLibrary, createParser, defineComponent, reactive, type DefinedComponent, type ElementNode } from "@openuidev/react-lang";
+import { createLibrary, createParser, defineComponent, reactive, type ElementNode } from "@openuidev/react-lang";
 import { z } from "zod/v4";
 import { htmlText } from "./htmlText.ts";
 
 const s = z.string();
 const num = z.number();
 const bool = z.boolean();
-const anyNode = z.any();
-const nodeList = z.array(anyNode);
-const toneEnum = z.enum(["neutral", "info", "good", "warn", "bad", "brand"]);
-const sizeEnum = z.enum(["xs", "sm", "md", "lg", "xl"]);
+const nodeList = z.array(z.any());
+const tone = z.enum(["neutral", "info", "good", "warn", "bad", "brand"]).optional();
+const size = z.enum(["xs", "sm", "md", "lg", "xl"]).optional();
+const optionalText = s.optional();
+const optionalNumber = num.optional();
+const optionalFlag = bool.optional();
+const cell = z.union([s, num]);
+const choiceProps = { value: reactive(s), options: z.array(s), label: optionalText };
+
+function spec<T extends z.ZodRawShape>(description: string, fields: T) {
+  return { description, props: z.object(fields) } as const;
+}
 
 export const FLEET_OPENUI_SCHEMAS = {
-  Col: {
-    description: "Vertical stack container for composing page sections and blocks",
-    props: z.object({ children: nodeList, gap: num.optional(), align: z.enum(["start", "center", "end", "stretch"]).optional() }),
-  },
-  Row: {
-    description: "Horizontal flex row for side-by-side layout, headers, or badge strips",
-    props: z.object({ children: nodeList, gap: num.optional(), align: z.enum(["start", "center", "end", "baseline", "stretch"]).optional(), justify: z.enum(["start", "between", "end", "center"]).optional(), wrap: bool.optional() }),
-  },
-  Grid: {
-    description: "Responsive multi-column grid for cards, comparisons, or media tiles",
-    props: z.object({ children: nodeList, cols: num.optional(), gap: num.optional() }),
-  },
-  Card: {
-    description: "Bordered surface container grouping related content with optional title and subtitle",
-    props: z.object({ children: nodeList, title: s.optional(), subtitle: s.optional(), tone: toneEnum.optional() }),
-  },
-  Box: {
-    description: "Lightweight spacing, border, or background wrapper",
-    props: z.object({ children: nodeList, padding: num.optional(), border: bool.optional(), surface: z.enum(["transparent", "elevated", "surface", "soft"]).optional() }),
-  },
-  Divider: {
-    description: "Subtle horizontal separator line with optional label",
-    props: z.object({ label: s.optional() }),
-  },
-  Tabs: {
-    description: "Tabbed view container switching between TabItem panels",
-    props: z.object({ items: nodeList, defaultTab: s.optional() }),
-  },
-  TabItem: {
-    description: "Single tab panel inside Tabs",
-    props: z.object({ id: s, label: s, children: nodeList }),
-  },
-  Accordion: {
-    description: "Collapsible sections container for progressive disclosure",
-    props: z.object({ items: nodeList }),
-  },
-  AccordionItem: {
-    description: "Single collapsible section inside Accordion",
-    props: z.object({ title: s, subtitle: s.optional(), defaultOpen: bool.optional(), children: nodeList }),
-  },
-  Title: {
-    description: "Section or page heading",
-    props: z.object({ text: s, size: sizeEnum.optional() }),
-  },
-  Text: {
-    description: "Body text paragraph with optional tone and emphasis",
-    props: z.object({ text: s, size: sizeEnum.optional(), tone: z.enum(["primary", "secondary", "muted", "good", "warn", "bad", "brand"]).optional(), weight: z.enum(["normal", "medium", "semibold"]).optional() }),
-  },
-  Caption: {
-    description: "Compact muted metadata label",
-    props: z.object({ text: s }),
-  },
-  Badge: {
-    description: "Compact pill for status, category, or quick fact",
-    props: z.object({ label: s, tone: toneEnum.optional() }),
-  },
-  Callout: {
-    description: "Highlighted recommendation, warning, risk, or takeaway banner",
-    props: z.object({ title: s, body: s.optional(), tone: toneEnum.optional() }),
-  },
-  Markdown: {
-    description: "Formatted markdown prose block",
-    props: z.object({ content: s }),
-  },
-  List: {
-    description: "Structured list of ListItem rows",
-    props: z.object({ items: nodeList, ordered: bool.optional() }),
-  },
-  ListItem: {
-    description: "Single row in List with optional detail and badge",
-    props: z.object({ title: s, detail: s.optional(), badge: s.optional(), tone: toneEnum.optional() }),
-  },
-  Metrics: {
-    description: "Grid of KPI Metric tiles",
-    props: z.object({ items: nodeList, cols: num.optional() }),
-  },
-  Metric: {
-    description: "Single KPI tile inside Metrics or standalone",
-    props: z.object({ label: s, value: z.union([s, num]), delta: s.optional(), tone: toneEnum.optional() }),
-  },
-  Table: {
-    description: "Structured comparison or data table with optional client-side filter",
-    props: z.object({ columns: z.array(s), rows: z.array(z.array(z.union([s, num]))), searchable: bool.optional(), caption: s.optional() }),
-  },
-  Chart: {
-    description: "Native SVG data chart supporting bar, horizontal-bar, line, area, or donut",
-    props: z.object({
-      kind: z.enum(["bar", "horizontal", "line", "area", "donut"]),
-      title: s.optional(),
-      items: z.array(z.object({ label: s, value: num, max: num.optional(), display: s.optional(), tone: toneEnum.optional() })),
-    }),
-  },
-  Code: {
-    description: "Monospace code snippet with optional title and language label",
-    props: z.object({ code: s, language: s.optional(), title: s.optional() }),
-  },
-  Diff: {
-    description: "Color-coded unified git diff viewer",
-    props: z.object({ hunks: s, filename: s.optional() }),
-  },
-  Timeline: {
-    description: "Ordered sequence of milestones, steps, or rollout phases",
-    props: z.object({ items: nodeList }),
-  },
-  TimelineItem: {
-    description: "Single phase or milestone in Timeline",
-    props: z.object({ title: s, detail: s.optional(), status: z.enum(["done", "active", "pending", "blocked"]).optional(), meta: s.optional() }),
-  },
-  Image: {
-    description: "Visual screenshot or image preview (use real local attachment URLs or data URIs)",
-    props: z.object({ src: s, alt: s, caption: s.optional(), aspect: z.enum(["auto", "16:9", "4:3", "1:1"]).optional() }),
-  },
-  Video: {
-    description: "Playable video clip preview with native controls (use real local attachment URLs)",
-    props: z.object({ src: s, caption: s.optional() }),
-  },
-  Svg: {
-    description: "Inline SVG illustration or architecture diagram (provide complete <svg viewBox=...> markup)",
-    props: z.object({ markup: s, caption: s.optional(), height: num.optional() }),
-  },
-  OptionGroup: {
-    description: "Interactive grid of selectable option cards bound to a $variable",
-    props: z.object({
-      value: reactive(s),
-      options: z.array(z.object({ id: s, label: s, description: s.optional(), recommended: bool.optional(), badge: s.optional() })),
-      prompt: s.optional(),
-      cols: num.optional(),
-    }),
-  },
-  SegmentedControl: {
-    description: "Compact segmented toggle bound to a $variable for switching modes or filters",
-    props: z.object({ value: reactive(s), options: z.array(s), label: s.optional() }),
-  },
-  Checkbox: {
-    description: "Interactive checkbox bound to a boolean $variable",
-    props: z.object({ checked: reactive(bool), label: s, description: s.optional() }),
-  },
-  Slider: {
-    description: "Numeric range slider bound to a numeric $variable",
-    props: z.object({ value: reactive(num), min: num, max: num, step: num.optional(), label: s.optional(), unit: s.optional() }),
-  },
-  Select: {
-    description: "Dropdown selector bound to a string $variable",
-    props: z.object({ value: reactive(s), options: z.array(s), label: s.optional() }),
-  },
-  TextInput: {
-    description: "Single-line text field bound to a string $variable",
-    props: z.object({ value: reactive(s), label: s.optional(), placeholder: s.optional() }),
-  },
-  Button: {
-    description: "Interactive button executing an OpenUI action such as @Set, @Reset, or @ToAssistant",
-    props: z.object({ label: s, action: z.any().optional(), variant: z.enum(["primary", "secondary", "ghost", "danger"]).optional(), size: z.enum(["xs", "sm", "md"]).optional() }),
-  },
+  Col: spec("Vertical stack container for composing page sections and blocks", {
+    children: nodeList, gap: optionalNumber,
+    align: z.enum(["start", "center", "end", "stretch"]).optional(),
+  }),
+  Row: spec("Horizontal flex row for side-by-side layout, headers, or badge strips", {
+    children: nodeList, gap: optionalNumber,
+    align: z.enum(["start", "center", "end", "baseline", "stretch"]).optional(),
+    justify: z.enum(["start", "between", "end", "center"]).optional(), wrap: optionalFlag,
+  }),
+  Grid: spec("Responsive multi-column grid for cards, comparisons, or media tiles", { children: nodeList, cols: optionalNumber, gap: optionalNumber }),
+  Card: spec("Bordered surface container grouping related content with optional title and subtitle", {
+    children: nodeList, title: optionalText, subtitle: optionalText, tone,
+  }),
+  Box: spec("Lightweight spacing, border, or background wrapper", {
+    children: nodeList, padding: optionalNumber, border: optionalFlag,
+    surface: z.enum(["transparent", "elevated", "surface", "soft"]).optional(),
+  }),
+  Divider: spec("Subtle horizontal separator line with optional label", { label: optionalText }),
+  Tabs: spec("Tabbed view container switching between TabItem panels", { items: nodeList, defaultTab: optionalText }),
+  TabItem: spec("Single tab panel inside Tabs", { id: s, label: s, children: nodeList }),
+  Accordion: spec("Collapsible sections container for progressive disclosure", { items: nodeList }),
+  AccordionItem: spec("Single collapsible section inside Accordion", { title: s, subtitle: optionalText, defaultOpen: optionalFlag, children: nodeList }),
+  Title: spec("Section or page heading", { text: s, size }),
+  Text: spec("Body text paragraph with optional tone and emphasis", {
+    text: s, size,
+    tone: z.enum(["primary", "secondary", "muted", "good", "warn", "bad", "brand"]).optional(),
+    weight: z.enum(["normal", "medium", "semibold"]).optional(),
+  }),
+  Caption: spec("Compact muted metadata label", { text: s }),
+  Badge: spec("Compact pill for status, category, or quick fact", { label: s, tone }),
+  Callout: spec("Highlighted recommendation, warning, risk, or takeaway banner", { title: s, body: optionalText, tone }),
+  Markdown: spec("Formatted markdown prose block", { content: s }),
+  List: spec("Structured list of ListItem rows", { items: nodeList, ordered: optionalFlag }),
+  ListItem: spec("Single row in List with optional detail and badge", { title: s, detail: optionalText, badge: optionalText, tone }),
+  Metrics: spec("Grid of KPI Metric tiles", { items: nodeList, cols: optionalNumber }),
+  Metric: spec("Single KPI tile inside Metrics or standalone", { label: s, value: cell, delta: optionalText, tone }),
+  Table: spec("Structured comparison or data table with optional client-side filter", {
+    columns: z.array(s), rows: z.array(z.array(cell)), searchable: optionalFlag, caption: optionalText,
+  }),
+  Chart: spec("Native SVG data chart supporting bar, horizontal-bar, line, area, or donut", {
+    kind: z.enum(["bar", "horizontal", "line", "area", "donut"]),
+    title: optionalText,
+    items: z.array(z.object({ label: s, value: num, max: optionalNumber, display: optionalText, tone })),
+  }),
+  Code: spec("Monospace code snippet with optional title and language label", { code: s, language: optionalText, title: optionalText }),
+  Diff: spec("Color-coded unified git diff viewer", { hunks: s, filename: optionalText }),
+  Timeline: spec("Ordered sequence of milestones, steps, or rollout phases", { items: nodeList }),
+  TimelineItem: spec("Single phase or milestone in Timeline", {
+    title: s, detail: optionalText,
+    status: z.enum(["done", "active", "pending", "blocked"]).optional(), meta: optionalText,
+  }),
+  Image: spec("Visual screenshot or image preview (use real local attachment URLs or data URIs)", {
+    src: s, alt: s, caption: optionalText,
+    aspect: z.enum(["auto", "16:9", "4:3", "1:1"]).optional(),
+  }),
+  Video: spec("Playable video clip preview with native controls (use real local attachment URLs)", { src: s, caption: optionalText }),
+  Svg: spec("Inline SVG illustration or architecture diagram (provide complete <svg viewBox=...> markup)", {
+    markup: s, caption: optionalText, height: optionalNumber,
+  }),
+  OptionGroup: spec("Interactive grid of selectable option cards bound to a $variable", {
+    value: reactive(s),
+    options: z.array(z.object({ id: s, label: s, description: optionalText, recommended: optionalFlag, badge: optionalText })),
+    prompt: optionalText,
+    cols: optionalNumber,
+  }),
+  SegmentedControl: spec("Compact segmented toggle bound to a $variable for switching modes or filters", choiceProps),
+  Checkbox: spec("Interactive checkbox bound to a boolean $variable", { checked: reactive(bool), label: s, description: optionalText }),
+  Slider: spec("Numeric range slider bound to a numeric $variable", {
+    value: reactive(num), min: num, max: num, step: optionalNumber, label: optionalText, unit: optionalText,
+  }),
+  Select: spec("Dropdown selector bound to a string $variable", choiceProps),
+  TextInput: spec("Single-line text field bound to a string $variable", { value: reactive(s), label: optionalText, placeholder: optionalText }),
+  Button: spec("Interactive button executing an OpenUI action such as @Set, @Reset, or @ToAssistant", {
+    label: s, action: z.any().optional(),
+    variant: z.enum(["primary", "secondary", "ghost", "danger"]).optional(), size: z.enum(["xs", "sm", "md"]).optional(),
+  }),
 } as const;
 
 export type FleetOpenUiName = keyof typeof FLEET_OPENUI_SCHEMAS;
@@ -202,8 +133,8 @@ phases = Timeline([TimelineItem("Wave 1: TSX/HTML Canvas", "File-backed v1/v2 ar
 scope = Card([SegmentedControl($rollout, ["Wave 1 only", "Both waves"], "Delivery"), Checkbox($includeUiSdk, "Bundle @ui-sdk/core and @ui-sdk/react inside Canvas", "Enables drag-reorder, pan/zoom viewport, resize, and selection primitives.")], "Scope controls")`,
 ];
 
-const serverComponents: DefinedComponent[] = (Object.entries(FLEET_OPENUI_SCHEMAS) as Array<[FleetOpenUiName, (typeof FLEET_OPENUI_SCHEMAS)[FleetOpenUiName]]>).map(
-  ([name, def]) => defineComponent({ name, props: def.props, description: def.description, component: () => null }) as DefinedComponent,
+const serverComponents = Object.entries(FLEET_OPENUI_SCHEMAS).map(
+  ([name, schema]) => defineComponent<z.ZodObject>({ name, ...schema, component: () => null }),
 );
 
 export const serverOpenUiLibrary = createLibrary({
