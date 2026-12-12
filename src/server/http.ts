@@ -205,6 +205,12 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const diff = card.worktreePath ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", runtime.configStore.getHost(card.host ?? repo?.cloneHostId)) : null;
       return m[2] === "diff" ? json({ diff }) : json({ ...sum(), workerLogs: runtime.getWorkerLogs(id), diff });
     }],
+    ["POST", /^\/api\/cards\/([^/]+)\/messages$/u, async ({ req, m }) => {
+      const id = dec(m); if (!runtime.cards.get(id)) return notFound("Card not found");
+      const { text, attachments } = await readJson<{ text?: string; attachments?: string[] }>(req);
+      return json(await runtime.sendCardMessage(id, text ?? "", resolveAttachments(attachments)));
+    }],
+    ["POST", /^\/api\/cards\/([^/]+)\/stop$/u, async ({ m }) => { await runtime.stopCardWorker(dec(m)); return json({ ok: true }); }],
     ["POST", /^\/api\/cards\/([^/]+)\/reply$/u, async ({ req, m }) => {
       const id = dec(m); if (!runtime.cards.get(id)) return notFound("Card not found");
       const b = await readJson<{ text?: string; attachments?: string[] }>(req), attachments = resolveAttachments(b.attachments), text = attachedText(b.text ?? "", attachments);
