@@ -13,18 +13,10 @@ const TSX_TRANSPILER = new Bun.Transpiler({
 const ESM_SDK_MODULES: Record<string, string> = {
   "lucide-react": "node_modules/lucide-react/dist/esm/lucide-react.js",
   "@ui-sdk/core": "node_modules/@ui-sdk/core/dist/index.js",
-  "@ui-sdk/react/primitive": "node_modules/@ui-sdk/react/dist/primitive.js",
-  "@ui-sdk/react/tabs": "node_modules/@ui-sdk/react/dist/tabs.js",
-  "@ui-sdk/react/slider": "node_modules/@ui-sdk/react/dist/slider.js",
-  "@ui-sdk/react/select": "node_modules/@ui-sdk/react/dist/select.js",
-  "@ui-sdk/react/checkbox": "node_modules/@ui-sdk/react/dist/checkbox.js",
-  "@ui-sdk/react/switch": "node_modules/@ui-sdk/react/dist/switch.js",
-  "@ui-sdk/react/accordion": "node_modules/@ui-sdk/react/dist/accordion.js",
-  "@ui-sdk/react/collapsible": "node_modules/@ui-sdk/react/dist/collapsible.js",
-  "@ui-sdk/react/popover": "node_modules/@ui-sdk/react/dist/popover.js",
-  "@ui-sdk/react/resizable": "node_modules/@ui-sdk/react/dist/resizable.js",
-  "@ui-sdk/react/segmented-control": "node_modules/@ui-sdk/react/dist/segmented-control.js",
-  "@ui-sdk/react/combobox": "node_modules/@ui-sdk/react/dist/combobox.js",
+  ...Object.fromEntries([
+    "primitive", "tabs", "slider", "select", "checkbox", "switch", "accordion",
+    "collapsible", "popover", "resizable", "segmented-control", "combobox",
+  ].map((name) => [`@ui-sdk/react/${name}`, `node_modules/@ui-sdk/react/dist/${name}.js`])),
 };
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
@@ -48,15 +40,14 @@ export const { Children, Component, Fragment, Profiler, PureComponent, StrictMod
 export default ReactDOMClient;
 export const { createRoot, hydrateRoot } = ReactDOMClient;
 `, "utf8");
-      const esmEntries: Array<[string, string]> = [];
+      const allEntries: Array<[string, string]> = [["react", reactShim], ["react-dom/client", reactDomClientShim]];
       for (const [spec, rel] of Object.entries(ESM_SDK_MODULES)) {
         const abs = resolve(REPO_ROOT, rel);
         if (!existsSync(abs)) continue;
         const file = join(shimDir, `${spec.replace(/^@/u, "").replace(/\//gu, "__")}.js`);
         writeFileSync(file, `export * from ${JSON.stringify(abs)};\n`, "utf8");
-        esmEntries.push([spec, file]);
+        allEntries.push([spec, file]);
       }
-      const allEntries: Array<[string, string]> = [["react", reactShim], ["react-dom/client", reactDomClientShim], ...esmEntries];
       const res = await Bun.build({
         entrypoints: allEntries.map(([, p]) => p),
         root: shimDir,
@@ -145,7 +136,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   const managedInline = Boolean(channel && isInline && window.parent !== window);
   let mediaState = managedInline && params.get("mediaGate") === "1" ? "pending" : "active";
   const pendingPlays = [];
-  const pendingAutoplays = [];
+  const pendingAutoplays = new Set();
   let pins = [];
   let pointerDown = null;
   let suppressNextClick = false;
@@ -156,12 +147,12 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     if (nativePause) nativePause.call(media);
     else media.pause();
   };
-  const settleMediaStartup = (inactive) => {
-    if (mediaState !== "pending") return;
+  const setMediaInactive = (inactive) => {
     mediaState = inactive ? "inactive" : "active";
     const queued = pendingPlays.splice(0);
-    const autoplays = pendingAutoplays.splice(0);
-    if (mediaState === "inactive") {
+    const autoplays = [...pendingAutoplays];
+    pendingAutoplays.clear();
+    if (inactive) {
       document.querySelectorAll("video, audio").forEach(pauseNative);
       queued.forEach(({ media, reject }) => { pauseNative(media); reject(abortPlayError()); });
       autoplays.forEach(pauseNative);
@@ -195,8 +186,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
           entry.reject(abortPlayError());
         }
       }
-      const autoIdx = pendingAutoplays.indexOf(this);
-      if (autoIdx >= 0) pendingAutoplays.splice(autoIdx, 1);
+      pendingAutoplays.delete(this);
       return nativePause.call(this);
     };
   }
@@ -211,18 +201,18 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     emitAction: (label, detail) => post({ type: "fleet:action", label, detail }),
   };
 
-  const ring = document.createElement("div");
-  ring.id = "fleet-hover-ring";
-  const tag = document.createElement("div");
-  tag.id = "fleet-hover-tag";
-  ring.appendChild(tag);
-
-  const pinLayer = document.createElement("div");
-  pinLayer.id = "fleet-pin-layer";
+  const overlay = (id) => {
+    const el = document.createElement("div");
+    el.id = id;
+    return el;
+  };
+  const ring = overlay("fleet-hover-ring");
+  const tag = ring.appendChild(overlay("fleet-hover-tag"));
+  const pinLayer = overlay("fleet-pin-layer");
 
   const ensureOverlays = () => {
-    if (document.body && !ring.parentNode) document.body.appendChild(ring);
-    if (document.body && !pinLayer.parentNode) document.body.appendChild(pinLayer);
+    if (!ring.parentNode) document.body?.appendChild(ring);
+    if (!pinLayer.parentNode) document.body?.appendChild(pinLayer);
   };
 
   const cssPath = (el) => {
@@ -243,13 +233,14 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     return parts.join(" > ") || "body";
   };
 
+  const textOf = (el) => (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim();
   const targetLabel = (el) => {
     if (!el) return "Canvas";
     const sec = el.closest && el.closest("[data-section]");
     const secName = sec && sec.getAttribute("data-section");
     const heading = el.closest && el.closest("section,article,div")?.querySelector("h1,h2,h3,h4");
     const own = (el.getAttribute && (el.getAttribute("aria-label") || el.getAttribute("title"))) || "";
-    const txt = (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 60);
+    const txt = textOf(el).slice(0, 60);
     if (secName && txt && txt !== secName && !secName.includes(txt)) return secName + " · " + txt.slice(0, 36);
     return secName || own || (heading && heading.textContent?.trim().slice(0, 48)) || txt || el.tagName.toLowerCase();
   };
@@ -281,30 +272,29 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     if (!isInline || !document.body) return;
     const rootEl = document.getElementById("fleet-canvas-root");
     if (rootEl && rootEl.childElementCount === 0) return;
-    const htmlH = document.documentElement ? Math.ceil(document.documentElement.getBoundingClientRect().height) : 0;
-    const bodyH = document.body ? Math.ceil(document.body.getBoundingClientRect().height) : 0;
-    const bodyScrollH = document.body ? Math.ceil(document.body.scrollHeight) : 0;
-    const rootH = rootEl ? Math.ceil(rootEl.getBoundingClientRect().height + 32) : 0;
-    const height = Math.max(120, htmlH, bodyH, bodyScrollH, rootH);
-    const viewportHeight = window.innerHeight;
-    const viewportWidth = window.innerWidth;
+    const height = Math.max(120, Math.ceil(document.documentElement.getBoundingClientRect().height),
+      Math.ceil(document.body.getBoundingClientRect().height), Math.ceil(document.body.scrollHeight),
+      rootEl ? Math.ceil(rootEl.getBoundingClientRect().height + 32) : 0);
+    const { innerHeight: viewportHeight, innerWidth: viewportWidth } = window;
     const size = [height, viewportHeight, viewportWidth].join(":");
     if (size === lastSize) return;
     lastSize = size;
     post({ type: "fleet:resize", height, viewportHeight, viewportWidth });
   };
 
-  const isOverlay = (el) => !el || el === ring || el === tag || (pinLayer && pinLayer.contains(el));
   const isInteractive = (el) => {
     if (!el || !el.closest) return false;
     if (el.closest("button,a[href],input,select,textarea,option,optgroup,label,summary,video,audio,[contenteditable]:not([contenteditable='false']),[data-fleet-no-annotate]")) return true;
     const widget = el.closest("[role='button'],[role='checkbox'],[role='combobox'],[role='menuitem'],[role='menuitemcheckbox'],[role='menuitemradio'],[role='option'],[role='radio'],[role='switch'],[role='tab'],[role='slider'],[role='treeitem']");
     return Boolean(widget);
   };
-  const pickAnnotatable = (el) => {
-    if (!el || el.nodeType !== 1 || isOverlay(el) || el === document.documentElement || el === document.body) return null;
-    if (el.id === "fleet-canvas-root") return null;
-    return el;
+  const pickAnnotatable = (el, allowInteractive = false) => {
+    if (el?.nodeType !== 1 || el === ring || el === tag || pinLayer.contains(el)) return null;
+    if (el === document.documentElement || el === document.body || el.id === "fleet-canvas-root") return null;
+    return allowInteractive || !isInteractive(el) ? el : null;
+  };
+  const requestPin = (el, quote, clientX, clientY) => {
+    post({ type: "fleet:pin-request", targetLabel: targetLabel(el), selector: cssPath(el), quote, clientX, clientY });
   };
 
   document.addEventListener("pointerdown", (ev) => {
@@ -317,8 +307,8 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
   document.addEventListener("mousemove", (ev) => {
     if (!annotateMode) { ring.style.display = "none"; return; }
     ensureOverlays();
-    const el = pickAnnotatable(ev.target);
-    if (!el || (!ev.altKey && isInteractive(el))) { ring.style.display = "none"; return; }
+    const el = pickAnnotatable(ev.target, ev.altKey);
+    if (!el) { ring.style.display = "none"; return; }
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) { ring.style.display = "none"; return; }
     ring.style.display = "block";
@@ -335,28 +325,26 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     const sel = selObj?.toString().trim() || "";
     if (sel.length < 2) return;
     const el = pickAnnotatable(ev.target);
-    if (!el || isInteractive(el)) return;
+    if (!el) return;
     suppressNextClick = true;
     setTimeout(() => { suppressNextClick = false; }, 0);
     const rect = selObj && selObj.rangeCount > 0 ? selObj.getRangeAt(0).getBoundingClientRect() : null;
     const x = rect && rect.width > 0 ? rect.right : ev.clientX;
     const y = rect && rect.height > 0 ? rect.bottom : ev.clientY;
-    post({ type: "fleet:pin-request", targetLabel: targetLabel(el), selector: cssPath(el), quote: sel.slice(0, 180), clientX: x, clientY: y });
+    requestPin(el, sel.slice(0, 180), x, y);
   }, true);
 
   document.addEventListener("click", (ev) => {
     if (suppressNextClick) { suppressNextClick = false; return; }
     if (!annotateMode) return;
-    const el = pickAnnotatable(ev.target);
+    const el = pickAnnotatable(ev.target, ev.altKey);
     if (!el) return;
-    if (!ev.altKey && isInteractive(el)) return;
     const moved = pointerDown ? Math.hypot(ev.clientX - pointerDown.x, ev.clientY - pointerDown.y) : 0;
     const sel = window.getSelection()?.toString().trim() || "";
     if (moved > 6 && sel.length < 2) return;
     ev.preventDefault();
     ev.stopPropagation();
-    const snippet = sel || (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 140);
-    post({ type: "fleet:pin-request", targetLabel: targetLabel(el), selector: cssPath(el), quote: snippet, clientX: ev.clientX, clientY: ev.clientY });
+    requestPin(el, sel || textOf(el).slice(0, 140), ev.clientX, ev.clientY);
   }, true);
 
   document.addEventListener("change", (ev) => {
@@ -364,7 +352,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
     if (!el || !(el instanceof HTMLElement)) return;
     const key = el.getAttribute("data-fleet-state") || el.getAttribute("name");
     if (!key) return;
-    const val = el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio") ? (el.type === "checkbox" ? el.checked : el.value) : el.value;
+    const val = el instanceof HTMLInputElement && el.type === "checkbox" ? el.checked : el.value;
     window.fleetCanvas.setState({ [key]: val });
   }, true);
 
@@ -380,13 +368,7 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
       renderPins();
     }
     if (ev.source === window.parent && d.channel === channel && (d.type === "fleet:media-startup" || d.type === "fleet:media-inactive")) {
-      const nextInactive = d.inactive === true;
-      if (mediaState === "pending") {
-        settleMediaStartup(nextInactive);
-      } else {
-        mediaState = nextInactive ? "inactive" : "active";
-        if (mediaState === "inactive") document.querySelectorAll("video, audio").forEach(pauseNative);
-      }
+      setMediaInactive(d.inactive === true);
     }
     if (d.type === "fleet:pins" && Array.isArray(d.pins)) { pins = d.pins; renderPins(); }
     if (d.type === "fleet:scroll-pin" && d.selector) {
@@ -403,30 +385,26 @@ const FLEET_BRIDGE_JS = `<script id="fleet-canvas-bridge">
 
   window.addEventListener("scroll", renderPins, { passive: true });
   window.addEventListener("resize", () => { renderPins(); reportHeight(); });
-  window.addEventListener("load", () => { reportHeight(); renderPins(); });
-  document.addEventListener("DOMContentLoaded", () => { reportHeight(); renderPins(); post({ type: "fleet:ready" }); });
+  const refresh = () => { reportHeight(); renderPins(); };
+  window.addEventListener("load", refresh);
+  document.addEventListener("DOMContentLoaded", () => { refresh(); post({ type: "fleet:ready" }); });
   document.addEventListener("play", (ev) => {
     const media = ev.target;
     if (!(media instanceof HTMLMediaElement) || mediaState === "active") return;
     pauseNative(media);
-    if (mediaState === "pending" && !pendingAutoplays.includes(media)) pendingAutoplays.push(media);
+    if (mediaState === "pending") pendingAutoplays.add(media);
   }, true);
-  document.addEventListener("loadedmetadata", () => { reportHeight(); renderPins(); }, true);
-  if (typeof ResizeObserver !== "undefined") {
-    const ro = new ResizeObserver(() => { reportHeight(); renderPins(); });
-    const startRo = () => {
-      if (document.documentElement) ro.observe(document.documentElement);
-      if (document.body) ro.observe(document.body);
-      const rootEl = document.getElementById("fleet-canvas-root");
-      if (rootEl) ro.observe(rootEl);
-      reportHeight();
-    };
-    if (document.body) startRo(); else document.addEventListener("DOMContentLoaded", startRo);
-  } else if (document.body) {
+  document.addEventListener("loadedmetadata", refresh, true);
+  const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(refresh) : null;
+  const start = () => {
+    if (observer) {
+      for (const el of [document.documentElement, document.body, document.getElementById("fleet-canvas-root")]) {
+        if (el) observer.observe(el);
+      }
+    }
     reportHeight();
-  } else {
-    document.addEventListener("DOMContentLoaded", reportHeight);
-  }
+  };
+  if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
   window.__fleetReportHeight = reportHeight;
 })();
 </script>`;
