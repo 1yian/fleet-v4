@@ -140,7 +140,7 @@ export function App() {
   }, [refreshBootstrap, loadMateChat]);
 
   const handleSendChat = async (mateId: string, text: string, attachments?: string[]) => {
-    try { await api.sendChat(mateId, text, "steer", attachments); } finally { await Promise.all([loadMateChat(mateId), refreshBootstrap()]); }
+    try { await api.sendChat(mateId, text, "steer", attachments); } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
   const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => { await api.resolveCard(cardId, payload); await refreshBootstrap(); };

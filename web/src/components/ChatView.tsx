@@ -3,7 +3,7 @@ import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
-import { api } from "../api.ts";
+import { api, UnconfirmedChatSend } from "../api.ts";
 import { displayText } from "../../../src/attachments.ts";
 import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
 import { VoiceMic } from "./VoiceMic.tsx";
@@ -309,17 +309,20 @@ function MateReply({ streamKey, ...nav }: { streamKey: string } & FleetNav) {
 }
 
 function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: ChatProps["onSend"]; busy: boolean }; stopChat: () => void; onSubmit: () => void }) {
-  const { draft, setDraft, restoreCursor } = composer, input = draft.text, [sendFailed, setSendFailed] = useState(false), textarea = useRef<HTMLTextAreaElement>(null);
+  const { draft, setDraft, restoreCursor, restoreFailedSend } = composer, input = draft.text, [sendError, setSendError] = useState<string>(), textarea = useRef<HTMLTextAreaElement>(null);
   const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => { textarea.current = el; restoreCursor(el); }, [restoreCursor]);
   useEffect(() => { const el = textarea.current; if (!el || CSS.supports("field-sizing", "content")) return; el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; }, [input]);
   const content = draft.files?.length ? "attachment" : input, action = composerAction(chat.busy, content), stopping = action === "stop";
   return <form onSubmit={async (e) => {
     e.preventDefault(); const trimmed = input.trim();
     if ((!trimmed && !draft.files?.length) || draft.uploading || !setDraft("", draft, { files: [], error: undefined })) return;
-    setSendFailed(false); onSubmit();
-    try { await chat.onSend(trimmed, draft.files?.map((f) => f.id)); } catch { setSendFailed(true); }
+    setSendError(undefined); onSubmit();
+    try { await chat.onSend(trimmed, draft.files?.map((f) => f.id)); } catch (err) {
+      restoreFailedSend(draft);
+      setSendError(err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : "Message not sent. Your draft is ready to resend.");
+    }
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
-    {sendFailed && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">Chat request failed. Check the conversation before resending.</p>}
+    {sendError && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError}</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
     <textarea ref={attachTextarea} value={input} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (composerAction(chat.busy, content, "enter") === "send") e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={`Message ${chat.label}`} placeholder={`Message ${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">

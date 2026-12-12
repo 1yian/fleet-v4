@@ -167,9 +167,30 @@ try {
   assert(!laneText.includes("Lane configuration"), "Lane page must not render Lane configuration dashboard");
   assert(!laneText.includes("Open lane chat"), "Lane page must not render Open lane chat button");
 
-  await page.fill('textarea[placeholder="Message Frontend..."]', "Check lane composer flow");
+  const interruptNextSend = (path: string, afterSave: boolean) => page!.eval(`(() => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      if (url !== ${JSON.stringify(path)} || options?.method !== 'POST') return original(url, options);
+      window.fetch = original;
+      if (${afterSave}) {
+        const response = await original(url, options);
+        if (!response.ok) return response;
+      }
+      throw new TypeError('Connection lost');
+    };
+  })()`);
+  const receiptChecked = (path: string) => page!.waitFor(`performance.getEntriesByType('resource').some(entry => entry.name.startsWith(location.origin + ${JSON.stringify(`${path}/receipt/`)}) && entry.responseStatus === 200)`, `delivery checked for ${path}`);
+  const assertSentOnce = async (text: string) => {
+    assert.equal(await page!.eval(`document.querySelector('main form [role=alert]')?.textContent ?? null`), null);
+    assert.equal(await page!.eval(`Array.from(document.querySelectorAll('main .fleet-user-message')).filter(el => el.textContent.trim() === ${JSON.stringify(text)}).length`), 1);
+  };
+  const lanePath = "/api/chats/frontend/messages", lanePrompt = "Check lane composer flow";
+  await interruptNextSend(lanePath, true);
+  await page.fill('textarea[placeholder="Message Frontend..."]', lanePrompt);
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
+  await receiptChecked(lanePath);
   await page.waitForText("Frontend lane chat is live and ready.");
+  await assertSentOnce(lanePrompt);
   await page.waitFor('document.querySelector("main").innerText.includes("echo lane-chat-ok")', "Lane collapsed activity drawer");
 
   await page.clickSelector(`aside [data-card-id="${runningCard.id}"] button[title]`);
@@ -182,11 +203,20 @@ try {
   }
   await page.waitFor('document.querySelector("main").innerText.includes("$ curl")', "Running crewmate live tool row");
 
-  await page.fill(`textarea[placeholder="Message ${runningCard.id}..."]`, "Also check Safari dark mode");
+  const workerPath = `/api/cards/${runningCard.id}/messages`, workerPrompt = "Also check Safari dark mode", workerDraft = `textarea[placeholder="Message ${runningCard.id}..."]`;
+  await interruptNextSend(workerPath, false);
+  await page.fill(workerDraft, workerPrompt);
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
-  await page.waitFor(`performance.getEntriesByName(location.origin + ${JSON.stringify(`/api/cards/${runningCard.id}/messages`)}).some(entry => entry.responseStatus === 200)`, "worker accepted the steer before releasing the gate");
+  await page.waitForText("Message not sent. Your draft is ready to resend.");
+  assert.equal(await page.eval(`document.querySelector(${JSON.stringify(workerDraft)}).value`), workerPrompt);
+
+  await page.eval("performance.clearResourceTimings()");
+  await interruptNextSend(workerPath, true);
+  await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
+  await receiptChecked(workerPath);
   holdRelease.resolve();
   await page.waitForText("Confirmed Safari dark mode checks are included.");
+  await assertSentOnce(workerPrompt);
 
   await page.clickSelector('main header button[aria-label="Card actions"]');
   await page.clickText('main header [role="menu"] button', /^\s*Cancel card\s*$/u);
