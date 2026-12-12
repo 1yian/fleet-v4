@@ -24,7 +24,8 @@ async function stop() {
   if (!existsSync(pidFile)) return;
   const pid = Number(readFileSync(pidFile, "utf8"));
   try { process.kill(pid, "SIGTERM"); } catch {}
-  for (let i = 0; i < 100 && alive(pid); i++) await Bun.sleep(100);
+  for (let i = 0; i < 30 && alive(pid); i++) await Bun.sleep(100);
+  if (alive(pid)) { try { process.kill(pid, "SIGKILL"); } catch {} await Bun.sleep(200); }
   rmSync(pidFile, { force: true });
 }
 async function start() {
@@ -37,6 +38,15 @@ async function start() {
   writeFileSync(pidFile, String(child.pid));
 }
 
-const verb = args.find((a) => ["bootstrap", "bootout", "enable", "restart", "start", "stop"].includes(a));
-if (verb === "bootstrap" || verb === "enable" || verb === "restart" || verb === "start") await start();
+const verb = args.find((a) => ["bootstrap", "bootout", "enable", "restart", "start", "stop", "show", "print"].includes(a));
+const failFile = join(home, "shim-fail"), failing = existsSync(failFile) ? readFileSync(failFile, "utf8").split(/\s+/u) : [];
+const managerPid = () => { const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0; return alive(pid) ? pid : 0; };
+const reportedPid = () => existsSync(join(home, "shim-main-pid")) ? Number(readFileSync(join(home, "shim-main-pid"), "utf8")) : managerPid();
+if (verb && failing.includes(verb)) { console.error(`${tool} ${verb} rejected`); process.exit(1); }
+if (verb === "bootstrap" || verb === "restart") await start();
+else if (verb === "enable" || verb === "start") { if (!managerPid()) await start(); }
 else if (verb === "bootout" || verb === "stop") await stop();
+else if (verb === "show" || verb === "print") {
+  if (!existsSync(unitPath)) process.exit(1);
+  console.log(verb === "show" ? `LoadState=loaded\nMainPID=${reportedPid()}` : `pid = ${reportedPid()}`);
+}

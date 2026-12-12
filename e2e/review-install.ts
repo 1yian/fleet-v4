@@ -55,17 +55,35 @@ try {
   const localId = store.getLocalHost().id, localProbe = async () => ((await (await fetch(`http://127.0.0.1:${servicePort}/api/bootstrap`)).json()) as { diagnostics: { hosts: { hostId: string; error?: string }[] } }).diagnostics.hosts.find((h) => h.hostId === localId);
   rmSync(join(review, "running"));
   await Bun.sleep(31_000);
-  assert.match((await localProbe())?.error ?? "", /daemon/, "Settings data kept reporting stale review readiness after the reviewer stopped");
+  writeFileSync(join(review, "slow"), "");
+  const expired = localProbe();
+  await Bun.sleep(500);
+  const liveness = await cli("daemon", "status");
+  assert.equal(JSON.parse(liveness.output).healthy, true, "A slow review check made the running service look down");
+  assert.match((await expired)?.error ?? "", /daemon/, "Settings data kept reporting stale review readiness after the reviewer stopped");
+  rmSync(join(review, "slow"));
   writeFileSync(join(review, "running"), "start\n");
+  const spare = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), otherPort = spare.port;
+  spare.stop(true);
+  writeFileSync(join(home, "shim-fail"), "restart bootstrap");
+  const rejected = await cli("daemon", "install", "--port", String(otherPort));
+  rmSync(join(home, "shim-fail"));
+  assert.notEqual(rejected.code, 0); assert.match(rejected.output, /(systemctl restart|launchctl bootstrap) failed/);
   const stopService = () => { try { process.kill(Number(readFileSync(servicePid, "utf8")), "SIGTERM"); } catch {} };
   stopService();
   await Bun.sleep(1000);
-  const impostor = Bun.serve({ hostname: "127.0.0.1", port: servicePort, fetch: () => Response.json({ instance: { pid: process.pid }, diagnostics: { hosts: [{ hostId: localId, reachable: true }] } }) });
+  writeFileSync(join(home, "shim-main-pid"), "1");
+  const mismatched = await install();
+  rmSync(join(home, "shim-main-pid"));
+  assert.notEqual(mismatched.code, 0); assert.match(mismatched.output, /answered by another process \(\d+\), not the installed service \(1\)/);
+  try { process.kill(Number(readFileSync(servicePid, "utf8")), "SIGKILL"); } catch {}
+  await Bun.sleep(1000);
+  const impostor = Bun.serve({ hostname: "127.0.0.1", port: servicePort, fetch: (req) => new URL(req.url).pathname === "/api/service-check" ? Response.json({ pid: process.pid, hostId: localId, error: null }) : Response.json({ ok: true }) });
   const hijacked = await install();
   impostor.stop(true);
   try { process.kill(Number(readFileSync(servicePid, "utf8")), "SIGKILL"); } catch {}
   await Bun.sleep(1000);
-  assert.notEqual(hijacked.code, 0); assert.match(hijacked.output, /service cannot run local review/);
+  assert.notEqual(hijacked.code, 0); assert.match(hijacked.output, /did not start at|answered by another process/);
   const gate = git(project, "remote", "get-url", "no-mistakes");
   assert.ok(gate.startsWith(`${review}/`));
   assert.equal(readFileSync(join(gate, "registered"), "utf8"), "init\n");

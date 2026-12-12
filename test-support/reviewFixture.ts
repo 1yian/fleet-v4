@@ -8,7 +8,7 @@ set -eu
 root="\${REVIEW_HOME:-$HOME}/review-fixture"
 mkdir -p "$root"
 case "$*" in
-  doctor) if [ -f "$root/missing-agent" ]; then echo '✗ gate validation  no runnable agent'; else echo '✓ gate validation  pi is runnable'; fi; exit 0 ;;
+  doctor) if [ -f "$root/slow" ]; then sleep 4; fi; if [ -f "$root/missing-agent" ]; then echo '✗ gate validation  no runnable agent'; else echo '✓ gate validation  pi is runnable'; fi; exit 0 ;;
   'daemon status') if [ -f "$root/running" ]; then echo '● daemon running (pid 100)'; else echo '○ daemon not running'; fi; exit 0 ;;
   'daemon start') echo start >> "$root/running"; exit 0 ;;
 esac

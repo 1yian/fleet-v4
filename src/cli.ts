@@ -57,17 +57,16 @@ export async function serveFleet(fleetHome: string, host: string, port: number, 
   } catch (err) { await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err; }
 }
 
-const BootstrapReview = z.object({ instance: z.object({ pid: z.number() }), diagnostics: z.object({ hosts: z.array(z.object({ hostId: z.string(), reachable: z.boolean(), error: z.string().optional() })) }) });
+const ServiceCheck = z.object({ pid: z.number(), hostId: z.string(), error: z.string().nullable() });
 
 async function installedReviewFailure(status: { readonly host: string | null; readonly port: number | null; readonly pid: number | null }, hostId: string): Promise<string | null> {
   if (!status.host || !status.port || !status.pid) return "the service did not report its address and process";
   try {
-    const res = await fetch(`${serviceUrl(status.host, status.port)}/api/bootstrap`, { signal: AbortSignal.timeout(60_000) });
+    const res = await fetch(`${serviceUrl(status.host, status.port)}/api/service-check`, { signal: AbortSignal.timeout(60_000) });
     if (!res.ok) return `the service answered HTTP ${res.status}`;
-    const { instance, diagnostics } = BootstrapReview.parse(await res.json());
-    if (instance.pid !== status.pid) return `${status.host}:${status.port} is answered by another process (${instance.pid}), not the installed service (${status.pid})`;
-    const probe = diagnostics.hosts.find((h) => h.hostId === hostId);
-    return !probe ? "the service did not check this machine" : probe.error ?? (probe.reachable ? null : "this machine is unreachable");
+    const check = ServiceCheck.parse(await res.json());
+    if (check.pid !== status.pid) return `${status.host}:${status.port} is answered by another process (${check.pid}), not the installed service (${status.pid})`;
+    return check.hostId !== hostId ? "the service checked a different machine" : check.error;
   } catch (error) { return (error as Error).message; }
 }
 

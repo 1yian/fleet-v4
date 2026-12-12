@@ -233,6 +233,11 @@ export class FleetRuntime {
     return probe;
   }
   bootstrapHostById = (hostId: string) => this.probeHostById(hostId, true);
+  async checkLocalService(): Promise<{ readonly pid: number; readonly hostId: string; readonly error: string | null }> {
+    const host = this.configStore.getLocalHost(), probe = await probeReview(this.configStore, host, await probeHost(host), false);
+    this.diagnostics.recordHostProbe(probe);
+    return { pid: process.pid, hostId: host.id, error: probe.error ?? (probe.reachable ? null : "this machine is unreachable") };
+  }
 
   async addAndBootstrapHost(input: { readonly id?: string; readonly label?: string; readonly sshTarget: string; readonly fleetHome?: string; readonly maxConcurrentWorkers?: number; readonly heavyCommandSlots?: number; readonly tags?: readonly string[] }): Promise<{ readonly host: HostConfig; readonly probe: HostProbeResult }> {
     const clean = input.sshTarget.trim(), id = (input.id?.trim() || clean.replace(/^[^@]+@/u, "").split(".")[0] || "remote").toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-");
