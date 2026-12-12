@@ -56,14 +56,16 @@ try {
   assert.equal(readFileSync(join(live, "sidebar"), "utf8"), "pinned");
   assert.equal(git(live, "status", "--porcelain"), "");
 
-  git(live, "config", "--replace-all", "remote.origin.url", "https://reader:local-fetch-token@example.invalid/source");
-  git(live, "config", "--replace-all", "remote.origin.pushurl", "https://local-push-token@example.invalid/publish");
+  const fetchUrl = "https://reader@example.invalid/source?branch=main#docs", pushUrl = "example::publish";
+  git(live, "config", "--replace-all", "remote.origin.url", fetchUrl);
+  git(live, "config", "--replace-all", "remote.origin.pushurl", pushUrl);
+  git(live, "config", "url.https://mirror.invalid/.insteadOf", "https://reader@example.invalid/");
   await initializeReplica({ host, path: cache }, canonical);
-  assert.equal(git(cache, "config", "--local", "--get-all", "remote.origin.url"), "https://example.invalid/source");
-  assert.equal(git(cache, "config", "--local", "--get-all", "remote.origin.pushurl"), "https://example.invalid/publish");
+  assert.equal(git(cache, "config", "--local", "--get-all", "remote.origin.url"), fetchUrl);
+  assert.equal(git(cache, "config", "--local", "--get-all", "remote.origin.pushurl"), pushUrl);
   git(live, "config", "--unset-all", "remote.origin.pushurl");
   await initializeReplica({ host, path: cache }, canonical);
-  assert.equal(git(cache, "remote", "get-url", "--push", "--all", "origin"), "https://example.invalid/source");
+  assert.equal(git(cache, "remote", "get-url", "--push", "--all", "origin"), fetchUrl);
   assert.equal(git(cache, "config", "--local", "--name-only", "--list").split("\n").includes("remote.origin.pushurl"), false);
   git(replica, "fetch", "origin", "main");
   assert.equal(git(replica, "rev-parse", "origin/main"), landed);
@@ -76,5 +78,5 @@ try {
   assert.deepEqual(git(replica, "remote", "get-url", "--all", "origin").split("\n"), [upstream, mirror]);
   assert.deepEqual(git(replica, "remote", "get-url", "--push", "--all", "origin").split("\n"), [upstream, mirror]);
   assert.equal(git(replica, "rev-parse", "origin/main"), landed);
-  console.log("PASS: Fleet protects managed checkouts, syncs replicas without copying credentials, and preserves replicas when canonical origin is missing.");
+  console.log("PASS: Fleet protects managed checkouts, copies configured origin URLs verbatim, and preserves replicas when canonical origin is missing.");
 } finally { await fleet.stop(); fleet.cards.close(); fixture.close(); }

@@ -98,16 +98,6 @@ export function protectManagedCheckout(host: HostConfig, path: string): Promise<
   });
 }
 
-function replicaUrl(url: string): string {
-  const authority = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]+)/iu;
-  return url.replace(authority, (_, scheme: string, address: string) => {
-    const at = address.lastIndexOf("@");
-    if (at < 0) return scheme + address;
-    const user = /^(?:ssh|git\+ssh|ssh\+git):/iu.test(scheme) ? address.slice(0, at).split(":")[0] : "";
-    return scheme + (user ? `${user}@` : "") + address.slice(at + 1);
-  });
-}
-
 export function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
   return shareCheckoutSetup("replica", to, async () => {
     const dstPath = to.host.sshTarget ? to.path : expandHome(to.path);
@@ -115,18 +105,13 @@ export function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
     const remotes = await gitHost(from.host, from.path, ["remote"]);
     if (!remotes.ok) throw Error(`Cannot inspect canonical remotes on ${from.host.id}`);
     if (!originConfigured(remotes.stdout)) throw Error(`Canonical checkout on ${from.host.id} has no origin remote`);
-    const getUrls = async (push: boolean) => {
-      const result = await gitHost(from.host, from.path, ["remote", "get-url", "--all", ...(push ? ["--push"] : []), "origin"]);
-      const urls = result.stdout.replace(/\n$/u, "").split("\n").map(replicaUrl);
-      if (!result.ok || urls.some(url => !url || /^[\w+-]+::/u.test(url) || /^https?:\/\/.*[?#]/iu.test(url))) {
-        throw Error(`Cannot mirror canonical upstream on ${from.host.id}; use host-local Git authentication.`);
-      }
-      return urls;
+    const getUrls = async (key: "url" | "pushurl") => {
+      const result = await gitHost(from.host, from.path, ["config", "--null", "--get-all", `remote.origin.${key}`]);
+      if (key === "pushurl" && result.exitCode === 1) return [];
+      if (!result.ok) throw Error(`Cannot read canonical origin configuration on ${from.host.id}`);
+      return result.stdout.split("\0").slice(0, -1);
     };
-    const [fetchUrls, pushUrls, pushOverride] = await Promise.all([
-      getUrls(false), getUrls(true), gitHost(from.host, from.path, ["config", "--get-all", "remote.origin.pushurl"]),
-    ]);
-    if (!pushOverride.ok && pushOverride.exitCode !== 1) throw Error(`Cannot inspect canonical push configuration on ${from.host.id}`);
+    const [fetchUrls, pushUrls] = await Promise.all([getUrls("url"), getUrls("pushurl")]);
     const syncList = (key: string, urls: string[]) => {
       const config = "git config --local", first = urls[0];
       const write = first === undefined ? `${config} --unset-all ${key}` : [`${config} --replace-all ${key} ${shellQuote(first)}`, ...urls.slice(1).map(url => `${config} --add ${key} ${shellQuote(url)}`)].join("; ");
@@ -135,7 +120,7 @@ export function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
     const sync = [
       syncList("remote.origin.url", fetchUrls),
       `if ! git config --local --get-all remote.origin.fetch >/dev/null; then git config --local --add remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; fi`,
-      syncList("remote.origin.pushurl", pushOverride.ok || fetchUrls.length !== pushUrls.length || fetchUrls.some((url, i) => url !== pushUrls[i]) ? pushUrls : []),
+      syncList("remote.origin.pushurl", pushUrls),
     ].join("; ");
     const result = await runOnHost(to.host, `set -e; p=${dstExpr}; if ! test -d "$p/.git"; then git init -b fleet-cache "$p"; fi; cd "$p"; ${sync}`, { timeoutMs: 60_000 });
     if (!result.ok) throw Error(`Cannot initialize replica on ${to.host.id}`);
