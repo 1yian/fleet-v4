@@ -97,8 +97,6 @@ function sseStream(runtime: FleetRuntime, cardId: string | null): Response {
   return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive", "Access-Control-Allow-Origin": "*" } });
 }
 
-export const serviceCheckSeconds = (projects: number) => Math.min(255, 30 * (projects + 2));
-
 export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly host?: string; readonly port?: number; readonly webDistDir?: string }): ReturnType<typeof Bun.serve> {
   const webDistDir = opts?.webDistDir ?? resolve(import.meta.dirname, "../../web/dist"), cfg = runtime.configStore.get();
   const hostname = opts?.host ?? cfg.host ?? "127.0.0.1", port = opts?.port ?? cfg.port ?? 4100;
@@ -354,7 +352,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     hostname, port, idleTimeout: 120, maxRequestBodySize: maxFileBytes + 65536,
     async fetch(req, listener) {
       const url = new URL(req.url), attachments = /^\/api\/attachments(?:\/([^/]+))?$/u.exec(url.pathname);
-      if (url.pathname === "/api/service-check") listener.timeout(req, serviceCheckSeconds(runtime.configStore.get().repos.length));
+      if (url.pathname === "/api/service-check") listener.timeout(req, 0);
       const voiceRoute = /^\/api\/voice(?:\/|$)/u.test(url.pathname);
       if (voiceRoute && req.method !== "GET") {
         const origin = req.headers.get("origin");
