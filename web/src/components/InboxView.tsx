@@ -113,9 +113,11 @@ function InboxRow({
 }) {
   const headingId = useId();
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null), [mounted, setMounted] = useState(false), [feedbackPending, setFeedbackPending] = useState(false);
-  const actionsRef = useRef<HTMLDivElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null), opRef = useRef(0);
   const snoozePresence = usePresence(openPopover === "snooze", 150);
   const menuPresence = usePresence(openPopover === "menu", 150);
+
+  useEffect(() => { setBusy(false); }, [snoozedTab]);
 
   useEffect(() => {
     if (!openPopover) return;
@@ -146,14 +148,15 @@ function InboxRow({
 
   const run = async (action: () => Promise<void>, failure: string) => {
     if (busy) return;
+    const op = ++opRef.current;
     setBusy(true);
     setActionError(null);
     try {
       await action();
     } catch (err) {
-      setActionError(err instanceof Error && err.message ? err.message : failure);
+      if (opRef.current === op) setActionError(err instanceof Error && err.message ? err.message : failure);
     } finally {
-      setBusy(false);
+      if (opRef.current === op) setBusy(false);
     }
   };
 
