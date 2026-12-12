@@ -26,6 +26,55 @@ interface Decision {
   onAnnotateModeChange: (next: boolean) => void;
 }
 
+export function RevisionButtons({ review, modal = false }: { review: Review; modal?: boolean }) {
+  const size = modal ? "px-2 text-[11.5px] shrink-0" : "px-1.5 text-[11px]";
+  return review.revisions.map(({ version, summary }) => (
+    <button key={version} type="button" onClick={() => review.setVersion(version)}
+      className={`rounded py-0.5 font-mono cursor-pointer ${size} ${review.activeVersion === version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"}`}>
+      v{version}{modal && summary ? <span className="hidden sm:inline">{` · ${summary.length > 28 ? `${summary.slice(0, 27).trimEnd()}...` : summary}`}</span> : null}
+    </button>
+  ));
+}
+
+const approve: CardAction = { id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" };
+const decline: CardAction = { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" };
+const primary = "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]";
+const secondary = "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]";
+const danger = "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]";
+const buttonBase = "inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-center leading-snug font-medium cursor-pointer";
+const modalButton = `${buttonBase} px-3 text-[12.5px] disabled:opacity-40`;
+
+export function DecisionButtons({ actions, busy, count, onAction, todo, modal, showSend = count > 0 }: {
+  actions: readonly CardAction[];
+  busy: boolean;
+  count: number;
+  onAction: (id?: string) => Promise<void>;
+  todo?: boolean;
+  modal?: boolean;
+  showSend?: boolean;
+}) {
+  const options = actions.length || todo ? actions : modal ? [approve] : [approve, decline];
+  const base = modal ? modalButton : `fleet-press min-h-[44px] sm:min-h-0 max-w-full ${buttonBase} px-3.5 text-[13.5px] disabled:opacity-50`;
+  const send = showSend && (
+    <button type="button" disabled={busy} onClick={() => void onAction()} className={`${base} ${modal ? "w-full" : ""} ${primary}`}>
+      <Send className="h-3.5 w-3.5 shrink-0" />
+      <span>{count ? `Send ${count} annotation${count === 1 ? "" : "s"}` : "Send decision"}</span>
+    </button>
+  );
+  const buttons = options.map((action) => {
+    const isPrimary = !count && (action.isDefault || action.style === "primary");
+    const tone = isPrimary ? primary : action.style === "danger" || action.declines ? danger : secondary;
+    return (
+      <button key={`${action.id}:${isPrimary ? "primary" : "secondary"}`} type="button" disabled={busy}
+        onClick={() => void onAction(action.id)} className={`${base} ${modal ? "flex-auto min-w-0 max-w-full" : ""} [overflow-wrap:anywhere] ${tone}`}>
+        <span className="min-w-0">{action.label}</span>
+        {count > 0 && <span className={`shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 leading-none font-semibold text-[var(--brand)] tabular-nums ${modal ? "text-[10.5px]" : "text-[11px]"}`}>+{count}</span>}
+      </button>
+    );
+  });
+  return <>{send}{modal ? <div className="flex flex-wrap items-stretch gap-2">{buttons}</div> : buttons}</>;
+}
+
 const currentTheme = () => (typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light");
 
 function CanvasIframe({
@@ -143,7 +192,7 @@ export function Visuals({
   targetMateLabel = "First Mate", title, onIterate, decision, review,
 }: Props & { review: Review; decision?: Decision; hidden?: boolean }) {
   const baseChannel = useId();
-  const { pins, setPins, setFocusedPinId, inlineRevealPin, modalRevealPin, annotateMode, expanded, setExpanded, activeVersion, setVersion } = review;
+  const { pins, setPins, setFocusedPinId, inlineRevealPin, modalRevealPin, annotateMode, expanded, setExpanded, activeVersion } = review;
   const { composer, requestPin, cancelPin } = usePinComposer(review);
   const [localState, setLocalState] = useState(uiState);
   const [generalReply, setGeneralReply] = useState("");
@@ -160,7 +209,6 @@ export function Visuals({
     onStateChange?.(patch);
   };
 
-  const revisions = canvas?.revisions ?? [];
   const onResolve = decision?.onResolve;
   const canSendFeedback = Boolean(onResolve || onIterate);
   const canAnnotate = annotatable && canSendFeedback;
@@ -235,11 +283,6 @@ export function Visuals({
     );
   };
 
-  const actions = decision?.actions;
-  const modalActions = actions?.length
-    ? actions
-    : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }];
-
   const hasInteractiveState = Object.keys(mergedState).length > 0;
   const showAnnotationDetails = annotateActive || pins.length > 0;
 
@@ -248,14 +291,8 @@ export function Visuals({
       <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 sm:px-5 py-2.5 min-h-14 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
         <div className="flex items-center gap-2.5 min-w-0 flex-1 basis-[180px]">
           <h2 className="text-[14.5px] font-semibold text-[var(--text-primary)] truncate">{title || "Review Canvas"}</h2>
-          {revisions.length > 0 && (
-            <div className="inline-flex items-center gap-1 overflow-x-auto">
-              {revisions.map((r) => (
-                <button key={r.version} type="button" onClick={() => setVersion(r.version)} className={`rounded px-2 py-0.5 text-[11.5px] font-mono cursor-pointer shrink-0 ${activeVersion === r.version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"}`}>
-                  v{r.version}{r.summary ? <span className="hidden sm:inline">{` · ${r.summary.length > 28 ? `${r.summary.slice(0, 27).trimEnd()}...` : r.summary}`}</span> : null}
-                </button>
-              ))}
-            </div>
+          {review.revisions.length > 0 && (
+            <div className="inline-flex items-center gap-1 overflow-x-auto"><RevisionButtons review={review} modal /></div>
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -308,34 +345,13 @@ export function Visuals({
                 />
                 {feedbackSent && <div className="text-[12px] text-[var(--ok)]">{feedbackSent}</div>}
                 <div className="flex flex-col gap-2">
-                  {onResolve && hasFeedback && (
-                    <button type="button" disabled={busy} onClick={() => void submit()} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40 cursor-pointer">
-                      <Send className="h-3.5 w-3.5 shrink-0" /> <span>{pins.length > 0 ? `Send ${pins.length} annotation${pins.length === 1 ? "" : "s"}` : "Send decision"}</span>
-                    </button>
+                  {decision && onResolve && (
+                    <DecisionButtons modal actions={decision.actions} busy={busy} count={pins.length} showSend={hasFeedback} onAction={submit} />
                   )}
                   {onIterate && (
-                    <button type="button" disabled={busy || !hasFeedback} onClick={() => void submit()} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-center text-[12.5px] leading-snug font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer">
+                    <button type="button" disabled={busy || !hasFeedback} onClick={() => void submit()} className={`${modalButton} w-full ${secondary}`}>
                       <RefreshCw className="h-3.5 w-3.5 shrink-0" /> <span>Send to {targetMateLabel}</span>
                     </button>
-                  )}
-                  {onResolve && (
-                    <div className="flex flex-wrap items-stretch gap-2">
-                      {modalActions.map((act) => {
-                        const isPrimary = pins.length === 0 && (act.isDefault || act.style === "primary");
-                        return (
-                          <button
-                            key={`${act.id}:${isPrimary ? "primary" : "secondary"}`}
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void submit(act.id)}
-                            className={`flex-auto min-w-0 max-w-full inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-center text-[12.5px] leading-snug font-medium [overflow-wrap:anywhere] disabled:opacity-40 cursor-pointer ${isPrimary ? "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : act.style === "danger" || act.declines ? "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
-                          >
-                            <span className="min-w-0">{act.label}</span>
-                            {pins.length > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[10.5px] leading-none font-semibold text-[var(--brand)] tabular-nums">+{pins.length}</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
                   )}
                 </div>
               </div>
@@ -354,11 +370,7 @@ export function Visuals({
       <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/40">
           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-            {revisions.length > 0 && revisions.map((r) => (
-              <button key={r.version} type="button" onClick={() => setVersion(r.version)} className={`rounded px-1.5 py-0.5 text-[11px] font-mono cursor-pointer ${activeVersion === r.version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"}`}>
-                v{r.version}
-              </button>
-            ))}
+            <RevisionButtons review={review} />
             {annotateActive && <span className="text-[11.5px] text-[var(--text-muted)] truncate">Click anything to annotate</span>}
           </div>
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">

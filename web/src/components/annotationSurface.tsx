@@ -28,7 +28,7 @@ export function useReview(canvas?: CanvasMeta) {
   };
   return {
     pins, setPins, focusedPinId, setFocusedPinId, selectPin, inlineRevealPin, modalRevealPin,
-    annotateMode, setAnnotateMode, expanded, setExpanded, activeVersion, setVersion,
+    annotateMode, setAnnotateMode, expanded, setExpanded, activeVersion, setVersion, revisions: canvas?.revisions ?? [],
   };
 }
 

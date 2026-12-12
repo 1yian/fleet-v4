@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useState } from "react";
-import { ArrowUpRight, CheckSquare, Clock, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip, Send } from "lucide-react";
+import { ArrowUpRight, CheckSquare, Clock, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip } from "lucide-react";
 import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
@@ -7,7 +7,7 @@ import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
-import { Visuals, type Feedback } from "./GenerativeUI.tsx";
+import { DecisionButtons, RevisionButtons, Visuals, type Feedback } from "./GenerativeUI.tsx";
 import { AnnotateToggle, AnnotationsTray, useDomAnnotator, usePinComposer, useReview } from "./annotationSurface.tsx";
 import { usePresence } from "./ui.tsx";
 
@@ -36,7 +36,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
   const review = useReview(card.cardUi?.canvas);
-  const { pins: annotations, setPins, annotateMode, setAnnotateMode, expanded, setExpanded, activeVersion, setVersion } = review;
+  const { pins: annotations, setPins, annotateMode, setAnnotateMode, expanded, setExpanded } = review;
   const { composer: pinComposer, requestPin, cancelPin } = usePinComposer(review);
   const snoozePresence = usePresence(showSnooze, 150);
 
@@ -51,7 +51,6 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const targetMateLabel = card.mate === "firstmate" ? "First Mate" : card.mate;
   const hasVisual = Boolean(card.cardUi?.openui || card.cardUi?.canvas);
   const showVisual = !resolved && hasVisual;
-  const revisions = card.cardUi?.canvas?.revisions ?? [];
   const annotateActive = isCaptainHeld && (!showVisual || annotateMode);
   const handleAnnotateChange = (next: boolean) => {
     setAnnotateMode(next);
@@ -95,10 +94,6 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
 
   const handleSnoozePick = async (durationMs: number | null, reason: string) => { setShowSnooze(false); setBusy(true); try { await onSnooze(card.id, durationMs, reason); } finally { setBusy(false); } };
 
-  const defaultActions = actions.length || todo
-    ? actions
-    : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }, { id: "decline", label: "Decline", style: "danger" as const, isDefault: false, declines: true, effect: "decline" as const }];
-
   const summaryText = todo ? card.cardUi?.summary?.trim() : (card.cardUi?.summary || card.body);
 
   const metaBadges = (
@@ -121,14 +116,8 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
 
   const toolbar = (
     <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0 max-w-full">
-      {showVisual && revisions.length > 0 && (
-        <div className="inline-flex items-center gap-1 mr-0.5">
-          {revisions.map((r) => (
-            <button key={r.version} type="button" onClick={() => setVersion(r.version)} className={`rounded px-1.5 py-0.5 text-[11px] font-mono cursor-pointer ${activeVersion === r.version ? "bg-[var(--brand-soft)] text-[var(--brand)] font-semibold" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"}`}>
-              v{r.version}
-            </button>
-          ))}
-        </div>
+      {showVisual && review.revisions.length > 0 && (
+        <div className="inline-flex items-center gap-1 mr-0.5"><RevisionButtons review={review} /></div>
       )}
       {showVisual && isCaptainHeld && (
         <AnnotateToggle enabled={annotateMode} onChange={handleAnnotateChange} />
@@ -304,32 +293,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-stretch gap-2 flex-wrap min-w-0 max-w-full">
-                {annotations.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleAction()}
-                    className="fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--accent-bg)] px-3.5 py-2 text-center text-[13.5px] leading-snug font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
-                  >
-                    <Send className="h-3.5 w-3.5 shrink-0" />
-                    <span>Send {annotations.length} annotation{annotations.length === 1 ? "" : "s"}</span>
-                  </button>
-                )}
-                {defaultActions.map((action) => {
-                  const isPrimary = annotations.length === 0 && (action.isDefault || action.style === "primary");
-                  return (
-                    <button
-                      key={`${action.id}:${isPrimary ? "primary" : "secondary"}`}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleAction(action.id)}
-                      className={`fleet-press inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-center text-[13.5px] leading-snug font-medium [overflow-wrap:anywhere] disabled:opacity-50 cursor-pointer ${isPrimary ? "border-transparent bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]" : action.style === "danger" || action.declines ? "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var(--danger-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"}`}
-                    >
-                      <span className="min-w-0">{action.label}</span>
-                      {annotations.length > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[11px] leading-none font-semibold text-[var(--brand)] tabular-nums">+{annotations.length}</span>}
-                    </button>
-                  );
-                })}
+                <DecisionButtons actions={actions} todo={!!todo} busy={busy} count={annotations.length} onAction={handleAction} />
               </div>
               <div className="flex items-center gap-3 ml-auto">
                 {annotateActive && annotations.length === 0 && !secretRequest && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
