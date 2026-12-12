@@ -312,18 +312,23 @@ try {
   await quickRow.getByRole("button", { name: "Details", exact: true }).focus();
   await page.keyboard.press("Escape");
   assert.equal(await focused(moreActions), true, "Dismissing the overflow with Escape returns focus to its trigger");
-  await page.keyboard.press("Enter");
+  const tabsStayOutOfPopovers = async (label: string) => {
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => !!document.activeElement?.closest(".fleet-popover")), false, `${label}: keyboard traversal must skip a dismissed popover while it fades out`);
+    }
+  };
+  await tabsStayOutOfPopovers("Overflow");
   assert.equal(await inboxHeading.isVisible(), true, "A dismissed overflow must not run Details");
-  assert.equal(await quickRow.getByRole("button", { name: "Details", exact: true }).isVisible(), true, "Enter on the focused trigger reopens the overflow");
+  await moreActions.click();
   await quickRow.getByRole("button", { name: "Snooze", exact: true }).click();
   await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).focus();
   await page.keyboard.press("Escape");
   assert.equal(await focused(notNow), true, "Dismissing the snooze menu with Escape returns focus to its trigger");
-  await page.keyboard.press("Enter");
+  await tabsStayOutOfPopovers("Snooze");
   await page.waitForTimeout(300);
   assert.deepEqual(snoozePosts, [], "Dismissing the snooze menu must not submit a deferral");
   assert.equal(runtime.cards.get(quickCardId)?.snoozeUntil ?? null, null, "A dismissed snooze menu leaves the card in Needs you");
-  await page.keyboard.press("Escape");
 
   const gateSnooze = async () => {
     let release!: () => void;
@@ -364,6 +369,29 @@ try {
   await quickBringBack.click();
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).waitFor();
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
+
+  const releaseRemountSnooze = await gateSnooze();
+  await notNow.click();
+  await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).click();
+  runtime.cards.snooze(quickCardId, Date.now() + 7_200_000, "Deferred from another tab");
+  await page.getByRole("tab", { name: "Snoozed (2)" }).waitFor();
+  await page.getByRole("button", { name: /^Settings\b/u }).click();
+  await openInbox(page, false);
+  await page.getByRole("tab", { name: "Snoozed (2)" }).click();
+  await quickBringBack.click();
+  releaseRemountSnooze();
+  await page.getByRole("tab", { name: `Needs you (${initialCount})` }).waitFor();
+  await page.unroute("**/api/cards/*/snooze");
+  assert.equal(runtime.cards.get(quickCardId)?.snoozeUntil ?? null, null, "A remounted Inbox must still order Bring back now after the delayed snooze");
+
+  await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
+  await notNow.click();
+  await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).waitFor();
+  runtime.cards.snooze(quickCardId, Date.now() + 7_200_000, "Deferred from another tab");
+  await page.getByRole("tab", { name: "Snoozed (2)" }).waitFor();
+  runtime.cards.unsnooze(quickCardId);
+  await page.getByRole("tab", { name: `Needs you (${initialCount})` }).waitFor();
+  await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).waitFor({ state: "detached", timeout: 3000 });
 
   await quickRow.locator("h3").click();
   await notNow.click();

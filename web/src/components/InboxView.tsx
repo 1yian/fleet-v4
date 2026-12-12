@@ -381,7 +381,7 @@ export function InboxView({
 }) {
   const [tab, setTab] = useState<"active" | "snoozed">("active");
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [openPopover, setOpenPopover] = useState<{ cardId: string; kind: "snooze" | "menu" } | null>(null);
+  const [openPopover, setOpenPopover] = useState<{ cardId: string; promptKey: string; kind: "snooze" | "menu" } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [now, setNow] = useState<number>(Date.now);
   const [refreshing, setRefreshing] = useState(false);
@@ -390,6 +390,12 @@ export function InboxView({
     const activeList = tab === "active" ? inbox : snoozed;
     if (expandedId && !activeList.some((c) => c.id === expandedId)) setExpandedId(null);
   }, [tab, inbox, snoozed, expandedId]);
+
+  useEffect(() => {
+    if (!openPopover) return;
+    const owner = (tab === "active" ? inbox : snoozed).find((c) => c.id === openPopover.cardId);
+    if (collapsed || !owner || (owner.cardUi?.promptId ?? owner.id) !== openPopover.promptKey) setOpenPopover(null);
+  }, [tab, inbox, snoozed, collapsed, openPopover]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -525,7 +531,7 @@ export function InboxView({
                     isExpanded={visible && expandedId === card.id}
                     openPopover={rowPopover}
                     onToggleExpand={() => setExpandedId((prev) => (prev === card.id ? null : card.id))}
-                    onTogglePopover={(kind) => setOpenPopover(kind ? { cardId: card.id, kind } : null)}
+                    onTogglePopover={(kind) => setOpenPopover(kind ? { cardId: card.id, promptKey: card.cardUi?.promptId ?? card.id, kind } : null)}
                     onResolve={onResolve}
                     onSnooze={onSnooze}
                     onUnsnooze={onUnsnooze}

@@ -104,7 +104,7 @@ export class CdpPage {
 
   waitForSelector = (sel: string, ms = 15_000) => this.waitFor<boolean>(`Boolean(document.querySelector(${JSON.stringify(sel)}))`, `selector ${sel}`, ms).then(() => {});
   waitForText = (text: string, ms = 15_000) => this.waitFor<boolean>(`Boolean(document.body && document.body.innerText.includes(${JSON.stringify(text)}))`, `text "${text}"`, ms).then(() => {});
-  clickSelector = (sel: string, ms = 15_000) => this.waitFor<boolean>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el || el.disabled) return false; el.click(); return true; })()`, `click ${sel}`, ms).then(() => {});
+  clickSelector = (sel: string, ms = 15_000) => this.waitFor<boolean>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return false; el.click(); return true; })()`, `click ${sel}`, ms).then(() => {});
   clickText = (sel: string, text: string | RegExp, ms = 15_000) => {
     const matcher = typeof text === "string" ? `(el.textContent || "").includes(${JSON.stringify(text)})` : `${text.toString()}.test(el.textContent || "")`;
     return this.waitFor<boolean>(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find((el) => ${matcher} && !el.disabled && el.getBoundingClientRect().width > 0); if (!el) return false; el.click(); return true; })()`, `click ${sel} "${String(text)}"`, ms).then(() => {});

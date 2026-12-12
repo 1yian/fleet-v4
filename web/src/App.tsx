@@ -144,8 +144,16 @@ export function App() {
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
   const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => { await api.resolveCard(cardId, payload); await refreshBootstrap(); };
-  const handleSnoozeCard = async (cardId: string, durationMs: number | null, reason: string) => { await api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }); void refreshBootstrap(); };
-  const handleUnsnoozeCard = async (cardId: string) => { await api.unsnoozeCard(cardId); void refreshBootstrap(); };
+  const deferrals = useRef(new Map<string, Promise<void>>());
+  const serializeDeferral = (cardId: string, send: () => Promise<unknown>) => {
+    const sent = (deferrals.current.get(cardId) ?? Promise.resolve()).then(send);
+    const settled = sent.then(() => {}, () => {});
+    deferrals.current.set(cardId, settled);
+    void settled.then(() => { if (deferrals.current.get(cardId) === settled) deferrals.current.delete(cardId); });
+    return sent.then(() => { void refreshBootstrap(); });
+  };
+  const handleSnoozeCard = (cardId: string, durationMs: number | null, reason: string) => serializeDeferral(cardId, () => api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }));
+  const handleUnsnoozeCard = (cardId: string) => serializeDeferral(cardId, () => api.unsnoozeCard(cardId));
   const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => { await api.patchCardUiState(cardId, patch); };
   const handleCreateLane = async (name: string) => {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
