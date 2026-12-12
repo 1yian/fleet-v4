@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { Attachment } from "../../src/attachments.ts";
 import type { CanvasAnnotation } from "../../src/board/types.ts";
+import type { Card } from "./types.ts";
 import type { PendingPin } from "./components/annotationSurface.tsx";
 
 export type DraftKey = `${"chat" | "card" | "pin" | "secret"}:${string}`;
@@ -57,12 +58,21 @@ export function createDraftStore(getStorage: (kind: typeof storageKinds[number])
       for (const l of entry.listeners) l();
       return next;
     },
+    discardExcept(prefix: string, keep: ReadonlySet<DraftKey>) {
+      for (const [key, entry] of entries) {
+        if (!key.startsWith(prefix) || keep.has(key)) continue;
+        clearTimeout(entry.timer); entry.timer = undefined; entry.draft = { text: "" };
+        if (entry.listeners.size) for (const l of entry.listeners) l(); else entries.delete(key);
+      }
+    },
     flushPending() { for (const [k, e] of entries) if (e.timer !== undefined) flush(k, e); },
   };
 }
 
 const store = createDraftStore((kind) => window[kind]);
 if (typeof window !== "undefined") window.addEventListener("pagehide", store.flushPending);
+
+export const discardSecretDraftsExcept = (cards: readonly Card[]) => store.discardExcept("secret:", new Set(cards.filter((c) => c.cardUi?.todo?.secretRequest).map((c) => secretDraftKey(c.id, c.cardUi?.promptId))));
 
 export function useComposerDraft(key: DraftKey) {
   const subscribe = useCallback((l: () => void) => store.subscribe(key, l), [key]);

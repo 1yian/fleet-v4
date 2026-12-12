@@ -268,7 +268,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
           openui={card.cardUi.openui}
           canvas={card.cardUi.canvas}
           uiState={card.cardUi.uiState}
-          onStateChange={(p) => void onUiStateChange(card.id, card.cardUi?.promptId, p)}
+          onStateChange={(p) => { onUiStateChange(card.id, card.cardUi?.promptId, p).catch(() => {}); }}
           annotatable={isOpen}
           targetMateLabel={card.id}
           title={card.title}

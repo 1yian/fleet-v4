@@ -10,13 +10,14 @@ import { InboxView } from "./components/InboxView.tsx";
 import { RoutinesView } from "./components/RoutinesView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
 import { BoardCardStatus, boardCardStatus } from "./cardStatus.ts";
+import { discardSecretDraftsExcept } from "./composerDrafts.ts";
 import { publishStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/ui.tsx";
 
 const SettingsView = lazy(() => import("./components/SettingsView.tsx").then((m) => ({ default: m.SettingsView })));
 const upsert = <T extends { id: string; updatedAt: number }>(rows: T[], changed: T) =>
-  [changed, ...rows.filter((r) => r.id !== changed.id)].sort((a, b) => b.updatedAt - a.updatedAt);
+  [...rows.filter((r) => r.id !== changed.id), changed].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
 
 type ChatTranscript = { messages: ChatMessage[]; captainDecisions: CaptainDecision[]; previousReplyTs?: number };
 const mergeDecisions = (a: CaptainDecision[], b: CaptainDecision[]) => Array.from(new Map([...a, ...b].map((d) => [d.seq, d])).values()).sort((x, y) => x.seq - y.seq);
@@ -79,6 +80,7 @@ export function App() {
 
   useEffect(() => { document.documentElement.classList.toggle("dark", theme === "dark"); localStorage.setItem("fleet-theme", theme); }, [theme]);
   useEffect(() => { void refreshBootstrap(); }, [refreshBootstrap]);
+  useEffect(() => { if (data) discardSecretDraftsExcept([...data.inbox, ...data.snoozed]); }, [data?.inbox, data?.snoozed]);
   const loadEarlier = useCallback(async (mateId: string) => {
     const before = oldest.current[mateId]; if (!before) return;
     const res = await api.getChat(mateId, { before });
@@ -143,17 +145,18 @@ export function App() {
     try { await api.sendChat(mateId, text, "steer", attachments); } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
-  const pendingCardUiPatches = useRef(new Map<string, Promise<void>>());
+  const pendingCardUiPatches = useRef(new Map<string, Promise<void>>()), failedCardUiPatches = useRef(new Set<string>());
   const handleCardUiState = async (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => {
     const key = `${cardId}:${promptId ?? ""}`;
     const prev = pendingCardUiPatches.current.get(key) ?? Promise.resolve();
     const next = prev.catch(() => {}).then(() => api.patchCardUiState(cardId, promptId, patch)).then(() => {});
     pendingCardUiPatches.current.set(key, next);
-    try { await next; } finally { if (pendingCardUiPatches.current.get(key) === next) pendingCardUiPatches.current.delete(key); }
+    try { await next; } catch (err) { failedCardUiPatches.current.add(key); throw err; } finally { if (pendingCardUiPatches.current.get(key) === next) pendingCardUiPatches.current.delete(key); }
   };
   const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => {
-    const pending = pendingCardUiPatches.current.get(`${cardId}:${payload.promptId ?? ""}`);
-    if (pending) await pending;
+    const key = `${cardId}:${payload.promptId ?? ""}`;
+    await pendingCardUiPatches.current.get(key)?.catch(() => {});
+    if (failedCardUiPatches.current.delete(key) && !payload.uiState) throw new Error("A change to this card was not saved. Open the card and apply it again.");
     await api.resolveCard(cardId, payload);
     await refreshBootstrap();
   };

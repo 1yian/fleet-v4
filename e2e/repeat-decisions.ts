@@ -278,7 +278,8 @@ try {
   assert.match(await cli("emit", "--card", interactive.id, ...interactiveAsk), /status: surfaced/u);
   const staging = { target: "staging-west-private" }, production = { target: "production-east-private" };
   await approve(interactive.id, "held", undefined, staging);
-  const saved = await fetch(`${url}/api/cards/${interactive.id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch: production }) });
+  const interactivePromptId = (await (await fetch(`${url}/api/cards/${interactive.id}/summary`)).json()).card.cardUi.promptId;
+  const saved = await fetch(`${url}/api/cards/${interactive.id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: interactivePromptId, patch: production }) });
   assert.equal(saved.status, 200);
   const beforeInteractive = requests.length;
   assert.match(await cli("emit", "--card", interactive.id, ...interactiveAsk), /status: surfaced/u, "An approval with staging selected cannot suppress an ask with production selected");

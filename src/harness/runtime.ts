@@ -15,7 +15,7 @@ import { attachedText, type Attachment } from "../attachments.ts";
 import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type VisualInput } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor, type Skill } from "../axi/skills.ts";
-import { primaryCardAction } from "../board/cardActions.ts";
+import { cardActionList, primaryCardAction } from "../board/cardActions.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
@@ -1332,7 +1332,7 @@ export class FleetRuntime {
     }
     if (card.state !== "held" || card.holder !== "captain") return card;
     if (card.cardUi?.promptId && input.promptId !== undefined && input.promptId !== card.cardUi.promptId) return card;
-    const actions = card.cardUi?.actions ?? [];
+    const actions = cardActionList(card.cardUi);
     const todo = card.cardUi?.todo;
     const action = actions.find((a) => a.id === input.actionId);
     const isSecretSaved = secretSaved !== undefined;

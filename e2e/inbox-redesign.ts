@@ -350,7 +350,7 @@ try {
   stubbedIconFails = true;
   const firstRepeatEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
   assert.equal(firstRepeatEmit.exitCode, 0, firstRepeatEmit.stdout);
-  await runtime.resolveCaptainCard(repeatCard.id, { promptId: runtime.cards.get(repeatCard.id)?.cardUi?.promptId, actionId: "approve" });
+  await runtime.resolveCaptainCard(repeatCard.id, { promptId: runtime.cards.get(repeatCard.id)?.cardUi?.promptId, actionId: "reply", reply: "Approved, ship it." });
   runtime.cards.hold(repeatCard.id, "captain", { cardUi: { summary: "Ship billing worker to prod.", actions: [{ id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" }], uiState: {} }, by: "firstmate", reason: "Re-checking" });
   const repeatPromptId = runtime.cards.get(repeatCard.id)?.cardUi?.promptId;
   assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, undefined, "The re-surfaced card starts without an icon");
@@ -364,6 +364,50 @@ try {
   assert.equal(iconLanded, true, "The icon must land while repeat screening is pending");
   assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, "approve");
   assert.match(secondRepeatEmit.stdout, /Bounced by repeat-decision gate/u, "An icon-only update during repeat screening must not defeat repeat matching");
+
+  stubbedIcon = "reply";
+  const failingEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--title", "Review failing-save mockup",
+    "--summary", "Checks that an unsaved canvas edit is never submitted as if it were saved.",
+    "--openui", `$keepCompact = false\nroot = Col([Title("Failing save", "md"), Checkbox($keepCompact, "Keep compact density")])`,
+    "--actions", JSON.stringify([{ id: "look", label: "Looks good", style: "primary", isDefault: true, declines: false, effect: "reply" }]),
+    "--force-ask",
+  ]);
+  assert.equal(failingEmit.exitCode, 0, failingEmit.stdout);
+  const failingCard = runtime.cards.listInbox("active").find((c) => c.title === "Review failing-save mockup")!;
+  const failingRow = page.getByRole("article", { name: failingCard.title, exact: true });
+  await page.route(`**/api/cards/${failingCard.id}/ui-state`, (route) => route.abort());
+  await failingRow.locator("h3").click();
+  const patchFailed = page.waitForEvent("requestfailed");
+  await failingRow.getByRole("checkbox", { name: "Keep compact density" }).click();
+  await patchFailed;
+  await failingRow.getByRole("button", { name: "Close", exact: true }).click();
+  await failingRow.getByRole("button", { name: "Looks good", exact: true }).click();
+  await failingRow.getByRole("alert").waitFor();
+  await page.unroute(`**/api/cards/${failingCard.id}/ui-state`);
+  assert.equal(runtime.cards.get(failingCard.id)?.holder, "captain", "A collapsed action must not submit an edit that failed to save");
+  assert.equal(runtime.cards.listEntries(failingCard.id).some((e) => e.kind === "decision"), false, "No decision may be recorded from stale saved state");
+
+  const patchUiState = (id: string, body: Record<string, unknown>) => fetch(`${baseUrl}/api/cards/${id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  assert.equal((await patchUiState(approveCard.id, { patch: { leaked: true } })).status, 400, "A ui-state write must state which decision it observed");
+  const bareCard = runtime.cards.create({ mate: "firstmate", title: "Bare card without a prompt", body: "No decision yet.", state: "held", holder: "firstmate" });
+  assert.equal((await patchUiState(bareCard.id, { promptId: null, patch: { early: true } })).status, 200, "A write observed on a card without a prompt is accepted while it has none");
+  const bareEmit = await runtime.executeAxi(mateToken, ["emit", "--card", bareCard.id, "--title", bareCard.title, "--summary", "First decision on this card.", "--force-ask"]);
+  assert.equal(bareEmit.exitCode, 0, bareEmit.stdout);
+  assert.equal((await patchUiState(bareCard.id, { promptId: null, patch: { late: true } })).status, 409, "A write observed before the first decision must not land on it");
+  assert.equal(runtime.cards.get(bareCard.id)?.cardUi?.uiState?.["late"], undefined);
+
+  const blockedWork = runtime.cards.create({ mate: "firstmate", title: "Ship the billing migration", body: "Waiting on a go decision.", state: "held", holder: "firstmate" });
+  const gateEmit = await runtime.executeAxi(mateToken, ["emit", "--blocks", blockedWork.id, "--title", "Go-ahead for billing migration?", "--summary", "Confirm the billing migration may start.", "--force-ask"]);
+  assert.equal(gateEmit.exitCode, 0, gateEmit.stdout);
+  const gateCard = runtime.cards.listInbox("active").find((c) => c.title === "Go-ahead for billing migration?")!;
+  const gateRow = page.getByRole("article", { name: gateCard.title, exact: true });
+  await gateRow.getByRole("button", { name: "More actions", exact: true }).click();
+  await gateRow.getByRole("button", { name: "Decline", exact: true }).click();
+  for (let i = 0; i < 50 && runtime.cards.get(gateCard.id)?.state === "held"; i++) await page.waitForTimeout(100);
+  assert.equal(runtime.cards.get(gateCard.id)?.state, "canceled", "A fallback Decline must reject the decision instead of closing it as approved");
+  assert.notEqual(runtime.cards.get(blockedWork.id)?.state, "done", "A declined gate must not release the work it blocks");
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(150);

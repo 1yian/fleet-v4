@@ -105,7 +105,7 @@ function InboxRow({
   onOpenCard: (cardId: string) => void;
 }) {
   const headingId = useId();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const snoozePresence = usePresence(openPopover === "snooze", 150);
   const menuPresence = usePresence(openPopover === "menu", 150);
@@ -143,12 +143,16 @@ function InboxRow({
       return;
     }
     setBusy(true);
+    setActionError(null);
     try {
       await onResolve(card.id, {
         promptId: card.cardUi?.promptId,
         actionId,
         mode: "resolve",
       });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not complete that action. Try again.");
+      if (!isExpanded) onToggleExpand();
     } finally {
       setBusy(false);
     }
@@ -332,6 +336,8 @@ function InboxRow({
           )}
         </div>
       </div>
+
+      {actionError && <p role="alert" className="mt-2 mb-0 text-[12.5px] text-[var(--danger)]">{actionError}</p>}
 
       {isExpanded && (
         <DecisionCardSurface

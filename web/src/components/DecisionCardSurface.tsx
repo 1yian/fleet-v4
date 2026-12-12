@@ -211,7 +211,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
               openui={card.cardUi?.openui}
               canvas={card.cardUi?.canvas}
               uiState={localUiState}
-              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, card.cardUi?.promptId, patch); }}
+              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); onUiStateChange(card.id, card.cardUi?.promptId, patch).catch(() => {}); }}
               annotations={annotations}
               onAnnotationsChange={setAnnotations}
               annotatable={isCaptainHeld}

@@ -314,11 +314,11 @@ export class CardStore {
     if (filter?.state) { conds.push("c.state = ?"); params.push(filter.state); }
     if (filter?.project) { conds.push("c.project = ?"); params.push(filter.project); }
     if (filter?.initiativeId !== undefined) { if (filter.initiativeId === null) conds.push("c.initiative_id IS NULL"); else { conds.push("c.initiative_id = ?"); params.push(filter.initiativeId); } }
-    return (this.db.query(`${CARD_SELECT}${conds.length ? ` WHERE ${conds.join(" AND ")}` : ""} ORDER BY c.updated_at DESC`).all(...params) as Row[]).map((r) => this.mapCard(r));
+    return (this.db.query(`${CARD_SELECT}${conds.length ? ` WHERE ${conds.join(" AND ")}` : ""} ORDER BY c.updated_at DESC, c.id DESC`).all(...params) as Row[]).map((r) => this.mapCard(r));
   }
   listInbox(mode: "active" | "snoozed"): Card[] {
     const now = Date.now(), cmp = mode === "active" ? "(c.snooze_until IS NULL OR c.snooze_until <= ?)" : "(c.snooze_until IS NOT NULL AND c.snooze_until > ?)";
-    return (this.db.query(`${CARD_SELECT} WHERE c.state = 'held' AND c.holder = 'captain' AND ${cmp} ORDER BY c.updated_at DESC`).all(now) as Row[]).map((r) => this.mapCard(r));
+    return (this.db.query(`${CARD_SELECT} WHERE c.state = 'held' AND c.holder = 'captain' AND ${cmp} ORDER BY c.updated_at DESC, c.id DESC`).all(now) as Row[]).map((r) => this.mapCard(r));
   }
   listCaptainDecisions(opts: { readonly since: number; readonly before?: number; readonly mate?: string; readonly includeOpen?: boolean }): CaptainDecision[] {
     const conds = [CAPTAIN_DECISION_EVENT, "created_at >= ?"], params: (string | number)[] = [opts.since];
@@ -380,9 +380,9 @@ export class CardStore {
     return updated;
   }
 
-  updateUiState(id: string, patch: Record<string, unknown>, promptId?: string): Card | null {
+  updateUiState(id: string, patch: Record<string, unknown>, promptId?: string | null): Card | null {
     const card = this.get(id);
-    if (promptId !== undefined && card?.cardUi?.promptId !== promptId) return null;
+    if (promptId !== undefined && (card?.cardUi?.promptId ?? null) !== promptId) return null;
     return card ? this.updateCardUi(id, { uiState: { ...card.cardUi?.uiState, ...patch } }) : null;
   }
 
