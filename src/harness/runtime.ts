@@ -15,6 +15,7 @@ import { attachedText, type Attachment } from "../attachments.ts";
 import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type VisualInput } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor, type Skill } from "../axi/skills.ts";
+import { primaryCardAction } from "../board/cardActions.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
@@ -474,11 +475,14 @@ export class FleetRuntime {
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
         const text = this.scrub(summary?.trim() || card.cardUi?.summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.title);
-        const nextUi: CardUiPayload = { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: card.cardUi?.uiState ?? {} };
-        const rowIcon = await this.pickInboxRowIcon(card.title, nextUi);
+        const withSummary = (c: Card): CardUiPayload => ({ ...(c.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: c.cardUi?.uiState ?? {} });
+        const iconInput = this.inboxIconInput(card.title, withSummary(card), false);
+        const rowIcon = await this.pickInboxRowIcon(iconInput);
         const live = this.cards.get(id);
         if (live?.state !== "held" || live.holder !== mate) throw new Error("Only the current holder may route this hold.");
-        return this.cards.hold(id, "captain", { cardUi: { ...nextUi, ...(rowIcon ? { rowIcon } : {}) }, reason: text, by: mate })!;
+        const liveUi = withSummary(live);
+        const iconCurrent = JSON.stringify(this.inboxIconInput(live.title, liveUi, false)) === JSON.stringify(iconInput);
+        return this.cards.hold(id, "captain", { cardUi: { ...liveUi, rowIcon: iconCurrent ? rowIcon : undefined }, reason: text, by: mate })!;
       },
       emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", args, p.mateId),
       closeCard: (p, cardId, result) => {
@@ -1185,18 +1189,18 @@ export class FleetRuntime {
     };
   }
 
-  private async pickInboxRowIcon(title: string, ui: CardUiPayload, hasCanvas = false): Promise<InboxRowIcon | undefined> {
-    const primaryAction = ui.todo?.secretRequest
-      ? "Open"
-      : (ui.actions.find((a) => a.isDefault || a.style === "primary")?.label ?? ui.actions[0]?.label ?? (ui.todo ? null : "Approve"));
-    const summary = ui.summary?.trim() || (ui.todo?.steps.length ? ui.todo.steps.join(" ") : "");
-    const ans = await this.decisions.classifyInboxRowIcon({
-      title,
-      summary,
-      primaryAction,
-      hasVisual: Boolean(ui.openui || ui.canvas || hasCanvas),
+  private inboxIconInput(title: string, ui: CardUiPayload, hasVisual: boolean) {
+    return {
+      title: this.scrub(title),
+      summary: this.scrub(ui.summary?.trim() || ui.todo?.steps.join(" ") || ""),
+      primaryAction: this.scrub(primaryCardAction(ui)?.label ?? "Open"),
+      hasVisual: hasVisual || Boolean(ui.openui || ui.canvas),
       hasTodo: Boolean(ui.todo),
-    });
+    };
+  }
+
+  private async pickInboxRowIcon(input: Parameters<DecisionLayer["classifyInboxRowIcon"]>[0]): Promise<InboxRowIcon | undefined> {
+    const ans = await this.decisions.classifyInboxRowIcon(input);
     return ans.outcome === "answered" ? ans.value : undefined;
   }
 
@@ -1268,13 +1272,17 @@ export class FleetRuntime {
     if (existing && (existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain"))) return fail("The card must be held by First Mate before emitting.");
     if (baseUi.openui !== undefined) { const err = validateOpenUi(baseUi.openui); if (err) return fail(err); }
     if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
-    const rowIcon = await this.pickInboxRowIcon(title, baseUi, Boolean(cleanCanvas));
+    const hasCanvas = (card: Card | null) => Boolean(cleanCanvas || card?.cardUi?.canvas);
+    const iconInput = this.inboxIconInput(title, baseUi, hasCanvas(existing));
+    const rowIcon = await this.pickInboxRowIcon(iconInput);
     const liveAfterIcon = readTargets();
     if (typeof liveAfterIcon === "string") return fail(liveAfterIcon);
     const liveExisting = liveAfterIcon.existing;
     if (liveExisting?.state === "done" || liveExisting?.state === "canceled") return fail(`Card ${liveExisting.id} is already closed.`);
     if (liveExisting && (liveExisting.state !== "held" || (liveExisting.holder !== mateId && liveExisting.holder !== "captain"))) return fail("The card must be held by First Mate before emitting.");
-    const cardUi: CardUiPayload = { ...proposedUi(liveExisting), ...(rowIcon ? { rowIcon } : {}) };
+    const liveUi = proposedUi(liveExisting);
+    const iconCurrent = JSON.stringify(this.inboxIconInput(title, liveUi, hasCanvas(liveExisting))) === JSON.stringify(iconInput);
+    const cardUi: CardUiPayload = { ...liveUi, ...(rowIcon && iconCurrent ? { rowIcon } : {}) };
     const related = [...new Set([...blockIds, ...referencedCards(`${args.title}\n${bodyText}`).filter((id) => id !== targetCardId)])].flatMap((id) => this.cards.get(id) ?? []);
     const linkedProjects = [...new Set(related.map((c) => c.project).filter((p): p is string => Boolean(p)))];
     const linkedInits = [...new Set(related.map((c) => c.initiativeId).filter((i): i is string => Boolean(i)))];

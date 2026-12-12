@@ -1,30 +1,27 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
-  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Eye,
   ListChecks,
+  MessageCircle,
   Moon,
   MoreVertical,
   Paperclip,
   RefreshCw,
   RotateCcw,
-  Sparkles,
   X,
+  type LucideIcon,
 } from "lucide-react";
-import type { CaptainAnswer, Card, CardAction, InboxRowIcon } from "../types.ts";
+import { cardActionList, primaryCardAction } from "../../../src/board/cardActions.ts";
+import { useComposerDraft } from "../composerDrafts.ts";
+import type { CaptainAnswer, Card, InboxRowIcon } from "../types.ts";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { SegmentedControl, SidebarOpenButton, usePresence } from "./ui.tsx";
 
-const DEFAULT_VISIBLE = 5;
-
-const FALLBACK_ACTIONS: readonly CardAction[] = [
-  { id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" },
-  { id: "decline", label: "Decline", style: "danger", isDefault: false, declines: true, effect: "decline" },
-];
+const ROW_ICONS: Record<InboxRowIcon, LucideIcon> = { approve: Check, reply: MessageCircle, view: Eye, task: ListChecks };
 
 function formatUpdatedAgo(updatedAt: number, now: number): string {
   const mins = Math.max(0, Math.floor((now - updatedAt) / 60_000));
@@ -51,21 +48,19 @@ function rowSummary(card: Card): string {
   return body && body.toLowerCase() !== titleNorm ? body : "";
 }
 
-function resolveRowActions(card: Card): { primary: CardAction | null; secondary: readonly CardAction[] } {
-  const todo = card.cardUi?.todo;
-  const declared = card.cardUi?.actions ?? [];
-  const list = declared.length > 0 || todo ? declared : FALLBACK_ACTIONS;
-  if (todo?.secretRequest || list.length === 0) return { primary: null, secondary: list };
-  const primary = list.find((a) => a.isDefault) ?? list.find((a) => a.style === "primary") ?? list[0]!;
-  return { primary, secondary: list.filter((a) => a.id !== primary.id) };
+function RowPillIcon({ icon }: { icon?: InboxRowIcon }) {
+  if (!icon) return null;
+  const Icon = ROW_ICONS[icon];
+  return <Icon aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />;
 }
 
-function RowPillIcon({ icon }: { icon?: InboxRowIcon }) {
-  if (icon === "approve") return <Check aria-hidden className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} />;
-  if (icon === "reply") return <Sparkles aria-hidden className="h-3.5 w-3.5 shrink-0" />;
-  if (icon === "view") return <Eye aria-hidden className="h-3.5 w-3.5 shrink-0" />;
-  if (icon === "task") return <ListChecks aria-hidden className="h-3.5 w-3.5 shrink-0" />;
-  return null;
+function CountChip({ count }: { count: number }) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--inbox-chip-bg)] px-1.5 py-[1px] text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+      <Paperclip aria-hidden className="h-2.5 w-2.5 shrink-0" />
+      {count}
+    </span>
+  );
 }
 
 function TitleWithDot({ title, showDot }: { title: string; showDot: boolean }) {
@@ -131,13 +126,20 @@ function InboxRow({
     };
   }, [openPopover, onTogglePopover]);
 
-  const { primary, secondary } = resolveRowActions(card);
+  const { draft } = useComposerDraft(`card:${card.id}`);
+  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading;
+  const primary = primaryCardAction(card.cardUi);
+  const secondary = cardActionList(card.cardUi).filter((a) => a.id !== primary?.id);
   const openOnly = snoozedTab || !primary;
   const summary = rowSummary(card);
   const chipCount = card.attachments.length + (card.prUrl ? 1 : 0) + (card.cardUi?.todo?.secretLink ? 1 : 0);
 
   const runAction = async (actionId: string) => {
     if (busy) return;
+    if (hasDraft) {
+      onToggleExpand();
+      return;
+    }
     setBusy(true);
     try {
       await onResolve(card.id, {
@@ -202,22 +204,11 @@ function InboxRow({
             <TitleWithDot title={card.title} showDot={!snoozedTab} />
           </h3>
           {!isExpanded && summary && (
-            <p className="mt-1 mb-0 text-[13.5px] leading-[1.48] text-[var(--text-secondary)] line-clamp-3 [overflow-wrap:anywhere]">
-              {summary}
-              {chipCount > 0 && (
-                <span className="ml-1.5 inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--inbox-chip-bg)] px-1.5 py-[1px] text-[11px] font-medium text-[var(--text-muted)] align-baseline tabular-nums">
-                  <Paperclip aria-hidden className="h-2.5 w-2.5 shrink-0" />
-                  {chipCount}
-                </span>
-              )}
-            </p>
+            <p className="mt-1 mb-0 text-[13.5px] leading-[1.48] text-[var(--text-secondary)] line-clamp-3 [overflow-wrap:anywhere]">{summary}</p>
           )}
-          {!isExpanded && !summary && chipCount > 0 && (
+          {!isExpanded && chipCount > 0 && (
             <div className="mt-1.5">
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--inbox-chip-bg)] px-1.5 py-[1px] text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
-                <Paperclip aria-hidden className="h-2.5 w-2.5 shrink-0" />
-                {chipCount}
-              </span>
+              <CountChip count={chipCount} />
             </div>
           )}
           {snoozedTab && (
@@ -250,7 +241,7 @@ function InboxRow({
                 }}
                 className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50 cursor-pointer"
               >
-                <RowPillIcon icon={card.cardUi?.rowIcon} />
+                <RowPillIcon icon={snoozedTab ? undefined : card.cardUi?.rowIcon} />
                 <span className="truncate">{openOnly ? "Open" : primary.label}</span>
               </button>
 
@@ -310,16 +301,6 @@ function InboxRow({
                   className="fleet-popover absolute right-0 top-10 z-30 w-52 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5"
                   style={{ boxShadow: "var(--shadow-popover)" }}
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onTogglePopover(null);
-                      onToggleExpand();
-                    }}
-                    className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                  >
-                    Expand card
-                  </button>
                   {!snoozedTab && secondary.map((act) => (
                     <button
                       key={act.id}
@@ -334,16 +315,6 @@ function InboxRow({
                       {act.label}
                     </button>
                   ))}
-                  {snoozedTab && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void runUnsnooze()}
-                      className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                    >
-                      Bring back now
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -354,18 +325,6 @@ function InboxRow({
                   >
                     Open card details
                   </button>
-                  {card.prUrl && (
-                    <a
-                      href={card.prUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={() => onTogglePopover(null)}
-                      className="fleet-press flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      <span>Open GitHub PR</span>
-                      <ArrowUpRight aria-hidden className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    </a>
-                  )}
                 </div>
               )}
             </>
@@ -391,7 +350,7 @@ function InboxRow({
 export function InboxView({
   inbox,
   snoozed,
-  refreshTick,
+  updatedAt,
   onRefresh,
   onResolve,
   onSnooze,
@@ -401,8 +360,8 @@ export function InboxView({
 }: {
   inbox: Card[];
   snoozed: Card[];
-  refreshTick?: number;
-  onRefresh?: () => Promise<void>;
+  updatedAt: number;
+  onRefresh: () => Promise<void>;
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
@@ -412,14 +371,9 @@ export function InboxView({
   const [tab, setTab] = useState<"active" | "snoozed">("active");
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [openPopover, setOpenPopover] = useState<{ cardId: string; kind: "snooze" | "menu" } | null>(null);
-  const [listMode, setListMode] = useState<"default" | "all" | "collapsed">("default");
-  const [lastUpdatedAt, setLastUpdatedAt] = useState<number>(Date.now);
+  const [collapsed, setCollapsed] = useState(false);
   const [now, setNow] = useState<number>(Date.now);
   const [refreshing, setRefreshing] = useState(false);
-
-  useEffect(() => {
-    setLastUpdatedAt(Date.now());
-  }, [refreshTick, inbox, snoozed]);
 
   useEffect(() => {
     const activeList = tab === "active" ? inbox : snoozed;
@@ -432,33 +386,22 @@ export function InboxView({
   }, []);
 
   const list = tab === "active" ? inbox : snoozed;
-  const visibleList =
-    listMode === "collapsed" ? [] : listMode === "all" ? list : list.slice(0, DEFAULT_VISIBLE);
-  const hiddenCount = Math.max(0, list.length - visibleList.length);
 
   const switchTab = (next: "active" | "snoozed") => {
     setTab(next);
     setExpandedId(null);
     setOpenPopover(null);
-    setListMode("default");
+    setCollapsed(false);
   };
 
   const handleRefresh = async () => {
-    if (refreshing || !onRefresh) return;
+    if (refreshing) return;
     setRefreshing(true);
     try {
       await onRefresh();
-      setLastUpdatedAt(Date.now());
-      setNow(Date.now());
     } finally {
       setRefreshing(false);
     }
-  };
-
-  const handleToggleCollapse = () => {
-    if (listMode === "collapsed") setListMode("default");
-    else if (hiddenCount > 0) setListMode("all");
-    else setListMode("collapsed");
   };
 
   return (
@@ -524,7 +467,7 @@ export function InboxView({
               onClick={() => void handleRefresh()}
               className="fleet-press self-start sm:self-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--inbox-refresh-bg)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] cursor-pointer"
             >
-              <span>{formatUpdatedAgo(lastUpdatedAt, now)}</span>
+              <span>{formatUpdatedAgo(updatedAt, now)}</span>
               <RefreshCw aria-hidden className={`h-3 w-3 shrink-0 ${refreshing ? "animate-spin" : ""}`} />
             </button>
           </div>
@@ -569,9 +512,9 @@ export function InboxView({
               </div>
             ) : (
               <>
-                {visibleList.length > 0 && (
+                {!collapsed && (
                   <div className="rounded-2xl border border-[var(--inbox-list-border)] bg-[var(--inbox-row-bg)] divide-y divide-[var(--inbox-divider)] overflow-visible">
-                    {visibleList.map((card) => {
+                    {list.map((card) => {
                       const rowKey = card.cardUi?.promptId ?? card.id;
                       const isExpanded = expandedId === card.id;
                       const rowPopover = openPopover?.cardId === card.id ? openPopover.kind : null;
@@ -598,21 +541,15 @@ export function InboxView({
                 <div>
                   <button
                     type="button"
-                    onClick={handleToggleCollapse}
+                    onClick={() => setCollapsed((v) => !v)}
                     className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    {listMode === "collapsed" || hiddenCount > 0 ? (
+                    {collapsed ? (
                       <ChevronDown aria-hidden className="h-4 w-4" />
                     ) : (
                       <ChevronUp aria-hidden className="h-4 w-4" />
                     )}
-                    <span>
-                      {listMode === "collapsed"
-                        ? `Show ${list.length} ${list.length === 1 ? "card" : "cards"}`
-                        : hiddenCount > 0
-                          ? `Show ${hiddenCount} more`
-                          : "Show less"}
-                    </span>
+                    <span>{collapsed ? `Show ${list.length} ${list.length === 1 ? "card" : "cards"}` : "Show less"}</span>
                   </button>
                 </div>
               </>

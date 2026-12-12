@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, CheckSquare, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Moon, Paperclip, Send } from "lucide-react";
+import { cardActionList } from "../../../src/board/cardActions.ts";
 import { api } from "../api.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
@@ -131,9 +132,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
 
   const handleSnoozePick = async (durationMs: number | null, reason: string) => { setShowSnooze(false); setBusy(true); try { await onSnooze(card.id, durationMs, reason); } finally { setBusy(false); } };
 
-  const defaultActions = actions.length || todo
-    ? actions
-    : [{ id: "approve", label: "Approve", style: "primary" as const, isDefault: true, declines: false, effect: "approve" as const }, { id: "decline", label: "Decline", style: "danger" as const, isDefault: false, declines: true, effect: "decline" as const }];
+  const defaultActions = cardActionList(card.cardUi);
 
   const summaryText = todo ? card.cardUi?.summary?.trim() : (card.cardUi?.summary || card.body);
 

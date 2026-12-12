@@ -111,7 +111,7 @@ function streamInstant(model: Model<Api>, context: TranscriptContext, workerComm
 const makeChatModels = (provider: string, api: Api, ids: readonly string[]): Model<Api>[] =>
   ids.map((id) => ({ id, name: id, api, provider, baseUrl: "http://127.0.0.1:0", reasoning: true, input: ["text"], cost: ZERO_COST, contextWindow: 200_000, maxTokens: 16_384 }));
 
-export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", wakeChoice = "wake", staleChoice = "dropped", repeatChoice, scenario }: { workerCommit?: string; wakeChoice?: "wake" | "ignore" | "unclear"; staleChoice?: "dropped" | "waiting" | "unclear"; repeatChoice?: (state: unknown) => string; scenario?: Scenario } = {}): void {
+export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", wakeChoice = "wake", staleChoice = "dropped", repeatChoice, iconChoice, scenario }: { workerCommit?: string; wakeChoice?: "wake" | "ignore" | "unclear"; staleChoice?: "dropped" | "waiting" | "unclear"; repeatChoice?: (state: unknown) => string; iconChoice?: (state: unknown) => string; scenario?: Scenario } = {}): void {
   const stream = (model: Model<Api>, context: TranscriptContext) => streamInstant(model, context, workerCommit, scenario);
   models.clearProviders();
   const auth = {
@@ -138,12 +138,7 @@ export function installFauxE2eProviders(models: MutableModels, { workerCommit = 
             else if (task.startsWith("Fix a typo")) { choice = "quick"; if (task.includes("maybe")) confidence = 0.59; }
             else choice = "default";
           } else if (keys.includes("approve") && keys.includes("reply") && keys.includes("view") && keys.includes("task")) {
-            const titleText = String(ctx.state?.["title"] ?? "").toLowerCase();
-            const actionText = String(ctx.state?.["primaryAction"] ?? "").toLowerCase();
-            if (ctx.state?.["hasTodo"]) choice = "task";
-            else if (titleText.includes("choose") || titleText.includes("which") || titleText.includes("question") || titleText.includes("reply")) choice = "reply";
-            else if (ctx.state?.["hasVisual"] && !actionText.includes("approve") && !titleText.includes("approve")) choice = "view";
-            else choice = "approve";
+            choice = iconChoice?.(ctx.state) ?? "view";
           } else if (keys.includes("ignore") && keys.includes("wake")) choice = stateStr.includes("Routine noise") ? "ignore" : wakeChoice;
           else if (keys.includes("dropped") && keys.includes("waiting")) choice = staleChoice;
           else choice = keys.includes("new") ? (repeatChoice?.(ctx.state) ?? "new") : (keys[0] ?? "");

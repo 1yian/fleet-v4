@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
@@ -15,6 +15,9 @@ const evidenceDir = evidenceIdx >= 0 ? process.argv[evidenceIdx + 1] : undefined
 const home = mkdtempSync(join(tmpdir(), "fleet-inbox-redesign-"));
 const config = new ConfigStore(home);
 config.update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
+
+let stubbedIcon = "view";
+let stubbedIconFails = false;
 
 let runtime: Awaited<ReturnType<typeof createFleetInstance>> | undefined;
 let server: ReturnType<typeof startFleetHttpServer> | undefined;
@@ -39,12 +42,18 @@ try {
     minWakeGapMs: 10,
     beforeStart: (inst) => {
       inst.secretStore.set("cleo", "VINSOLUTIONS_CONNECT_EVENT_URL", "https://example.com/reveal");
-      installFauxE2eProviders(inst.router.models);
+      installFauxE2eProviders(inst.router.models, {
+        iconChoice: () => {
+          if (stubbedIconFails) throw new Error("Jev unavailable");
+          return stubbedIcon;
+        },
+      });
     },
   });
 
   const mateToken = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
 
+  stubbedIcon = "view";
   const todoEmit = await runtime.executeAxi(mateToken, [
     "emit",
     "--title", "Paste VinSolutions Connect Event secret",
@@ -67,6 +76,7 @@ try {
     state: "held",
     holder: "firstmate",
   });
+  stubbedIcon = "task";
   const approveEmit = await runtime.executeAxi(mateToken, [
     "emit",
     "--card", approveCard.id,
@@ -81,6 +91,7 @@ try {
   ]);
   assert.equal(approveEmit.exitCode, 0, approveEmit.stdout);
 
+  stubbedIcon = "approve";
   const replyEmit = await runtime.executeAxi(mateToken, [
     "emit",
     "--title", "Choose rollout channel for Friday",
@@ -93,6 +104,7 @@ try {
   ]);
   assert.equal(replyEmit.exitCode, 0, replyEmit.stdout);
 
+  stubbedIcon = "reply";
   const viewEmit = await runtime.executeAxi(mateToken, [
     "emit",
     "--title", "Review new sidebar spacing mockup",
@@ -113,8 +125,20 @@ try {
     state: "held",
     holder: "firstmate",
   });
+  stubbedIcon = "reply";
   const escRes = await runtime.executeAxi(mateToken, ["escalate", escalatedCard.id]);
   assert.equal(escRes.exitCode, 0, escRes.stdout);
+
+  const unclassifiedTitle = "Confirm cache warmup before Friday";
+  stubbedIconFails = true;
+  const unclassifiedEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--title", unclassifiedTitle,
+    "--summary", "Confirm the cache warmup job may run before the Friday rollout.",
+    "--force-ask",
+  ]);
+  stubbedIconFails = false;
+  assert.equal(unclassifiedEmit.exitCode, 0, unclassifiedEmit.stdout);
 
   const snoozedCard = runtime.cards.create({
     mate: "firstmate",
@@ -131,14 +155,6 @@ try {
     },
   });
   runtime.cards.snooze(snoozedCard.id, Date.now() + 86_400_000, "Deferred until tomorrow 9am");
-
-  const activeInbox = runtime.cards.listInbox("active");
-  const iconByTitle = Object.fromEntries(activeInbox.map((c) => [c.title, c.cardUi?.rowIcon]));
-  assert.equal(iconByTitle["Paste VinSolutions Connect Event secret"], "task", "Jev must pick task icon for secret to-do");
-  assert.equal(iconByTitle["To-do cards with paste-a-secret box: approve to merge"], "approve", "Jev must pick approve icon for merge approval");
-  assert.equal(iconByTitle["Choose rollout channel for Friday"], "reply", "Jev must pick reply icon for choice question");
-  assert.equal(iconByTitle["Review new sidebar spacing mockup"], "view", "Jev must pick view icon for visual mockup review");
-  assert.equal(iconByTitle["No dashed outline when Annotate is off: approve to merge"], "approve", "Jev must pick approve icon on direct escalate");
 
   server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   const baseUrl = `http://127.0.0.1:${server.port}`;
@@ -171,88 +187,6 @@ try {
         await ctx.close();
       }
     }
-
-    const remotePort = 14324;
-    const remoteScript = `
-import { webkit } from "/Users/yian/.fleet-v4/workspaces/fleet-v4/c-266/node_modules/playwright/index.mjs";
-const browser = await webkit.launch();
-const out = {};
-try {
-  for (const [vpName, viewport] of [["desktop", { width: 1440, height: 900 }], ["phone", { width: 390, height: 844 }]]) {
-    for (const theme of ["dark", "light"]) {
-      const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2, reducedMotion: "reduce" });
-      const page = await ctx.newPage();
-      await page.addInitScript((t) => localStorage.setItem("fleet-theme", t), theme);
-      await page.goto("http://127.0.0.1:${remotePort}");
-      if (vpName === "phone") {
-        await page.getByRole("button", { name: "Open navigation" }).click();
-        await page.locator("dialog[open]").getByRole("button", { name: /^Inbox\\b/u }).click();
-      } else {
-        await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\\b/u }).click();
-      }
-      await page.getByRole("heading", { level: 1, name: "Inbox", exact: true }).waitFor();
-      await page.locator("main").getByRole("article", { name: ${JSON.stringify(approveCard.title)}, exact: true }).waitFor();
-      await page.waitForTimeout(250);
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-      if (overflow) throw new Error("Safari overflow on " + vpName + " " + theme);
-      const buf = await page.screenshot();
-      out["safari-" + vpName + "-" + theme + ".png"] = buf.toString("base64");
-      await ctx.close();
-    }
-  }
-} finally {
-  await browser.close();
-}
-process.stdout.write(JSON.stringify(out));
-`;
-    const proc = Bun.spawn([
-      "ssh", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
-      "-R", `127.0.0.1:${remotePort}:127.0.0.1:${server.port}`,
-      "maverick", "/Users/yian/.local/bin/bun run -",
-    ], { stdin: new Response(remoteScript), stdout: "pipe", stderr: "pipe" });
-    const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    assert.equal(exitCode, 0, `Safari evidence capture failed: ${stderr}`);
-    const shots = JSON.parse(stdout) as Record<string, string>;
-    for (const [name, b64] of Object.entries(shots)) {
-      writeFileSync(join(evidenceDir, name), Buffer.from(b64, "base64"));
-    }
-
-    const videoTmp = mkdtempSync(join(tmpdir(), "fleet-inbox-video-"));
-    try {
-      const vCtx = await browser.newContext({
-        viewport: { width: 1280, height: 800 },
-        recordVideo: { dir: videoTmp, size: { width: 1280, height: 800 } },
-      });
-      const vPage = await vCtx.newPage();
-      await vPage.addInitScript(() => localStorage.setItem("fleet-theme", "dark"));
-      await vPage.goto(baseUrl);
-      await openInbox(vPage, false);
-      const row = vPage.getByRole("article", { name: approveCard.title, exact: true });
-      await row.waitFor();
-      await vPage.waitForTimeout(700);
-      await row.locator("h3").click();
-      await row.getByText("To-do cards merge review").waitFor();
-      await vPage.waitForTimeout(900);
-      await row.getByRole("button", { name: "Approve", exact: true }).click();
-      await vPage.getByRole("tab", { name: "Needs you (4)" }).waitFor();
-      await vPage.waitForTimeout(800);
-      await vCtx.close();
-
-      const webm = readdirSync(videoTmp).find((f) => f.endsWith(".webm"));
-      assert(webm, "Playwright video recording must produce a .webm file");
-      const webmPath = join(videoTmp, webm);
-      const mp4Path = join(evidenceDir, "open-and-approve.mp4");
-      const ff = Bun.spawnSync(["ffmpeg", "-y", "-i", webmPath, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4Path], { stdout: "pipe", stderr: "pipe" });
-      if (ff.exitCode === 0) {
-        console.log("Recorded video:", mp4Path);
-      } else {
-        const destWebm = join(evidenceDir, "open-and-approve.webm");
-        writeFileSync(destWebm, await Bun.file(webmPath).bytes());
-        console.log("Recorded video:", destWebm);
-      }
-    } finally {
-      rmSync(videoTmp, { recursive: true, force: true });
-    }
   }
 
   const pageErrors: string[] = [];
@@ -267,6 +201,19 @@ process.stdout.write(JSON.stringify(out));
   await page.getByRole("heading", { level: 2 }).getByRole("button", { name: `${initialCount} cards`, exact: true }).waitFor();
   await page.getByRole("heading", { level: 2 }).getByRole("button", { name: "1 snoozed", exact: true }).waitFor();
 
+  const pillIcon = (title: string) => page.getByRole("article", { name: title, exact: true }).locator("[data-row-icon]");
+  const expectedIcons: Array<[string, string]> = [
+    ["Paste VinSolutions Connect Event secret", "view"],
+    [approveCard.title, "task"],
+    ["Choose rollout channel for Friday", "approve"],
+    ["Review new sidebar spacing mockup", "reply"],
+    [escalatedCard.title, "reply"],
+  ];
+  for (const [title, icon] of expectedIcons) {
+    assert.equal(await pillIcon(title).getAttribute("data-row-icon"), icon, `Pill of "${title}" must render the icon Jev returned`);
+  }
+  assert.equal(await pillIcon(unclassifiedTitle).count(), 0, "A row Jev could not classify must render no pill icon");
+
   await page.getByRole("button", { name: /^Updated /u }).click();
 
   await page.getByRole("button", { name: "Show less", exact: true }).click();
@@ -276,6 +223,7 @@ process.stdout.write(JSON.stringify(out));
 
   await page.getByRole("heading", { level: 2 }).getByRole("button", { name: "1 snoozed", exact: true }).click();
   await page.getByRole("article", { name: snoozedCard.title, exact: true }).waitFor();
+  assert.equal(await pillIcon(snoozedCard.title).count(), 0, "A snoozed row's Open pill must not reuse the stored action icon");
   await page.getByRole("heading", { level: 2 }).getByRole("button", { name: `${initialCount} cards`, exact: true }).click();
 
   const replyRow = page.getByRole("article", { name: "Choose rollout channel for Friday", exact: true });
@@ -304,13 +252,24 @@ process.stdout.write(JSON.stringify(out));
   await escRow.getByRole("button", { name: "Approve", exact: true }).click();
   await page.getByRole("tab", { name: `Needs you (${initialCount - 2})` }).waitFor();
 
+  const draftRow = page.getByRole("article", { name: unclassifiedTitle, exact: true });
+  await draftRow.locator("h3").click();
+  await draftRow.getByLabel("Decision reply").fill("Wait for canary first.");
+  await draftRow.getByRole("button", { name: "Close", exact: true }).click();
+  await draftRow.getByRole("button", { name: "Approve", exact: true }).click();
+  await draftRow.getByLabel("Decision reply").waitFor();
+  assert.equal(await draftRow.getByLabel("Decision reply").inputValue(), "Wait for canary first.", "A pending reply draft must survive a collapsed pill click");
+  assert.equal(await page.getByRole("tab", { name: `Needs you (${initialCount - 2})` }).count(), 1, "A collapsed pill click with a pending draft must not resolve the card");
+  await draftRow.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByRole("tab", { name: `Needs you (${initialCount - 3})` }).waitFor();
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(150);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "Phone 390 Inbox must not overflow horizontally");
 
   assert.deepEqual(pageErrors, [], `Browser errors: ${pageErrors.join("; ")}`);
   await ctx.close();
-  console.log("PASS: Inbox redesign (Jev-picked icons, catch-up headline, refresh chip, compact rows, snooze moon, kebab menu, expand-in-place, show less, phone 390) verified.");
+  console.log("PASS: Inbox redesign (Jev-picked icons, catch-up headline, refresh chip, compact rows, snooze moon, kebab menu, expand-in-place, show less, pending-draft guard, phone 390) verified.");
 } finally {
   await browser?.close().catch(() => {});
   server?.stop(true);
