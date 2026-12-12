@@ -5,7 +5,7 @@ import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
-import type { CaptainAnswer, Card } from "../types.ts";
+import type { CanvasAnnotation, CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { DecisionButtons, RevisionButtons, Visuals } from "./GenerativeUI.tsx";
@@ -20,6 +20,8 @@ interface Props {
   hidden?: boolean;
   deferBusy?: boolean;
   onFeedbackPendingChange?: (pending: boolean) => void;
+  annotations?: CanvasAnnotation[];
+  onAnnotationsChange?: (next: CanvasAnnotation[]) => void;
 }
 
 export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; reason: string }> = [
@@ -32,13 +34,14 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
 
 export const decisionDraftKey = (card: Card): `card:${string}` => `card:${card.id}:${card.cardUi?.promptId ?? ""}:decision`;
 
-export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy, onFeedbackPendingChange }: Props) {
+export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy, onFeedbackPendingChange, annotations: controlledAnnotations, onAnnotationsChange }: Props) {
   const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(decisionDraftKey(card)), { draft, setDraft: setReply } = composer, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
-  const review = useReview(card.cardUi?.canvas);
+  const [formEdits, setFormEdits] = useState<Record<string, unknown>>({});
+  const review = useReview(card.cardUi?.canvas, controlledAnnotations && onAnnotationsChange ? { pins: controlledAnnotations, onChange: onAnnotationsChange } : undefined);
   const { pins: annotations, setPins, annotateMode, setAnnotateMode, expanded, setExpanded } = review;
   const { composer: pinComposer, requestPin, cancelPin } = usePinComposer(review);
   const snoozePresence = usePresence(showSnooze, 150);
@@ -73,7 +76,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
         mode: "resolve",
         attachments: draft.files?.map((f) => f.id),
         reply: modalNote || reply.trim() || undefined,
-        uiState: localUiState,
+        uiState: formEdits,
         ...(annotations.length ? { annotations } : {}),
       });
       setPins([]);
@@ -167,7 +170,7 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
               openui={card.cardUi?.openui}
               canvas={card.cardUi?.canvas}
               uiState={localUiState}
-              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined); }}
+              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); setFormEdits((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined); }}
               hidden={hidden}
               targetMateLabel={targetMateLabel}
               title={card.title}

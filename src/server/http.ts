@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { z } from "zod";
+import type { Card } from "../board/types.ts";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
 import { chatReplyDecisionRefs, previousChatReplyTs } from "../harness/chatTranscript.ts";
@@ -163,7 +164,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
       const inboxNow = Date.now(), cards = runtime.cards.list(), history = runtime.getChatHistory("firstmate"), { captainDecisions } = chatDecisions(runtime, history, Math.max(0, history.length - CHAT_PAGE_SIZE), history.length, "firstmate", true);
-      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), captainDecisions, accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40) });
+      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), captainDecisions, accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
     }],
     ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
     ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],

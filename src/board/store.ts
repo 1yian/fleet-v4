@@ -353,11 +353,18 @@ export class CardStore {
     return this.decodeCaptainDecisions(rows).filter((decision) => decision.emitted);
   }
 
+  withoutConsumedForm(card: Card): Card {
+    if (!card.cardUi || !Object.keys(card.cardUi.uiState).length) return card;
+    const live = this.get(card.id);
+    if (live?.state === "held" && live.holder === "captain" && live.cardUi?.promptId === card.cardUi.promptId) return card;
+    return { ...card, cardUi: { ...card.cardUi, uiState: {} } };
+  }
+
   private decodeCaptainDecisions(rows: Row[]): CaptainDecision[] {
     const bySeq = new Map<number, CaptainDecision>();
     for (const r of rows) {
       const seq = r.seq as number, payload = parseJson<{ card?: Card; emitted?: true }>(r.payload_json, {}), rawCard = payload.card;
-      if (rawCard && !bySeq.has(seq)) bySeq.set(seq, { seq, ts: r.created_at as number, card: { ...rawCard, attachments: normalizeAttachments(rawCard.attachments) }, ...(isEmittedDecision(r.type as string, payload) ? { emitted: true } : {}) });
+      if (rawCard && !bySeq.has(seq)) bySeq.set(seq, { seq, ts: r.created_at as number, card: this.withoutConsumedForm({ ...rawCard, attachments: normalizeAttachments(rawCard.attachments) }), ...(isEmittedDecision(r.type as string, payload) ? { emitted: true } : {}) });
     }
     return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
   }

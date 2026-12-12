@@ -45,6 +45,10 @@ const providerTitle = "Resume after the provider rejects a request", providerAns
 const uncertainTitle = "Do not redo work after a failed continuation", uncertainAck = "The existing work stays on file and nothing was repeated.";
 let expectUncertainAck = false, stopAckPhase: "off" | "block" | "answer" = "off";
 const stopAckTitle = "Keep the stopped acknowledgement pending", stopAckReply = "Recovered the stopped acknowledgement without repeating work.";
+const stopOrigTitle = "Resume after stopping the original decision", stopOrigAck = "The stopped decision was acknowledged once without repeating its work.";
+const unrelatedChat = "Unrelated chat before the restart", unrelatedReply = "Unrelated chat answered.";
+const pinTitle = "Choose the rollback owner", pinSummary = "Pick who owns the rollback.", pinComment = "Name a backup owner too", pinNote = "Go with Dana";
+const targetTitle = "Confirm the deploy target", targetLabel = "Confirm target";
 let rejectDecision = true;
 const feedbackText = "Use a larger legend in the preview.", feedbackAck = "Ops received the visual feedback.";
 const dependencyAck = "I received your choice. The rollout is still waiting.";
@@ -118,11 +122,17 @@ const start = async (firstMateAvailable = true) => {
             if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: "printf 'Stop work already started'" })], { stopReason: "toolUse" });
             return fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" });
           }
-          if (stopAckPhase !== "off" && text.startsWith("The captain's card reply needs a visible acknowledgement")) {
+          if (text.startsWith("Captain message from card ") && text.includes(stopOrigTitle)) {
+            if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
+            return fauxAssistantMessage("The stopped decision was replayed.");
+          }
+          if (text.startsWith("The captain's card reply needs a visible acknowledgement") && text.includes(stopOrigTitle)) return fauxAssistantMessage(stopOrigAck);
+          if (text === unrelatedChat) return fauxAssistantMessage(unrelatedReply);
+          if (stopAckPhase !== "off" && text.startsWith("The captain's card reply needs a visible acknowledgement") && text.includes(stopAckTitle)) {
             if (stopAckPhase === "answer") return fauxAssistantMessage(stopAckReply);
             if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
           }
-          if (expectUncertainAck && text.startsWith("The captain's card reply needs a visible acknowledgement")) {
+          if (expectUncertainAck && text.startsWith("The captain's card reply needs a visible acknowledgement") && text.includes(uncertainTitle)) {
             expectUncertainAck = false;
             return fauxAssistantMessage(uncertainAck);
           }
@@ -618,6 +628,8 @@ try {
     const publicBody = await (await fetch(`${fixture.url}/api/cards/${detailCard.id}${path}`)).text();
     assert(!publicBody.includes(formDraft), `Saved-only form state is absent from card${path || " detail"} JSON`);
   }
+  const bootstrapBody = await (await fetch(`${fixture.url}/api/bootstrap`)).text();
+  assert(!bootstrapBody.includes(formDraft), "Saved-only form state is absent from bootstrap events and decision history");
   const lastCardEvent = fixture.runtime.bus.recent().filter((event) => (event.type === "card.held" || event.type === "card.updated") && (event.data["card"] as Card | undefined)?.id === detailCard.id).at(-1);
   assert.deepEqual((lastCardEvent?.data["card"] as Card | undefined)?.cardUi?.uiState, {}, "Consumed form state is absent from card events");
   const detailInput = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${detailCard.id} (`))?.text;
@@ -625,6 +637,30 @@ try {
   await waitUntil(() => optchatVerbatimEntries(fixture!.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${detailCard.id} · ${detailTitle}\n${detailAnswer}`)), "archive contains only the submitted reply");
   assert(!optchatVerbatimEntries(fixture.runtime, "firstmate").some((entry) => entry.includes(formDraft)), "Draft-only state does not reach the archive");
   assert.equal(fixture.runtime.getChatHistory("firstmate").find((msg) => msg.cardReply?.id === detailCard.id)?.text, detailAnswer);
+  const pinCard = fixture.runtime.cards.create({ mate: "firstmate", title: pinTitle, body: pinSummary, state: "held", holder: "captain", cardUi: { summary: pinSummary, actions: [], uiState: {} } });
+  await page.clickText(nav, "Inbox");
+  await page.clickText("main article h3", pinTitle);
+  await page.clickText("main article button", "Inspect");
+  await page.clickText("main article p", pinSummary);
+  await page.waitForSelector('input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', pinComment);
+  await page.clickText("button", "Add pin");
+  await page.waitForText(pinComment);
+  await page.fill('textarea[aria-label="Send decision to First Mate"]', pinNote);
+  await page.clickText('main button[aria-label="Send message"]', "");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${pinCard.id} `) && text.includes(pinComment) && text.endsWith(pinNote)), "First Mate receives the pins with the detail composer reply");
+  assert.equal((fixture.runtime.cards.listEntries(pinCard.id).find((entry) => entry.kind === "decision")?.meta?.annotations as unknown[] | undefined)?.length, 1, "The detail composer decision keeps the pending pin");
+  const targetCard = fixture.runtime.cards.create({ mate: "firstmate", title: targetTitle, body: "Confirm the target.", state: "held", holder: "captain", cardUi: {
+    actions: [{ id: "confirm", label: targetLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: { $target: "staging" },
+    openui: '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target")])',
+  } });
+  await page.clickText(nav, "Inbox");
+  await page.clickText("main article h3", targetTitle);
+  await page.clickText("main article button", "Inspect");
+  await page.waitForText(targetLabel);
+  assert.equal((await patchForm(targetCard.id, { $target: "production" }, targetCard.cardUi?.promptId)).status, 200);
+  await page.clickText("main article button", targetLabel);
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${targetCard.id} `) && text.includes('Interactive state: {"$target":"production"}')), "A stale tab's untouched form does not overwrite the other tab's saved value");
   const oldPrompt = newVisual.cardUi?.promptId;
   assert.equal((await patchForm(detailCard.id, { note: "already-consumed" }, oldPrompt)).status, 400);
   const staleReply = { promptId: oldPrompt, reply: "Do not forward this stale answer." };
@@ -690,6 +726,18 @@ try {
   assert(fixture.runtime.getChatHistory("firstmate").find((m) => m.id === stopInputId)?.awaitingReply, "A stopped acknowledgement leaves the decision pending");
   assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${stopInputId}-a`), "A stopped acknowledgement is not recorded as a completed acknowledgement");
   stopAckPhase = "answer";
+  const stopOrigCard = fixture.runtime.cards.create({ mate: "firstmate", title: stopOrigTitle, body: "Stop the original decision.", state: "held", holder: "captain" });
+  entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
+  assert.equal((await resolveCard(stopOrigCard.id, { reply: "Keep the original stopped work on file" })).status, 200);
+  const stopOrigInputId = `captain-${fixture.runtime.cards.listEntries(stopOrigCard.id).find((e) => e.kind === "decision")!.id}`;
+  await entered.promise;
+  await fixture.runtime.stopChat("firstmate");
+  release.resolve();
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "system" && m.text.includes("Card acknowledgement stopped") && m.ts > (fixture!.runtime.getChatHistory("firstmate").find((row) => row.id === stopOrigInputId)?.ts ?? Infinity)), "Stopping the original decision turn ends it");
+  assert(fixture.runtime.getChatHistory("firstmate").find((m) => m.id === stopOrigInputId)?.awaitingReply, "A stopped original decision leaves only its acknowledgement pending");
+  assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${stopOrigInputId}-a`), "A stopped original decision is not recorded as acknowledged");
+  await fixture.runtime.sendChatMessage("firstmate", unrelatedChat);
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text === unrelatedReply), "An unrelated chat turn completes while the acknowledgement is pending");
   const chatBeforeOutage = readFileSync(chatFile, "utf8");
   mkdirSync(chatTempPath);
   try {
@@ -729,7 +777,7 @@ try {
   await waitUntil(() => fixture!.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === unavailable.id && String(e.data["reason"]).includes("No authenticated LLM")), "model unavailable after decision acceptance");
   const unavailableRow = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === unavailable.id);
   assert(unavailableRow?.awaitingReply, "A chat row is saved even though no input reached First Mate");
-  const recoveredAnswers = [blockedOrdinary.id, blockedSource.id, unavailable.id, stopCard.id].map((cardId) => {
+  const recoveredAnswers = [blockedOrdinary.id, blockedSource.id, unavailable.id, stopCard.id, stopOrigCard.id].map((cardId) => {
     const decision = fixture!.runtime.cards.listEntries(cardId).find((e) => e.kind === "decision")!;
     return { cardId, id: `captain-${decision.id}` };
   });
@@ -744,6 +792,9 @@ try {
         && chat.some((message) => message.id === `${id}-a` && message.role === "assistant");
     }, `missing decision ${cardId} reaches First Mate and gets a visible acknowledgement after restart`);
   }
+  assert(fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${recoveredAnswers.at(-1)!.id}-a` && m.text === stopOrigAck), "The restarted acknowledgement is bound to the stopped decision");
+  assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${recoveredAnswers.at(-2)!.id}-a` && m.text === stopOrigAck), "The other pending acknowledgement is not answered with the wrong decision's reply");
+  assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith("Captain message from card ") && text.includes(stopOrigTitle)).length, 1, "The stopped decision is never replayed");
   const recoveredTitle = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === blockedOrdinary.id)?.cardReply?.title;
   assert.equal(recoveredTitle, "Select a maintenance window");
   assert(modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${blockedOrdinary.id} (Select a maintenance window).`)));

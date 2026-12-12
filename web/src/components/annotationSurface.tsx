@@ -9,8 +9,12 @@ export type PendingPin = Omit<CanvasAnnotation, "id" | "comment"> & { anchor?: P
 type HoverBox = Pick<DOMRect, "left" | "top" | "width" | "height">;
 type SurfaceEvent = React.MouseEvent<HTMLDivElement>;
 
-export function useReview(canvas?: CanvasMeta) {
-  const [pins, setPins] = useState<CanvasAnnotation[]>([]);
+export function useReview(canvas?: CanvasMeta, controlled?: { pins: CanvasAnnotation[]; onChange: (next: CanvasAnnotation[]) => void }) {
+  const [localPins, setLocalPins] = useState<CanvasAnnotation[]>([]);
+  const pins = controlled?.pins ?? localPins;
+  const setPins = (next: CanvasAnnotation[] | ((prev: CanvasAnnotation[]) => CanvasAnnotation[])) => {
+    if (controlled) controlled.onChange(typeof next === "function" ? next(pins) : next); else setLocalPins(next);
+  };
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
   const [annotateMode, setAnnotateMode] = useState(false);
   const [expanded, setExpanded] = useState(false);

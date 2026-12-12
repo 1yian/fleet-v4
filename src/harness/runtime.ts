@@ -956,7 +956,9 @@ export class FleetRuntime {
       }, BACKGROUND_CONTEXT);
       detachActivity = obs.detach;
       activeRunFirst = (obs.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
-      const ackPrompt = "The captain's card reply needs a visible acknowledgement. Without repeating the work, tell the captain briefly what you did and what happens next. If you took no action, say so.";
+      const ackPrompt = cardReply
+        ? `The captain's card reply needs a visible acknowledgement. It concerns card ${cardReply.id} (${cardReply.title}), reference ${requestId}: ${JSON.stringify(text.slice(0, 1000))}. Without repeating the work, tell the captain briefly what you did about that reply and what happens next. If you took no action, say so.`
+        : "The captain's card reply needs a visible acknowledgement. Without repeating the work, tell the captain briefly what you did and what happens next. If you took no action, say so.";
       const submitAck = (id: string) => conv.submit({ type: "input", content: ackPrompt, requestId: id }, BACKGROUND_CONTEXT);
       const retryPrefix = `${requestId}-ack-retry`;
       const savedAck = isDecision && resumeNote && input.awaitingReply?.startsWith(`${retryPrefix}-`) ? input.awaitingReply : undefined;
@@ -1034,6 +1036,7 @@ export class FleetRuntime {
       };
       const finish = async (settled: typeof first, wakeRequest?: string, acknowledgeCard = false) => {
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
+        if (acknowledgeCard && isDecision && !pendingDecision && !savedAck && settled.status === "unanswered" && settled.reason === "aborted" && settled.entry !== undefined) await retryAck(settled);
         const fixedId = wakeRequest || (acknowledgeCard && !pendingDecision) ? fixedReplyId(wakeRequest ?? requestId) : undefined;
         let reply = await readAnswer(settled);
         const needsAck = settled.status === "done" ? isSilentWakeReply(reply.text)
@@ -1406,8 +1409,6 @@ export class FleetRuntime {
       this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: { attachments, annotations, uiState: input.uiState, mode: "iterate", answerAnchor } }, { mate: card.mate, note: `${card.id} ${card.title} - captain sent visual feedback (keep card open & revise with \`fleet ui --card ${card.id}\` or act):\n${text}`, terminal: true });
       return this.cards.get(cardId);
     }
-    const receipt = input.clientId && this.cardChatReceipt(cardId, input.clientId);
-    if (receipt && receipt.kind === "decision" && receipt.meta?.promptId === input.promptId) return card;
     const cardUi = this.requireDecisionPrompt(card, input.promptId);
     const attachments = secretSaved ? [] : resolveAttachments(input.attachments);
     const selectedLabel = secretSaved ? undefined : decisionActions(cardUi).find((action) => action.id === input.actionId)?.label;

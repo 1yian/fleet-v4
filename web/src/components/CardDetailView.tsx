@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
-import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
+import type { CanvasAnnotation, CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
 import { api } from "../api.ts";
 import { publishStream } from "../liveStream.ts";
@@ -230,13 +230,17 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   }, [cardId, conversationId, earlier]);
 
   const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
+  const [pinState, setPinState] = useState<{ promptId?: string; pins: CanvasAnnotation[] }>({ pins: [] });
+  const pins = pinState.promptId === promptId ? pinState.pins : [];
+  const setPins = useCallback((next: CanvasAnnotation[]) => setPinState({ promptId, pins: next }), [promptId]);
   const handleSend = useCallback(async (text: string, attachments?: string[]) => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
-    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments) : await api.sendCardMessage(cardId, text, attachments);
+    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins) : await api.sendCardMessage(cardId, text, attachments);
+    if (promptId) setPins([]);
     if (res) setCard(res.card);
     await onRefresh();
-  }, [cardId, onRefresh, isCaptainHeld, promptId]);
+  }, [cardId, onRefresh, isCaptainHeld, promptId, pins, setPins]);
 
   const handleStop = useCallback(() => {
     void api.stopCard(cardId).then(() => onRefresh()).catch(() => {});
@@ -260,7 +264,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <p key="transcript-status" role="status" className="text-center text-[13px] text-[var(--text-muted)]">{notice}</p> });
   }
   if (isCaptainHeld) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.cardUi?.promptId ?? card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.cardUi?.promptId ?? card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} annotations={pins} onAnnotationsChange={setPins} /> });
   } else if (card.cardUi?.openui || card.cardUi?.canvas) {
     inlineItems.push({
       ts: Number.MAX_SAFE_INTEGER,
