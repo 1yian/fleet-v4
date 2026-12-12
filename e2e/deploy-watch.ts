@@ -329,8 +329,9 @@ exec /bin/sh -c "$2"
       assert.equal(app.runtime.cards.get(claim.id)?.watch, null);
       assert.equal(fixture.git(fleet.path, "rev-parse", "production"), oldBase, "Legacy handoff must not advance the release checkout");
       app.runtime.configStore.upsertHost({ ...maverick, maxConcurrentWorkers: 1 });
-      app.runtime.configStore.upsertHost({ ...maverick, id: "p620", label: "P620", sshTarget: "p620.test", fleetHome: join(fixture.root, "p620") });
-      const boot = await app.runtime.bootstrapHostById("p620");
+      const replicaId = maverick.id === "p620" ? "p620-replica" : "p620";
+      app.runtime.configStore.upsertHost({ ...maverick, id: replicaId, label: "P620", sshTarget: "p620.test", fleetHome: join(fixture.root, "p620") });
+      const boot = await app.runtime.bootstrapHostById(replicaId);
       assert(boot.reachable && boot.shimsInstalled);
       app.runtime.cards.create({ title: "Maverick already busy", body: "Reserve local worker slot", project: fleet.id, host: maverick.id, mate: "firstmate", state: "running" });
       const hosts = app.runtime.configStore.get().hosts;
@@ -340,7 +341,7 @@ exec /bin/sh -c "$2"
         const base = mode === "other" ? "main" : "production";
         const task = app.runtime.cards.create({ title: "Publish from P620", body: "Stage release on the replica", project: project.id, mate: "firstmate", state: "queued" });
         const ready = await run(task.id);
-        assert.equal(ready.host, "p620");
+        assert.equal(ready.host, replicaId);
         assert.equal(ready.workerStatus, "ready-to-merge");
         const before = fixture.git(live, "rev-parse", base);
         const trackingBefore = fixture.git(live, "rev-parse", `origin/${base}`);
