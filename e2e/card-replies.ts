@@ -41,7 +41,8 @@ const restartAckVisible = "Recovered after restart and confirmed next steps.";
 const dependencyTitle = "Choose a region for the dependent rollout", dependencyChoice = "Deploy in Dublin";
 const dependentTitle = "Rollout waiting for a region", dependentAck = "Ops can now start the dependent rollout.";
 const providerTitle = "Resume after the provider rejects a request", providerAnswer = "Use the secondary route", providerAck = "The secondary route is selected.";
-const uncertainTitle = "Do not redo work after a failed continuation";
+const uncertainTitle = "Do not redo work after a failed continuation", uncertainAck = "The existing work stays on file and nothing was repeated.";
+let expectUncertainAck = false;
 let rejectDecision = true;
 const feedbackText = "Use a larger legend in the preview.", feedbackAck = "Ops received the visual feedback.";
 const dependencyAck = "I received your choice. The rollout is still waiting.";
@@ -108,7 +109,12 @@ const start = async (firstMateAvailable = true) => {
           }
           if (text.startsWith("Captain message from card ") && text.includes(uncertainTitle)) {
             if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: "printf 'Work already started'" })], { stopReason: "toolUse" });
+            expectUncertainAck = true;
             return fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" });
+          }
+          if (expectUncertainAck && text.startsWith("The captain's card reply needs a visible acknowledgement")) {
+            expectUncertainAck = false;
+            return fauxAssistantMessage(uncertainAck);
           }
           if (text.startsWith("Captain message from card ") && text.includes(dependencyTitle)) return fauxAssistantMessage(dependencyAck);
           if (text.startsWith("Fleet inbox for ops") && text.includes(dependentTitle)) return fauxAssistantMessage(dependentAck);
@@ -584,6 +590,9 @@ try {
   assert.equal(await page.eval(`window.staleFormStatus`), 400, "The old tab's in-flight edit cannot change the replacement prompt");
   assert.equal((await patchForm(detailCard.id, { note: "unbound-window" })).status, 400);
   assert.equal((await resolveCard(detailCard.id, { mode: "iterate", promptId: oldVisual.cardUi?.promptId, uiState: { note: "stale-iteration" } })).status, 400);
+  assert.equal((await resolveCard(detailCard.id, { mode: "iterate", promptId: newVisual.cardUi?.promptId, reply: "Send this to Ops instead" })).status, 400, "Current-prompt iterate cannot bypass First Mate");
+  assert.equal((await resolveCard(detailCard.id, { mode: "iterate", reply: "Send this to Ops instead", annotations: [{ id: "pin-1", source: "card", targetLabel: "Chart", comment: "Wrong axis" }] })).status, 400, "Unbound iterate cannot bypass First Mate");
+  assert.equal(fixture.runtime.cards.listEntries(detailCard.id).filter((entry) => entry.by === "captain").length, 0, "Rejected feedback leaves no captain entry");
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", detailTitle);
   await page.clickText("main article button", "Inspect");
@@ -595,6 +604,10 @@ try {
   const detailEntry = fixture.runtime.cards.listEntries(detailCard.id).find((entry) => entry.kind === "decision")!;
   const receipt = await fetch(`${fixture.url}/api/cards/${detailCard.id}/messages/receipt/${detailEntry.meta?.chatClientId}`);
   assert.deepEqual(await receipt.json(), { stored: true });
+  for (const path of ["", "/summary"]) {
+    const { entries } = await (await fetch(`${fixture.url}/api/cards/${detailCard.id}${path}`)).json() as { entries: unknown[] };
+    assert(!JSON.stringify(entries).includes(formDraft), `Saved-only form state is absent from the public decision history in card${path || " detail"} JSON`);
+  }
   const detailInput = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${detailCard.id} (`))?.text;
   assert.match(detailInput ?? "", /Interactive state: \{"note":"backup-rotation-internal-only"\}/u);
   await waitUntil(() => optchatVerbatimEntries(fixture!.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${detailCard.id} · ${detailTitle}\n${detailAnswer}`)), "archive contains only the submitted reply");
@@ -604,8 +617,10 @@ try {
   assert.equal((await patchForm(detailCard.id, { note: "already-consumed" }, oldPrompt)).status, 400);
   const staleReply = { promptId: oldPrompt, reply: "Do not forward this stale answer." };
   assert.equal((await resolveCard(detailCard.id, staleReply)).status, 400);
+  fixture.runtime.cards.updateUiState(detailCard.id, { leftover: "old-prompt-value" });
   const replacement = fixture.runtime.cards.hold(detailCard.id, "captain", { by: "firstmate" })!;
   assert.notEqual(replacement.cardUi?.promptId, oldPrompt);
+  assert.deepEqual(replacement.cardUi?.uiState, {}, "A replacement prompt starts without the previous prompt's form values");
   assert.equal((await resolveCard(detailCard.id, staleReply)).status, 400);
   assert.equal((await resolveCard(detailCard.id, { ...staleReply, promptId: undefined })).status, 400);
   assert.equal(fixture.runtime.cards.get(detailCard.id)?.holder, "captain");
@@ -618,7 +633,7 @@ try {
   assert(!fixture.runtime.cards.listEntries(todo.id).some((entry) => entry.kind === "decision"));
   const todoAnswer = "The release notes are ready for review.";
   for (const route of ["reply", "messages"]) {
-    const comment = await fetch(`${fixture.url}/api/cards/${todo.id}/${route}`, {
+    const comment: Response = await fetch(`${fixture.url}/api/cards/${todo.id}/${route}`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: `Ordinary comment via ${route}.` }),
     });
     assert.equal(comment.status, 200);
@@ -647,7 +662,9 @@ try {
   assert.equal((await resolveCard(uncertainCard.id, { reply: "Keep the work on file" })).status, 200);
   const uncertainEntry = fixture.runtime.cards.listEntries(uncertainCard.id).find((e) => e.kind === "decision")!;
   const uncertainInputId = `captain-${uncertainEntry.id}`;
-  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `${uncertainInputId}-a` && m.tools?.some((t) => t.status === "done")), "later rejection after real tool work is not treated as an unprocessed decision");
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `${uncertainInputId}-a` && m.role === "assistant" && m.text === uncertainAck), "provider failure after real tool work gets a visible acknowledgement without replaying the decision");
+  assert(!fixture.runtime.getChatHistory("firstmate").find((m) => m.id === uncertainInputId)?.awaitingReply, "The acknowledged decision is no longer pending");
+  assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${uncertainInputId}-a` && m.text.startsWith("Mate reply not delivered")), "The provider failure is not the final visible outcome");
   const chatBeforeOutage = readFileSync(chatFile, "utf8");
   mkdirSync(chatTempPath);
   try {

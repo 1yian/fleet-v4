@@ -482,7 +482,7 @@ export class FleetRuntime {
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
         const text = this.scrub(summary?.trim() || card.cardUi?.summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.title);
-        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: card.cardUi?.uiState ?? {}, rowIcon: undefined }, reason: text, by: mate })!;
+        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: {}, rowIcon: undefined }, reason: text, by: mate })!;
         await this.attachRowIcon(held);
         return held;
       },
@@ -833,7 +833,7 @@ export class FleetRuntime {
       this.cards.markCaptainDecisionProjected(entry.id);
       return;
     }
-    const title = typeof entry.meta?.questionTitle === "string" ? entry.meta.questionTitle : this.scrub(this.cards.get(entry.cardId)!.title);
+    const title = entry.meta!.questionTitle as string;
     const row: ChatMessage = {
       id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id, archived: false,
       cardReply: { id: entry.cardId, title, kind: cardDecisionKind(entry) },
@@ -855,9 +855,11 @@ export class FleetRuntime {
 
   private async driveMateTurn(mateId: string, input: ChatMessage, inbox: CaptainInbox, resumeNote?: string): Promise<ChatMessage> {
     const { id: requestId, text, cardReply } = input, wake = input.role === "system", isDecision = Boolean(cardReply?.kind);
-    const selection = isDecision && cardReply && requestId.startsWith("captain-") ? this.cards.listEntries(cardReply.id).find((entry) => entry.id === requestId.slice("captain-".length))?.meta : undefined;
+    const decisionEntryId = isDecision && requestId.startsWith("captain-") ? requestId.slice("captain-".length) : undefined;
+    const selection = decisionEntryId && cardReply ? this.cards.listEntries(cardReply.id).find((entry) => entry.id === decisionEntryId)?.meta : undefined;
     const action = typeof selection?.actionId === "string" ? this.scrub(`\nAction ID: ${JSON.stringify(selection.actionId)}`) : "";
-    const formState = selection?.uiState && Object.keys(selection.uiState).length ? this.scrub(`\nInteractive state: ${JSON.stringify(selection.uiState)}`) : "";
+    const savedState = decisionEntryId ? this.cards.decisionState(decisionEntryId) : undefined;
+    const formState = savedState ? this.scrub(`\nInteractive state: ${JSON.stringify(savedState)}`) : "";
     const prompt = cardReply
       ? `Captain message from card ${cardReply.id} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}${action}${formState}\n\n${text}`
       : resumeNote ?? text;
@@ -959,7 +961,7 @@ export class FleetRuntime {
       const retryPrefix = `${requestId}-ack-retry`;
       const savedAck = isDecision && resumeNote && input.awaitingReply?.startsWith(`${retryPrefix}-`) ? input.awaitingReply : undefined;
       const retryAck = async (settled: Awaited<ReturnType<typeof waitForMateInput>>) => {
-        if (!resumeNote || settled.status !== "unanswered" || settled.reason === "aborted" || this.stopped) return settled;
+        if ((!resumeNote && !isDecision) || settled.status !== "unanswered" || settled.reason === "aborted" || this.stopped) return settled;
         if (!isDecision) return waitForMateInput(await submitAck(`${requestId}-ack-resume-${crypto.randomUUID()}`));
         const id = `${retryPrefix}-${crypto.randomUUID()}`;
         const row = replyRow();
@@ -1034,7 +1036,7 @@ export class FleetRuntime {
         const fixedId = wakeRequest || (acknowledgeCard && !pendingDecision) ? fixedReplyId(wakeRequest ?? requestId) : undefined;
         let reply = await readAnswer(settled);
         const needsAck = settled.status === "done" ? isSilentWakeReply(reply.text)
-          : Boolean(resumeNote && isDecision && settled.entry !== undefined && settled.reason !== "aborted");
+          : Boolean(isDecision && settled.entry !== undefined && settled.reason !== "aborted");
         if (acknowledgeCard && !pendingDecision && !savedAck && needsAck && !this.stopped && !this.getChatHistory(mateId).some((m) => m.id === fixedId)) {
           if (reply.answerId !== undefined) seen.add(completionKey(settled));
           settled = await retryAck(await waitForMateInput(await submitAck(`${requestId}-ack`)));
@@ -1310,7 +1312,7 @@ export class FleetRuntime {
       openui: suppliedOpenUi ?? existing?.cardUi?.openui,
       ...(cleanTodo ? { todo: cleanTodo } : {}),
       actions: [...((cleanTodo && !args.actions?.length ? undefined : args.actions) ?? (cleanTodo ? defaultTodoActions : (existing?.state === "held" && existing.holder === mateId ? existing.cardUi?.actions : undefined)) ?? [])],
-      uiState: existing?.cardUi?.uiState ?? {},
+      uiState: {},
     });
     const reviewTarget = targets.existing ? this.repeatTarget(targets.existing) : targets.blockedTargets?.[0];
     if (!args.forceAsk && !cleanTodo && reviewTarget) {
@@ -1391,7 +1393,7 @@ export class FleetRuntime {
     const card = this.cards.get(cardId);
     if (!card) return card;
     if (input.mode === "iterate") {
-      if (input.promptId !== undefined || isCaptainHeld(card)) this.requireDecisionPrompt(card, input.promptId);
+      if (input.promptId !== undefined || isCaptainHeld(card)) throw new InvalidCardAction("Decision cards take decisions, not visual feedback. Send the decision to First Mate.");
       if (card.state === "done" || card.state === "canceled") return card;
       const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
       const attachments = resolveAttachments(input.attachments);
@@ -1423,7 +1425,7 @@ export class FleetRuntime {
     const repeatQuestion = todo ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, repeatUi, this.cardCanvasSource(card), this.cards.repeatTargets(card.id));
     const entry = this.cards.recordCaptainDecision(card, {
       text: this.scrub(summary),
-      meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), actionId: input.actionId, uiState, annotations, decisionKind, chatClientId: input.clientId, ...(todo ? { todo: true } : {}) },
+      meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), actionId: input.actionId, annotations, decisionKind, chatClientId: input.clientId, ...(todo ? { todo: true } : {}) },
       repeatQuestion,
     }, uiState);
     if (!this.draining && !this.stopped && this.harness) {

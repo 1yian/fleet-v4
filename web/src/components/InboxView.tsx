@@ -18,7 +18,7 @@ import { quickResolveAction } from "../../../src/board/quickResolve.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import type { Card, InboxRowIcon } from "../types.ts";
-import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
+import { DecisionCardSurface, SNOOZE_PRESETS, decisionDraftKey } from "./DecisionCardSurface.tsx";
 import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
 
 const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
@@ -100,7 +100,7 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
     if (isExpanded) setMounted(true);
   }, [isExpanded]);
 
-  const { draft } = useComposerDraft(`card:${card.id}`);
+  const { draft } = useComposerDraft(decisionDraftKey(card));
   const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading;
   const eligibleAction = quickResolveAction(card.cardUi);
   const quickAction = snoozedTab || hasDraft || feedbackPending ? null : eligibleAction;

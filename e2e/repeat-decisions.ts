@@ -290,8 +290,8 @@ try {
   assert.match(await cli("emit", "--card", interactive.id, ...interactiveAsk), /status: surfaced/u, "An approval with staging selected cannot suppress an ask with production selected");
   const interactiveSummary = await fetch(`${url}/api/cards/${interactive.id}/summary`);
   assert.equal(interactiveSummary.status, 200);
-  assert.deepEqual((await interactiveSummary.json()).card.cardUi.uiState, production);
-  await approve(interactive.id);
+  assert.deepEqual((await interactiveSummary.json()).card.cardUi.uiState, {}, "A replacement prompt does not inherit the previous prompt's form values");
+  await approve(interactive.id, undefined, production);
   assert.match(await cli("emit", "--blocks", interactive.id, ...interactiveAsk), /status: surfaced/u, "An ask without saved state cannot reuse an approval made with saved or submitted state");
   assert.equal(requests.length, beforeInteractive, "Stateful asks and approvals must stay out of the classifier");
   console.log("Verified approval identity, in-flight PR replacement, interactive state, repeat bounces, visual context, and public decision history.");
