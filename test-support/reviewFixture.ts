@@ -20,7 +20,7 @@ case "$*" in
   status) if [ -f "$gate/registered" ]; then echo "  gate:  $gate"; else echo 'repo not initialized'; fi ;;
   'init --skip-user-skill')
     if [ -f "$root/init-kill" ]; then
-      ( sleep 3; echo late >> "$root/late-writes" ) &
+      ( touch "$root/init-ready"; while [ ! -f "$root/init-release" ]; do sleep 0.1; done; echo late >> "$root/late-writes" ) &
       kill -9 $PPID
       wait
       exit 1
