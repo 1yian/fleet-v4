@@ -564,11 +564,13 @@ export class FleetRuntime {
         const reservation = this.reserveBranch(card.project, name, [...own.local, ...own.remote, ...upstream.local, ...upstream.remote], false, rule.accepts);
         try {
           const live = authorize();
+          const holds = (c: Card | null | undefined) => !!c && c.epoch === card.epoch && c.host === owner.id && c.worktreePath === card.worktreePath && c.branchName === card.branchName && !this.targetStale(bound);
+          if (!holds(live)) throw Error("The machine or checkout for this card changed. Try again after it restarts.");
           this.cards.updateExecution(live.id, { pendingBranchName: name });
           const apply = applyRename(checkout, live.branchName, name);
           this.branchRenames.set(live.id, apply);
           let failure: unknown;
-          try { await apply; } catch (err) { failure = err; if (err instanceof RenameRefused && await this.currentBranch(live, owner) === live.branchName && !this.targetStale(bound) && this.cards.pendingBranch(live.id) === name) this.cards.updateExecution(live.id, { pendingBranchName: null }); }
+          try { await apply; } catch (err) { failure = err; if (err instanceof RenameRefused && await this.currentBranch(live, owner) === live.branchName && this.cards.pendingBranch(live.id) === name && holds({ ...(this.cards.get(live.id) ?? live), branchName: live.branchName })) this.cards.updateExecution(live.id, { pendingBranchName: null }); }
           try { const settled = await this.settleRename(live.id, bound); if (failure && settled?.branchName !== name) throw failure; } finally { if (this.branchRenames.get(live.id) === apply) this.branchRenames.delete(live.id); }
           const meta = this.conversationMeta.get(p.convId);
           if (meta) this.conversationMeta.set(p.convId, { ...meta, branchName: name });
@@ -1845,7 +1847,7 @@ export class FleetRuntime {
     await this.branchRenames.get(id)?.catch(() => {});
     const card = this.cards.get(id), pending = this.cards.pendingBranch(id);
     if (!card || !pending) return card;
-    const bound = target ?? this.executionTarget(card);
+    const bound = target;
     if (bound && this.targetStale(bound)) throw Error(`The machine for ${id} changed before its branch rename could be confirmed.`);
     const observed = await this.currentBranch(card, bound?.host);
     const live = this.cards.get(id);
@@ -2005,7 +2007,7 @@ export class FleetRuntime {
           if (parentRef) await transferBranch(origin, to, parentRef, `refs/fleet-parent/${card.id}`);
           if (snapshot) await transferBranch(origin, to, snapshot, `refs/fleet-managed/${card.id}`);
         }
-        let reservation, prov;
+        let reservation: ReturnType<typeof this.reserveBranch> | undefined, prov: Awaited<ReturnType<typeof provisionWorktree>>;
         if (!branchName) {
           const origin = { host: home, path: canonical.path }, inventory = await branchInventory(origin, false);
           const replica = host.id !== home.id ? await branchInventory({ host, path: repo.path }, false) : inventory;
@@ -2017,16 +2019,19 @@ export class FleetRuntime {
           reservation = this.reserveBranch(repo.id, suggested, [...inventory.local, ...inventory.remote, ...replica.local, ...replica.remote], true, rule.fit(suggested));
         }
         if (this.targetStale(checkpointTarget) || (parentBound && this.targetStale(parentBound))) { reservation?.release(); requeue(); return; }
+        const superseded = () => { const live = this.cards.get(card.id); return this.targetStale(checkpointTarget!) || !live || live.state !== "running" || live.epoch !== card.epoch || live.host !== host.id; };
+        const abandon = (published: boolean) => { cleanupWorktree(repo.path, prov.worktreePath, host); if (published) this.cards.updateExecution(card.id, { worktreePath: null, branchName: null, branchRenameAvailable: false }); requeue(); };
         try {
           prov = await provisionWorktree({ existingBranch: !!branchName, branchName: branchName ?? reservation!.name, workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, warmCache: host.id !== home.id, resumeRef: moved && host.id !== home.id ? `refs/fleet-managed/${card.id}` : snapshot, branchFromRef: parent ? (host.id === home.id ? parentRef : `refs/fleet-parent/${card.id}`) : null, branchFromWorktree: !moved && parent?.host === host.id && parentRef === parent.branchName ? parent.worktreePath : null, secretStore: this.secretStore, scrubber: this.scrubber });
+          if (superseded() || !await this.saveManagedBranch({ ...card, worktreePath: prov.worktreePath, branchName: prov.branchName }, checkpointTarget) || superseded()) { abandon(false); return; }
           ({ worktreePath, branchName } = prov);
-          const provisioned = this.cards.updateExecution(card.id, { worktreePath, branchName, ...(reservation && { branchRenameAvailable: true }) }); if (provisioned) { workspace = provisioned; await this.saveManagedBranch(provisioned, checkpointTarget); }
+          const provisioned = this.cards.updateExecution(card.id, { worktreePath, branchName, ...(reservation && { branchRenameAvailable: true }) }); if (provisioned) workspace = provisioned;
         } finally { reservation?.release(); }
         this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Provisioned worktree ${branchName} on ${host.id} (CoW: ${prov.cowCloned.join(", ") || "none"}, startup: ${prov.startupOk ? "ok" : "failed"} in ${prov.startupDurationMs}ms).` });
         if (prov.startupLog) this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-startup`, mateId: card.mate, role: "system", text: `Startup script output:\n${prov.startupLog}`, ts: Date.now(), cardId: card.id });
         if (this.stopped) return;
-        if (moved) await restoreCheckpointCommit(host, worktreePath, branchName);
-        if (!prov.startupOk) { this.cards.hold(card.id, card.mate, { reason: `Startup script failed:\n${prov.startupLog}`, by: "system:runner" }); return; }
+        if (moved) { if (superseded()) { abandon(true); return; } await restoreCheckpointCommit(host, worktreePath, branchName); }
+        if (!prov.startupOk) { if (superseded()) { abandon(true); return; } this.cards.hold(card.id, card.mate, { reason: `Startup script failed:\n${prov.startupLog}`, by: "system:runner" }); return; }
         renew(WORKER_ACTIVE_LEASE_MS, true);
       } else if (!restored) {
         await this.worktreeBelongs(host, canonical, worktreePath);

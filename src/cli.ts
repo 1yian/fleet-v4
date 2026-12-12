@@ -16,7 +16,7 @@ import type { PeerDiscovery } from "./runner/hosts.ts";
 import { machineReview } from "./runner/review.ts";
 import { SecretScrubber } from "./security/secretScrubber.ts";
 import { SecretStore } from "./security/secretStore.ts";
-import { startFleetHttpServer } from "./server/http.ts";
+import { serviceCheckSeconds, startFleetHttpServer } from "./server/http.ts";
 
 export async function createFleetInstance(opts?: {
   readonly fleetHome?: string; readonly peerDiscovery?: PeerDiscovery; readonly startScheduler?: boolean;
@@ -62,7 +62,7 @@ const ServiceCheck = z.object({ pid: z.number(), hostId: z.string(), error: z.st
 async function installedReviewFailure(status: { readonly host: string | null; readonly port: number | null; readonly pid: number | null }, hostId: string, projects: number): Promise<string | null> {
   if (!status.host || !status.port || !status.pid) return "the service did not report its address and process";
   try {
-    const res = await fetch(`${serviceUrl(status.host, status.port)}/api/service-check`, { signal: AbortSignal.timeout(30_000 * (projects + 2)) });
+    const res = await fetch(`${serviceUrl(status.host, status.port)}/api/service-check`, { signal: AbortSignal.timeout(serviceCheckSeconds(projects) * 1000) });
     if (!res.ok) return `the service answered HTTP ${res.status}`;
     const check = ServiceCheck.parse(await res.json());
     if (check.pid !== status.pid) return `${status.host}:${status.port} is answered by another process (${check.pid}), not the installed service (${status.pid})`;
