@@ -144,14 +144,15 @@ export function App() {
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
   const pendingCardUiPatches = useRef(new Map<string, Promise<void>>());
-  const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => {
-    const prev = pendingCardUiPatches.current.get(cardId) ?? Promise.resolve();
-    const next = prev.catch(() => {}).then(() => api.patchCardUiState(cardId, patch)).then(() => {});
-    pendingCardUiPatches.current.set(cardId, next);
-    try { await next; } finally { if (pendingCardUiPatches.current.get(cardId) === next) pendingCardUiPatches.current.delete(cardId); }
+  const handleCardUiState = async (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => {
+    const key = `${cardId}:${promptId ?? ""}`;
+    const prev = pendingCardUiPatches.current.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(() => api.patchCardUiState(cardId, promptId, patch)).then(() => {});
+    pendingCardUiPatches.current.set(key, next);
+    try { await next; } finally { if (pendingCardUiPatches.current.get(key) === next) pendingCardUiPatches.current.delete(key); }
   };
   const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => {
-    const pending = pendingCardUiPatches.current.get(cardId);
+    const pending = pendingCardUiPatches.current.get(`${cardId}:${payload.promptId ?? ""}`);
     if (pending) await pending;
     await api.resolveCard(cardId, payload);
     await refreshBootstrap();

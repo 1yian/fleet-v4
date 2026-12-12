@@ -16,7 +16,7 @@ interface Props {
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
-  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onUiStateChange: (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard: (cardId: string) => void;
   onOpenFleetSetup: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
   onRefresh: () => Promise<void>;
@@ -268,7 +268,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
           openui={card.cardUi.openui}
           canvas={card.cardUi.canvas}
           uiState={card.cardUi.uiState}
-          onStateChange={(p) => void onUiStateChange(card.id, p)}
+          onStateChange={(p) => void onUiStateChange(card.id, card.cardUi?.promptId, p)}
           annotatable={isOpen}
           targetMateLabel={card.id}
           title={card.title}

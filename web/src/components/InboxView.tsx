@@ -16,7 +16,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cardActionList, primaryCardAction } from "../../../src/board/cardActions.ts";
-import { annotationDraftKey, useComposerDraft } from "../composerDrafts.ts";
+import { annotationDraftKey, secretDraftKey, useComposerDraft } from "../composerDrafts.ts";
 import type { CaptainAnswer, Card, InboxRowIcon } from "../types.ts";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { SegmentedControl, SidebarOpenButton, usePresence } from "./ui.tsx";
@@ -101,7 +101,7 @@ function InboxRow({
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
-  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onUiStateChange: (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard: (cardId: string) => void;
 }) {
   const headingId = useId();
@@ -128,7 +128,8 @@ function InboxRow({
 
   const { draft } = useComposerDraft(`card:${card.id}`);
   const { draft: pins } = useComposerDraft(annotationDraftKey(card.id, card.cardUi?.promptId));
-  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading || !!pins.annotations?.length || !!pins.pin;
+  const { draft: secret } = useComposerDraft(secretDraftKey(card.id, card.cardUi?.promptId));
+  const hasDraft = !!secret.text || !!draft.text.trim() || !!draft.files?.length || !!draft.uploading || !!pins.annotations?.length || !!pins.pin;
   const primary = primaryCardAction(card.cardUi);
   const secondary = cardActionList(card.cardUi).filter((a) => a.id !== primary?.id);
   const openOnly = snoozedTab || !primary;
@@ -367,7 +368,7 @@ export function InboxView({
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
-  onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onUiStateChange: (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard: (cardId: string) => void;
 }) {
   const [tab, setTab] = useState<"active" | "snoozed">("active");

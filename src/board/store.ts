@@ -380,8 +380,9 @@ export class CardStore {
     return updated;
   }
 
-  updateUiState(id: string, patch: Record<string, unknown>): Card | null {
+  updateUiState(id: string, patch: Record<string, unknown>, promptId?: string): Card | null {
     const card = this.get(id);
+    if (promptId !== undefined && card?.cardUi?.promptId !== promptId) return null;
     return card ? this.updateCardUi(id, { uiState: { ...card.cardUi?.uiState, ...patch } }) : null;
   }
 

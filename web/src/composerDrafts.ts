@@ -3,9 +3,10 @@ import type { Attachment } from "../../src/attachments.ts";
 import type { CanvasAnnotation } from "../../src/board/types.ts";
 import type { PendingPin } from "./components/annotationSurface.tsx";
 
-export type DraftKey = `${"chat" | "card" | "pin"}:${string}`;
+export type DraftKey = `${"chat" | "card" | "pin" | "secret"}:${string}`;
 export const annotationDraftKey = (cardId: string, promptId?: string): DraftKey => `pin:${cardId}:${promptId ?? ""}`;
-const persistsKey = (key: DraftKey) => !key.startsWith("pin:");
+export const secretDraftKey = (cardId: string, promptId?: string): DraftKey => `secret:${cardId}:${promptId ?? ""}`;
+const persistsKey = (key: DraftKey) => key.startsWith("chat:") || key.startsWith("card:");
 type Draft = { readonly text: string; files?: Attachment[]; annotations?: CanvasAnnotation[]; pin?: PendingPin; uploading?: number; error?: string };
 type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
 const storageKey = (key: DraftKey) => `fleet-composer-draft:${key}`;

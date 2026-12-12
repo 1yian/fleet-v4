@@ -25,7 +25,7 @@ interface ChatProps {
   onResolveCard?: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard?: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnoozeCard?: (cardId: string) => Promise<void>;
-  onCardUiState?: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onCardUiState?: (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard?: (cardId: string) => void;
   onOpenSettings?: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
   onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;

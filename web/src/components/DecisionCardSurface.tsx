@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, CheckSquare, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Moon, Paperclip, Send } from "lucide-react";
 import { cardActionList } from "../../../src/board/cardActions.ts";
 import { api } from "../api.ts";
-import { annotationDraftKey, useComposerDraft } from "../composerDrafts.ts";
+import { annotationDraftKey, secretDraftKey, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CanvasAnnotation, CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
@@ -21,7 +21,7 @@ import { usePresence } from "./ui.tsx";
 interface Props {
   card: Card; compact?: boolean; embedded?: boolean; resolved?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
-  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>) => Promise<void>;
+  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, promptId: string | undefined, patch: Record<string, unknown>) => Promise<void>;
   onOpenCard?: (cardId: string) => void;
 }
 
@@ -38,7 +38,8 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
 export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
   const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, annotationDraft = useComposerDraft(annotationDraftKey(card.id, card.cardUi?.promptId)), { setAnnotations } = annotationDraft, annotations = annotationDraft.draft.annotations ?? NO_ANNOTATIONS, pendingPin = annotationDraft.draft.pin ?? null, pinDraft = annotationDraft.draft.text, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
-  const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
+  const secretDraft = useComposerDraft(secretDraftKey(card.id, card.cardUi?.promptId)), secretValue = secretDraft.draft.text, setSecretValue = secretDraft.setDraft;
+  const [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
   const setPendingPin = (pin: PendingPin | null) => annotationDraft.setPin(pin ?? undefined), setPinDraft = (text: string) => annotationDraft.setDraft(text);
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
@@ -210,7 +211,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
               openui={card.cardUi?.openui}
               canvas={card.cardUi?.canvas}
               uiState={localUiState}
-              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, patch); }}
+              onStateChange={(patch) => { setLocalUiState((p) => ({ ...p, ...patch })); void onUiStateChange(card.id, card.cardUi?.promptId, patch); }}
               annotations={annotations}
               onAnnotationsChange={setAnnotations}
               annotatable={isCaptainHeld}

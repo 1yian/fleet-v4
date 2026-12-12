@@ -257,9 +257,18 @@ try {
   const todoRow = page.getByRole("article", { name: "Paste VinSolutions Connect Event secret", exact: true });
   await todoRow.locator("h3").click();
   await todoRow.getByRole("button", { name: "Open link", exact: true }).waitFor();
-  await todoRow.locator('input[type="password"]').waitFor();
+  await todoRow.locator('input[type="password"]').fill("unsaved-secret-value");
   await todoRow.getByRole("button", { name: "Close", exact: true }).click();
   assert.equal(await todoRow.locator('input[type="password"]').count(), 0, "Close collapses the expanded card in place");
+  await todoRow.locator("h3").click();
+  assert.equal(await todoRow.locator('input[type="password"]').inputValue(), "unsaved-secret-value", "An unsaved secret must survive a collapse");
+  const storedSecrets = await page.evaluate(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    return [localStorage, sessionStorage].flatMap((s) => Object.keys(s).filter((k) => (s.getItem(k) ?? "").includes("unsaved-secret-value")));
+  });
+  assert.deepEqual(storedSecrets, [], "An unsaved secret must never reach browser storage");
+  await todoRow.locator('input[type="password"]').fill("");
+  await todoRow.getByRole("button", { name: "Close", exact: true }).click();
 
   const escRow = page.getByRole("article", { name: escalatedCard.title, exact: true });
   await escRow.locator("h3").click();
@@ -276,11 +285,11 @@ try {
   await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
   await pinRow.locator("[data-fleet-openui] p").first().click();
   await page.getByRole("textbox", { name: "Annotation comment" }).fill("Unfinished note");
-  const storedPinKeys = await page.evaluate(() => [
-    ...Object.keys(localStorage),
-    ...Object.keys(sessionStorage),
-  ].filter((k) => k.includes("Unfinished note") || k.includes(":pin:") || k.startsWith("fleet-composer-draft:pin:")));
-  assert.deepEqual(storedPinKeys, [], "Unsent annotation text must stay in memory and not write to browser storage");
+  const storedPinEntries = await page.evaluate(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    return [localStorage, sessionStorage].flatMap((s) => Object.keys(s).filter((k) => k.includes("Unfinished note") || (s.getItem(k) ?? "").includes("Unfinished note")));
+  });
+  assert.deepEqual(storedPinEntries, [], "Unsent annotation text must stay in memory and never reach browser storage, even after a flush");
   await pinRow.getByRole("button", { name: "Close", exact: true }).click();
   await pinRow.getByRole("button", { name: "Approve", exact: true }).click();
   await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
@@ -305,6 +314,7 @@ try {
   const viewDecision = runtime.cards.listEntries(viewCard.id).find((e) => e.kind === "decision");
   assert.deepEqual(viewDecision?.meta?.["uiState"], { $keepCompact: true }, "Collapsed quick action must record the newly edited interactive state");
 
+  const stalePromptId = runtime.cards.get(approveCard.id)?.cardUi?.promptId;
   stubbedIcon = "task";
   const replacementEmit = await runtime.executeAxi(mateToken, [
     "emit",
@@ -316,6 +326,9 @@ try {
     "--force-ask",
   ]);
   assert.equal(replacementEmit.exitCode, 0, replacementEmit.stdout);
+  const stalePatch = await fetch(`${baseUrl}/api/cards/${approveCard.id}/ui-state`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: stalePromptId, patch: { leaked: true } }) });
+  assert.equal(stalePatch.status, 409, "A ui-state write from a replaced decision must be rejected");
+  assert.equal(runtime.cards.get(approveCard.id)?.cardUi?.uiState?.["leaked"], undefined, "A stale ui-state write must not reach the replacement decision");
   await pinRow.locator("h3").click();
   await pinRow.getByRole("button", { name: "Close", exact: true }).waitFor();
   assert.equal(await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).count(), 0, "Committed pins must not carry over to a replacement prompt");
@@ -338,14 +351,18 @@ try {
   const firstRepeatEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
   assert.equal(firstRepeatEmit.exitCode, 0, firstRepeatEmit.stdout);
   await runtime.resolveCaptainCard(repeatCard.id, { promptId: runtime.cards.get(repeatCard.id)?.cardUi?.promptId, actionId: "approve" });
-  runtime.cards.hold(repeatCard.id, "firstmate", { by: "firstmate", reason: "Re-checking" });
+  runtime.cards.hold(repeatCard.id, "captain", { cardUi: { summary: "Ship billing worker to prod.", actions: [{ id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" }], uiState: {} }, by: "firstmate", reason: "Re-checking" });
   const repeatPromptId = runtime.cards.get(repeatCard.id)?.cardUi?.promptId;
+  assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, undefined, "The re-surfaced card starts without an icon");
+  let iconLanded = false;
   repeatHook = () => {
-    if (repeatPromptId) runtime!.cards.setRowIcon(repeatCard.id, repeatPromptId, "approve");
+    iconLanded = repeatPromptId !== undefined && runtime!.cards.setRowIcon(repeatCard.id, repeatPromptId, "approve") !== null;
     return "prior_1";
   };
   const secondRepeatEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
   repeatHook = undefined;
+  assert.equal(iconLanded, true, "The icon must land while repeat screening is pending");
+  assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, "approve");
   assert.match(secondRepeatEmit.stdout, /Bounced by repeat-decision gate/u, "An icon-only update during repeat screening must not defeat repeat matching");
 
   await page.setViewportSize({ width: 390, height: 844 });

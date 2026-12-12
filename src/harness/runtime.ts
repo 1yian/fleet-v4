@@ -1319,7 +1319,7 @@ export class FleetRuntime {
     const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
     const attachments = resolveAttachments(input.attachments);
     const replyWithFiles = attachments.length ? attachedText(input.reply ?? "", attachments) : input.reply;
-    const uiState = input.uiState ?? (input.mode === "iterate" ? undefined : card.cardUi?.uiState);
+    const uiState = input.uiState ?? (input.mode === "iterate" || secretSaved ? undefined : card.cardUi?.uiState);
     const feedbackText = this.scrub(this.formatFeedbackBody(card, { reply: replyWithFiles, annotations, uiState }));
     if (input.mode === "iterate") {
       if (!feedbackText) return card;
