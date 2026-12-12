@@ -381,6 +381,4 @@ export class ModelRouter {
     }
     return statuses;
   }
-
-  getTierSummary = () => [...this.tierChains.entries()].map(([name, chain]) => ({ name, chain }));
 }

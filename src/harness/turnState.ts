@@ -14,11 +14,12 @@ export type ChatTurnBlock =
   | { readonly type: "card"; readonly text: string; readonly cardId: string }
   | { readonly type: "tools"; readonly callId: string };
 
+const textFrom = (m?: AssistantMessage) => m?.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("") ?? "";
 const thinkingFrom = (m?: AssistantMessage) => m?.content.flatMap((b) => (b.type === "thinking" && b.thinking ? [b.thinking] : [])).join("\n\n") ?? "";
 
 export function generationSnapshot(view: ConversationView) {
   const live = view.docs["pi.live"] as LiveState | undefined, msg = live?.generation?.message;
-  return { partialText: msg?.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("") ?? "", partialThinking: thinkingFrom(msg), thinkingActive: Boolean(msg?.content.length && msg.content[msg.content.length - 1]?.type === "thinking"), hasGeneration: Boolean(live?.generation) };
+  return { partialText: textFrom(msg), partialThinking: thinkingFrom(msg), thinkingActive: msg?.content.at(-1)?.type === "thinking", hasGeneration: Boolean(live?.generation) };
 }
 
 export class ChatTurnStream {
@@ -31,7 +32,7 @@ export class ChatTurnStream {
     const msg = entry.model?.[0];
     if (AssistantEntry.is(entry) && msg?.role === "assistant") {
       const thinking = thinkingFrom(msg); if (thinking) this.rounds.set(entry.id, thinking);
-      this.stickyPartialText = msg.content.some((b) => b.type === "toolCall") ? "" : msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+      this.stickyPartialText = msg.content.some((b) => b.type === "toolCall") ? "" : textFrom(msg);
     }
   }
   update(view: ConversationView) {
@@ -64,7 +65,7 @@ export const turnTranscript = (blocks?: ChatTurnBlock[]) => blocks?.flatMap((b) 
 
 export class ChatTurnActivity {
   private latestEntry: EntryId | undefined;
-  private readonly rounds = new Map<EntryId, ChatTurnBlock[]>();
+  private readonly rounds = new Set<EntryId>();
   private readonly ordered: ChatTurnBlock[] = [];
   private readonly turnId = crypto.randomUUID();
   private visualCount = 0;
@@ -81,7 +82,7 @@ export class ChatTurnActivity {
         if (b.type === "text" && b.text.trim()) blocks.push(this.textPart(this.clean(b.text), this.ordered.length + blocks.length));
         if (b.type === "toolCall" && (b.name === "bash" || b.name === "codemode")) blocks.push({ type: "tools", callId: b.id });
       }
-      this.rounds.set(entry.id, blocks); this.ordered.push(...blocks);
+      this.rounds.add(entry.id); this.ordered.push(...blocks);
     }
   }
   blocks(tools: ChatToolTrace[], answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
@@ -193,6 +194,8 @@ export function summarizeToolCall(name: string, args: Record<string, unknown>, s
   return name === "codemode" ? "Run codemode script" : name === "web_fetch" ? (s("url") ? `Fetch ${s("url").slice(0, 72)}` : "Fetch web page") : scrub(name).replaceAll("_", " ");
 }
 
+const traceJson = (args: Record<string, unknown>, clean: (s: string) => string) => clean(JSON.stringify(args, (_, v: unknown) => typeof v === "string" ? clean(v) : v, 2));
+
 function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): ChatMessage[] {
   const msg = entry.model?.[0]; if (!msg || msg.role === "system") return [];
   const clean = (t: string) => scrubber.scrubText(t), base = { id: String(entry.id), mateId: owner.mateId, ts: msg.timestamp };
@@ -213,7 +216,7 @@ function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): C
     if (b.type === "thinking") return [{ ...part, thinking: clean(b.thinking), durationMs: msg.durationMs }];
     if (b.type !== "toolCall") return [];
     const shell = b.name === "bash" && typeof b.arguments.command === "string" ? clean(b.arguments.command) : undefined;
-    const input = shell ?? clean(JSON.stringify(b.arguments, (_, v: unknown) => (typeof v === "string" ? clean(v) : v), 2));
+    const input = shell ?? traceJson(b.arguments, clean);
     const summary = summarizeToolCall(b.name, b.arguments, clean);
     return [{ ...part, tools: [{ id: b.id, name: clean(b.name), summary, input, output: "", status: "running", startedAt: msg.timestamp + (msg.durationMs ?? 0) }] }];
   });
@@ -226,6 +229,7 @@ export async function olderWorkerTrace(conv: Conversation, owner: Owner, through
 
 export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubber: SecretScrubber, publish: (event: WorkerUpdate) => void) {
   const watch = await conv.watch(BACKGROUND_CONTEXT, { min: 20 });
+  const clean = (s: string) => scrubber.scrubText(s);
   let newest = 0;
   const update = (view: ConversationView, initial = false) => {
     const reset = initial || Number(view.before ?? 0) > newest, snap = generationSnapshot(view), live = view.docs["pi.live"] as LiveState | undefined;
@@ -237,17 +241,17 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
       if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
       for (const b of msg.content) {
         if (b.type !== "toolCall") continue;
-        const shell = b.name === "bash" && typeof b.arguments.command === "string" ? scrubber.scrubText(b.arguments.command) : undefined;
+        const shell = b.name === "bash" && typeof b.arguments.command === "string" ? clean(b.arguments.command) : undefined;
         callMeta.set(b.id, {
-          summary: summarizeToolCall(b.name, b.arguments, (text) => scrubber.scrubText(text)),
-          input: shell ?? scrubber.scrubText(JSON.stringify(b.arguments, (_, v: unknown) => (typeof v === "string" ? scrubber.scrubText(v) : v), 2)),
+          summary: summarizeToolCall(b.name, b.arguments, clean),
+          input: shell ?? traceJson(b.arguments, clean),
           startedAt: msg.timestamp + (msg.durationMs ?? 0),
         });
       }
     }
     const activeTools = (live?.tools ?? []).filter((s) => s.status !== "done").map((s) => {
       const meta = callMeta.get(s.callId);
-      return { id: s.callId, name: scrubber.scrubText(s.name), summary: meta?.summary ?? scrubber.scrubText(s.name), status: "running" as const, startedAt: meta?.startedAt ?? 0, input: meta?.input ?? "", output: scrubber.scrubText(s.output ?? "") };
+      return { id: s.callId, name: clean(s.name), summary: meta?.summary ?? clean(s.name), status: "running" as const, startedAt: meta?.startedAt ?? 0, input: meta?.input ?? "", output: clean(s.output ?? "") };
     });
     const busy = Boolean(live?.run || live?.generation);
     const runFirst = live?.run?.first;
@@ -256,7 +260,7 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
     publish({
       ...owner, reset, earlier: view.before ?? null, serverTime: Date.now(), messages,
       stream: {
-        mateId: `card:${owner.cardId}`, busy, partialText: scrubber.scrubText(snap.partialText), partialThinking: scrubber.scrubText(snap.partialThinking), thinkingActive: snap.thinkingActive, startedAt,
+        mateId: `card:${owner.cardId}`, busy, partialText: clean(snap.partialText), partialThinking: clean(snap.partialThinking), thinkingActive: snap.thinkingActive, startedAt,
         activeTools,
       },
     });

@@ -151,11 +151,6 @@ export async function refreshTailscaleStatus(): Promise<TailscaleStatus | null> 
   return null;
 }
 
-export function getTailscaleSelfIp(): string | null {
-  const ts = cachedTailscale?.value ?? readTailscaleSync();
-  return ts?.Self?.TailscaleIPs?.find((ip) => !ip.includes(":")) ?? ts?.Self?.TailscaleIPs?.[0] ?? null;
-}
-
 export function getLocalTailscaleInfo(): { readonly ip: string | null; readonly dnsName: string | null; readonly hostName: string | null } {
   const ts = cachedTailscale?.value ?? readTailscaleSync();
   return {
