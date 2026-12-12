@@ -1,6 +1,8 @@
 import { createContext, createRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode, type Ref, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
+export const errorMessage = (e: unknown) => e instanceof Error ? e.message : String(e);
+
 const MERIDIAN_PALETTE = {
   light: {
     neA: ["#818cf8", "#4f46e5"],
@@ -149,6 +151,18 @@ export function SidebarOpenButton() {
   );
 }
 
+export function PageFrame({ title, subtle, children }: { title: string; subtle?: boolean; children: ReactNode }) {
+  return (
+    <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
+      <header className={`h-14 shrink-0 px-4 sm:px-7 border-b ${subtle ? "border-transparent" : "border-[var(--border-hairline)]"} flex items-center gap-2`}>
+        <SidebarOpenButton />
+        <h1 className={`font-semibold tracking-tight ${subtle ? "m-0 text-[15px] text-[var(--text-secondary)]" : "text-[16px] text-[var(--text-primary)]"}`}>{title}</h1>
+      </header>
+      {children}
+    </div>
+  );
+}
+
 export const Chevron = ({ open, className = "", size }: { open: boolean; className?: string; size?: number }) => (
   <ChevronRight size={size} aria-hidden className={`${size ? "" : "h-3.5 w-3.5"} shrink-0 transition-transform duration-200 ease-[var(--ease-enter)] ${open ? "rotate-90" : ""} ${className}`} />
 );
@@ -179,7 +193,7 @@ export const ShimmerText = ({ active = true, className = "", children }: { activ
   <span className={[active && "fleet-shimmer", className].filter(Boolean).join(" ")}>{children}</span>
 );
 
-export function SegmentedControl<T extends string>({ options, value, onChange, size = "sm", ariaLabel }: { options: Array<{ value: T; label: ReactNode }>; value: T; onChange: (value: T) => void; size?: "xs" | "sm"; ariaLabel?: string }) {
+export function SegmentedControl<T extends string>({ options, value, onChange, ariaLabel }: { options: Array<{ value: T; label: ReactNode }>; value: T; onChange: (value: T) => void; ariaLabel: string }) {
   const containerRef = useRef<HTMLDivElement>(null), itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [thumb, setThumb] = useState({ left: 0, width: 0, ready: false });
   useLayoutEffect(() => {
@@ -188,13 +202,12 @@ export function SegmentedControl<T extends string>({ options, value, onChange, s
     if (!containerRef.current || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure); ro.observe(containerRef.current); return () => ro.disconnect();
   }, [value, options]);
-  const pad = size === "xs" ? "px-3 py-1 text-[12.5px]" : "px-3.5 py-1.5 text-[13px]";
   return (
     <div ref={containerRef} role="tablist" aria-label={ariaLabel} className="relative inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 select-none">
       {thumb.ready && <span aria-hidden="true" className="absolute top-0.5 bottom-0.5 rounded-[9px] bg-[var(--bg-segment-thumb)] shadow-[var(--shadow-card)] pointer-events-none" style={{ width: thumb.width, transform: `translateX(${thumb.left - 2}px)`, transition: "transform 240ms var(--ease-enter), width 240ms var(--ease-enter)" }} />}
       {options.map((opt) => {
         const active = opt.value === value;
-        return <button key={opt.value} ref={(el) => { itemRefs.current[opt.value] = el; }} type="button" role="tab" aria-selected={active} onClick={() => onChange(opt.value)} className={`relative z-10 inline-flex items-center gap-1.5 rounded-[9px] font-medium transition-colors duration-150 cursor-pointer ${pad} ${active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}>{opt.label}</button>;
+        return <button key={opt.value} ref={(el) => { itemRefs.current[opt.value] = el; }} type="button" role="tab" aria-selected={active} onClick={() => onChange(opt.value)} className={`relative z-10 inline-flex items-center gap-1.5 rounded-[9px] font-medium transition-colors duration-150 cursor-pointer px-3 py-1 text-[12.5px] ${active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}>{opt.label}</button>;
       })}
     </div>
   );

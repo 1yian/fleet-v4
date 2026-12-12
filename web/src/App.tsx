@@ -4,7 +4,7 @@ import { api } from "./api.ts";
 import { DeferringCards } from "./deferralLock.ts";
 import type { BootstrapPayload, CaptainAnswer, CaptainDecision, Card, ChatMessage, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
-import { ProjectView } from "./components/WorkspaceViews.tsx";
+import { createLane, ProjectView } from "./components/WorkspaceViews.tsx";
 import { useNavigationPrefs } from "./components/MateTree.tsx";
 import { ChatView } from "./components/ChatView.tsx";
 import { InboxView } from "./components/InboxView.tsx";
@@ -13,7 +13,7 @@ import { CardDetailView } from "./components/CardDetailView.tsx";
 import { BoardCardStatus, boardCardStatus } from "./cardStatus.ts";
 import { publishStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
-import { FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/ui.tsx";
+import { errorMessage, FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/ui.tsx";
 
 const SettingsView = lazy(() => import("./components/SettingsView.tsx").then((m) => ({ default: m.SettingsView })));
 const upsert = <T extends { id: string; updatedAt: number }>(rows: T[], changed: T) =>
@@ -62,7 +62,7 @@ export function App() {
       const b = await api.bootstrap();
       if (reqId !== snapshotRequest.current) return;
       setData((patches.current ?? []).reduce(patchBoard, b)); patches.current = null; setError(null); setRefreshTick((t) => t + 1); setBoardUpdatedAt(Date.now()); setBoardRefreshFailed(false);
-    } catch (err) { if (reqId === snapshotRequest.current) { patches.current = null; setBoardRefreshFailed(true); setError(err instanceof Error ? err.message : String(err)); } }
+    } catch (err) { if (reqId === snapshotRequest.current) { patches.current = null; setBoardRefreshFailed(true); setError(errorMessage(err)); } }
   }, []);
 
   const chatRequests = useRef<Record<string, number>>({});
@@ -155,9 +155,8 @@ export function App() {
   const handleUnsnoozeCard = (cardId: string) => lockDeferral(cardId, () => api.unsnoozeCard(cardId));
   const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => { await api.patchCardUiState(cardId, patch); };
   const handleCreateLane = async (name: string) => {
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const id = await createLane(name);
     if (!id) return;
-    await api.saveLane({ id, name, parentMateId: "firstmate", description: "", allowedRepos: [], tier: "orchestrator" });
     await refreshBootstrap(); selectView({ kind: "chat", mateId: id });
   };
   const activeMateId = view.kind === "chat" ? view.mateId : "firstmate";
@@ -173,10 +172,11 @@ export function App() {
   if (!data) return <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-muted)]">Connecting to Fleet...</div>;
 
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
+  const toggleTheme = () => setTheme((t) => t === "dark" ? "light" : "dark");
   const sharedSidebarProps = {
     view, onSelect: selectView, pulse: data.pulse, lanes: data.config.lanes, cards: data.cards,
     repos: data.config.repos, hosts: data.config.hosts, navigationPrefs, diagnostics: data.diagnostics, theme,
-    onToggleTheme: () => setTheme((t) => (t === "dark" ? "light" : "dark")), onCreateLane: handleCreateLane,
+    onToggleTheme: toggleTheme, onCreateLane: handleCreateLane,
   };
 
   return (
@@ -212,7 +212,7 @@ export function App() {
             </div>
           </main>
           {sidebarToggle.overlay}
-          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} lanes={data.config.lanes} cards={data.cards} theme={theme} onSelect={selectView} onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />
+          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} lanes={data.config.lanes} cards={data.cards} theme={theme} onSelect={selectView} onToggleTheme={toggleTheme} />
         </div>
       </SidebarToggleContext.Provider>
       </DeferringCards.Provider>

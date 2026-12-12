@@ -19,7 +19,7 @@ import { useComposerDraft } from "../composerDrafts.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import type { Card, InboxRowIcon } from "../types.ts";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
-import { SegmentedControl, SidebarOpenButton, usePresence } from "./ui.tsx";
+import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
 
 const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
   approve: Check,
@@ -336,13 +336,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, onRefresh,
   };
 
   return (
-    <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className="h-14 shrink-0 px-4 sm:px-7 border-b border-transparent flex items-center gap-2">
-        <SidebarOpenButton />
-        <h1 className="m-0 text-[15px] font-semibold tracking-tight text-[var(--text-secondary)]">
-          Inbox
-        </h1>
-      </header>
+    <PageFrame title="Inbox" subtle>
       <div className="flex-1 overflow-y-auto px-4 sm:px-8 pt-1 sm:pt-3 pb-10">
         <div className="fleet-view-enter mx-auto max-w-[860px] space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-5">
@@ -377,7 +371,6 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, onRefresh,
               <nav aria-label="Inbox views">
                 <SegmentedControl
                   ariaLabel="Inbox views"
-                  size="xs"
                   value={tab}
                   onChange={switchTab}
                   options={[
@@ -459,6 +452,6 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, onRefresh,
           </section>
         </div>
       </div>
-    </div>
+    </PageFrame>
   );
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Pencil, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { api, type RoutingStatus } from "../api.ts";
-import { Badge, Button, Select, StatusDot } from "./ui.tsx";
+import { Badge, Button, errorMessage, Select, StatusDot } from "./ui.tsx";
 
 type Tier = RoutingStatus["tiers"][number];
 
@@ -23,7 +23,6 @@ const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 };
-const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 async function refreshRouting() {
   const mine = ++epoch;
@@ -414,7 +413,7 @@ function TierEditor({ tier, data, accountNames, locked: busy, saving, onToggleEd
       {pickerOpen && !atLimit ? (
         <ModelPicker models={pickerModels} inChain={new Set(rows.map((row) => `${row.provider}/${row.modelId}`))} onPick={addModel} onClose={() => closePicker()} />
       ) : (
-        <Button ref={addRef} variant="secondary" size="sm" disabled={atLimit} title={atLimit ? `Chains are limited to ${maxChain} models` : undefined} onClick={() => setPickerOpen(true)}>
+        <Button ref={addRef} disabled={atLimit} title={atLimit ? `Chains are limited to ${maxChain} models` : undefined} onClick={() => setPickerOpen(true)}>
           <Plus className="h-3.5 w-3.5" /> Add model
         </Button>
       )}
@@ -428,14 +427,14 @@ function TierEditor({ tier, data, accountNames, locked: busy, saving, onToggleEd
 
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-t border-[var(--border-hairline)] pt-3">
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="primary" className="flex-1 sm:flex-initial" disabled={busy} onClick={() => void save(false)}>
+          <Button variant="primary" className="flex-1 sm:flex-initial" disabled={busy} onClick={() => void save(false)}>
             {saving ? "Saving..." : "Save chain"}
           </Button>
-          <Button size="sm" variant="secondary" className="flex-1 sm:flex-initial" disabled={saving} onClick={onToggleEdit}>
+          <Button className="flex-1 sm:flex-initial" disabled={saving} onClick={onToggleEdit}>
             Cancel
           </Button>
         </div>
-        <Button size="sm" variant="ghost" className="self-start -ml-2 !px-2 sm:ml-0 sm:self-auto sm:!px-3.5" disabled={!tier.overridden || busy} onClick={() => void save(true)}>
+        <Button variant="ghost" className="self-start -ml-2 !px-2 sm:ml-0 sm:self-auto sm:!px-3.5" disabled={!tier.overridden || busy} onClick={() => void save(true)}>
           <RotateCcw className="h-3.5 w-3.5" /> Reset to default
         </Button>
       </div>
@@ -473,7 +472,7 @@ function TierCard({ editing, ...props }: TierProps & { editing: boolean }) {
             <span className="hidden sm:inline-flex">
               {source}
             </span>
-            <Button size="xs" variant="secondary" aria-expanded={editing} disabled={saving || (locked && !editing)} onClick={onToggleEdit}>
+            <Button size="xs" aria-expanded={editing} disabled={saving || (locked && !editing)} onClick={onToggleEdit}>
               {editing ? "Close" : <><Pencil className="h-3 w-3" /> Edit</>}
             </Button>
           </div>
@@ -661,7 +660,7 @@ export function RoutingView() {
       {pendingReload && !writing && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--warn)]/30 bg-[var(--warn-soft)] px-4 py-3 text-[13px] text-[var(--warn)]">
           <span>Model routing is locked until the latest saved state loads.</span>
-          <Button size="xs" variant="secondary" onClick={poll}>Reload</Button>
+          <Button size="xs" onClick={poll}>Reload</Button>
         </div>
       )}
 
