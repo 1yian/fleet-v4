@@ -214,6 +214,8 @@ export function Visuals({
     if (expanded || hidden) inlineVisualsRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => media.pause());
   }, [expanded, hidden]);
 
+  const shownState = useRef(uiState);
+  shownState.current = uiState;
   const onResolve = decision?.onResolve;
   const canSendFeedback = Boolean(onResolve || onIterate);
   const canAnnotate = annotatable && canSendFeedback;
@@ -259,7 +261,10 @@ export function Visuals({
               response={openui}
               library={fleetOpenUiLibrary}
               initialState={uiState}
-              onStateUpdate={onStateChange}
+              onStateUpdate={(nextState) => {
+                const edited = Object.fromEntries(Object.entries(nextState).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(shownState.current[key])));
+                if (Object.keys(edited).length) onStateChange(edited);
+              }}
             />
           </div>
         )}

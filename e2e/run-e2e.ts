@@ -428,7 +428,7 @@ async function verifyJarvisCore() {
     runtime.cards.hold(blockCard.id, "captain", { by: "firstmate", reason: "Which branch has the deploy helper?" });
     renameSync(archiveLog, `${archiveLog}.bak`);
     mkdirSync(archiveLog);
-    assert((await post(`/api/cards/${blockCard.id}/resolve`, { promptId: runtime.cards.get(blockCard.id)?.cardUi?.promptId, actionId: "reply", reply: cardAnswer })).ok, "Captain card reply failed during archive outage");
+    assert((await post(`/api/cards/${blockCard.id}/resolve`, { promptId: runtime.cards.get(blockCard.id)?.cardUi?.promptId, reply: cardAnswer })).ok, "Captain card reply failed during archive outage");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === answerAck), "First Mate card answer acknowledgement");
     const answerId = runtime.optchat.latestId("firstmate") - 1;
     assert(runtime.optchat.zoom("firstmate", answerId + 1, 1) === `${answerId + 1}+1|talk: ${answerAck}`, "First Mate acknowledgement must follow the archived answer");
@@ -525,7 +525,7 @@ async function verifyJarvisCore() {
     const directCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Direct answer resume test", body: "Verify return resumes worker" });
     await runtime.runWorkerCard(runtime.cards.claimCard(directCard.id)!);
     runtime.cards.hold(directCard.id, "captain", { by: "firstmate", reason: "Which branch has the rollback script?" });
-    assert((await post(`/api/cards/${directCard.id}/resolve`, { promptId: runtime.cards.get(directCard.id)?.cardUi?.promptId, actionId: "reply", reply: directAnswer })).ok, "Captain card reply for direct resume failed");
+    assert((await post(`/api/cards/${directCard.id}/resolve`, { promptId: runtime.cards.get(directCard.id)?.cardUi?.promptId, reply: directAnswer })).ok, "Captain card reply for direct resume failed");
     await until(() => runtime.getChatHistory("firstmate").some((m) => m.text === directAck), "First Mate direct answer acknowledgement");
     const directAnswerId = runtime.optchat.latestId("firstmate") - 1;
     assert(runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.get(directCard.id)?.holder === "firstmate" && directZoom === "", "Answer must not resume an existing worker conversation");

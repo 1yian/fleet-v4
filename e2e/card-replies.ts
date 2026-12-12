@@ -49,7 +49,9 @@ const stopOrigTitle = "Resume after stopping the original decision", stopOrigAck
 const unrelatedChat = "Unrelated chat before the restart", unrelatedReply = "Unrelated chat answered.";
 const pinTitle = "Choose the rollback owner", pinSummary = "Pick who owns the rollback.", pinComment = "Name a backup owner too", pinNote = "Go with Dana";
 const targetTitle = "Confirm the deploy target", targetLabel = "Confirm target";
-let rejectDecision = true;
+let rejectDecision = true, stopRetryHold = false;
+const stopRetryTitle = "Hold the retry when the captain stops it", stopRetryAck = "The stopped retry was acknowledged once.";
+let stopRetryAckRequests = 0;
 const feedbackText = "Use a larger legend in the preview.", feedbackAck = "Ops received the visual feedback.";
 const dependencyAck = "I received your choice. The rollout is still waiting.";
 const extractionPrompts: string[] = [];
@@ -109,6 +111,15 @@ const start = async (firstMateAvailable = true) => {
             midTurnContextCounts.push(contextText.split(midTurnChoice).length - 1);
             midTurnArchivedDuringOwnTurn = optchatVerbatimEntries(inst, "firstmate").some((e) => e.includes(midTurnChoice));
             return fauxAssistantMessage(midTurnAck);
+          }
+          if (text.startsWith("Captain message from card ") && text.includes(stopRetryTitle)) {
+            if (rejectDecision) return fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" });
+            if (stopRetryHold && round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
+            return fauxAssistantMessage("The retried decision was answered.");
+          }
+          if (text.startsWith("The captain's card reply needs a visible acknowledgement") && text.includes(stopRetryTitle)) {
+            stopRetryAckRequests += 1;
+            return fauxAssistantMessage(stopRetryAck);
           }
           if (text.startsWith("Captain message from card ") && text.includes(providerTitle)) {
             return rejectDecision ? fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" }) : fauxAssistantMessage(providerAck);
@@ -432,7 +443,7 @@ try {
   fixture.runtime.cards.hold(laneEscalated.id, "firstmate", { by: "ops", reason: "Needs captain approval." });
   fixture.runtime.cards.hold(laneEscalated.id, "captain", { by: "firstmate", reason: "Needs captain approval." });
   const laneResolveRes = await fetch(`${fixture.url}/api/cards/${laneEscalated.id}/resolve`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: fixture.runtime.cards.get(laneEscalated.id)?.cardUi?.promptId, actionId: "reply", reply: laneDecisionReply }),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: fixture.runtime.cards.get(laneEscalated.id)?.cardUi?.promptId, reply: laneDecisionReply }),
   });
   assert.equal(laneResolveRes.status, 200);
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(laneDecisionAck)), "firstmate ack for escalated lane decision");
@@ -462,7 +473,7 @@ try {
   entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
   blockAckOnGate = true; expectRestartAck = true;
   const restartAckRes = await fetch(`${fixture.url}/api/cards/${restartAckCard.id}/resolve`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: restartAckCard.cardUi?.promptId, actionId: "reply", reply: restartAckReply }),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: restartAckCard.cardUi?.promptId, reply: restartAckReply }),
   });
   assert.equal(restartAckRes.status, 200);
   const restartAckEntry = fixture.runtime.cards.listEntries(restartAckCard.id).find((entry) => entry.by === "captain" && entry.kind === "decision");
@@ -770,7 +781,6 @@ try {
     window.fetch = (url, init) => {
       const path = new URL(String(url), location.href).pathname, parts = path.split("/");
       const read = (!init || !init.method || init.method === "GET") && (path === "/api/bootstrap" || (parts[2] === "cards" && (parts.length === 4 || (parts.length === 5 && parts[4] === "summary"))));
-      if (init && init.method === "PATCH" && path.endsWith("/ui-state")) { const body = JSON.parse(init.body); return send(url, { ...init, body: JSON.stringify({ ...body, patch: { $target: body.patch.$target } }) }); }
       return read ? new Promise((resolve) => { window.heldReads.push(() => send(url, init).then(resolve)); }) : send(url, init);
     };
   })()`);
@@ -871,6 +881,10 @@ try {
   const providerInputId = `captain-${providerEntry.id}`;
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "system" && m.text === "Mate reply not delivered (model_error)."), "provider rejected the submitted decision");
   assert(fixture.runtime.getChatHistory("firstmate").find((m) => m.id === providerInputId)?.awaitingReply, "An HTTP 401 before model work leaves the accepted decision pending for restart");
+  const stopRetryCard = fixture.runtime.cards.create({ mate: "firstmate", title: stopRetryTitle, body: "Choose a route.", state: "held", holder: "captain" });
+  assert.equal((await resolveCard(stopRetryCard.id, { reply: "Keep the retried route" })).status, 200);
+  const stopRetryInputId = `captain-${fixture.runtime.cards.listEntries(stopRetryCard.id).find((e) => e.kind === "decision")!.id}`;
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").filter((m) => m.role === "system" && m.text === "Mate reply not delivered (model_error).").length >= 2, "provider rejected the second submitted decision");
   const uncertainCard = fixture.runtime.cards.create({ mate: "firstmate", title: uncertainTitle, body: "Check the existing work.", state: "held", holder: "captain" });
   assert.equal((await resolveCard(uncertainCard.id, { reply: "Keep the work on file" })).status, 200);
   const uncertainEntry = fixture.runtime.cards.listEntries(uncertainCard.id).find((e) => e.kind === "decision")!;
@@ -950,7 +964,17 @@ try {
   const chatBeforeRestart = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
   writeFileSync(chatFile, JSON.stringify(chatBeforeRestart.map((message) => message.id === stopInputId ? { ...message, awaitingReply: stopInputId } : message)));
   rejectDecision = false;
+  stopRetryHold = true;
+  entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
   fixture = await start();
+  await entered.promise;
+  await fixture.runtime.stopChat("firstmate");
+  release.resolve();
+  stopRetryHold = false;
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").find((m) => m.id === stopRetryInputId)?.awaitingReply?.startsWith(`${stopRetryInputId}-ack-retry-`) === true, "A stop during a fresh decision retry leaves only the acknowledgement pending");
+  await Bun.sleep(500);
+  assert.equal(stopRetryAckRequests, 0, "A stopped retry does not immediately launch its acknowledgement");
+  assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith("Captain message from card ") && text.includes(stopRetryTitle)).length, 2, "The stopped decision is not submitted again");
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `${providerInputId}-a` && m.text === providerAck), "provider-rejected decision reaches First Mate after model access returns");
   for (const { cardId, id } of recoveredAnswers) {
     await waitUntil(() => {
@@ -1012,7 +1036,7 @@ try {
   await entered.promise;
   const afterChurn = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
   assert.equal(afterChurn.at(-1)?.cardReply?.id, retentionCard.id, "Resolving a decision appends a new chat row");
-  assert.equal(afterChurn.filter((m) => m.id.startsWith("retention-")).length, 299, "The append applies the normal retention limit");
+  assert.equal(afterChurn.filter((m) => m.id.startsWith("retention-")).length, 298, "The append applies the normal retention limit");
   assert.equal(afterChurn.find((m) => m.id === exportBubble.id)?.awaitingReply, exportBubble.id);
   assert.deepEqual(afterChurn.filter((m) => m.text === exportAck).map((m) => m.id), [exportAckId], "Retention keeps the original acknowledgement while cleanup is pending");
   release.resolve();

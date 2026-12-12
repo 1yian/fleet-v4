@@ -963,23 +963,28 @@ export class FleetRuntime {
       const retryPrefix = `${requestId}-ack-retry`;
       const savedAck = isDecision && resumeNote && input.awaitingReply?.startsWith(`${retryPrefix}-`) ? input.awaitingReply : undefined;
       const priorOutcome = async (submission: Submission) => { const record = await submission.status(BACKGROUND_CONTEXT); return record.status === "done" || record.status === "unanswered"; };
-      const retryAck = async (settled: Awaited<ReturnType<typeof waitForMateInput>>, persisted = false) => {
+      const persistedAttempts = new WeakSet<object>();
+      const settle = async (submission: Submission) => {
+        const persisted = await priorOutcome(submission), settled = await waitForMateInput(submission);
+        if (persisted) persistedAttempts.add(settled);
+        return settled;
+      };
+      const retryAck = async (settled: Awaited<ReturnType<typeof waitForMateInput>>) => {
         if ((!resumeNote && !isDecision) || settled.status !== "unanswered" || this.stopped) return settled;
         if (!isDecision) return settled.reason === "aborted" ? settled : waitForMateInput(await submitAck(`${requestId}-ack-resume-${crypto.randomUUID()}`));
         const id = `${retryPrefix}-${crypto.randomUUID()}`;
         const row = replyRow();
         if (row) this.appendChatMessage(mateId, { ...row, awaitingReply: id });
-        if (settled.reason === "aborted" && !persisted) throw new Error("Card acknowledgement stopped");
-        const retried = await waitForMateInput(await submitAck(id));
+        if (settled.reason === "aborted" && !persistedAttempts.has(settled)) throw new Error("Card acknowledgement stopped");
+        const retried = await settle(await submitAck(id));
         if (retried.status === "unanswered" && !this.stopped) throw new Error(`Card acknowledgement ${retried.reason === "aborted" ? "stopped" : `not delivered (${retried.reason})`}`);
         return retried;
       };
       const submitInput = (id: string) => conv.submit({ type: "input", content: prompt, requestId: id, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
-      const attemptAck = async (id: string) => { const submission = await submitAck(id), persisted = await priorOutcome(submission); return retryAck(await waitForMateInput(submission), persisted); };
+      const attemptAck = async (id: string) => retryAck(await settle(await submitAck(id)));
       const initial = await (savedAck ? submitAck(savedAck) : submitInput(input.awaitingReply ?? requestId));
-      const recovered = await priorOutcome(initial);
       inbox.open(conv);
-      let first = await waitForMateInput(initial);
+      let first = await settle(initial);
       const wasNotProcessed = async (settled: typeof first) => {
         if (!isDecision || savedAck || settled.type !== "input" || settled.status !== "unanswered" || settled.reason === "aborted") return false;
         if (settled.entry === undefined) return true;
@@ -1005,9 +1010,9 @@ export class FleetRuntime {
       };
       let pendingDecision = !this.stopped && await wasNotProcessed(first);
       if (savedAck) {
-        first = await retryAck(first, recovered);
+        first = await retryAck(first);
       } else if (resumeNote && pendingDecision) {
-        first = await waitForMateInput(await submitInput(saveDecisionRetry()));
+        first = await settle(await submitInput(saveDecisionRetry()));
         pendingDecision = !this.stopped && await wasNotProcessed(first);
       } else if (resumeNote && !isDecision && first.status === "unanswered" && first.reason !== "aborted" && !this.stopped) {
         const retryId = `${requestId}-resume-${crypto.randomUUID()}`;
@@ -1039,11 +1044,11 @@ export class FleetRuntime {
       };
       const finish = async (settled: typeof first, wakeRequest?: string, acknowledgeCard = false) => {
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
-        if (acknowledgeCard && isDecision && !pendingDecision && !savedAck && !recovered && settled.status === "unanswered" && settled.reason === "aborted" && settled.entry !== undefined) await retryAck(settled);
+        if (acknowledgeCard && isDecision && !pendingDecision && !savedAck && !persistedAttempts.has(settled) && settled.status === "unanswered" && settled.reason === "aborted" && settled.entry !== undefined) await retryAck(settled);
         const fixedId = wakeRequest || (acknowledgeCard && !pendingDecision) ? fixedReplyId(wakeRequest ?? requestId) : undefined;
         let reply = await readAnswer(settled);
         const needsAck = settled.status === "done" ? isSilentWakeReply(reply.text)
-          : Boolean(isDecision && settled.entry !== undefined && (settled.reason !== "aborted" || recovered));
+          : Boolean(isDecision && settled.entry !== undefined && (settled.reason !== "aborted" || persistedAttempts.has(settled)));
         if (acknowledgeCard && !pendingDecision && !savedAck && needsAck && !this.stopped && !this.getChatHistory(mateId).some((m) => m.id === fixedId)) {
           if (reply.answerId !== undefined) seen.add(completionKey(settled));
           settled = await attemptAck(`${requestId}-ack`);
@@ -1415,7 +1420,7 @@ export class FleetRuntime {
     const cardUi = this.requireDecisionPrompt(card, input.promptId);
     const attachments = secretSaved ? [] : resolveAttachments(input.attachments);
     const selectedLabel = secretSaved ? undefined : decisionActions(cardUi).find((action) => action.id === input.actionId)?.label;
-    if (!secretSaved && input.actionId && input.actionId !== "reply" && selectedLabel === undefined) throw new InvalidCardAction("Unknown decision action");
+    if (!secretSaved && input.actionId && selectedLabel === undefined) throw new InvalidCardAction("Unknown decision action");
     const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
     const reply = attachedText(input.reply ?? "", attachments);
     if (selectedLabel === undefined && !secretSaved && !reply && !annotations.length && !Object.keys(input.uiState ?? {}).length) throw new InvalidCardAction("Decision text or selection required");
