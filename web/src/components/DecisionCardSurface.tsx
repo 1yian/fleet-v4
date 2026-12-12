@@ -39,19 +39,17 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const formEdits = useMemo(() => formEditValues(draft.edits), [draft.edits]);
   const formState = useMemo(() => ({
-    ...card.cardUi?.uiState,
-    ...Object.fromEntries(Object.entries(draft.saved ?? {}).filter(([, saved]) => saved.at > card.updatedAt).map(([key, saved]) => [key, saved.value])),
+    ...(draft.saved && draft.saved.at > card.updatedAt ? draft.saved.state : card.cardUi?.uiState),
     ...formEdits,
   }), [card.cardUi?.uiState, card.updatedAt, draft.saved, formEdits]);
   const editForm = (patch: Record<string, unknown>) => {
     const id = nextFormEditId();
     composer.patch((d) => ({ edits: { ...d.edits, ...Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, { value, id }])) } }));
     void composer.enqueue(() => onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined)).then((saved) => composer.patch((d) => {
-      const acknowledged = Object.entries(d.edits ?? {}).filter(([key, edit]) => key in patch && edit.id === id);
       const outstanding = Object.fromEntries(Object.entries(d.edits ?? {}).filter(([key, edit]) => !(key in patch) || edit.id !== id));
       return {
         edits: Object.keys(outstanding).length ? outstanding : undefined,
-        ...(saved ? { saved: { ...d.saved, ...Object.fromEntries(acknowledged.map(([key, edit]) => [key, { value: edit.value, at: saved.updatedAt }])) } } : {}),
+        ...(saved?.cardUi && saved.cardUi.promptId === card.cardUi?.promptId && saved.updatedAt >= (d.saved?.at ?? 0) ? { saved: { state: saved.cardUi.uiState, at: saved.updatedAt } } : {}),
       };
     }), () => {});
   };

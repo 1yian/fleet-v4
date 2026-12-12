@@ -962,19 +962,22 @@ export class FleetRuntime {
       const submitAck = (id: string) => conv.submit({ type: "input", content: ackPrompt, requestId: id }, BACKGROUND_CONTEXT);
       const retryPrefix = `${requestId}-ack-retry`;
       const savedAck = isDecision && resumeNote && input.awaitingReply?.startsWith(`${retryPrefix}-`) ? input.awaitingReply : undefined;
-      const retryAck = async (settled: Awaited<ReturnType<typeof waitForMateInput>>) => {
+      const priorOutcome = async (submission: Submission) => { const record = await submission.status(BACKGROUND_CONTEXT); return record.status === "done" || record.status === "unanswered"; };
+      const retryAck = async (settled: Awaited<ReturnType<typeof waitForMateInput>>, persisted = false) => {
         if ((!resumeNote && !isDecision) || settled.status !== "unanswered" || this.stopped) return settled;
         if (!isDecision) return settled.reason === "aborted" ? settled : waitForMateInput(await submitAck(`${requestId}-ack-resume-${crypto.randomUUID()}`));
         const id = `${retryPrefix}-${crypto.randomUUID()}`;
         const row = replyRow();
         if (row) this.appendChatMessage(mateId, { ...row, awaitingReply: id });
-        if (settled.reason === "aborted") throw new Error("Card acknowledgement stopped");
+        if (settled.reason === "aborted" && !persisted) throw new Error("Card acknowledgement stopped");
         const retried = await waitForMateInput(await submitAck(id));
         if (retried.status === "unanswered" && !this.stopped) throw new Error(`Card acknowledgement ${retried.reason === "aborted" ? "stopped" : `not delivered (${retried.reason})`}`);
         return retried;
       };
       const submitInput = (id: string) => conv.submit({ type: "input", content: prompt, requestId: id, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);
+      const attemptAck = async (id: string) => { const submission = await submitAck(id), persisted = await priorOutcome(submission); return retryAck(await waitForMateInput(submission), persisted); };
       const initial = await (savedAck ? submitAck(savedAck) : submitInput(input.awaitingReply ?? requestId));
+      const recovered = await priorOutcome(initial);
       inbox.open(conv);
       let first = await waitForMateInput(initial);
       const wasNotProcessed = async (settled: typeof first) => {
@@ -1002,7 +1005,7 @@ export class FleetRuntime {
       };
       let pendingDecision = !this.stopped && await wasNotProcessed(first);
       if (savedAck) {
-        first = await retryAck(first);
+        first = await retryAck(first, recovered);
       } else if (resumeNote && pendingDecision) {
         first = await waitForMateInput(await submitInput(saveDecisionRetry()));
         pendingDecision = !this.stopped && await wasNotProcessed(first);
@@ -1036,14 +1039,14 @@ export class FleetRuntime {
       };
       const finish = async (settled: typeof first, wakeRequest?: string, acknowledgeCard = false) => {
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
-        if (acknowledgeCard && isDecision && !pendingDecision && !savedAck && settled.status === "unanswered" && settled.reason === "aborted" && settled.entry !== undefined) await retryAck(settled);
+        if (acknowledgeCard && isDecision && !pendingDecision && !savedAck && !recovered && settled.status === "unanswered" && settled.reason === "aborted" && settled.entry !== undefined) await retryAck(settled);
         const fixedId = wakeRequest || (acknowledgeCard && !pendingDecision) ? fixedReplyId(wakeRequest ?? requestId) : undefined;
         let reply = await readAnswer(settled);
         const needsAck = settled.status === "done" ? isSilentWakeReply(reply.text)
-          : Boolean(isDecision && settled.entry !== undefined && settled.reason !== "aborted");
+          : Boolean(isDecision && settled.entry !== undefined && (settled.reason !== "aborted" || recovered));
         if (acknowledgeCard && !pendingDecision && !savedAck && needsAck && !this.stopped && !this.getChatHistory(mateId).some((m) => m.id === fixedId)) {
           if (reply.answerId !== undefined) seen.add(completionKey(settled));
-          settled = await retryAck(await waitForMateInput(await submitAck(`${requestId}-ack`)));
+          settled = await attemptAck(`${requestId}-ack`);
           reply = await readAnswer(settled);
         }
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
@@ -1369,11 +1372,11 @@ export class FleetRuntime {
     const parts: string[] = [];
     const pins = input.annotations ?? [];
     if (pins.length) {
-      const ver = card.cardUi?.canvas?.version;
-      parts.push(`[Visual annotations on ${card.id}${ver ? ` (v${ver})` : ""}]`);
+      parts.push(`[Visual annotations on ${card.id}]`);
       pins.forEach((pin, idx) => {
         const quote = pin.quote?.trim() ? ` (quoted: "${pin.quote.trim().slice(0, 140)}")` : "";
-        parts.push(`${idx + 1}. [${pin.targetLabel}] ${pin.comment.trim()}${quote}`);
+        const where = [pin.source, pin.version ? `v${pin.version}` : undefined, pin.selector ? `selector ${pin.selector}` : undefined].filter(Boolean).join(", ");
+        parts.push(`${idx + 1}. [${pin.targetLabel}] ${pin.comment.trim()} (${where})${quote}`);
       });
     }
     if (input.uiState && Object.keys(input.uiState).length) parts.push(`Interactive state: ${JSON.stringify(input.uiState)}`);
@@ -1715,6 +1718,7 @@ export class FleetRuntime {
     if (this.stopped || this.draining) throw new InvalidCardAction("Fleet is restarting. Retry after reconnecting.");
     const card = this.cards.get(cardId);
     if (!card) throw new InvalidCardAction("Card not found");
+    if (isCaptainHeld(card)) throw new InvalidCardAction("This card is waiting on your decision. Reload it and send the decision to First Mate.");
     const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
     const isWorkerCard = Boolean(card.project && card.kindSource !== "mate:emit"), closed = card.state === "done" || card.state === "canceled";

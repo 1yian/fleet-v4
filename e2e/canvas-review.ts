@@ -271,6 +271,10 @@ try {
       !decisionEntry.text.includes("staged"),
     `Decision entry should include annotations without private form state: ${JSON.stringify(decisionEntry)}`,
   );
+  assert(
+    decisionEntry && decisionEntry.text.includes("(openui, selector") && !decisionEntry.text.includes("(v2)"),
+    `Decision entry should label each pin with its source and target: ${JSON.stringify(decisionEntry)}`,
+  );
   console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold with all pins + state.");
 
   await visualPage.getByRole("button", { name: "Open command palette" }).click();

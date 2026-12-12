@@ -757,6 +757,36 @@ try {
   await page.eval(`window.heldReads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
   await page.clickText("main article button", lagLabel);
   await waitUntil(() => deliveredState(lagCard.id, "production"), "The visible saved value is the delivered value");
+  const twoTitle = "Confirm the two-field target", twoLabel = "Confirm two fields";
+  const twoCard = fixture.runtime.cards.create({ mate: "firstmate", title: twoTitle, body: "Confirm the two-field target.", state: "held", holder: "captain", cardUi: {
+    actions: [{ id: "confirm", label: twoLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: { $target: "staging", $window: "early" },
+    openui: '$target = "staging"\n$window = "early"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target"), SegmentedControl($window, ["early", "late"], "Window")])',
+  } });
+  await openDetail(twoTitle, twoLabel);
+  await page.eval(`(() => {
+    window.nativeFetch ??= window.fetch;
+    const send = window.nativeFetch;
+    window.heldReads = [];
+    window.fetch = (url, init) => {
+      const path = new URL(String(url), location.href).pathname, parts = path.split("/");
+      const read = (!init || !init.method || init.method === "GET") && (path === "/api/bootstrap" || (parts[2] === "cards" && (parts.length === 4 || (parts.length === 5 && parts[4] === "summary"))));
+      if (init && init.method === "PATCH" && path.endsWith("/ui-state")) { const body = JSON.parse(init.body); return send(url, { ...init, body: JSON.stringify({ ...body, patch: { $target: body.patch.$target } }) }); }
+      return read ? new Promise((resolve) => { window.heldReads.push(() => send(url, init).then(resolve)); }) : send(url, init);
+    };
+  })()`);
+  assert.equal((await patchForm(twoCard.id, { $window: "late" }, twoCard.cardUi?.promptId)).status, 200);
+  await page.clickText("main article button", "production");
+  await waitUntil(() => fixture!.runtime.cards.get(twoCard.id)?.cardUi?.uiState["$target"] === "production", "The second tab's save reaches the card");
+  await Bun.sleep(600);
+  assert.equal(await targetIsActive("production"), true, "The saved field stays visible while the card refresh is delayed");
+  assert.equal(await targetIsActive("late"), true, "The other tab's saved field is visible after this tab's save");
+  await page.eval(`window.heldReads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
+  await page.clickText("main article button", twoLabel);
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${twoCard.id} `) && text.includes('"$target":"production"') && text.includes('"$window":"late"')), "Both saved fields are delivered");
+  const pinVersionCard = fixture.runtime.cards.create({ mate: "firstmate", title: "Review the older revision", body: "Review the revision.", state: "held", holder: "captain", cardUi: { summary: "Review the revision.", actions: [], uiState: {} } });
+  assert.equal((await resolveCard(pinVersionCard.id, { promptId: pinVersionCard.cardUi?.promptId, annotations: [{ id: "pin-old", source: "canvas", version: 1, targetLabel: "Chart", selector: "#legend", comment: "Wrong axis" }] })).status, 200);
+  const pinVersionText = fixture.runtime.cards.listEntries(pinVersionCard.id).find((entry) => entry.kind === "decision")?.text ?? "";
+  assert(pinVersionText.includes("[Chart] Wrong axis (canvas, v1, selector #legend)"), `Each pin keeps its own revision, source and target: ${pinVersionText}`);
   const longTitle = "Confirm the long question", longLabel = "Confirm long", longTail = "Tail condition: staging only.";
   const longCard = fixture.runtime.cards.create({ mate: "firstmate", title: longTitle, body: "Confirm the long question.", state: "held", holder: "captain", cardUi: {
     summary: `${"Background detail. ".repeat(150)}${longTail}`,
@@ -819,10 +849,10 @@ try {
     const comment: Response = await fetch(`${fixture.url}/api/cards/${todo.id}/${route}`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: `Ordinary comment via ${route}.` }),
     });
-    assert.equal(comment.status, 200);
+    assert.equal(comment.status, route === "reply" ? 200 : 400, "A comment is accepted but an ordinary card message cannot bypass a pending decision");
     assert.equal(fixture.runtime.cards.get(todo.id)?.holder, "captain");
   }
-  assert.deepEqual(fixture.runtime.cards.listEntries(todo.id).filter((entry) => entry.by === "captain").map((entry) => entry.kind), ["reply", "reply"]);
+  assert.deepEqual(fixture.runtime.cards.listEntries(todo.id).filter((entry) => entry.by === "captain").map((entry) => entry.kind), ["reply"]);
   assert.equal((await resolveCard(todo.id, { reply: todoAnswer })).status, 200);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${todo.id} `) && text.endsWith(todoAnswer)), "First Mate receives the standalone to-do reply");
 
@@ -917,6 +947,8 @@ try {
     return { cardId, id: `captain-${decision.id}` };
   });
   await fixture.close();
+  const chatBeforeRestart = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  writeFileSync(chatFile, JSON.stringify(chatBeforeRestart.map((message) => message.id === stopInputId ? { ...message, awaitingReply: stopInputId } : message)));
   rejectDecision = false;
   fixture = await start();
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `${providerInputId}-a` && m.text === providerAck), "provider-rejected decision reaches First Mate after model access returns");
