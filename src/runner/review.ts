@@ -1,0 +1,107 @@
+import type { HostConfig } from "../config/schema.ts";
+import type { ConfigStore } from "../config/store.ts";
+import { resolveRemotePathExpr, runOnHost, shellQuote, type HostProbeResult } from "./hosts.ts";
+import { shareCheckoutSetup } from "./worktree.ts";
+
+const failures: Record<number, string> = {
+  20: "Install no-mistakes on the worker PATH.",
+  21: "Run no-mistakes doctor and fix gate validation. A runnable review agent is required.",
+  22: "The local daemon is unavailable. Check no-mistakes daemon status.",
+  23: "Expected a managed Git checkout with an origin remote.",
+  24: "Cannot read the local gate registration. Check no-mistakes status.",
+  25: "Cannot preserve the previous no-mistakes remote.",
+  26: "Local gate setup failed. Check no-mistakes init in the managed checkout.",
+  27: "Check the local gate registration, post-receive hook and no-mistakes remote.",
+  28: "Cannot access the local review from this branch. Check no-mistakes axi status.",
+  29: "Configure a Git author and committer identity for this checkout.",
+};
+
+async function reviewCommand(host: HostConfig, script: string, path?: string) {
+  const pathEnv = host.sshTarget ? "" : ` PATH=${shellQuote(process.env.PATH ?? "")}`;
+  const result = await runOnHost(host, `export NO_COLOR=1 GIT_TERMINAL_PROMPT=0${pathEnv}\n${script}`, { timeoutMs: 30_000 });
+  if (!result.ok) throw Error(`no-mistakes on ${host.id}${path ? ` (${path})` : ""}: ${failures[result.exitCode] ?? "Local review check failed."}`);
+}
+
+function reviewService(host: HostConfig, repair: boolean) {
+  const check = () => reviewCommand(host, `
+cd "$HOME" || exit 20
+command -v no-mistakes >/dev/null || exit 20
+doctor=$(no-mistakes doctor) || exit 21
+printf '%s\\n' "$doctor" | grep -Eq '✓[[:space:]]+gate validation[[:space:]]' || exit 21
+running() {
+  state=$(no-mistakes daemon status) || exit 22
+  case "$state" in *'daemon running'*) return 0 ;; *'daemon not running'*) return 1 ;; *) exit 22 ;; esac
+}
+if ! running; then
+  ${repair ? "no-mistakes daemon start >/dev/null && running || exit 22" : "exit 22"}
+fi`);
+  return repair ? shareCheckoutSetup("review-host", { host, path: "~" }, check) : check();
+}
+
+const inspectGate = `
+git -c user.useConfigOnly=true var GIT_AUTHOR_IDENT >/dev/null && git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT >/dev/null || exit 29
+inspect() {
+  status=$(no-mistakes status) || exit 24
+  gate=$(printf '%s\\n' "$status" | sed -n 's|^[[:space:]]*gate:[[:space:]]*\\(/.*\\)$|\\1|p')
+  if [ -z "$gate" ]; then
+    case "$status" in *'repo not initialized'*) return 1 ;; *) exit 24 ;; esac
+  fi
+  [ "$(git -C "$gate" rev-parse --is-bare-repository)" = true ] &&
+    [ -x "$(git -C "$gate" rev-parse --path-format=absolute --git-path hooks/post-receive)" ]
+}
+linked() {
+  [ "$(git remote get-url --all no-mistakes)" = "$gate" ] &&
+    [ "$(git remote get-url --push --all no-mistakes)" = "$gate" ]
+}`;
+
+const repairGate = `
+registered=false
+if inspect; then registered=true; fi
+if [ "$registered" = false ] || ! linked; then
+  if git remote get-url no-mistakes >/dev/null 2>&1 && ! linked; then
+    old=prior-no-mistakes
+    while git remote get-url "$old" >/dev/null 2>&1; do old="$old-old"; done
+    git remote rename no-mistakes "$old" || exit 25
+  fi
+  if [ "$registered" = true ]; then
+    git remote add no-mistakes "$gate" || exit 26
+  else
+    no-mistakes init --skip-user-skill >/dev/null || exit 26
+  fi
+  inspect && linked || exit 27
+fi`;
+
+function reviewGate(host: HostConfig, path: string, repair: boolean, optional = false) {
+  const check = () => reviewCommand(host, `
+p=${resolveRemotePathExpr(path)}
+${optional ? 'test -d "$p/.git" || exit 0' : ""}
+test -d "$p/.git" && ! test -L "$p" && cd "$p" && git remote get-url origin >/dev/null || exit 23
+${inspectGate}
+${repair ? repairGate : "inspect && linked || exit 27"}
+if git rev-parse --verify HEAD >/dev/null 2>&1; then no-mistakes axi status >/dev/null || exit 28; fi`, path);
+  return repair ? shareCheckoutSetup("review", { host, path }, check) : check();
+}
+
+export async function prepareProjectReview(host: HostConfig, path: string, worktree?: string) {
+  await reviewService(host, true);
+  await reviewGate(host, path, true);
+  if (worktree) await reviewCommand(host, `
+cd ${resolveRemotePathExpr(worktree)} || exit 23
+${inspectGate}
+inspect && linked || exit 27
+no-mistakes axi status >/dev/null || exit 28`, worktree);
+}
+
+export async function machineReview(store: ConfigStore, host: HostConfig, repair: boolean) {
+  await reviewService(host, repair);
+  for (const repo of store.get().repos) {
+    const replica = store.getHost(repo.cloneHostId ?? repo.hostId).id !== host.id;
+    if (replica || store.isManagedRepo(repo)) await reviewGate(host, store.executionRepo(repo, host.id).path, repair, replica);
+  }
+}
+
+export async function probeReview(store: ConfigStore, host: HostConfig, probe: HostProbeResult, bootstrap: boolean): Promise<HostProbeResult> {
+  if (!probe.reachable || probe.error) return probe;
+  try { await machineReview(store, host, bootstrap); return probe; }
+  catch (error) { return { ...probe, error: (error as Error).message }; }
+}

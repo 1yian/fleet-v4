@@ -9,6 +9,7 @@ import { MateTurns } from "../src/harness/turnState.ts";
 import { shellQuote } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
+import { installReviewFixture } from "../test-support/reviewFixture.ts";
 import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders, isMultiplyTask } from "./fauxModels.ts";
 import { verifyBashPolicy } from "./bash-policy.ts";
@@ -22,6 +23,12 @@ const fixtureChild = process.env["FLEET_E2E_FIXTURE_CHILD"] === "1";
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const fixture = createGitFixture();
 const E2E_ROOT = fixture.root;
+if (LIVE) {
+  const tools = join(E2E_ROOT, "review-tools");
+  installReviewFixture(tools);
+  process.env.PATH = `${tools}:${process.env.PATH}`;
+  process.env.REVIEW_HOME = E2E_ROOT;
+}
 const E2E_HOME = join(E2E_ROOT, "fleet-home");
 const E2E_REPO = join(E2E_ROOT, "demo-app");
 const SHOTS_DIR = join(REPO_ROOT, "e2e", "screenshots");
@@ -74,7 +81,7 @@ async function verifyFluidPlacement() {
     return new Response("ok");
   } });
   const handoffUrl = `http://127.0.0.1:${handoffGate.port}`;
-  writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\ncase "$1" in *before-upload.txt*) curl -fsS ${handoffUrl}/upload >/dev/null || exit 1 ;; esac\nexec /bin/sh -c "$1"\n`);
+  writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\ncase "$1" in *before-upload.txt*) curl -fsS ${handoffUrl}/upload >/dev/null || exit 1 ;; esac\nexport REVIEW_HOME=${shellQuote(remote)}\nexec /bin/sh -c "$1"\n`);
   chmodSync(join(bin, "ssh"), 0o755); process.env["PATH"] = `${bin}:${prevPath}`;
   const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
@@ -101,7 +108,7 @@ async function verifyFluidPlacement() {
         if (user.includes("Hold tool across offline restart") && tools === 0)
           return fauxAssistantMessage([fauxToolCall("bash", { command: `echo offline-edit >> README.md && curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
         if (user.includes("Card #") && tools === 0)
-          return fauxAssistantMessage([fauxToolCall("bash", { command: `test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && echo ok > done.txt && ${workerCommit} && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
+          return fauxAssistantMessage([fauxToolCall("bash", { command: `test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && echo ok > done.txt && no-mistakes axi run --intent fixture && ${workerCommit} && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
       },
     });
     const prevDecide = runtime.decisions.decide.bind(runtime.decisions);
@@ -143,13 +150,21 @@ async function verifyFluidPlacement() {
     const parentHead = fixture.git(parent.worktreePath!, "rev-parse", "HEAD");
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remote, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     const boot = await runtime.bootstrapHostById("peer");
+    assert(!boot.error, boot.error ?? "Review bootstrap failed");
     assert(boot.reachable && boot.shimsInstalled, `Peer bootstrap failed: ${JSON.stringify(boot)}`);
     const blocker = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Busy local", body: "Busy local", host: local.id, state: "running" });
     nextPlacement = "peer";
     const child = await runPlaced("Child work", { branchFrom: parent.id });
     assert(child.host === "peer" && child.state === "held" && child.worktreePath!.startsWith(`${remote}/`) && fixture.git(child.worktreePath!, "rev-parse", "HEAD") === parentHead, `Child did not complete and report on idle peer: host=${child.host} state=${child.state}`);
+    const gatePath = fixture.git(child.worktreePath!, "remote", "get-url", "--push", "no-mistakes");
+    assert(gatePath.startsWith(join(remote, "review-fixture") + "/") && fixture.git(gatePath, "rev-parse", child.branchName!) === parentHead, "Remote worker did not start review on its own machine");
+    assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === child.worktreePath, "Review did not run in the SSH worktree");
+    fixture.git(child.worktreePath!, "remote", "set-url", "no-mistakes", "ssh://other.invalid/old-gate");
+    renameSync(join(gatePath, "registered"), join(gatePath, "lost-registration"));
     runtime.cards.cancelCard(blocker.id, "done", "captain");
     const handoffCard = await runPlaced("Remote attachment handoff");
+    assert(fixture.git(child.worktreePath!, "remote", "get-url", "no-mistakes") === gatePath && readFileSync(join(gatePath, "registered"), "utf8") === "init\n", "Missing registration on the SSH replica was not repaired");
+    console.log("PASS: Remote worker pushed to its machine-local review gate; inherited SSH remote and missing registration repaired.");
     assert(handoffCard.host === "peer" && handoffCard.state === "held", "Attachment scenario must start with a held remote card");
     const origin = `http://127.0.0.1:${server.port}`;
     const upload = async (name: string, text: string) => {
@@ -597,6 +612,7 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
 async function launchFastFixture() {
   const home = join(E2E_ROOT, "fixture-home"), bin = join(E2E_ROOT, "bin");
   mkdirSync(join(home, ".ssh"), { recursive: true }); mkdirSync(bin);
+  installReviewFixture(bin);
   writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Fleet E2E\n\temail = e2e@example.invalid\n");
   writeFileSync(join(home, ".ssh", "config"), "Host test-vm\n  HostName test-vm.example.invalid\n");
   writeFileSync(join(bin, "tailscale"), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ Peer: { demo: { HostName: "build-box", OS: "linux", Online: true, TailscaleIPs: ["192.0.2.10"] } } })}'\n`, { mode: 0o755 });

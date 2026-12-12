@@ -5,6 +5,7 @@ import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import type { AccountStatus, ModelRouter } from "../router/modelRouter.ts";
 import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscaleStatus, type DiscoveredPeer, type HostProbeResult, type PeerDiscovery } from "../runner/hosts.ts";
+import { probeReview } from "../runner/review.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 
 export interface DiagnosticIssue { readonly id: string; readonly severity: "error" | "warn" | "info"; readonly category: "auth" | "host" | "repo" | "lane" | "jev"; readonly title: string; readonly detail: string; readonly fixHint: string; }
@@ -47,12 +48,17 @@ export class DiagnosticsEngine {
     } catch (err) { onError?.(err instanceof Error ? err.message : String(err)); return []; }
   }
 
-  async run(opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> {
+  async run(opts?: { readonly probeRemoteHosts?: boolean; readonly setupRemoteReview?: boolean }): Promise<DiagnosticsReport> {
     const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
     const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now();
     for (const host of cfg.hosts) {
       const cached = this.hostProbes.get(host.id);
-      if (opts?.probeRemoteHosts || (!host.sshTarget && (!cached || now - cached.checkedAt >= 30_000)) || (!cached && host.enabled)) { const probe = await probeHost(host); this.hostProbes.set(host.id, probe); hostProbes.push(probe); }
+      if (opts?.probeRemoteHosts || (!host.sshTarget && (!cached || now - cached.checkedAt >= 30_000)) || (!cached && host.enabled)) {
+        const connection = await probeHost(host);
+        const setup = Boolean(opts?.setupRemoteReview && host.sshTarget && host.enabled);
+        const probe = setup || opts?.probeRemoteHosts || cached?.error ? await probeReview(this.deps.configStore, host, connection, setup) : connection;
+        this.hostProbes.set(host.id, probe); hostProbes.push(probe);
+      }
       else if (cached) hostProbes.push(cached);
     }
     const issues: DiagnosticIssue[] = [], add = (id: string, severity: DiagnosticIssue["severity"], category: DiagnosticIssue["category"], title: string, detail: string, fixHint: string) => issues.push({ id, severity, category, title, detail, fixHint });
@@ -63,6 +69,7 @@ export class DiagnosticsEngine {
     for (const p of hostProbes) {
       if (!p.reachable) add(`host-offline-${p.hostId}`, "error", "host", `Machine "${p.label}" is unreachable`, p.error || `SSH connection to ${p.sshTarget} failed.`, `Verify SSH access to ${p.sshTarget} or disable the machine.`);
       else {
+        if (p.error) add(`host-setup-${p.hostId}`, "error", "host", `Setup incomplete on "${p.label}"`, p.error, `Run fleet host bootstrap ${p.hostId} after fixing the prerequisites.`);
         if (!p.tools.git) add(`host-nogit-${p.hostId}`, "error", "host", `Git missing on "${p.label}"`, "Workers require git to create isolated worktrees.", `Install git on ${p.label}.`);
         if (p.sshTarget && !p.shimsInstalled) add(`host-bootstrap-${p.hostId}`, "warn", "host", `Machine "${p.label}" needs Fleet bootstrap`, "Remote workspace or Fleet worker CLI shims need to be initialized or updated.", "Run bootstrap on this machine.");
       }

@@ -4,9 +4,14 @@ import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { fetchOriginBase, initializeReplica } from "../src/runner/worktree.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
+import { installReviewFixture } from "../test-support/reviewFixture.ts";
 
 const fixture = createGitFixture(), { git } = fixture;
 const upstream = join(fixture.root, "upstream"), mirror = join(fixture.root, "mirror"), replica = join(fixture.root, "replica"), cache = join(fixture.root, "cache");
+const tools = join(fixture.root, "tools"), review = join(fixture.root, "review-fixture");
+installReviewFixture(tools);
+process.env.PATH = `${tools}:${process.env.PATH}`;
+process.env.HOME = fixture.root;
 const fleet = await createFleetInstance({ fleetHome: join(fixture.root, "fleet"), peerDiscovery: () => [], startScheduler: false });
 try {
   mkdirSync(upstream); fixture.init(upstream);
@@ -15,6 +20,16 @@ try {
   const { repo } = await fleet.addOrCloneRepo({ id: "dashboard", source: upstream });
   const { repo: legacy } = await fleet.addOrCloneRepo({ id: "legacy", source: upstream });
   const live = repo.path, host = fleet.configStore.getLocalHost(), original = git(upstream, "rev-parse", "HEAD");
+  const gate = git(live, "remote", "get-url", "no-mistakes");
+  assert.ok(gate.startsWith(`${review}/`));
+  assert.equal(git(upstream, "remote"), "");
+  assert.equal(readFileSync(join(review, "running"), "utf8"), "start\n");
+  git(live, "remote", "set-url", "--push", "no-mistakes", "ssh://elsewhere.invalid/old-gate");
+  await Promise.all([fleet.bootstrapHostById(host.id), fleet.bootstrapHostById(host.id)]);
+  assert.equal(git(live, "remote", "get-url", "--push", "no-mistakes"), gate);
+  assert.equal(git(live, "remote", "get-url", "--push", "prior-no-mistakes"), "ssh://elsewhere.invalid/old-gate");
+  assert.equal(readFileSync(join(gate, "registered"), "utf8"), "init\n");
+  console.log("PASS: Concurrent setup preserved a registered gate and moved a stale push URL aside without reinitializing.");
   fixture.clone(live, replica);
   git(replica, "remote", "set-url", "--push", "origin", legacy.path);
   git(legacy.path, "config", "receive.denyCurrentBranch", "ignore");

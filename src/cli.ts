@@ -12,6 +12,7 @@ import { FleetRuntime } from "./harness/runtime.ts";
 import { DreamingService } from "./memory/dreaming.ts";
 import { ModelRouter } from "./router/modelRouter.ts";
 import type { PeerDiscovery } from "./runner/hosts.ts";
+import { machineReview } from "./runner/review.ts";
 import { SecretScrubber } from "./security/secretScrubber.ts";
 import { SecretStore } from "./security/secretStore.ts";
 import { startFleetHttpServer } from "./server/http.ts";
@@ -51,6 +52,7 @@ export async function serveFleet(fleetHome: string, host: string, port: number, 
     };
     process.on("SIGINT", () => void shutdown(false)); process.on("SIGTERM", () => void shutdown(true)); process.on("exit", () => releaseLock());
     const instance = runtime;
+    await machineReview(instance.configStore, instance.configStore.getLocalHost(), true);
     await instance.start(() => { server = startFleetHttpServer(instance, { host, port }); console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${fleetHome})`); });
   } catch (err) { await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err; }
 }
@@ -81,8 +83,9 @@ async function main(): Promise<void> {
     const sub = args[1] ?? "status", fleetHome = resolveFleetHome();
     if (sub === "logs") { const raw = flagVal(args, "--lines") ?? flagVal(args, "-n"); return showDaemonLogs(fleetHome, { lines: raw ? Number(raw) || 100 : 100, follow: args.includes("--follow") || args.includes("-f") }); }
     if (sub === "install") {
-      const cfg = new ConfigStore(fleetHome).get(), port = Number(flagVal(args, "--port") ?? cfg.port), host = flagVal(args, "--host") ?? cfg.host;
+      const store = new ConfigStore(fleetHome), cfg = store.get(), port = Number(flagVal(args, "--port") ?? cfg.port), host = flagVal(args, "--host") ?? cfg.host;
       if (!Number.isInteger(port) || port < 1 || port > 65535) { console.error(`Invalid port: ${port}`); process.exit(1); }
+      await machineReview(store, store.getLocalHost(), true);
       const status = await installDaemon({ fleetHome, host, port }); console.log(JSON.stringify(status, null, 2)); if (!status.healthy) process.exitCode = 1; return;
     }
     const actions: Record<string, () => Promise<{ healthy: boolean }>> = { status: () => getDaemonStatus(fleetHome), start: () => startDaemon(fleetHome), stop: () => stopDaemon(fleetHome), restart: () => restartDaemon(fleetHome), uninstall: () => uninstallDaemon(fleetHome) };
@@ -104,9 +107,12 @@ async function main(): Promise<void> {
       const sub = args[1] ?? "list";
       if (sub === "list") console.log(JSON.stringify({ hosts: runtime.configStore.get().hosts }, null, 2));
       else if (sub === "discover") console.log(JSON.stringify({ peers: runtime.discoverPeers() }, null, 2));
-      else if (sub === "add" && args[2]) console.log(JSON.stringify(await runtime.addAndBootstrapHost({ sshTarget: args[2] }), null, 2));
-      else if (sub === "probe" && args[2]) console.log(JSON.stringify(await runtime.probeHostById(args[2]), null, 2));
-      else if (sub === "bootstrap" && args[2]) console.log(JSON.stringify(await runtime.bootstrapHostById(args[2]), null, 2));
+      else if (args[2] && ["add", "probe", "bootstrap"].includes(sub)) {
+        const result = sub === "add" ? await runtime.addAndBootstrapHost({ sshTarget: args[2] }) : await runtime.probeHostById(args[2], sub === "bootstrap");
+        const probe = "probe" in result ? result.probe : result;
+        console.log(JSON.stringify(result, null, 2));
+        if (!probe.reachable || probe.error) process.exitCode = 1;
+      }
       else { console.error("Usage: fleet host list | discover | add <ssh-target> | probe <id> | bootstrap <id>"); process.exitCode = 1; }
     } else if (cmd === "doctor") {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.runDiagnostics({ probeRemoteHosts: true })]);

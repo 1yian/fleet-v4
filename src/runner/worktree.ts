@@ -90,7 +90,7 @@ export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: strin
 }
 
 const checkoutSetup = new Map<string, Promise<void>>();
-function shareCheckoutSetup(operation: "protect" | "replica", { host, path }: HostRepo, setup: () => Promise<void>): Promise<void> {
+export function shareCheckoutSetup(operation: "protect" | "replica" | "review" | "review-host", { host, path }: HostRepo, setup: () => Promise<void>): Promise<void> {
   const key = JSON.stringify([operation, host.sshTarget, host.sshTarget ? path : expandHome(path)]);
   const pending = checkoutSetup.get(key);
   if (pending) return pending;

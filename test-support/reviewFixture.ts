@@ -1,0 +1,32 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export function installReviewFixture(bin: string) {
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "no-mistakes"), `#!/bin/sh
+set -eu
+root="\${REVIEW_HOME:-$HOME}/review-fixture"
+mkdir -p "$root"
+case "$*" in
+  doctor) if [ -f "$root/missing-agent" ]; then echo '✗ gate validation  no runnable agent'; else echo '✓ gate validation  pi is runnable'; fi; exit 0 ;;
+  'daemon status') if [ -f "$root/running" ]; then echo '● daemon running (pid 100)'; else echo '○ daemon not running'; fi; exit 0 ;;
+  'daemon start') echo start >> "$root/running"; exit 0 ;;
+esac
+test -f "$root/running"
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+id=$(printf %s "$common" | git hash-object --stdin)
+gate="$root/$id.git"
+case "$*" in
+  status) if [ -f "$gate/registered" ]; then echo "  gate:  $gate"; else echo 'repo not initialized'; fi ;;
+  'init --skip-user-skill')
+    git init -q --bare "$gate"
+    touch "$gate/hooks/post-receive"; chmod +x "$gate/hooks/post-receive"
+    git remote add no-mistakes "$gate" || test "$(git remote get-url no-mistakes)" = "$gate"
+    echo init >> "$gate/registered" ;;
+  'axi status'|'axi run'*)
+    test -f "$gate/registered" && test ! -f "$root/axi-unavailable" || exit 1
+    if [ "$2" = run ]; then git push -q no-mistakes HEAD; echo "$PWD" >> "$gate/runs"; fi ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+}

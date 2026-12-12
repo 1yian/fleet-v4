@@ -37,6 +37,7 @@ import {
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult, type PeerDiscovery,
 } from "../runner/hosts.ts";
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
+import { prepareProjectReview, probeReview } from "../runner/review.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../security/secretStore.ts";
@@ -224,13 +225,19 @@ export class FleetRuntime {
   runDiagnostics = (opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> => this.diagnostics.run(opts);
   discoverPeers = (): DiscoveredPeer[] => this.diagnostics.discoverPeers();
   discoverReposOnHost = (hostId?: string, searchPath?: string): Promise<DiscoveredRepo[]> => discoverGitReposOnHost(this.configStore.getHost(hostId), searchPath ? [searchPath] : undefined);
-  async probeHostById(hostId: string, bootstrap = false): Promise<HostProbeResult> { const host = this.configStore.getHost(hostId), probe = bootstrap ? await bootstrapRemoteHost(host) : await probeHost(host); this.diagnostics.recordHostProbe(probe); this.bus.publish(bootstrap ? "host.bootstrapped" : "host.probed", { hostId: host.id, reachable: probe.reachable, ...(bootstrap ? { shimsInstalled: probe.shimsInstalled } : {}) }); return probe; }
+  async probeHostById(hostId: string, bootstrap = false): Promise<HostProbeResult> {
+    const host = this.configStore.getHost(hostId), connection = bootstrap ? await bootstrapRemoteHost(host) : await probeHost(host);
+    const probe = await probeReview(this.configStore, host, connection, bootstrap);
+    this.diagnostics.recordHostProbe(probe);
+    this.bus.publish(bootstrap && !probe.error ? "host.bootstrapped" : "host.probed", { hostId: host.id, reachable: probe.reachable, ...(bootstrap ? { shimsInstalled: probe.shimsInstalled } : {}) });
+    return probe;
+  }
   bootstrapHostById = (hostId: string) => this.probeHostById(hostId, true);
 
   async addAndBootstrapHost(input: { readonly id?: string; readonly label?: string; readonly sshTarget: string; readonly fleetHome?: string; readonly maxConcurrentWorkers?: number; readonly heavyCommandSlots?: number; readonly tags?: readonly string[] }): Promise<{ readonly host: HostConfig; readonly probe: HostProbeResult }> {
     const clean = input.sshTarget.trim(), id = (input.id?.trim() || clean.replace(/^[^@]+@/u, "").split(".")[0] || "remote").toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-");
     const host = HostConfigSchema.parse({ id, label: input.label?.trim() || id, sshTarget: clean, fleetHome: input.fleetHome?.trim() || "~/.fleet-v4", enabled: true, tags: input.tags ? [...input.tags] : ["ssh"], maxConcurrentWorkers: input.maxConcurrentWorkers ?? 8, heavyCommandSlots: input.heavyCommandSlots ?? 2 });
-    this.configStore.upsertHost(host); const probe = await this.bootstrapHostById(host.id); this.bus.publish("config.updated", { kind: "host", id: host.id }); return { host, probe };
+    this.configStore.upsertHost(host); const probe = await this.bootstrapHostById(host.id); await this.notifyConfig("host", host.id); return { host, probe };
   }
 
   async addOrCloneRepo(input: Partial<Omit<RepoConfig, "path" | "lastSync" | "cowPaths">> & { readonly source: string; readonly cowPaths?: readonly string[]; readonly useDirectPath?: boolean }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {
@@ -242,6 +249,7 @@ export class FleetRuntime {
     if (input.useDirectPath) { const repo = this.configStore.upsertRepo(draft); await this.notifyConfig("repo", repo.id); return { repo, freshlyCloned: false, cloneOrigin: rawSource }; }
     const cloned = await ensureManagedClone({ repo: draft, host, managedPath });
     if (!cloned.ok) throw new Error(`Could not clone ${rawSource} into Fleet on ${host.id}: ${cloned.error}`);
+    await prepareProjectReview(host, cloned.managedPath);
     const post = needsInspect ? await inspectRepoOnHost(host, cloned.managedPath) : null;
     const repo = this.configStore.upsertRepo({ ...draft, path: cloned.managedPath, baseBranch: input.baseBranch?.trim() || cloned.baseBranch || post?.baseBranch || "main", cowPaths: input.cowPaths?.length ? [...input.cowPaths] : draft.cowPaths.length ? draft.cowPaths : [...(post?.suggestedCowPaths ?? ["node_modules", ".venv", "target"])] });
     await this.notifyConfig("repo", repo.id);
@@ -289,7 +297,7 @@ export class FleetRuntime {
     chmodSync(tokenPath, 0o600);
     this.axiTokens.set(this.operatorToken, { role: "mate", mateId: "firstmate", captain: true });
 
-    const diagPromise = this.diagnostics.run();
+    const diagPromise = this.diagnostics.run({ setupRemoteReview: true });
     const [storage, images] = await Promise.all([openNodeSqliteStorage(join(this.configStore.fleetHome, "harness", "durable.db")), createNodePhotonImages().catch(() => undefined)]);
     const registry = createRegistry();
     const updateTools = (convId: string, mutate: (map: Map<string, ChatToolTrace>) => void) => {
@@ -661,7 +669,8 @@ export class FleetRuntime {
       const sshTarget = args.sshTarget?.trim() || args.id?.trim();
       if (!sshTarget) return fail("Provide ssh_target (e.g. build-box or user@host).");
       const { host, probe } = await this.addAndBootstrapHost({ id: args.id, label: args.name, sshTarget, maxConcurrentWorkers: args.maxConcurrentWorkers });
-      return { status: probe.reachable ? "ok" : "failed", id: host.id, message: probe.reachable ? `Connected and bootstrapped machine '${host.id}' (${probe.platform}/${probe.arch}, ${probe.cpus} cores, ${probe.memoryGb}GB RAM, ${probe.latencyMs}ms).` : `Added machine '${host.id}', but SSH probe failed: ${probe.error ?? "unreachable"}.` };
+      if (!probe.reachable || probe.error) return fail(`Added machine '${host.id}', but setup failed: ${probe.error ?? "unreachable"}`);
+      return { status: "ok", id: host.id, message: `Connected and bootstrapped machine '${host.id}' (${probe.platform}/${probe.arch}, ${probe.cpus} cores, ${probe.memoryGb}GB RAM, ${probe.latencyMs}ms).` };
     }
     if (action === "remove_machine" || action === "remove_repo" || action === "remove_lane") {
       if (!args.id) return fail("Provide id to remove.");
@@ -1603,6 +1612,18 @@ export class FleetRuntime {
     this.conversationMeta.delete(convId);
   }
 
+  private async ensureWorkerReview(card: Card, repo: RepoConfig, host: HostConfig, worktree: string) {
+    if (host.id === this.homeHost(repo).id && !this.configStore.isManagedRepo(repo)) return true;
+    try {
+      await prepareProjectReview(host, this.configStore.executionRepo(repo, host.id).path, worktree);
+      return true;
+    } catch (error) {
+      const live = this.cards.get(card.id);
+      if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) this.cards.hold(card.id, card.mate, { reason: this.scrub(String(error)), by: "system:runner" });
+      return false;
+    }
+  }
+
   private async resumeWorkers(beforeResume?: () => void): Promise<void> {
     const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT), restored = new Set<string>();
     for (let card of this.cards.listExpiredRunning(now)) {
@@ -1627,6 +1648,7 @@ export class FleetRuntime {
         if (!settled) { await this.abortWorkerConversation(card.conversationId); this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); continue; }
         const { conversationId, branchName, worktreePath } = settled;
         if (conversationId && branchName && worktreePath && (owner.sshTarget || existsSync(worktreePath)) && await restoreCheckpointCommit(owner, worktreePath, branchName).then(() => true, () => false)) {
+          if (!await this.ensureWorkerReview(settled, repo, owner, worktreePath)) { await this.abortWorkerConversation(conversationId); continue; }
           restored.add(card.id);
           const skills = await provisionSkills(owner, worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
           this.bindWorker(settled, conversationId, repo, worktreePath, branchName, skills);
@@ -1919,6 +1941,7 @@ export class FleetRuntime {
         renew(WORKER_ACTIVE_LEASE_MS, true);
       } else if (!restored) await restoreCheckpointCommit(host, worktreePath, branchName);
 
+      if (!restored && !await this.ensureWorkerReview(card, canonical, host, worktreePath)) return;
       const skills = await provisionSkills(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
       const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
