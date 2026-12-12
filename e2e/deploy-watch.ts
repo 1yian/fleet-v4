@@ -180,7 +180,14 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
           assert.match(missing.text, /Deployment machine unavailable for fresh verification/u);
           assert.equal(app.runtime.cards.get(task.id)?.state, "running");
         } finally { app.runtime.configStore.upsertRepo(configured); }
-        await app.runtime.runWorkerCard(claimed);
+        if (mode === "transient-elapsed") {
+          const hosts = app.runtime.configStore.get().hosts;
+          app.runtime.configStore.update({ hosts: [] });
+          try {
+            const close = await axiHttp(workerToken, ["report", "--status", "done", "--summary", "Recovered on implicit local host", "--evidence", "Live SHA, health, and smoke pass"]);
+            assert.equal(close.status, 200, close.text);
+          } finally { app.runtime.configStore.update({ hosts }); }
+        } else await app.runtime.runWorkerCard(claimed);
         const recovered = app.runtime.cards.get(task.id)!;
         assert.equal(recovered.conversationId, ready.conversationId);
         assert.equal(recovered.watch?.endsAt, originalEndsAt);
@@ -277,7 +284,9 @@ exec /bin/sh -c "$2"
     process.env["PATH"] = `${bin}:${path}`;
     try {
       fixture.git(source, "switch", "-c", "production");
+      app.runtime.configStore.update({ hosts: [] });
       const { repo: fleet } = await app.runtime.addOrCloneRepo({ id: "release-service", source, baseBranch: "production" });
+      app.runtime.configStore.upsertHost(maverick);
       fixture.git(source, "switch", "main");
       const { repo: other } = await app.runtime.addOrCloneRepo({ id: "replica-release", source });
       fixture.git(source, "switch", "-c", "publisher");
@@ -320,6 +329,7 @@ exec /bin/sh -c "$2"
       const boot = await app.runtime.bootstrapHostById("p620");
       assert(boot.reachable && boot.shimsInstalled);
       app.runtime.cards.create({ title: "Maverick already busy", body: "Reserve local worker slot", project: fleet.id, host: maverick.id, mate: "firstmate", state: "running" });
+      const hosts = app.runtime.configStore.get().hosts;
 
       for (const mode of ["clean", "switched", "dirty", "fetch-failure", "deleted-host", "other"]) {
         const project = mode === "other" ? other : fleet, live = project.path;
@@ -356,6 +366,7 @@ done
         const removeHost = mode === "deleted-host" ? `curl -fsS -X DELETE ${shellQuote(`${app.server.url.href}api/hosts/release-host`)} >/dev/null && ` : "";
         publishViaOrigin = `git push origin ${shellQuote(`HEAD:${base}`)} && test "$(git -C ${shellQuote(live)} rev-parse ${shellQuote(base)})" = ${before} && ${disconnect}${removeHost}fleet-worker report --status merged --commit "$(git rev-parse HEAD)" --summary "Merged via origin"${capture}`;
         await mate("return", task.id, "--approve", "--summary", "Publish via origin");
+        if (mode === "clean") app.runtime.configStore.update({ hosts: hosts.filter(host => host.sshTarget) });
         const completed = Promise.withResolvers<void>();
         const unsubscribe = app.runtime.bus.subscribe((event) => {
           if (event.type === "card.entry" && event.data.cardId === task.id && app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:"))) completed.resolve();
@@ -418,9 +429,10 @@ done
           assert.equal(landed.watch?.reason, "landed");
           assert.equal(landed.watch?.live, upstream);
           assert.match(landed.watch?.evidence ?? "", /Smoke ok/u);
+          app.runtime.configStore.update({ hosts });
         }
       }
-      console.log("PASS: An opted-in P620 merge deploys the configured branch without a Maverick task; legacy and watch-only projects do not trigger it. Dirty and switched checkouts, a failed fetch, and a deleted clone host leave the release unchanged. A substitute checkout cannot verify landing or recovery.");
+      console.log("PASS: An opted-in P620 merge deploys and verifies the configured branch on the implicit local host without a Maverick task; legacy and watch-only projects do not trigger it. Dirty and switched checkouts, a failed fetch, and a deleted clone host leave the release unchanged. A substitute checkout cannot verify landing or recovery.");
     } finally { process.env["PATH"] = path; }
   } finally { await app.stop(); fixture.close(); }
 }
