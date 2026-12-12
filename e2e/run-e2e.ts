@@ -148,8 +148,10 @@ async function verifyFluidPlacement() {
     assert(boot.reachable && boot.shimsInstalled, `Peer bootstrap failed: ${JSON.stringify(boot)}`);
     const reviewRoot = join(remote, "review-fixture"), unready = join(reviewRoot, "missing-agent");
     mkdirSync(reviewRoot, { recursive: true }); writeFileSync(unready, "");
+    nextPlacement = "peer";
     const skipped = await runPlaced("Peer without a runnable reviewer");
-    assert(skipped.host === local.id && skipped.state === "held" && !!skipped.worktreePath && !skipped.worktreePath.startsWith(`${remote}/`) && fixture.git(skipped.worktreePath, "remote", "get-url", "no-mistakes").length > 0, `Work did not run and report on the review-ready local machine: host=${skipped.host} state=${skipped.state}`);
+    const skippedHead = fixture.git(skipped.worktreePath!, "rev-parse", "HEAD"), skippedReport = runtime.cards.listEntries(skipped.id).findLast((entry) => readReport(entry)?.status === "done");
+    assert(skipped.host === local.id && skipped.state === "held" && !skipped.worktreePath!.startsWith(`${remote}/`) && skippedReport?.text === "ready" && readReport(skippedReport)?.commit === skippedHead, `Review-unready peer was not excluded or the local worker did not report done: host=${skipped.host} state=${skipped.state}`);
     rmSync(unready); runtime.cards.cancelCard(skipped.id, "done", "captain");
     const blocker = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Busy local", body: "Busy local", host: local.id, state: "running" });
     nextPlacement = "peer";

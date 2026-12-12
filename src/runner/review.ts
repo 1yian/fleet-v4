@@ -1,6 +1,7 @@
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
-import { resolveRemotePathExpr, runOnHost, shellQuote, type HostProbeResult } from "./hosts.ts";
+import { resolveLocalBash } from "../harness/bashTool.ts";
+import { resolveRemotePathExpr, runOnHost, type HostProbeResult } from "./hosts.ts";
 import { shareCheckoutSetup } from "./worktree.ts";
 
 const failures: Record<number, string> = {
@@ -16,9 +17,14 @@ const failures: Record<number, string> = {
   29: "Configure a Git author and committer identity for this checkout.",
 };
 
+async function runLocalReview(script: string) {
+  const proc = Bun.spawn([resolveLocalBash(), "-c", script], { env: { ...process.env, NO_COLOR: "1", GIT_TERMINAL_PROMPT: "0" }, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 30_000 });
+  const exitCode = await proc.exited;
+  return { ok: exitCode === 0, exitCode };
+}
+
 async function reviewCommand(host: HostConfig, script: string, path?: string) {
-  const pathEnv = host.sshTarget ? "" : ` PATH=${shellQuote(process.env.PATH ?? "")}`;
-  const result = await runOnHost(host, `export NO_COLOR=1 GIT_TERMINAL_PROMPT=0${pathEnv}\n${script}`, { timeoutMs: 30_000 });
+  const result = host.sshTarget ? await runOnHost(host, `export NO_COLOR=1 GIT_TERMINAL_PROMPT=0\n${script}`, { timeoutMs: 30_000 }) : await runLocalReview(script);
   if (!result.ok) throw Error(`no-mistakes on ${host.id}${path ? ` (${path})` : ""}: ${failures[result.exitCode] ?? "Local review check failed."}`);
 }
 
@@ -55,6 +61,19 @@ linked() {
 }`;
 
 const repairGate = `
+saved_file=$(git rev-parse --git-path fleet-no-mistakes-urls)
+restore_urls() {
+  [ -f "$saved_file" ] || return 0
+  if [ -z "$(git config --local --get-all remote.no-mistakes.url)" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        'url '*) git config --local --add remote.no-mistakes.url "\${line#url }" ;;
+        'push '*) git config --local --add remote.no-mistakes.pushurl "\${line#push }" ;;
+      esac
+    done < "$saved_file"
+  fi
+  rm -f "$saved_file"
+}
 relink() {
   if git remote get-url no-mistakes >/dev/null 2>&1; then
     git config --local --unset-all remote.no-mistakes.pushurl || true
@@ -63,6 +82,7 @@ relink() {
     git remote add no-mistakes "$gate" || exit 26
   fi
 }
+restore_urls
 registered=false
 if inspect; then registered=true; fi
 if [ "$registered" = false ] || ! linked; then
@@ -72,15 +92,18 @@ if [ "$registered" = false ] || ! linked; then
     relink
     no-mistakes init --skip-user-skill >/dev/null || exit 26
   else
-    saved_url=$(git config --local --get-all remote.no-mistakes.url)
-    saved_push=$(git config --local --get-all remote.no-mistakes.pushurl)
+    {
+      git config --local --get-all remote.no-mistakes.url | while IFS= read -r value; do printf 'url %s\\n' "$value"; done
+      git config --local --get-all remote.no-mistakes.pushurl | while IFS= read -r value; do printf 'push %s\\n' "$value"; done
+    } > "$saved_file.tmp"
+    mv "$saved_file.tmp" "$saved_file"
     git config --local --unset-all remote.no-mistakes.url
     git config --local --unset-all remote.no-mistakes.pushurl
     if ! no-mistakes init --skip-user-skill >/dev/null; then
-      printf '%s\\n' "$saved_url" | while IFS= read -r value; do [ -n "$value" ] && git config --local --add remote.no-mistakes.url "$value"; done
-      printf '%s\\n' "$saved_push" | while IFS= read -r value; do [ -n "$value" ] && git config --local --add remote.no-mistakes.pushurl "$value"; done
+      restore_urls
       exit 26
     fi
+    rm -f "$saved_file"
     inspect || exit 27
     relink
   fi

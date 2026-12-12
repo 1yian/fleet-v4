@@ -41,10 +41,11 @@ export class DiagnosticsEngine {
   private addr() { const cfg = this.deps.configStore.get(); return { host: this.serverAddress?.host ?? cfg.host, port: this.serverAddress?.port ?? cfg.port }; }
   getLocalApiUrl() { const { host, port } = this.addr(); return `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`; }
   getRemoteApiUrl() { const { host, port } = this.addr(), ts = getLocalTailscaleInfo(); return (host === "0.0.0.0" || host === ts.ip) && ts.ip ? `http://${ts.ip}:${port}` : host !== "127.0.0.1" && host !== "localhost" && host !== "0.0.0.0" ? `http://${host}:${port}` : `http://127.0.0.1:${port}`; }
-  signatureOf = (hostId: string): string => {
-    const cfg = this.deps.configStore.get(), host = cfg.hosts.find((h) => h.id === hostId);
+  private signatureIn = (cfg: ReturnType<ConfigStore["get"]>, hostId: string): string => {
+    const host = cfg.hosts.find((h) => h.id === hostId);
     return host ? JSON.stringify([host.id, host.enabled, host.sshTarget, host.fleetHome, cfg.repos.map((r) => [r.id, r.hostId, r.cloneHostId, r.path])]) : "";
   };
+  signatureOf = (hostId: string): string => this.signatureIn(this.deps.configStore.get(), hostId);
   private configKey = () => this.deps.configStore.get().hosts.map((h) => this.signatureOf(h.id)).join("\n");
   private cached = (hostId: string) => { const probe = this.hostProbes.get(hostId); return probe && this.probeSignature.get(hostId) === this.signatureOf(hostId) ? probe : undefined; };
   observe = (hostId: string): HostObservation => ({ stamp: ++this.clock, signature: this.signatureOf(hostId) });
@@ -78,7 +79,10 @@ export class DiagnosticsEngine {
     for (const host of cfg.hosts) {
       const cached = this.cached(host.id), refreshable = !host.sshTarget || host.enabled, setup = Boolean(opts?.setupReview && host.enabled);
       if (opts?.probeRemoteHosts || setup || (refreshable && (!cached || now - cached.checkedAt >= 30_000))) {
-        const observation = { stamp: sweep, signature: this.signatureOf(host.id) }, connection = await probeHost(host);
+        const observation = { stamp: sweep, signature: this.signatureIn(cfg, host.id) };
+        if (observation.signature !== this.signatureOf(host.id)) continue;
+        const connection = await probeHost(host);
+        if (observation.signature !== this.signatureOf(host.id)) continue;
         const probe = await probeReview(this.deps.configStore, host, connection, setup), accepted = this.recordHostProbe(probe, observation, setup);
         if (accepted) own++;
         const current = accepted ? probe : this.cached(host.id);

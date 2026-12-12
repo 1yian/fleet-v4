@@ -1665,14 +1665,14 @@ export class FleetRuntime {
     }
     for (const { settled, repo, owner, conversationId, branchName, worktreePath, key } of resumable) {
       if (!await this.ensureWorkerReview(settled, repo, owner, worktreePath)) { await this.abortWorkerConversation(conversationId); continue; }
+      const skills = await provisionSkills(owner, worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
       const live = this.cards.get(settled.id), current = this.configStore.get().hosts.find((h) => h.id === settled.host && h.enabled);
-      if (!live || live.state !== "running" || live.epoch !== settled.epoch || live.host !== settled.host || live.worktreePath !== worktreePath || !current || this.reviewKey(repo, current) !== key) {
+      if (!live || live.state !== "running" || live.epoch !== settled.epoch || live.conversationId !== conversationId || live.branchName !== branchName || live.host !== settled.host || live.worktreePath !== worktreePath || !current || this.reviewKey(repo, current) !== key) {
         await this.abortWorkerConversation(conversationId);
         if (live?.state === "running" && live.epoch === settled.epoch) { this.placementRetries.set(settled.id, Date.now() + 15_000); this.cards.queue(settled.id); }
         continue;
       }
       restored.add(settled.id); this.restoredReview.set(settled.id, `${settled.epoch}|${worktreePath}|${key}`);
-      const skills = await provisionSkills(owner, worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
       this.bindWorker(settled, conversationId, repo, worktreePath, branchName, skills);
     }
     for (const card of this.cards.list({ state: "running" })) {
@@ -1968,8 +1968,14 @@ export class FleetRuntime {
         renew(WORKER_ACTIVE_LEASE_MS, true);
       } else if (!restored) await restoreCheckpointCommit(host, worktreePath, branchName);
 
-      const verified = restored && this.restoredReview.get(card.id) === `${card.epoch}|${worktreePath}|${this.reviewKey(canonical, host)}`;
+      const reviewed = this.reviewKey(canonical, host), unchanged = () => {
+        const live = this.cards.get(card.id), current = this.configStore.get().hosts.find((h) => h.id === host.id && h.enabled);
+        return !!live && live.state === "running" && live.epoch === card.epoch && live.host === host.id && live.worktreePath === worktreePath && live.branchName === branchName && !!current && this.reviewKey(canonical, current) === reviewed;
+      };
+      const requeue = () => { if (!this.stopped && this.cards.get(card.id)?.state === "running") { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } };
+      const verified = restored && this.restoredReview.get(card.id) === `${card.epoch}|${worktreePath}|${reviewed}`;
       this.restoredReview.delete(card.id);
+      if (!unchanged()) { requeue(); return; }
       if (!verified && !await this.ensureWorkerReview(card, canonical, host, worktreePath)) return;
       const skills = await provisionSkills(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
       const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
@@ -1989,6 +1995,7 @@ export class FleetRuntime {
       if (!conv) { conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent }, BACKGROUND_CONTEXT); this.cards.updateExecution(card.id, { conversationId: String(conv.id) }); }
       else await conv.configure({ maxTurns: null, ...agent }, BACKGROUND_CONTEXT);
       const convKey = (workerConvKey = String(conv.id)), workerTools = new Map<string, ChatToolTrace>();
+      if (!unchanged()) { await conv.abort(BACKGROUND_CONTEXT).catch(() => {}); requeue(); return; }
       const dispatchAnchor = this.bindWorker(card, convKey, repo, worktreePath, branchName, skills);
       this.activeWorkerAborts.set(card.id, async () => { await conv!.abort(BACKGROUND_CONTEXT).catch(() => {}); });
       watch = await conv.watch(BACKGROUND_CONTEXT);

@@ -107,7 +107,7 @@ export function killProcessGroup(pid: number): void {
   }
 }
 
-function resolveLocalBash(): string {
+export function resolveLocalBash(): string {
   if (existsSync("/bin/bash")) return "/bin/bash";
   return Bun.which("bash") ?? "/bin/sh";
 }
