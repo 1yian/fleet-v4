@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { quickResolveAction } from "../../../src/board/quickResolve.ts";
 import { useComposerDraft } from "../composerDrafts.ts";
+import { DeferringCards } from "../deferralLock.ts";
 import type { CaptainAnswer, Card, InboxRowIcon } from "../types.ts";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { SegmentedControl, SidebarOpenButton, usePresence } from "./ui.tsx";
@@ -112,6 +113,7 @@ function InboxRow({
   onOpenCard: (cardId: string) => void;
 }) {
   const headingId = useId();
+  const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null), [mounted, setMounted] = useState(false), [feedbackPending, setFeedbackPending] = useState(false);
   const actionsRef = useRef<HTMLDivElement>(null), snoozeTriggerRef = useRef<HTMLButtonElement>(null), menuTriggerRef = useRef<HTMLButtonElement>(null);
   const snoozePresence = usePresence(openPopover === "snooze", 150);
@@ -247,7 +249,7 @@ function InboxRow({
                 <button
                   ref={snoozeTriggerRef}
                   type="button"
-                  disabled={busy}
+                  disabled={busy || deferring}
                   title={snoozedTab ? "Bring back now" : "Not now"}
                   aria-label={snoozedTab ? "Bring back now" : "Not now"}
                   aria-expanded={snoozedTab ? undefined : openPopover === "snooze"}
@@ -287,6 +289,7 @@ function InboxRow({
                     <button
                       key={p.label}
                       type="button"
+                      disabled={deferring}
                       onClick={() => void runSnooze(p.durationMs(), p.reason)}
                       className="fleet-press w-full rounded-lg px-2.5 py-2 text-left text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                     >
@@ -315,7 +318,7 @@ function InboxRow({
                   </button>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || deferring}
                     onClick={() => {
                       if (snoozedTab) void runUnsnooze();
                       else {
@@ -519,7 +522,7 @@ export function InboxView({
               {[...inbox.map((card) => ({ card, deferred: false })), ...snoozed.map((card) => ({ card, deferred: true }))].map(({ card, deferred }) => {
                 const inList = deferred === (tab === "snoozed");
                 const visible = inList && !collapsed;
-                const rowPopover = openPopover?.cardId === card.id ? openPopover.kind : null;
+                const rowPopover = visible && openPopover?.cardId === card.id && openPopover.promptKey === (card.cardUi?.promptId ?? card.id) ? openPopover.kind : null;
                 return (
                   <InboxRow
                     key={card.cardUi?.promptId ?? card.id}

@@ -370,6 +370,8 @@ try {
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).waitFor();
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
 
+  const unsnoozePosts: string[] = [];
+  page.on("request", (req) => { if (req.method() === "POST" && req.url().endsWith("/unsnooze")) unsnoozePosts.push(req.url()); });
   const releaseRemountSnooze = await gateSnooze();
   await notNow.click();
   await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).click();
@@ -378,11 +380,15 @@ try {
   await page.getByRole("button", { name: /^Settings\b/u }).click();
   await openInbox(page, false);
   await page.getByRole("tab", { name: "Snoozed (2)" }).click();
-  await quickBringBack.click();
+  await page.waitForTimeout(300);
+  assert.equal(await quickBringBack.isDisabled(), true, "A remounted Inbox must keep Bring back now locked while the delayed snooze is in flight");
+  assert.deepEqual(unsnoozePosts, [], "No bring-back request may be sent while the delayed snooze is in flight");
   releaseRemountSnooze();
+  await quickBringBack.click();
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).waitFor();
   await page.unroute("**/api/cards/*/snooze");
-  assert.equal(runtime.cards.get(quickCardId)?.snoozeUntil ?? null, null, "A remounted Inbox must still order Bring back now after the delayed snooze");
+  assert.equal(unsnoozePosts.length, 1, "Bring back now is sent once the delayed snooze settles");
+  assert.equal(runtime.cards.get(quickCardId)?.snoozeUntil ?? null, null, "Bring back now must land after the delayed snooze settles");
 
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
   await notNow.click();
@@ -391,6 +397,13 @@ try {
   await page.getByRole("tab", { name: "Snoozed (2)" }).waitFor();
   runtime.cards.unsnooze(quickCardId);
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).waitFor();
+  await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).waitFor({ state: "detached", timeout: 3000 });
+
+  const staleUi = runtime.cards.get(quickCardId)!.cardUi!;
+  await notNow.click();
+  await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).waitFor();
+  runtime.cards.hold(quickCardId, "captain", { cardUi: { summary: staleUi.summary, actions: staleUi.actions, uiState: {} }, by: "firstmate" });
+  await quickRow.getByRole("button", { name: "Use canary", exact: true }).waitFor();
   await quickRow.getByRole("button", { name: "In 1 hour", exact: true }).waitFor({ state: "detached", timeout: 3000 });
 
   await quickRow.locator("h3").click();

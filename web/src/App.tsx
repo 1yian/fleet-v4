@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
+import { DeferringCards } from "./deferralLock.ts";
 import type { BootstrapPayload, CaptainAnswer, CaptainDecision, Card, ChatMessage, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { ProjectView } from "./components/WorkspaceViews.tsx";
@@ -144,16 +145,14 @@ export function App() {
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
   const handleResolveCard = async (cardId: string, payload: CaptainAnswer) => { await api.resolveCard(cardId, payload); await refreshBootstrap(); };
-  const deferrals = useRef(new Map<string, Promise<void>>());
-  const serializeDeferral = (cardId: string, send: () => Promise<unknown>) => {
-    const sent = (deferrals.current.get(cardId) ?? Promise.resolve()).then(send);
-    const settled = sent.then(() => {}, () => {});
-    deferrals.current.set(cardId, settled);
-    void settled.then(() => { if (deferrals.current.get(cardId) === settled) deferrals.current.delete(cardId); });
-    return sent.then(() => { void refreshBootstrap(); });
+  const deferringRef = useRef(new Set<string>()), [deferring, setDeferring] = useState<ReadonlySet<string>>(new Set());
+  const lockDeferral = async (cardId: string, send: () => Promise<unknown>) => {
+    if (deferringRef.current.has(cardId)) throw new Error("A deferral for this card is still in flight.");
+    deferringRef.current.add(cardId); setDeferring(new Set(deferringRef.current));
+    try { await send(); void refreshBootstrap(); } finally { deferringRef.current.delete(cardId); setDeferring(new Set(deferringRef.current)); }
   };
-  const handleSnoozeCard = (cardId: string, durationMs: number | null, reason: string) => serializeDeferral(cardId, () => api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }));
-  const handleUnsnoozeCard = (cardId: string) => serializeDeferral(cardId, () => api.unsnoozeCard(cardId));
+  const handleSnoozeCard = (cardId: string, durationMs: number | null, reason: string) => lockDeferral(cardId, () => api.snoozeCard(cardId, { snoozeUntil: durationMs === null ? null : Date.now() + durationMs, reason }));
+  const handleUnsnoozeCard = (cardId: string) => lockDeferral(cardId, () => api.unsnoozeCard(cardId));
   const handleCardUiState = async (cardId: string, patch: Record<string, unknown>) => { await api.patchCardUiState(cardId, patch); };
   const handleCreateLane = async (name: string) => {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -182,6 +181,7 @@ export function App() {
 
   return (
     <BoardCardStatus.Provider value={boardCardStatus(data.cards, new Set(data.config.lanes.map((l) => l.id)))}>
+      <DeferringCards.Provider value={deferring}>
       <SidebarToggleContext.Provider value={sidebarToggle.context}>
         <div className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
           <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
@@ -215,6 +215,7 @@ export function App() {
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} lanes={data.config.lanes} cards={data.cards} theme={theme} onSelect={selectView} onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />
         </div>
       </SidebarToggleContext.Provider>
+      </DeferringCards.Provider>
     </BoardCardStatus.Provider>
   );
 }
