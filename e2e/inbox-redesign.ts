@@ -244,9 +244,13 @@ try {
   await snoozedReplyRow.getByRole("button", { name: "Bring back now", exact: true }).click();
   await page.getByRole("tab", { name: `Needs you (${initialCount})` }).click();
 
+  const rolloutCard = runtime.cards.listInbox("active").find((c) => c.title === "Choose rollout channel for Friday")!;
+  runtime.cards.updateUiState(rolloutCard.id, { channel: "canary" });
   await replyRow.getByRole("button", { name: "More actions", exact: true }).click();
   await replyRow.getByRole("button", { name: "Roll out all", exact: true }).click();
   await page.getByRole("tab", { name: `Needs you (${initialCount - 1})` }).waitFor();
+  const rolloutDecision = runtime.cards.listEntries(rolloutCard.id).find((e) => e.kind === "decision");
+  assert.deepEqual(rolloutDecision?.meta?.["uiState"], { channel: "canary" }, "A collapsed action must record the card's saved interactive state");
 
   const todoRow = page.getByRole("article", { name: "Paste VinSolutions Connect Event secret", exact: true });
   await todoRow.locator("h3").click();
@@ -268,10 +272,28 @@ try {
   await page.getByRole("textbox", { name: "Annotation comment" }).fill("Pin that must survive a collapse");
   await page.getByRole("button", { name: "Add pin", exact: true }).click();
   await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
-  await pinRow.getByRole("button", { name: "Close", exact: true }).click();
+  await pinRow.locator("[data-fleet-openui] p").first().click();
+  await page.getByRole("textbox", { name: "Annotation comment" }).fill("Unfinished note");
+  await pinRow.getByRole("button", { name: "Close", exact: true }).focus();
+  await page.keyboard.press("Enter");
   await pinRow.getByRole("button", { name: "Approve", exact: true }).click();
   await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor();
-  assert.equal(runtime.cards.get(approveCard.id)?.holder, "captain", "A collapsed pill click with an unsent annotation must not resolve the card");
+  assert.equal(await page.getByRole("textbox", { name: "Annotation comment" }).inputValue(), "Unfinished note", "An unfinished annotation comment must survive a collapse");
+  assert.equal(runtime.cards.get(approveCard.id)?.holder, "captain", "A collapsed pill click with unsent annotation work must not resolve the card");
+
+  stubbedIcon = "task";
+  const replacementEmit = await runtime.executeAxi(mateToken, [
+    "emit",
+    "--card", approveCard.id,
+    "--title", approveCard.title,
+    "--summary", "Replacement prompt for the same card.",
+    "--openui", openui,
+    "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" }]),
+    "--force-ask",
+  ]);
+  assert.equal(replacementEmit.exitCode, 0, replacementEmit.stdout);
+  await pinRow.getByRole("button", { name: "Send 1 annotation", exact: true }).waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("textbox", { name: "Annotation comment" }).count(), 0, "Annotation work must not carry over to a replacement prompt");
   await pinRow.getByRole("button", { name: "Close", exact: true }).click();
 
   const draftRow = page.getByRole("article", { name: unclassifiedTitle, exact: true });

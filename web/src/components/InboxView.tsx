@@ -16,7 +16,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cardActionList, primaryCardAction } from "../../../src/board/cardActions.ts";
-import { useComposerDraft } from "../composerDrafts.ts";
+import { annotationDraftKey, useComposerDraft } from "../composerDrafts.ts";
 import type { CaptainAnswer, Card, InboxRowIcon } from "../types.ts";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { SegmentedControl, SidebarOpenButton, usePresence } from "./ui.tsx";
@@ -127,7 +127,8 @@ function InboxRow({
   }, [openPopover, onTogglePopover]);
 
   const { draft } = useComposerDraft(`card:${card.id}`);
-  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.annotations?.length || !!draft.uploading;
+  const { draft: pins } = useComposerDraft(annotationDraftKey(card.id, card.cardUi?.promptId));
+  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading || !!pins.annotations?.length || !!pins.pin;
   const primary = primaryCardAction(card.cardUi);
   const secondary = cardActionList(card.cardUi).filter((a) => a.id !== primary?.id);
   const openOnly = snoozedTab || !primary;

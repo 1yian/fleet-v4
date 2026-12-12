@@ -476,7 +476,8 @@ export class FleetRuntime {
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
         const text = this.scrub(summary?.trim() || card.cardUi?.summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.title);
         const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: card.cardUi?.uiState ?? {}, rowIcon: undefined }, reason: text, by: mate })!;
-        return (await this.attachRowIcon(id)) ?? held;
+        await this.attachRowIcon(held);
+        return held;
       },
       emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", args, p.mateId),
       closeCard: (p, cardId, result) => {
@@ -1195,13 +1196,11 @@ export class FleetRuntime {
     };
   }
 
-  private async attachRowIcon(cardId: string): Promise<Card | null> {
-    const card = this.cards.get(cardId), input = card && this.inboxIconInput(card);
-    if (!input) return card;
+  private async attachRowIcon(card: Card): Promise<void> {
+    const promptId = card.cardUi?.promptId, input = this.inboxIconInput(card);
+    if (!promptId || !input) return;
     const answer = await this.decisions.classifyInboxRowIcon(input);
-    const live = this.cards.get(cardId);
-    if (answer.outcome !== "answered" || live?.state !== "held" || live.holder !== "captain" || JSON.stringify(this.inboxIconInput(live)) !== JSON.stringify(input)) return live;
-    return this.cards.updateCardUi(cardId, { rowIcon: answer.value }) ?? live;
+    if (answer.outcome === "answered") this.cards.setRowIcon(card.id, promptId, answer.value);
   }
 
   private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary?: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly todo?: CardTodo; readonly visual?: VisualInput; readonly forceAsk?: boolean }, mateId: string): Promise<ActionReply> {
@@ -1290,7 +1289,7 @@ export class FleetRuntime {
       }
       for (const b of blockedCards) this.cards.addNeeds(b.id, [card.id]);
     }
-    card = (await this.attachRowIcon(card.id)) ?? card;
+    await this.attachRowIcon(card);
     return { status: "surfaced", card: card.id, holder: card.holder, title: card.title, ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}), message: `Surfaced ${cleanTodo ? "to-do" : "decision"} card ${card.id} ("${card.title}") to captain Inbox.` };
   }
 
@@ -1316,7 +1315,8 @@ export class FleetRuntime {
     const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
     const attachments = resolveAttachments(input.attachments);
     const replyWithFiles = attachments.length ? attachedText(input.reply ?? "", attachments) : input.reply;
-    const feedbackText = this.scrub(this.formatFeedbackBody(card, { reply: replyWithFiles, annotations, uiState: input.uiState }));
+    const uiState = input.uiState ?? (input.mode === "iterate" ? undefined : card.cardUi?.uiState);
+    const feedbackText = this.scrub(this.formatFeedbackBody(card, { reply: replyWithFiles, annotations, uiState }));
     if (input.mode === "iterate") {
       if (!feedbackText) return card;
       if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
@@ -1352,7 +1352,7 @@ export class FleetRuntime {
     const decisionVerb = declining ? "declined" : "answered";
     const reason = `Captain ${decisionVerb}: ${summary}`;
     const directResume = card.directResume && Boolean(card.conversationId);
-    const decision = { attachments: isSecretSaved ? [] : attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, answerAnchor, ...(todo ? { todo: true } : {}) };
+    const decision = { attachments: isSecretSaved ? [] : attachments, promptId: input.promptId, actionId: input.actionId, uiState, annotations, decisionKind, answerAnchor, ...(todo ? { todo: true } : {}) };
     const entry = this.cards.addEntry(cardId, { by: "captain", kind: "decision", text: summary, meta: { ...decision, ...(directResume ? { resumeDecision: decisionVerb } : {}) }, ...(todo ? {} : { repeatQuestion }) }, routeToDependents ? null : undefined);
     if (routeToDependents) this.receiveCaptainCardReply(card, entry, false);
     if (card.cardUi && !incompleteTodoReply) this.cards.updateCardUi(cardId, { actions: [], todo: undefined });

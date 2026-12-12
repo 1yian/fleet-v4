@@ -1,9 +1,11 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { Attachment } from "../../src/attachments.ts";
 import type { CanvasAnnotation } from "../../src/board/types.ts";
+import type { PendingPin } from "./components/annotationSurface.tsx";
 
 export type DraftKey = `${"chat" | "card"}:${string}`;
-type Draft = { readonly text: string; files?: Attachment[]; annotations?: CanvasAnnotation[]; uploading?: number; error?: string };
+export const annotationDraftKey = (cardId: string, promptId?: string): DraftKey => `card:${cardId}:${promptId ?? ""}`;
+type Draft = { readonly text: string; files?: Attachment[]; annotations?: CanvasAnnotation[]; pin?: PendingPin; uploading?: number; error?: string };
 type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
 const storageKey = (key: DraftKey) => `fleet-composer-draft:${key}`;
 const storageKinds = ["sessionStorage", "localStorage"] as const;
@@ -83,5 +85,5 @@ export function useComposerDraft(key: DraftKey) {
     text: [sent.text, current.text].filter(Boolean).join("\n\n"),
     files: Array.from(new Map([...(sent.files ?? []), ...(current.files ?? [])].map((file) => [file.id, file])).values()),
   }));
-  return { draft, setDraft, setAnnotations: (annotations: CanvasAnnotation[]) => update(() => ({ annotations })), restoreCursor, restoreFailedSend, upload, appendTranscript: (text: string) => update((d) => ({ text: d.text && !/\s$/u.test(d.text) ? `${d.text} ${text}` : d.text + text })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
+  return { draft, setDraft, setAnnotations: (annotations: CanvasAnnotation[]) => update(() => ({ annotations })), setPin: (pin?: PendingPin) => update(() => ({ pin })), restoreCursor, restoreFailedSend, upload, appendTranscript: (text: string) => update((d) => ({ text: d.text && !/\s$/u.test(d.text) ? `${d.text} ${text}` : d.text + text })), remove: (id: string) => update((d) => ({ files: d.files?.filter((f) => f.id !== id) })) };
 }

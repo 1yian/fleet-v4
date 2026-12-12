@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   CardUiPayloadSchema, EventBus, formatReportLine, latestWorkerReport, REPORT_EFFECTS, reportIsTerminal,
   type BoardEvent, type CaptainDecision, type Card, type CardAttachment, type CardState, type CardUiPayload,
-  type DeployWatch, type Entry, type EntryKind, type FleetPulse, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
+  type DeployWatch, type Entry, type EntryKind, type FleetPulse, type InboxRowIcon, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
 } from "./types.ts";
 
 type Row = Record<string, unknown>;
@@ -367,6 +367,15 @@ export class CardStore {
     if (!card) return null;
     const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch });
     const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
+    this.emit("card.updated", id, { card: updated });
+    return updated;
+  }
+
+  setRowIcon(id: string, promptId: string, rowIcon: InboxRowIcon): Card | null {
+    const card = this.get(id);
+    if (card?.state !== "held" || card.holder !== "captain" || card.cardUi?.promptId !== promptId) return null;
+    this.db.query("UPDATE cards SET card_ui_json = ? WHERE id = ?").run(JSON.stringify({ ...card.cardUi, rowIcon }), id);
+    const updated = this.get(id)!;
     this.emit("card.updated", id, { card: updated });
     return updated;
   }

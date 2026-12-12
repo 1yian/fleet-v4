@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, CheckSquare, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Moon, Paperclip, Send } from "lucide-react";
 import { cardActionList } from "../../../src/board/cardActions.ts";
 import { api } from "../api.ts";
-import { useComposerDraft } from "../composerDrafts.ts";
+import { annotationDraftKey, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CanvasAnnotation, CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
@@ -36,12 +36,11 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
 ];
 
 export function DecisionCardSurface({ card, compact, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard }: Props) {
-  const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply, setAnnotations } = composer, annotations = draft.annotations ?? NO_ANNOTATIONS, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
+  const headingId = useId(), secretInputId = useId(), composer = useComposerDraft(`card:${card.id}`), { draft, setDraft: setReply } = composer, annotationDraft = useComposerDraft(annotationDraftKey(card.id, card.cardUi?.promptId)), { setAnnotations } = annotationDraft, annotations = annotationDraft.draft.annotations ?? NO_ANNOTATIONS, pendingPin = annotationDraft.draft.pin ?? null, pinDraft = annotationDraft.draft.text, reply = draft.text, hasReply = !!reply.trim() || !!draft.files?.length;
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const [localUiState, setLocalUiState] = useState<Record<string, unknown>>(card.cardUi?.uiState ?? {});
-  const [pendingPin, setPendingPin] = useState<PendingPin | null>(null);
-  const [pinDraft, setPinDraft] = useState("");
+  const setPendingPin = (pin: PendingPin | null) => annotationDraft.setPin(pin ?? undefined), setPinDraft = (text: string) => annotationDraft.setDraft(text);
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
   const [annotating, setAnnotating] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -112,10 +111,8 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
         uiState: override?.uiState ?? localUiState,
         ...(pins.length ? { annotations: pins } : {}),
       });
-      setPendingPin(null);
-      setPinDraft("");
-      if (!compact && !override) setReply("", draft, { files: [], annotations: [] });
-      else setAnnotations([]);
+      annotationDraft.setDraft("", undefined, { annotations: [], pin: undefined });
+      if (!compact && !override) setReply("", draft, { files: [] });
     } finally { setBusy(false); }
   };
   const handleSaveSecret = async () => {
@@ -286,7 +283,7 @@ export function DecisionCardSurface({ card, compact, embedded, resolved, onResol
           )}
         </div>
 
-        {annotateActive && pendingPin && !expanded && (
+        {pendingPin && !expanded && (
           <PinComposer
             pendingPin={pendingPin}
             pinNumber={annotations.length + 1}
