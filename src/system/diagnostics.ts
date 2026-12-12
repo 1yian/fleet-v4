@@ -21,6 +21,8 @@ export interface DiagnosticsReport {
 export const accountSetupIssues = (accounts: readonly AccountStatus[]): DiagnosticIssue[] =>
   accounts.filter((a) => a.status === "Needs sign-in").map((a) => ({ id: `auth-signin-${a.id}`, severity: "warn", category: "auth", title: `${a.name}: ${a.status}`, detail: "This account needs authorization.", fixHint: "Open Settings → Accounts and sign in again." }));
 
+export interface HostObservation { readonly stamp: number; readonly signature: string; }
+
 export class DiagnosticsEngine {
   private serverAddress: { host: string; port: number } | null = null;
   private readonly hostProbes = new Map<string, HostProbeResult>();
@@ -30,7 +32,8 @@ export class DiagnosticsEngine {
   private clock = 0;
   private reportWrittenAt = 0;
   private readonly probeStamp = new Map<string, number>();
-  private readonly repairStamp = new Map<string, number>();
+  private readonly probeSignature = new Map<string, string>();
+  private reportConfig = "";
 
   constructor(private readonly deps: { readonly configStore: ConfigStore; readonly router: ModelRouter; readonly decisions: DecisionLayer; readonly secretStore: SecretStore; readonly cards: CardStore; readonly peerDiscovery?: PeerDiscovery }) {}
 
@@ -38,17 +41,23 @@ export class DiagnosticsEngine {
   private addr() { const cfg = this.deps.configStore.get(); return { host: this.serverAddress?.host ?? cfg.host, port: this.serverAddress?.port ?? cfg.port }; }
   getLocalApiUrl() { const { host, port } = this.addr(); return `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`; }
   getRemoteApiUrl() { const { host, port } = this.addr(), ts = getLocalTailscaleInfo(); return (host === "0.0.0.0" || host === ts.ip) && ts.ip ? `http://${ts.ip}:${port}` : host !== "127.0.0.1" && host !== "localhost" && host !== "0.0.0.0" ? `http://${host}:${port}` : `http://127.0.0.1:${port}`; }
-  begin = () => ++this.clock;
-  recordHostProbe(probe: HostProbeResult, started: number, repair: boolean): boolean {
+  signatureOf = (hostId: string): string => {
+    const cfg = this.deps.configStore.get(), host = cfg.hosts.find((h) => h.id === hostId);
+    return host ? JSON.stringify([host.id, host.enabled, host.sshTarget, host.fleetHome, cfg.repos.map((r) => [r.id, r.hostId, r.cloneHostId, r.path])]) : "";
+  };
+  private configKey = () => this.deps.configStore.get().hosts.map((h) => this.signatureOf(h.id)).join("\n");
+  private cached = (hostId: string) => { const probe = this.hostProbes.get(hostId); return probe && this.probeSignature.get(hostId) === this.signatureOf(hostId) ? probe : undefined; };
+  observe = (hostId: string): HostObservation => ({ stamp: ++this.clock, signature: this.signatureOf(hostId) });
+  recordHostProbe(probe: HostProbeResult, observation: HostObservation, repair: boolean): boolean {
     const id = probe.hostId;
-    if (!repair && (started <= (this.repairStamp.get(id) ?? 0) || started <= (this.probeStamp.get(id) ?? 0))) return false;
-    const stamp = repair ? ++this.clock : started;
-    this.hostProbes.set(id, probe); this.probeStamp.set(id, stamp); if (repair) this.repairStamp.set(id, stamp);
+    if (!observation.signature || observation.signature !== this.signatureOf(id)) return false;
+    if (!repair && observation.stamp <= (this.probeStamp.get(id) ?? 0)) return false;
+    this.hostProbes.set(id, probe); this.probeStamp.set(id, repair ? ++this.clock : observation.stamp); this.probeSignature.set(id, observation.signature);
     this.writes++;
     return true;
   }
-  getCachedHostProbes = () => [...this.hostProbes.values()];
-  current = (): Promise<DiagnosticsReport> => { const last = this.lastReport; return last && this.reportWrites === this.writes && Date.now() - last.checkedAt < 30_000 ? Promise.resolve(last) : this.run(); };
+  getCachedHostProbes = () => this.deps.configStore.get().hosts.flatMap((h) => this.cached(h.id) ?? []);
+  current = (): Promise<DiagnosticsReport> => { const last = this.lastReport; return last && this.reportWrites === this.writes && this.reportConfig === this.configKey() && Date.now() - last.checkedAt < 30_000 ? Promise.resolve(last) : this.run(); };
 
   discoverPeers(onError?: (detail: string) => void): DiscoveredPeer[] {
     try {
@@ -63,20 +72,19 @@ export class DiagnosticsEngine {
   }
 
   async run(opts?: { readonly probeRemoteHosts?: boolean; readonly setupReview?: boolean }): Promise<DiagnosticsReport> {
-    const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), writesAtStart = this.writes, sweep = this.begin(), [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
+    const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), writesAtStart = this.writes, configAtStart = this.configKey(), sweep = ++this.clock, [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
     const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now(), probedAt: number[] = [now];
     let own = 0;
     for (const host of cfg.hosts) {
-      const cached = this.hostProbes.get(host.id);
-      if (opts?.probeRemoteHosts || ((!host.sshTarget || host.enabled) && (!cached || now - cached.checkedAt >= 30_000))) {
-        const connection = await probeHost(host);
-        const repair = Boolean(opts?.setupReview && host.enabled), probe = await probeReview(this.deps.configStore, host, connection, repair);
-        const accepted = this.recordHostProbe(probe, sweep, repair);
+      const cached = this.cached(host.id), refreshable = !host.sshTarget || host.enabled, setup = Boolean(opts?.setupReview && host.enabled);
+      if (opts?.probeRemoteHosts || setup || (refreshable && (!cached || now - cached.checkedAt >= 30_000))) {
+        const observation = { stamp: sweep, signature: this.signatureOf(host.id) }, connection = await probeHost(host);
+        const probe = await probeReview(this.deps.configStore, host, connection, setup), accepted = this.recordHostProbe(probe, observation, setup);
         if (accepted) own++;
-        const current = accepted ? probe : this.hostProbes.get(host.id) ?? probe;
-        hostProbes.push(current); probedAt.push(current.checkedAt);
+        const current = accepted ? probe : this.cached(host.id);
+        if (current) { hostProbes.push(current); probedAt.push(current.checkedAt); }
       }
-      else if (cached) { hostProbes.push(cached); if (!host.sshTarget || host.enabled) probedAt.push(cached.checkedAt); }
+      else if (cached) { hostProbes.push(cached); if (refreshable) probedAt.push(cached.checkedAt); }
     }
     const issues: DiagnosticIssue[] = [], add = (id: string, severity: DiagnosticIssue["severity"], category: DiagnosticIssue["category"], title: string, detail: string, fixHint: string) => issues.push({ id, severity, category, title, detail, fixHint });
     const discoveredPeers = this.discoverPeers((d) => add("peer-discovery", "info", "host", "Peer discovery incomplete", d, "Configure machines manually or check SSH config access.")), healthyAccounts = accounts.filter((a) => a.healthy);
@@ -115,7 +123,7 @@ export class DiagnosticsEngine {
       setupProgress: { completed: steps.filter((s) => s.done).length, total: steps.length, steps },
       issues, hosts: hostProbes, discoveredPeers, repos: repoHealths, checkedAt: Math.min(...probedAt),
     };
-    if (this.writes - writesAtStart === own && sweep > this.reportWrittenAt) { this.lastReport = report; this.reportWrites = this.writes; this.reportWrittenAt = sweep; }
+    if (this.writes - writesAtStart === own && configAtStart === this.configKey() && sweep > this.reportWrittenAt) { this.lastReport = report; this.reportWrites = this.writes; this.reportConfig = configAtStart; this.reportWrittenAt = sweep; }
     return report;
   }
 

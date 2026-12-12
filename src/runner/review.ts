@@ -55,10 +55,6 @@ linked() {
 }`;
 
 const repairGate = `
-if git remote get-url fleet-held-no-mistakes >/dev/null 2>&1; then
-  git remote remove no-mistakes >/dev/null 2>&1
-  git remote rename fleet-held-no-mistakes no-mistakes >/dev/null 2>&1 || exit 25
-fi
 relink() {
   if git remote get-url no-mistakes >/dev/null 2>&1; then
     git config --local --unset-all remote.no-mistakes.pushurl || true
@@ -76,14 +72,15 @@ if [ "$registered" = false ] || ! linked; then
     relink
     no-mistakes init --skip-user-skill >/dev/null || exit 26
   else
-    held=
-    if git remote get-url no-mistakes >/dev/null 2>&1; then git remote rename no-mistakes fleet-held-no-mistakes >/dev/null 2>&1 || exit 25; held=1; fi
-    no-mistakes init --skip-user-skill >/dev/null; code=$?
-    if [ -n "$held" ]; then
-      git remote remove no-mistakes >/dev/null 2>&1
-      git remote rename fleet-held-no-mistakes no-mistakes >/dev/null 2>&1 || exit 25
+    saved_url=$(git config --local --get-all remote.no-mistakes.url)
+    saved_push=$(git config --local --get-all remote.no-mistakes.pushurl)
+    git config --local --unset-all remote.no-mistakes.url
+    git config --local --unset-all remote.no-mistakes.pushurl
+    if ! no-mistakes init --skip-user-skill >/dev/null; then
+      printf '%s\\n' "$saved_url" | while IFS= read -r value; do [ -n "$value" ] && git config --local --add remote.no-mistakes.url "$value"; done
+      printf '%s\\n' "$saved_push" | while IFS= read -r value; do [ -n "$value" ] && git config --local --add remote.no-mistakes.pushurl "$value"; done
+      exit 26
     fi
-    [ "$code" = 0 ] || exit 26
     inspect || exit 27
     relink
   fi

@@ -16,6 +16,7 @@ try {
   fixture.init(personal); git(personal, "commit", "--allow-empty", "-qm", "initial");
   fixture.clone(personal, project);
   git(project, "remote", "add", "no-mistakes", "ssh://other.invalid/old");
+  git(project, "update-ref", "refs/remotes/no-mistakes/inherited", "HEAD"); git(project, "config", "remote.no-mistakes.tagOpt", "--no-tags");
   for (const [id, path] of [["app", project], ["personal", personal]] as const) store.upsertRepo({ id, name: id, hostId: "", source: personal, path, baseBranch: "main", cowPaths: [], startupScript: "" });
   installServiceManagerShims(tools);
   const identity = "[user]\n\tname = Test\n\temail = test@example.invalid\n", installerConfig = join(root, "installer.gitconfig");
@@ -93,6 +94,8 @@ try {
   assert.equal(readFileSync(settings, "utf8"), "agent: pi\n");
   assert.equal(git(personal, "remote"), "");
   assert.equal(git(project, "remote"), "no-mistakes\norigin");
+  assert.equal(git(project, "rev-parse", "refs/remotes/no-mistakes/inherited"), git(project, "rev-parse", "HEAD"));
+  assert.equal(git(project, "config", "remote.no-mistakes.tagOpt"), "--no-tags");
   git(project, "update-ref", "refs/remotes/no-mistakes/keep", "HEAD"); git(project, "config", "remote.no-mistakes.tagOpt", "--no-tags");
   rmSync(join(gate, "registered"));
   const id = store.getLocalHost().id;

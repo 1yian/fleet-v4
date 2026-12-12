@@ -21,7 +21,8 @@ case "$*" in
   'init --skip-user-skill')
     git init -q --bare "$gate"
     touch "$gate/hooks/post-receive"; chmod +x "$gate/hooks/post-receive"
-    if git remote get-url no-mistakes >/dev/null 2>&1; then test "$(git remote get-url no-mistakes)" = "$gate" || { echo 'remote no-mistakes already exists' >&2; exit 1; }; else git remote add no-mistakes "$gate"; fi
+    current=$(git config --local --get remote.no-mistakes.url || true)
+    if [ -z "$current" ]; then git config --local remote.no-mistakes.url "$gate"; git config --local --get remote.no-mistakes.fetch >/dev/null || git config --local remote.no-mistakes.fetch '+refs/heads/*:refs/remotes/no-mistakes/*'; else test "$current" = "$gate" || { echo 'remote no-mistakes already exists' >&2; exit 1; }; fi
     echo init >> "$gate/registered" ;;
   'axi status'|'axi run'*)
     test -f "$gate/registered" && test ! -f "$root/axi-unavailable" || exit 1

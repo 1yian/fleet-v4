@@ -144,7 +144,7 @@ export class FleetRuntime {
   private dreamingBusy = false; private lastStaleSweepAt = Date.now(); private lastAttachmentCleanup = 0;
   private backgroundTicks = new Set<Promise<void>>();
   private pollTimer: ReturnType<typeof setInterval> | null = null; private stopped = false; private draining = false;
-  private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve();
+  private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve(); private readonly restoredReview = new Map<string, string>();
   private readonly chatLogDir: string; private readonly convMapPath: string; private readonly hostId: string;
 
   constructor(deps: {
@@ -226,16 +226,16 @@ export class FleetRuntime {
   discoverPeers = (): DiscoveredPeer[] => this.diagnostics.discoverPeers();
   discoverReposOnHost = (hostId?: string, searchPath?: string): Promise<DiscoveredRepo[]> => discoverGitReposOnHost(this.configStore.getHost(hostId), searchPath ? [searchPath] : undefined);
   async probeHostById(hostId: string, bootstrap = false): Promise<HostProbeResult> {
-    const started = this.diagnostics.begin(), host = this.configStore.getHost(hostId), connection = bootstrap ? await bootstrapRemoteHost(host) : await probeHost(host);
+    const observation = this.diagnostics.observe(hostId), host = this.configStore.getHost(hostId), connection = bootstrap ? await bootstrapRemoteHost(host) : await probeHost(host);
     const probe = await probeReview(this.configStore, host, connection, bootstrap);
-    this.diagnostics.recordHostProbe(probe, started, bootstrap);
+    this.diagnostics.recordHostProbe(probe, observation, bootstrap);
     this.bus.publish(bootstrap && !probe.error ? "host.bootstrapped" : "host.probed", { hostId: host.id, reachable: probe.reachable, ...(bootstrap ? { shimsInstalled: probe.shimsInstalled } : {}) });
     return probe;
   }
   bootstrapHostById = (hostId: string) => this.probeHostById(hostId, true);
   async checkLocalService(): Promise<{ readonly pid: number; readonly hostId: string; readonly error: string | null }> {
-    const started = this.diagnostics.begin(), host = this.configStore.getLocalHost(), probe = await probeReview(this.configStore, host, await probeHost(host), false);
-    this.diagnostics.recordHostProbe(probe, started, false);
+    const host = this.configStore.getLocalHost(), observation = this.diagnostics.observe(host.id), probe = await probeReview(this.configStore, host, await probeHost(host), false);
+    this.diagnostics.recordHostProbe(probe, observation, false);
     return { pid: process.pid, hostId: host.id, error: probe.error ?? (probe.reachable ? null : "this machine is unreachable") };
   }
 
@@ -1630,7 +1630,7 @@ export class FleetRuntime {
   }
 
   private async resumeWorkers(): Promise<void> {
-    const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT), restored = new Set<string>(), resumable: { settled: Card; repo: RepoConfig; owner: HostConfig; conversationId: string; branchName: string; worktreePath: string }[] = [];
+    const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT), restored = new Set<string>(), resumable: { settled: Card; repo: RepoConfig; owner: HostConfig; conversationId: string; branchName: string; worktreePath: string; key: string }[] = [];
     for (let card of this.cards.listExpiredRunning(now)) {
       await this.abortWorkerConversation(card.conversationId);
       try { card = await this.settleRename(card.id) ?? card; } catch (err) { this.reportCheckpointFailure(card, err); continue; }
@@ -1653,7 +1653,7 @@ export class FleetRuntime {
         if (!settled) { await this.abortWorkerConversation(card.conversationId); this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); continue; }
         const { conversationId, branchName, worktreePath } = settled;
         if (conversationId && branchName && worktreePath && (owner.sshTarget || existsSync(worktreePath)) && await restoreCheckpointCommit(owner, worktreePath, branchName).then(() => true, () => false)) {
-          resumable.push({ settled, repo, owner, conversationId, branchName, worktreePath });
+          resumable.push({ settled, repo, owner, conversationId, branchName, worktreePath, key: this.reviewKey(repo, owner) ?? "" });
           continue;
         }
       }
@@ -1663,9 +1663,15 @@ export class FleetRuntime {
         this.cards.queue(card.id);
       }
     }
-    for (const { settled, repo, owner, conversationId, branchName, worktreePath } of resumable) {
+    for (const { settled, repo, owner, conversationId, branchName, worktreePath, key } of resumable) {
       if (!await this.ensureWorkerReview(settled, repo, owner, worktreePath)) { await this.abortWorkerConversation(conversationId); continue; }
-      restored.add(settled.id);
+      const live = this.cards.get(settled.id), current = this.configStore.get().hosts.find((h) => h.id === settled.host && h.enabled);
+      if (!live || live.state !== "running" || live.epoch !== settled.epoch || live.host !== settled.host || live.worktreePath !== worktreePath || !current || this.reviewKey(repo, current) !== key) {
+        await this.abortWorkerConversation(conversationId);
+        if (live?.state === "running" && live.epoch === settled.epoch) { this.placementRetries.set(settled.id, Date.now() + 15_000); this.cards.queue(settled.id); }
+        continue;
+      }
+      restored.add(settled.id); this.restoredReview.set(settled.id, `${settled.epoch}|${worktreePath}|${key}`);
       const skills = await provisionSkills(owner, worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
       this.bindWorker(settled, conversationId, repo, worktreePath, branchName, skills);
     }
@@ -1962,7 +1968,9 @@ export class FleetRuntime {
         renew(WORKER_ACTIVE_LEASE_MS, true);
       } else if (!restored) await restoreCheckpointCommit(host, worktreePath, branchName);
 
-      if (!restored && !await this.ensureWorkerReview(card, canonical, host, worktreePath)) return;
+      const verified = restored && this.restoredReview.get(card.id) === `${card.epoch}|${worktreePath}|${this.reviewKey(canonical, host)}`;
+      this.restoredReview.delete(card.id);
+      if (!verified && !await this.ensureWorkerReview(card, canonical, host, worktreePath)) return;
       const skills = await provisionSkills(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
       const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
