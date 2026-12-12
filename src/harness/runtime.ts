@@ -20,6 +20,7 @@ import {
   CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
   type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
 } from "../board/types.ts";
+import { decisionActions } from "../board/decisionActions.ts";
 import { quickResolveAction } from "../board/quickResolve.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
@@ -101,7 +102,9 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
 
 const MATE_COMPACT_TOKENS = 240_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000, STALE_CARD_SWEEP_MS = 45 * 60_000, SILENT_WAKE_MARKER = "FLEET_SILENT";
 const fixedReplyId = (requestId: string) => `${requestId}-a`;
-const DEFAULT_CARD_ANSWER_LABELS: ReadonlyMap<string, string> = new Map([["approve", "Approve"], ["decline", "Decline"]]);
+type CardAnswerInput = { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly CanvasAnnotation[]; readonly mode?: "iterate" | "resolve" };
+const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
+const routedLegacyDecision = (entry: Entry) => entry.kind === "decision" && (typeof entry.meta?.answerSourceEntryId === "string" || entry.meta?.resumeDecision === "answered" || entry.meta?.resumeDecision === "declined");
 const isSilentWakeReply = (text: string) => { const t = text.trim().replace(/^`+|`+$/gu, "").trim(); return !t || t.toUpperCase() === SILENT_WAKE_MARKER; };
 
 export class FleetRuntime {
@@ -373,6 +376,7 @@ export class FleetRuntime {
         void this.mateTurns.run(msg.mateId, () => this.runMateTurn(msg.mateId, msg, note)).catch((e) => this.bus.publish("chat.resume_error", { mateId: msg.mateId, reason: this.scrub(String(e)) }));
       }
     }
+    this.deliverPendingCaptainDecisions();
     this.dreaming.seedScheduleIfNew();
     await diagPromise;
     this.stopDreamCardWatch = this.bus.subscribe((e) => {
@@ -808,23 +812,40 @@ export class FleetRuntime {
     catch (error) { this.reportCardReplyError(source, error); return false; }
   }
 
+  private queueCardReply(row: ChatMessage) {
+    if (!this.harness || this.stopped) return;
+    void this.mateTurns.run(row.mateId, () => this.runMateTurn(row.mateId, row)).catch((error) => this.reportCardReplyError(row, error));
+  }
+
   private receiveCaptainCardReply(card: Card, entry: Entry, deliver: boolean) {
     const mateId = "firstmate", id = `captain-${entry.id}`;
-    const kind = cardDecisionKind(entry);
-    const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title), kind };
+    const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title) };
+    const text = this.scrub(entry.text);
+    const row = deliver ? this.appendChatMessage(mateId, { id, mateId, role: "user", text, cardReply, ts: entry.createdAt, awaitingReply: id, attachments: entry.meta?.attachments as Attachment[] | undefined }) : undefined;
+    const answerAnchor = this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, text));
+    if (row) this.queueCardReply(row);
+    return answerAnchor;
+  }
+
+  private deliverCaptainDecision(entry: Entry) {
+    const mateId = "firstmate", id = `captain-${entry.id}`;
+    if (this.getChatHistory(mateId).some((message) => message.id === id)) {
+      this.cards.markCaptainDecisionProjected(entry.id);
+      return;
+    }
+    const card = this.cards.get(entry.cardId)!;
     const row: ChatMessage = {
-      id, mateId, role: "user", text: this.scrub(entry.text), cardReply, ...(kind && typeof entry.meta?.answerAnchor !== "number" ? { archived: false } : {}), ts: entry.createdAt, awaitingReply: deliver ? id : undefined,
+      id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id, archived: false,
+      cardReply: { id: card.id, title: this.scrub(card.title), kind: cardDecisionKind(entry) },
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
-    let answerAnchor: number | null | undefined;
-    if (entry.kind === "decision") {
-      if (!this.trySaveCardReply(row)) return;
-    } else {
-      if (deliver) this.appendChatMessage(mateId, row);
-      answerAnchor = this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, row.text));
-    }
-    if (deliver && this.harness && !this.stopped) void this.mateTurns.run(mateId, () => this.runMateTurn(mateId, row)).catch((error) => this.reportCardReplyError(row, error));
-    return answerAnchor;
+    if (!this.trySaveCardReply(row)) return;
+    this.cards.markCaptainDecisionProjected(entry.id);
+    this.queueCardReply(row);
+  }
+
+  private deliverPendingCaptainDecisions() {
+    for (const entry of this.cards.pendingCaptainDecisions()) this.deliverCaptainDecision(entry);
   }
 
   private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake && !m.cardReply?.routed); }
@@ -1329,33 +1350,54 @@ export class FleetRuntime {
     return parts.join("\n");
   }
 
-  async resolveCaptainCard(cardId: string, input: { readonly promptId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly CanvasAnnotation[]; readonly mode?: "iterate" | "resolve" }, secretSaved?: SecretRef): Promise<{ card: Card | null; entry?: Entry }> {
-    const card = this.cards.get(cardId), iterate = input.mode === "iterate";
-    if (!card || card.state !== "held" || (!iterate && card.holder !== "captain")) return { card };
-    if (card.cardUi?.promptId && input.promptId !== undefined && input.promptId !== card.cardUi.promptId) return { card };
-    const actions = card.cardUi?.actions ?? [], todo = card.cardUi?.todo;
-    const selectedLabel = secretSaved || !input.actionId ? undefined : actions.find((action) => action.id === input.actionId)?.label
-      ?? (!actions.length && !todo?.secretRequest ? DEFAULT_CARD_ANSWER_LABELS.get(input.actionId) : undefined);
-    if (!secretSaved && input.actionId && input.actionId !== "reply" && selectedLabel === undefined) return { card };
+  resolveCaptainCard(cardId: string, input: CardAnswerInput, secretSaved?: SecretRef): { card: Card | null; entry?: Entry } {
+    const card = this.cards.get(cardId);
+    if (!card) return { card };
+    if (input.mode === "iterate") {
+      if (card.state === "done" || card.state === "canceled") return { card };
+      const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
+      const attachments = resolveAttachments(input.attachments);
+      const feedback = this.scrub(this.formatFeedbackBody(card, { reply: attachedText(input.reply ?? "", attachments), annotations, uiState: input.uiState }));
+      if (!feedback) return { card };
+      if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
+      const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${feedback}`);
+      const text = this.stampAnchor(feedback, answerAnchor);
+      const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: { attachments, annotations, uiState: input.uiState, mode: "iterate", answerAnchor } }, { mate: card.mate, note: `${card.id} ${card.title} - captain sent visual feedback (keep card open & revise with \`fleet ui --card ${card.id}\` or act):\n${text}`, terminal: true });
+      return { card: this.cards.get(cardId), entry };
+    }
+    if (!isCaptainHeld(card) || (card.cardUi?.promptId && input.promptId !== undefined && input.promptId !== card.cardUi.promptId)) return { card };
+    return this.acceptCaptainDecision(card, input, secretSaved ? [] : resolveAttachments(input.attachments), secretSaved);
+  }
 
+  private acceptCaptainDecision(card: Card, input: CardAnswerInput, attachments: Attachment[], secretSaved?: SecretRef, clientId?: string) {
+    const selectedLabel = secretSaved ? undefined : decisionActions(card.cardUi).find((action) => action.id === input.actionId)?.label;
+    if (!secretSaved && input.actionId && input.actionId !== "reply" && selectedLabel === undefined) return { card };
     const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
-    const attachments = secretSaved ? [] : resolveAttachments(input.attachments);
-    const reply = attachments.length ? attachedText(input.reply ?? "", attachments) : input.reply;
-    const feedback = this.scrub(this.formatFeedbackBody(card, { reply, annotations, uiState: input.uiState }));
-    if (iterate && !feedback) return { card };
+    const feedback = this.formatFeedbackBody(card, { reply: attachedText(input.reply ?? "", attachments), annotations, uiState: input.uiState });
     const decisionKind = selectedLabel === undefined ? "decided" : "picked";
     const label = selectedLabel ?? (annotations.length ? `Annotations (${annotations.length})` : undefined);
     const summary = secretSaved ? `Saved secret ${secretSaved.name} (scope: ${secretSaved.scope})` : [label, feedback].filter(Boolean).join(": ") || "Reply";
-    const updated = (input.uiState && !secretSaved ? this.cards.updateUiState(cardId, input.uiState) : null) ?? card;
-    const repeatQuestion = iterate || todo ? undefined : this.repeatQuestion(this.repeatTarget(updated), updated.title, updated.body, updated.cardUi, this.cardCanvasSource(updated), this.cards.repeatTargets(cardId));
-    if (!iterate && card.cardUi) this.cards.updateCardUi(cardId, { actions: [], todo: undefined });
-    this.cards.hold(cardId, "firstmate", { by: "captain", initiatedBy: "firstmate" });
-    const entry = this.cards.addEntry(cardId, {
-      by: "captain", kind: iterate ? "reply" : "decision", text: this.scrub(iterate ? feedback : summary),
-      meta: { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, ...(iterate ? { mode: "iterate" } : {}), ...(todo ? { todo: true } : {}) },
+    const todo = card.cardUi?.todo;
+    const uiState = input.uiState && !secretSaved ? { ...card.cardUi?.uiState, ...input.uiState } : undefined;
+    const repeatUi = uiState ? { actions: [], ...card.cardUi, uiState } : card.cardUi;
+    const repeatQuestion = todo ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, repeatUi, this.cardCanvasSource(card), this.cards.repeatTargets(card.id));
+    const entry = this.cards.recordCaptainDecision(card, {
+      text: this.scrub(summary),
+      meta: { attachments, promptId: input.promptId, actionId: input.actionId, uiState: input.uiState, annotations, decisionKind, chatClientId: clientId, ...(todo ? { todo: true } : {}) },
       repeatQuestion,
-    });
-    return { card: this.cards.get(cardId), entry };
+    }, uiState);
+    if (!this.draining && !this.stopped && this.harness) this.deliverCaptainDecision(entry);
+    return { card: this.cards.get(card.id)!, entry };
+  }
+
+  replyToCard(cardId: string, rawText: string, attachmentIds?: string[]) {
+    const card = this.cards.get(cardId);
+    if (!card) return { card };
+    const attachments = resolveAttachments(attachmentIds), text = attachedText(rawText, attachments);
+    if (!text) throw new InvalidCardAction("Reply text required");
+    if (isCaptainHeld(card)) return this.acceptCaptainDecision(card, { reply: rawText }, attachments);
+    const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: attachments.length ? { attachments } : null });
+    return { entry, card: this.cards.get(cardId) };
   }
 
   async completeCardSecret(cardId: string, promptId: string, value: string): Promise<SecretMeta> {
@@ -1363,7 +1405,7 @@ export class FleetRuntime {
     const req = card?.state === "held" && card.holder === "captain" ? card.cardUi?.todo?.secretRequest : undefined;
     if (!req || promptId !== card?.cardUi?.promptId) throw new InvalidCardAction("This secret request is no longer active. Reload the card.");
     const secret = this.secretStore.set(req.scope, req.name, value);
-    await this.resolveCaptainCard(cardId, { promptId }, req);
+    this.resolveCaptainCard(cardId, { promptId }, req);
     return secret;
   }
 
@@ -1457,6 +1499,7 @@ export class FleetRuntime {
     this.backgroundTicks.add(checks); void checks.finally(() => this.backgroundTicks.delete(checks));
     this.cards.resurfaceExpiredSnoozes();
     if (!this.draining) {
+      this.deliverPendingCaptainDecisions();
       const mates = new Set(["firstmate", ...this.configStore.get().lanes.map((l) => l.id)]);
       this.mateTurns.poll(this.cards, mates, async (mate, batch) => {
         const wakeId = `fleet-wake-${batch.batchId}`, notes = batch.notes.map((n) => `- ${n}`).join("\n");
@@ -1566,8 +1609,12 @@ export class FleetRuntime {
     return dispatchCaptainMsgId;
   }
 
+  private cardChatReceipt(cardId: string, clientId: string) {
+    return this.cards.listEntries(cardId).find((entry) => (entry.kind === "reply" || entry.kind === "decision") && entry.by === "captain" && entry.meta?.chatClientId === clientId);
+  }
+
   async hasCardChatReceipt(cardId: string, clientId: string): Promise<boolean> {
-    if (this.cards.listEntries(cardId).some((entry) => entry.kind === "reply" && entry.by === "captain" && entry.meta?.chatClientId === clientId)) return true;
+    if (this.cardChatReceipt(cardId, clientId)) return true;
     const convId = this.cards.get(cardId)?.conversationId;
     if (!convId) return false;
     const submission = await this.harness.commit((tx) => tx.submissionByRequest(Number(convId) as ConversationId, `captain-${clientId}`), BACKGROUND_CONTEXT);
@@ -1628,12 +1675,14 @@ export class FleetRuntime {
     }
   }
 
-  async sendCardMessage(cardId: string, rawText: string, attachments?: Attachment[], clientId?: string): Promise<{ readonly card: Card }> {
+  async sendCardMessage(cardId: string, rawText: string, attachments: Attachment[], clientId?: string): Promise<{ readonly card: Card }> {
     if (this.stopped || this.draining) throw new InvalidCardAction("Fleet is restarting. Retry after reconnecting.");
     const card = this.cards.get(cardId);
     if (!card) throw new InvalidCardAction("Card not found");
-    const text = this.scrub(attachedText(rawText, attachments ?? []));
+    if (clientId && this.cardChatReceipt(cardId, clientId)?.kind === "decision") return { card };
+    const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
+    if (isCaptainHeld(card)) return { card: this.acceptCaptainDecision(card, { reply: rawText }, attachments, undefined, clientId).card };
     const isWorkerCard = Boolean(card.project && card.kindSource !== "mate:emit"), closed = card.state === "done" || card.state === "canceled";
     if (this.activeWorkers.has(cardId) || card.state === "running") {
       const submit = this.activeWorkerInputs.get(cardId);
@@ -1830,7 +1879,10 @@ export class FleetRuntime {
       if (prevRoute?.tier !== sel.tier || prevRoute?.model !== modelLabel) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel}`, meta: { tier: sel.tier, provider: sel.provider, model: modelLabel } });
 
       const hadConversation = Boolean(card.conversationId);
-      const noteText = (entry: Entry | undefined) => entry?.text.replace(anchorStamp, "$1");
+      const noteText = (entry: Entry | undefined) => {
+        const verb = entry?.meta?.resumeDecision, text = entry?.text.replace(anchorStamp, "$1");
+        return verb === "answered" || verb === "declined" ? `Captain ${verb}: ${text}` : text;
+      };
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
       const missingConversation = hadConversation && !conv, agent = { model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: worktreePath, extensions: this.workerExtensions };
       const log = missingConversation ? await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath }) : null;
@@ -1851,14 +1903,14 @@ export class FleetRuntime {
           : "";
       const buildPrompt = (handoff: readonly Entry[], chat: readonly Entry[]) => {
         const notes = handoff.filter((entry) => entry.by !== "captain"
-          || (entry.kind !== "decision" && entry.meta?.mode !== "iterate" && (!(missingConversation || restored) || typeof entry.meta?.answerAnchor !== "number")));
+          || ((entry.kind !== "decision" || routedLegacyDecision(entry)) && (!(missingConversation || restored) || typeof entry.meta?.answerAnchor !== "number")));
         const direct = resumeMessage ?? (chat.length ? chat.map((entry) => entry.text).join("\n\n") : undefined);
         if (log) {
-          const last = notes.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.kind === "answer");
+          const last = notes.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.kind === "answer" || routedLegacyDecision(e));
           return `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${direct ?? ""}`;
         }
         const latestNote = notes.findLast((e) => e.by === card.mate || (hadConversation && e.by.startsWith("system:"))
-          || (e.by === "captain" && (hadConversation || card.watch)));
+          || (e.by === "captain" && (hadConversation || card.watch || routedLegacyDecision(e) || e.meta?.mode === "iterate")));
         const directPrompt = direct ? (chat.length && !hadConversation ? `Card #${card.id}: ${card.title}\n\n${card.body}\n\nCaptain: ${direct}` : direct) : null;
         return directPrompt ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
           ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`

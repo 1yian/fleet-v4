@@ -287,6 +287,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       mateName={card.id}
       streamKey={streamKey}
       composerKey={`card:${card.id}`}
+      composerLabel={isCaptainHeld ? "Send decision to First Mate" : undefined}
       messages={messages}
       inlineItems={inlineItems}
       hasEarlier={Boolean(conversationId && earlier !== null)}
@@ -296,7 +297,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       onStop={handleStop}
       onOpenCard={onOpenCard}
       onOpenFleetSetup={onOpenFleetSetup}
-      emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h2><p className="text-[14.5px] text-[var(--text-muted)]">Send a message to {card.id}.</p></div>}
+      emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h2><p className="text-[14.5px] text-[var(--text-muted)]">{isCaptainHeld ? "Send your decision to First Mate." : `Send a message to ${card.id}.`}</p></div>}
       header={(scrolled) => (
         <>
           <header className={`min-h-14 sm:h-14 shrink-0 px-4 sm:px-7 py-2 sm:py-0 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>

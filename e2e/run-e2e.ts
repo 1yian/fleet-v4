@@ -263,6 +263,8 @@ async function verifyJarvisCore() {
   const laterAck = "I have your namespace instruction.";
   const directAnswer = "Use the rollback script from the release branch.";
   const directAck = "I have your release branch decision.";
+  const queuedLegacyTitle = "Legacy queued rollout worker", queuedLegacyAnswer = "Captain answered (original-rollout - Rollout region): Deploy in Dublin";
+  let queuedLegacyPrompt = "";
   const dreamerCharterText = "Monitor Core Repo nightly; never track personal medical notes.";
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000, wakeCoalesceMs: 5, minWakeGapMs: 5, optchatBudget: 350, staleCardThresholdMs: 600_000,
@@ -306,6 +308,10 @@ async function verifyJarvisCore() {
             }
             directZoom = ctx.lastToolResult;
             return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Read the release answer"' })], { stopReason: "toolUse" });
+          }
+          if (user.includes(queuedLegacyTitle)) {
+            queuedLegacyPrompt = user;
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Recorded the rollout region"' })], { stopReason: "toolUse" });
           }
           if (user.includes("Blocked worker resume test") && !user.includes("Task:\nVerify return resumes worker")) {
             resumedPrompt = user;
@@ -535,6 +541,11 @@ async function verifyJarvisCore() {
     assert(publicAnswerEntries.length === 1 && publicAnswerEntries[0]?.kind === "decision" && publicAnswerEntries[0].text === directAnswer, `Expected one public captain decision: ${JSON.stringify(publicAnswerEntries)}`);
     assert(directZoom.includes(`${directAnswerId}+1|user: From card ${directCard.id} · ${directCard.title}\n${directAnswer}`), `Explicit return did not give the worker the exact card answer: ${directZoom}`);
     console.log(`  Explicit return: worker zoom points to captain's card answer #${directAnswerId}, not the acknowledgement`);
+
+    const queuedLegacy = runtime.cards.create({ mate: "firstmate", project: repo.id, title: queuedLegacyTitle, body: "Deploy in the region selected by the captain." });
+    runtime.cards.addEntry(queuedLegacy.id, { by: "captain", kind: "decision", text: queuedLegacyAnswer, meta: { answerSourceEntryId: "legacy-rollout-answer", answerAnchor: directAnswerId } }, null);
+    await runtime.runWorkerCard(runtime.cards.claimCard(queuedLegacy.id)!);
+    assert(queuedLegacyPrompt.includes(queuedLegacyAnswer), `An already-routed legacy answer must reach the newly claimed worker: ${queuedLegacyPrompt}`);
 
     const legacyCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Legacy dispatch anchor", body: "Verify captain_zoom and ready-to-merge", captainMsgId: captainId + 1 });
     capturedCaptainZoomText = "";
