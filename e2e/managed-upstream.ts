@@ -60,6 +60,23 @@ try {
   git(live, "config", "--replace-all", "remote.origin.url", fetchUrl);
   git(live, "config", "--replace-all", "remote.origin.pushurl", pushUrl);
   git(live, "config", "url.https://mirror.invalid/.insteadOf", "https://reader@example.invalid/");
+  const bin = join(fixture.root, "bin"), previousPath = process.env["PATH"] ?? "";
+  mkdirSync(bin);
+  writeFileSync(join(bin, "ssh"), `#!/bin/sh
+while [ "$1" = "-o" ]; do shift 2; done
+shift 2
+case "$1" in
+  *pushurl*) printf 'Cannot enter canonical checkout\\n' >&2; exit 1 ;;
+esac
+exec /bin/sh -c "$1"
+`, { mode: 0o755 });
+  process.env["PATH"] = `${bin}:${previousPath}`;
+  try {
+    const remoteCanonical = { ...canonical, host: { ...host, sshTarget: "canonical.test" } };
+    await assert.rejects(initializeReplica({ host, path: cache }, remoteCanonical), /Cannot read canonical origin configuration/u);
+  } finally { process.env["PATH"] = previousPath; }
+  assert.deepEqual(git(cache, "remote", "get-url", "--all", "origin").split("\n"), [upstream, mirror]);
+  assert.deepEqual(git(cache, "remote", "get-url", "--push", "--all", "origin").split("\n"), [upstream, mirror]);
   await initializeReplica({ host, path: cache }, canonical);
   assert.equal(git(cache, "config", "--local", "--get-all", "remote.origin.url"), fetchUrl);
   assert.equal(git(cache, "config", "--local", "--get-all", "remote.origin.pushurl"), pushUrl);
@@ -78,5 +95,5 @@ try {
   assert.deepEqual(git(replica, "remote", "get-url", "--all", "origin").split("\n"), [upstream, mirror]);
   assert.deepEqual(git(replica, "remote", "get-url", "--push", "--all", "origin").split("\n"), [upstream, mirror]);
   assert.equal(git(replica, "rev-parse", "origin/main"), landed);
-  console.log("PASS: Fleet protects managed checkouts, copies configured origin URLs verbatim, and preserves replicas when canonical origin is missing.");
+  console.log("PASS: Fleet protects managed checkouts, copies configured origin URLs verbatim, and preserves replicas on failed canonical origin reads.");
 } finally { await fleet.stop(); fleet.cards.close(); fixture.close(); }
