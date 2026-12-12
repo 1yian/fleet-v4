@@ -275,7 +275,21 @@ exec /bin/sh -c "$2"
         const hooks = join(project.path, ".git", "hooks");
         fixture.git(project.path, "config", "core.hooksPath", hooks);
         writeFileSync(join(hooks, "post-merge"), `#!/bin/sh\ngit rev-parse HEAD > ${shellQuote(`${deployedFile}.new`)} && mv ${shellQuote(`${deployedFile}.new`)} ${shellQuote(deployedFile)}\n`, { mode: 0o755 });
-        await mate("setup", "update-repo", "--id", project.id, "--deploy", JSON.stringify({ liveVersion: `cat ${shellQuote(deployedFile)}`, health: "test -s releases", smoke: "test -z \"$(git status --porcelain)\"", ...(project === fleet ? { refreshOnMerge: true } : {}) }));
+        const deploy = { liveVersion: `cat ${shellQuote(deployedFile)}`, health: "test -s releases", smoke: "test -z \"$(git status --porcelain)\"", windowMinutes: 30, timeoutMinutes: 30, ...(project === fleet ? { refreshOnMerge: true } : {}) };
+        await mate("setup", "update-repo", "--id", project.id, "--deploy", JSON.stringify(deploy));
+        const { id, source, path, hostId, baseBranch, cowPaths, startupScript } = project;
+        const name = `Renamed ${project.name}`;
+        const saved = await fetch(`${app.server.url.href}api/repos`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, name, source, path, hostId, baseBranch, cowPaths, startupScript, cloneManaged: false }),
+        });
+        assert.equal(saved.status, 200);
+        const { repo: renamed } = await saved.json();
+        assert.equal(renamed.name, name);
+        assert.deepEqual(renamed.deploy, deploy);
+        const cloned = await fetch(`${app.server.url.href}api/repos/${encodeURIComponent(id)}/clone`, { method: "POST" });
+        assert.equal(cloned.status, 200);
+        assert.deepEqual((await cloned.json()).repo.deploy, deploy);
       }
 
       const legacy = app.runtime.cards.create({ title: "Legacy release", body: "Finish a pre-watch release", project: fleet.id, mate: "firstmate", state: "queued" });
