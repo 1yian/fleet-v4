@@ -7,7 +7,7 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 **Core principle: trust contextual intelligence; keep code for durable state, isolation of checkouts, and true safety invariants.**
 
 - **Agents own judgment**: task decomposition, testing, code review (e.g. via `no-mistakes`), rebasing, PR creation, merging, conflict resolution, and designing clear decision cards.
-- **Jev owns fast contextual screening**: full-context wake filtering, stale-held-card resurfacing, task-tier routing, worker host placement, initiative grouping, and repeat-decision bounce screening - always with abstention/fallback so no ball is ever dropped.
+- **Jev owns fast contextual screening**: full-context wake filtering, stale-held-card resurfacing, task-tier routing, worker host placement, initiative grouping, and repeat-decision bounce screening, and choosing each Inbox row's icon (approve, reply, view, task) - always with abstention/fallback so no ball is ever dropped.
 - **Code owns durable mechanics**: SQLite board & card state, git worktrees across local & SSH machines, secret storage & output scrubbing, real LLM-folded OptChat memory trees, model routing & account failover, and the web UI / SSE transport.
 
 ## Components
