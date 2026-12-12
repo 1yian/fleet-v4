@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
+import { shellQuote } from "../src/runner/hosts.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 import { screenshot } from "./screenshot.ts";
@@ -13,6 +14,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
   const fixture = createGitFixture(root), home = join(fixture.root, "fleet"), source = join(fixture.root, "source");
   mkdirSync(source); fixture.init(source); fixture.git(source, "commit", "--allow-empty", "-m", "Initial release");
   let unhealthyAction: "regressed" | "watching" | "done" = "regressed";
+  let publishViaOrigin = "";
   const start = async () => {
     const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, pollIntervalMs: 600_000, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models, { scenario: (prompt, count, ctx) => {
       if (count > 0 && !ctx.lastToolResult.includes("Reported")) throw Error(ctx.lastToolResult);
@@ -27,6 +29,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
             : 'git switch -c revert-release && git -c user.name=Worker -c user.email=worker@example.invalid revert --no-edit HEAD && fleet-worker report --status regressed --pr https://github.com/example/app/pull/2 --summary "Revert for review" --evidence "Health check failed"';
       }
       else if (prompt.includes("deployment timeout")) command = 'fleet-worker report --status blocked --summary "Deploy never landed" --evidence "No matching commit"';
+      else if (prompt.includes("Publish via origin")) command = publishViaOrigin;
       else if (prompt.includes("Ship approved release")) command = 'head=$(git rev-parse HEAD) && git -C "$(git rev-parse --git-common-dir)/.." merge --ff-only "$head" && fleet-worker report --status merged --commit "$(git rev-parse HEAD)" --summary "Fast-forwarded main"';
       else if (prompt.includes("Stage release")) command = 'echo "$FLEET_CARD_ID" >> releases && git add releases && git -c user.name=Worker -c user.email=worker@example.invalid commit -m Release && fleet-worker report --status ready-to-merge --summary "Review release" --pr https://github.com/example/app/pull/1';
       else return;
@@ -252,5 +255,60 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     assert.equal(unapprovedMerge.status, 422, unapprovedMerge.text);
 
     console.log("PASS: Approved worker merges, escalation/retry approvals, pre-landing no-wake, transient recovery, timeout resume, restart, regression/revert review, structured AXI errors, and no-deploy completion");
+
+    const maverick = app.runtime.configStore.getLocalHost();
+    const bin = join(fixture.root, "bin"), path = process.env["PATH"] ?? "", deployedFile = join(fixture.root, "live-version");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "ssh"), `#!/bin/sh
+while [ "$1" = "-o" ]; do shift 2; done
+[ "$1" = "--" ] && shift
+[ "$1" = "p620.test" ] || exit 255
+exec /bin/sh -c "$2"
+`, { mode: 0o755 });
+    process.env["PATH"] = `${bin}:${path}`;
+    try {
+      const clone = await app.runtime.addOrCloneRepo({ id: "replica-release", source });
+      const live = clone.repo.path;
+      fixture.git(source, "switch", "-c", "publisher");
+      writeFileSync(deployedFile, fixture.git(live, "rev-parse", "HEAD"));
+      fixture.git(live, "config", "core.hooksPath", join(live, ".git", "hooks"));
+      writeFileSync(join(live, ".git", "hooks", "post-merge"), `#!/bin/sh\ngit rev-parse HEAD > ${shellQuote(deployedFile)}\n`, { mode: 0o755 });
+      await mate("setup", "update-repo", "--id", clone.repo.id, "--deploy", JSON.stringify({ liveVersion: `cat ${shellQuote(deployedFile)}`, health: "test -s releases", smoke: "test -z \"$(git status --porcelain)\"" }));
+      app.runtime.configStore.upsertHost({ ...maverick, maxConcurrentWorkers: 1 });
+      app.runtime.configStore.upsertHost({ ...maverick, id: "p620", label: "P620", sshTarget: "p620.test", fleetHome: join(fixture.root, "p620") });
+      const boot = await app.runtime.bootstrapHostById("p620");
+      assert(boot.reachable && boot.shimsInstalled);
+      app.runtime.cards.create({ title: "Maverick already busy", body: "Reserve local worker slot", project: clone.repo.id, host: maverick.id, mate: "firstmate", state: "running" });
+
+      for (const dirty of [false, true]) {
+        const task = app.runtime.cards.create({ title: "Publish from P620", body: "Stage release on the replica", project: clone.repo.id, mate: "firstmate", state: "queued" });
+        const ready = await run(task.id);
+        assert.equal(ready.host, "p620");
+        assert.equal(ready.workerStatus, "ready-to-merge");
+        const before = fixture.git(live, "rev-parse", "main");
+        if (dirty) writeFileSync(join(live, "releases"), "local edit");
+        publishViaOrigin = `git push origin HEAD:main && test "$(git -C ${shellQuote(live)} rev-parse main)" = ${before} && fleet-worker report --status merged --commit "$(git rev-parse HEAD)" --summary "Merged via origin"`;
+        await mate("return", task.id, "--approve", "--summary", "Publish via origin");
+        const reported = await run(task.id);
+        const upstream = fixture.git(source, "rev-parse", "main");
+        assert.notEqual(upstream, before);
+        assert.equal(reported.state, "watching");
+        assert.equal(reported.watch?.commit, upstream);
+        assert.equal(fixture.git(live, "rev-parse", "main"), dirty ? before : upstream, "Accepted replica merge should advance a clean live checkout immediately");
+        assert.equal(readFileSync(deployedFile, "utf8").trim(), dirty ? before : upstream);
+        if (dirty) {
+          assert.equal(readFileSync(join(live, "releases"), "utf8"), "local edit");
+          assert(app.runtime.cards.listEntries(task.id).some(e => e.text.includes("is dirty; left unchanged")));
+        } else {
+          if (shots) await screenshot(app.server.url.href, resolve("artifacts/p620-merge-watching.png"), `aside [data-card-id="${task.id}"]`);
+          await app.runtime.checkDeployments();
+          const landed = app.runtime.cards.get(task.id)!;
+          assert.equal(landed.watch?.reason, "landed");
+          assert.equal(landed.watch?.live, upstream);
+          assert.match(landed.watch?.evidence ?? "", /Smoke ok/u);
+        }
+      }
+      console.log("PASS: P620 merge report advances and deploys the managed base without a Maverick task; dirty checkout stays untouched and the card records why.");
+    } finally { process.env["PATH"] = path; }
   } finally { await app.stop(); fixture.close(); }
 }

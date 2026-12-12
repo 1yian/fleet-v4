@@ -580,6 +580,10 @@ export class FleetRuntime {
         if (!result) return fail(`Card ${p.cardId} is no longer running for this worker.`);
         const { card, unlocked } = result;
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
+        if (report.status === "merged" && repo?.deploy && this.configStore.isManagedRepo(repo)) {
+          const refresh = await fetchOriginBase(repo, this.homeHost(repo), true);
+          if (!refresh.ok) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(refresh.reason)}` });
+        }
         if (card.state === "done") this.cleanupCardWorktreeIfPresent(card);
         return { status: "reported", report: report.status, card: card.id, state: card.state, message: `Reported ${report.status}. ${card.id} is now ${card.state}.${unlocked.length ? ` Unblocked: ${unlocked.map((u) => u.id).join(", ")}.` : ""} ${reportAdvice(report.status, card.state)}` };
       },
