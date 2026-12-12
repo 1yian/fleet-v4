@@ -1,17 +1,19 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { FLEET_AXI_VERSION } from "./axi/shims.ts";
 import { CardStore } from "./board/store.ts";
 import { EventBus } from "./board/types.ts";
 import { ConfigStore, resolveFleetHome } from "./config/store.ts";
-import { acquireInstanceLock, getDaemonStatus, installDaemon, restartDaemon, showDaemonLogs, startDaemon, stopDaemon, uninstallDaemon } from "./daemon.ts";
+import { acquireInstanceLock, getDaemonStatus, installDaemon, restartDaemon, serviceUrl, showDaemonLogs, startDaemon, stopDaemon, uninstallDaemon } from "./daemon.ts";
 import { DecisionLayer } from "./decisions/decide.ts";
 import type { BashPolicyConfig } from "./harness/bashTool.ts";
 import { FleetRuntime } from "./harness/runtime.ts";
 import { DreamingService } from "./memory/dreaming.ts";
 import { ModelRouter } from "./router/modelRouter.ts";
 import type { PeerDiscovery } from "./runner/hosts.ts";
+import { machineReview } from "./runner/review.ts";
 import { SecretScrubber } from "./security/secretScrubber.ts";
 import { SecretStore } from "./security/secretStore.ts";
 import { startFleetHttpServer } from "./server/http.ts";
@@ -55,6 +57,19 @@ export async function serveFleet(fleetHome: string, host: string, port: number, 
   } catch (err) { await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err; }
 }
 
+const ServiceCheck = z.object({ pid: z.number(), hostId: z.string(), error: z.string().nullable() });
+
+async function installedReviewFailure(status: { readonly host: string | null; readonly port: number | null; readonly pid: number | null }, hostId: string, projects: number): Promise<string | null> {
+  if (!status.host || !status.port || !status.pid) return "the service did not report its address and process";
+  try {
+    const res = await fetch(`${serviceUrl(status.host, status.port)}/api/service-check`, { signal: AbortSignal.timeout(30_000 * (projects + 2)) });
+    if (!res.ok) return `the service answered HTTP ${res.status}`;
+    const check = ServiceCheck.parse(await res.json());
+    if (check.pid !== status.pid) return `${status.host}:${status.port} is answered by another process (${check.pid}), not the installed service (${status.pid})`;
+    return check.hostId !== hostId ? "the service checked a different machine" : check.error;
+  } catch (error) { return (error as Error).message; }
+}
+
 const flagVal = (args: string[], flag: string) => { const idx = args.indexOf(flag); return idx >= 0 ? args[idx + 1] : undefined; };
 
 async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
@@ -81,9 +96,14 @@ async function main(): Promise<void> {
     const sub = args[1] ?? "status", fleetHome = resolveFleetHome();
     if (sub === "logs") { const raw = flagVal(args, "--lines") ?? flagVal(args, "-n"); return showDaemonLogs(fleetHome, { lines: raw ? Number(raw) || 100 : 100, follow: args.includes("--follow") || args.includes("-f") }); }
     if (sub === "install") {
-      const cfg = new ConfigStore(fleetHome).get(), port = Number(flagVal(args, "--port") ?? cfg.port), host = flagVal(args, "--host") ?? cfg.host;
+      const store = new ConfigStore(fleetHome), cfg = store.get(), port = Number(flagVal(args, "--port") ?? cfg.port), host = flagVal(args, "--host") ?? cfg.host;
       if (!Number.isInteger(port) || port < 1 || port > 65535) { console.error(`Invalid port: ${port}`); process.exit(1); }
-      const status = await installDaemon({ fleetHome, host, port }); console.log(JSON.stringify(status, null, 2)); if (!status.healthy) process.exitCode = 1; return;
+      await machineReview(store, store.getLocalHost(), true);
+      const status = await installDaemon({ fleetHome, host, port }); console.log(JSON.stringify(status, null, 2));
+      if (!status.healthy) { process.exitCode = 1; return; }
+      const failure = await installedReviewFailure(status, store.getLocalHost().id, store.get().repos.length);
+      if (failure) { console.error(`Fleet is installed but its service cannot run local review: ${failure}`); process.exitCode = 1; }
+      return;
     }
     const actions: Record<string, () => Promise<{ healthy: boolean }>> = { status: () => getDaemonStatus(fleetHome), start: () => startDaemon(fleetHome), stop: () => stopDaemon(fleetHome), restart: () => restartDaemon(fleetHome), uninstall: () => uninstallDaemon(fleetHome) };
     const fn = actions[sub]; if (!fn) { console.error("Usage: fleet daemon install [--host H] [--port P] | status | start | stop | restart | logs [-f] | uninstall"); process.exit(1); }
@@ -104,9 +124,12 @@ async function main(): Promise<void> {
       const sub = args[1] ?? "list";
       if (sub === "list") console.log(JSON.stringify({ hosts: runtime.configStore.get().hosts }, null, 2));
       else if (sub === "discover") console.log(JSON.stringify({ peers: runtime.discoverPeers() }, null, 2));
-      else if (sub === "add" && args[2]) console.log(JSON.stringify(await runtime.addAndBootstrapHost({ sshTarget: args[2] }), null, 2));
-      else if (sub === "probe" && args[2]) console.log(JSON.stringify(await runtime.probeHostById(args[2]), null, 2));
-      else if (sub === "bootstrap" && args[2]) console.log(JSON.stringify(await runtime.bootstrapHostById(args[2]), null, 2));
+      else if (args[2] && ["add", "probe", "bootstrap"].includes(sub)) {
+        const result = sub === "add" ? await runtime.addAndBootstrapHost({ sshTarget: args[2] }) : await runtime.probeHostById(args[2], sub === "bootstrap");
+        const probe = "probe" in result ? result.probe : result;
+        console.log(JSON.stringify(result, null, 2));
+        if (!probe.reachable || probe.error) process.exitCode = 1;
+      }
       else { console.error("Usage: fleet host list | discover | add <ssh-target> | probe <id> | bootstrap <id>"); process.exitCode = 1; }
     } else if (cmd === "doctor") {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.runDiagnostics({ probeRemoteHosts: true })]);

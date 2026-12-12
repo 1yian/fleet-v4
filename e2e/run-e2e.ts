@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { skillsFor } from "../src/axi/skills.ts";
@@ -9,6 +9,7 @@ import { MateTurns } from "../src/harness/turnState.ts";
 import { shellQuote } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
+import { installReviewFixture } from "../test-support/reviewFixture.ts";
 import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders, isMultiplyTask } from "./fauxModels.ts";
 import { verifyBashPolicy } from "./bash-policy.ts";
@@ -74,14 +75,14 @@ async function verifyFluidPlacement() {
     return new Response("ok");
   } });
   const handoffUrl = `http://127.0.0.1:${handoffGate.port}`;
-  writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\ncase "$1" in *before-upload.txt*) curl -fsS ${handoffUrl}/upload >/dev/null || exit 1 ;; esac\nexec /bin/sh -c "$1"\n`);
+  writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\ncase "$1" in *before-upload.txt*) curl -fsS ${handoffUrl}/upload >/dev/null || exit 1 ;; esac\nexport REVIEW_HOME=${shellQuote(remote)}\nexec /bin/sh -c "$1"\n`);
   chmodSync(join(bin, "ssh"), 0o755); process.env["PATH"] = `${bin}:${prevPath}`;
   const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), gateHits = 0;
   const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { gateHits++; entered.resolve(); await release.promise; return new Response("ok"); } });
   let restarted: Awaited<ReturnType<typeof createFleetInstance>> | null = null, restartedServer: ReturnType<typeof startFleetHttpServer> | null = null;
-  let nextPlacement = "", remotePrompt = "", remoteZoom = "";
+  let nextPlacement = "", remotePrompt = "", remoteZoom = "", movedCheck = "";
   const originalHandoff = "Remote handoff before upload", correctedHandoff = "Use the corrected remote handoff instead", lateReply = "Keep this running-card note on the card";
   try {
     installFauxE2eProviders(runtime.router.models, {
@@ -101,7 +102,7 @@ async function verifyFluidPlacement() {
         if (user.includes("Hold tool across offline restart") && tools === 0)
           return fauxAssistantMessage([fauxToolCall("bash", { command: `echo offline-edit >> README.md && curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
         if (user.includes("Card #") && tools === 0)
-          return fauxAssistantMessage([fauxToolCall("bash", { command: `test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && echo ok > done.txt && ${workerCommit} && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
+          return fauxAssistantMessage([fauxToolCall("bash", { command: `${user.includes("Moved checkpoint recovery") ? movedCheck : ""}test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && git rev-parse --abbrev-ref HEAD > done.txt && ${workerCommit} && no-mistakes axi run --intent fixture && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
       },
     });
     const prevDecide = runtime.decisions.decide.bind(runtime.decisions);
@@ -141,15 +142,76 @@ async function verifyFluidPlacement() {
     console.log("PASS: Jev routes ordinary, visual, trivial and hard cards to default, visual, quick and deep; low confidence uses default; fleet models lists Visual & Background.");
     assert(parent.host === local.id && parent.state === "held", `Offline peer received work or report failed: host=${parent.host} state=${parent.state}`);
     const parentHead = fixture.git(parent.worktreePath!, "rev-parse", "HEAD");
+    const moved = await runPlaced("Moved checkpoint recovery"), movedPath = moved.worktreePath!, movedBranch = moved.branchName!;
+    writeFileSync(join(movedPath, "wip.txt"), "checkpoint only\n");
+    fixture.git(movedPath, "add", "-A"); fixture.git(movedPath, "commit", "-qm", `WIP: checkpoint ${movedBranch}`);
+    const wip = fixture.git(movedPath, "rev-parse", "HEAD");
+    fixture.git(repo.path, "update-ref", `refs/fleet-managed/${moved.id}`, wip);
+    fixture.git(repo.path, "worktree", "remove", "--force", movedPath);
+    fixture.git(repo.path, "branch", "-f", movedBranch, `${wip}~1`);
+    runtime.cards.updateExecution(moved.id, { conversationId: null });
+    movedCheck = `test "$(git -C ${shellQuote(repo.path)} rev-parse refs/fleet-managed/${moved.id})" = ${shellQuote(wip)} && test -f wip.txt && git status --porcelain | grep -q wip.txt && touch moved-ok.txt && `;
+    runtime.cards.queue(moved.id);
+    const reclaimed = runtime.cards.claimCard(moved.id);
+    assert(reclaimed, "Moved card could not be claimed");
+    await runtime.runWorkerCard(reclaimed);
+    const recovered = runtime.cards.get(moved.id)!;
+    movedCheck = "";
+    assert(recovered.state === "held" && !!recovered.worktreePath && readFileSync(join(recovered.worktreePath, "wip.txt"), "utf8") === "checkpoint only\n" && existsSync(join(recovered.worktreePath, "moved-ok.txt")), `Moved card did not recover its checkpoint-only edit: state=${recovered.state}`);
+    console.log("PASS: A moved card keeps its WIP checkpoint snapshot until the restored worktree is published, and the edit survives the handoff.");
+    const surviving = await runPlaced("Surviving branch recovery");
+    writeFileSync(join(surviving.worktreePath!, "branch-only.txt"), "kept\n");
+    fixture.git(surviving.worktreePath!, "add", "-A"); fixture.git(surviving.worktreePath!, "commit", "-qm", "branch only work");
+    fixture.git(repo.path, "worktree", "remove", "--force", surviving.worktreePath!);
+    try { fixture.git(repo.path, "update-ref", "-d", `refs/fleet-managed/${surviving.id}`); } catch {}
+    runtime.cards.updateExecution(surviving.id, { conversationId: null });
+    runtime.cards.queue(surviving.id);
+    const resurrected = runtime.cards.claimCard(surviving.id);
+    assert(resurrected, "Surviving-branch card could not be claimed");
+    await runtime.runWorkerCard(resurrected);
+    const survived = runtime.cards.get(surviving.id)!;
+    assert(survived.state === "held" && !!survived.worktreePath && readFileSync(join(survived.worktreePath, "branch-only.txt"), "utf8") === "kept\n", `A missing worktree with no snapshot did not recover its branch-only commit: state=${survived.state}`);
+    console.log("PASS: A missing local worktree with no snapshot is rebuilt from its surviving branch.");
+    const lost = await runPlaced("Lost recovery sources"), lostPath = lost.worktreePath!;
+    fixture.git(repo.path, "worktree", "remove", "--force", lostPath);
+    fixture.git(repo.path, "branch", "-D", lost.branchName!);
+    try { fixture.git(repo.path, "update-ref", "-d", `refs/fleet-managed/${lost.id}`); } catch {}
+    runtime.cards.updateExecution(lost.id, { conversationId: null });
+    runtime.cards.queue(lost.id);
+    const lostClaim = runtime.cards.claimCard(lost.id);
+    assert(lostClaim, "Lost-source card could not be claimed");
+    await runtime.runWorkerCard(lostClaim);
+    const abandoned = runtime.cards.get(lost.id)!;
+    assert(abandoned.state !== "held" && !existsSync(lostPath), `A card with no branch and no checkpoint started from the base: state=${abandoned.state}`);
+    runtime.cards.cancelCard(lost.id, "done", "captain");
+    console.log("PASS: A card that lost both its branch and its checkpoint does not restart from the base.");
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remote, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     const boot = await runtime.bootstrapHostById("peer");
+    assert(!boot.error, boot.error ?? "Review bootstrap failed");
     assert(boot.reachable && boot.shimsInstalled, `Peer bootstrap failed: ${JSON.stringify(boot)}`);
+    const reviewRoot = join(remote, "review-fixture"), unready = join(reviewRoot, "missing-agent");
+    mkdirSync(reviewRoot, { recursive: true }); writeFileSync(unready, "");
+    nextPlacement = "peer";
+    const skipped = await runPlaced("Peer without a runnable reviewer");
+    const skippedHead = fixture.git(skipped.worktreePath!, "rev-parse", "HEAD"), skippedReport = runtime.cards.listEntries(skipped.id).findLast((entry) => readReport(entry)?.status === "done");
+    assert(skipped.host === local.id && skipped.state === "held" && !skipped.worktreePath!.startsWith(`${remote}/`) && skippedReport?.text === "ready" && readReport(skippedReport)?.commit === skippedHead, `Review-unready peer was not excluded or the local worker did not report done: host=${skipped.host} state=${skipped.state}`);
+    rmSync(unready); runtime.cards.cancelCard(skipped.id, "done", "captain");
     const blocker = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Busy local", body: "Busy local", host: local.id, state: "running" });
     nextPlacement = "peer";
     const child = await runPlaced("Child work", { branchFrom: parent.id });
-    assert(child.host === "peer" && child.state === "held" && child.worktreePath!.startsWith(`${remote}/`) && fixture.git(child.worktreePath!, "rev-parse", "HEAD") === parentHead, `Child did not complete and report on idle peer: host=${child.host} state=${child.state}`);
+    assert(child.host === "peer" && child.state === "held" && child.worktreePath!.startsWith(`${remote}/`) && fixture.git(child.worktreePath!, "rev-list", "--count", `${parentHead}..HEAD`) === "1", `Child did not complete and report on idle peer: host=${child.host} state=${child.state}`);
+    const gatePath = fixture.git(child.worktreePath!, "remote", "get-url", "--push", "no-mistakes");
+    const childHead = fixture.git(child.worktreePath!, "rev-parse", "HEAD");
+    assert(gatePath.startsWith(join(remote, "review-fixture") + "/") && childHead !== parentHead && fixture.git(gatePath, "rev-parse", child.branchName!) === childHead && fixture.git(gatePath, "show", `${childHead}:done.txt`) === child.branchName, "Remote worker did not send its committed implementation to review on its own machine");
+    assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === child.worktreePath, "Review did not run in the SSH worktree");
+    fixture.git(child.worktreePath!, "update-ref", "refs/remotes/no-mistakes/keep", childHead); fixture.git(child.worktreePath!, "config", "remote.no-mistakes.tagOpt", "--no-tags");
+    fixture.git(child.worktreePath!, "remote", "set-url", "no-mistakes", "ssh://other.invalid/old-gate");
+    renameSync(join(gatePath, "registered"), join(gatePath, "lost-registration"));
     runtime.cards.cancelCard(blocker.id, "done", "captain");
     const handoffCard = await runPlaced("Remote attachment handoff");
+    assert(fixture.git(child.worktreePath!, "remote", "get-url", "no-mistakes") === gatePath && readFileSync(join(gatePath, "registered"), "utf8") === "init\n", "Missing registration on the SSH replica was not repaired");
+    assert(fixture.git(child.worktreePath!, "rev-parse", "refs/remotes/no-mistakes/keep") === childHead && fixture.git(child.worktreePath!, "config", "remote.no-mistakes.tagOpt") === "--no-tags", "Repair lost unrelated state on the SSH replica remote");
+    console.log("PASS: Remote worker pushed to its machine-local review gate; inherited SSH remote and missing registration repaired.");
     assert(handoffCard.host === "peer" && handoffCard.state === "held", "Attachment scenario must start with a held remote card");
     const origin = `http://127.0.0.1:${server.port}`;
     const upload = async (name: string, text: string) => {
@@ -597,6 +659,7 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
 async function launchFastFixture() {
   const home = join(E2E_ROOT, "fixture-home"), bin = join(E2E_ROOT, "bin");
   mkdirSync(join(home, ".ssh"), { recursive: true }); mkdirSync(bin);
+  installReviewFixture(bin);
   writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Fleet E2E\n\temail = e2e@example.invalid\n");
   writeFileSync(join(home, ".ssh", "config"), "Host test-vm\n  HostName test-vm.example.invalid\n");
   writeFileSync(join(bin, "tailscale"), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ Peer: { demo: { HostName: "build-box", OS: "linux", Online: true, TailscaleIPs: ["192.0.2.10"] } } })}'\n`, { mode: 0o755 });

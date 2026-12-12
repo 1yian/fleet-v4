@@ -145,7 +145,7 @@ function MachinesSection({ data, onRefresh }: Props) {
     if (!target.trim()) return;
     setMessage(null);
     void runBusy(target, async () => {
-      try { const res = await api.saveHost({ sshTarget: target.trim(), label: customLabel?.trim() || undefined, bootstrap: true }); setSshTarget(""); setLabel(""); setMessage(res.probe.reachable ? `Connected ${res.host.label} (${res.probe.platform}, ${res.probe.cpus} cores, ${res.probe.latencyMs}ms).` : `Added ${res.host.label}, but SSH failed: ${res.probe.error ?? "unreachable"}`); }
+      try { const res = await api.saveHost({ sshTarget: target.trim(), label: customLabel?.trim() || undefined, bootstrap: true }); setSshTarget(""); setLabel(""); setMessage(res.probe.reachable && !res.probe.error ? `Connected ${res.host.label} (${res.probe.platform}, ${res.probe.cpus} cores, ${res.probe.latencyMs}ms).` : `Added ${res.host.label}, but setup failed: ${res.probe.error ?? "unreachable"}`); }
       catch (err) { setMessage(errorMessage(err)); }
     });
   };
@@ -153,10 +153,10 @@ function MachinesSection({ data, onRefresh }: Props) {
     <Notice text={message} />
     <SettingSection title="Connected machines" description="Fleet places each worker locally or over SSH.">
       {data.config.hosts.map((host) => {
-        const probe = probesById.get(host.id), tone = !probe ? "neutral" : probe.reachable ? "ok" : "danger", details = [host.sshTarget ? `ssh ${host.sshTarget}` : "Local host", ...(probe?.reachable ? [`${probe.platform}/${probe.arch}`, `${probe.cpus} cores · ${probe.memoryGb}GB`, `${probe.latencyMs}ms`] : probe?.error ? [probe.error] : [])];
+        const probe = probesById.get(host.id), tone = !probe ? "neutral" : probe.reachable && !probe.error ? "ok" : "danger", details = [host.sshTarget ? `ssh ${host.sshTarget}` : "Local host", ...(probe?.error ? [probe.error] : probe?.reachable ? [`${probe.platform}/${probe.arch}`, `${probe.cpus} cores · ${probe.memoryGb}GB`, `${probe.latencyMs}ms`] : [])];
         return <SettingRow key={host.id} label={host.label} description={details.join(" · ")}>
-          <Badge tone={tone}><StatusDot tone={tone} /> {!probe ? "Unchecked" : probe.reachable ? "Online" : "Offline"}</Badge>
-          {host.sshTarget && probe?.reachable && !probe.shimsInstalled && <Button size="xs" disabled={busyId === host.id} onClick={() => void runBusy(host.id, async () => { await api.bootstrapHost(host.id); })}>Bootstrap</Button>}
+          <Badge tone={tone}><StatusDot tone={tone} /> {!probe ? "Unchecked" : !probe.reachable ? "Offline" : probe.error ? "Setup needed" : "Online"}</Badge>
+          {probe?.reachable && (probe.error || (host.sshTarget && !probe.shimsInstalled)) && <Button size="xs" disabled={busyId === host.id} onClick={() => void runBusy(host.id, async () => { await api.bootstrapHost(host.id); })}>Bootstrap</Button>}
           <Button variant="ghost" size="xs" disabled={busyId === host.id} onClick={() => void runBusy(host.id, async () => { await api.probeHost(host.id); })}><RefreshCw className={`h-3 w-3 ${busyId === host.id ? "animate-spin" : ""}`} /> Probe</Button>
           {host.sshTarget && <Button variant="ghost" size="xs" aria-label={`Remove machine ${host.label}`} onClick={async () => { await api.deleteHost(host.id); await onRefresh(); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button>}
         </SettingRow>;

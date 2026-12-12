@@ -85,7 +85,7 @@ if (process.argv[2] === "--server") {
     } finally { await browser.close(); }
 
     if (shots) await screenshot(url, join(shots, "chat-ready.png"), 'textarea[aria-label="Message First Mate"]');
-    for (const [engine, launch] of [["chrome", () => chromium.launch({ channel: "chrome" })], ...(shots ? [["webkit", () => webkit.launch()]] as const : [])] as const) {
+    for (const [engine, launch] of [["chrome", () => chromium.launch({ channel: "chrome" })], ...(shots ? [["webkit", () => webkit.launch({ executablePath: process.env["FLEET_E2E_WEBKIT"] })]] as const : [])] as const) {
       const browser = await launch();
       try {
         for (const [layout, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]] as const) {

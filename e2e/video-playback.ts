@@ -557,7 +557,7 @@ try {
     });
     let safariEngine: Browser | undefined;
     try {
-      if (process.argv.includes("--webkit")) safariEngine = await webkit.launch();
+      if (process.argv.includes("--webkit")) safariEngine = await webkit.launch({ executablePath: process.env["FLEET_E2E_WEBKIT"] });
       await checkCanvasPlayback(browser, base, false, "silent legacy");
       await checkCanvasPlayback(browser, base, false, "responsive legacy");
       const origins = [base, `https://127.0.0.1:${tlsProxy.port}`];

@@ -161,8 +161,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["DELETE", /^\/api\/accounts\/([\w-]+)$/u, async ({ m }) => { const id = dec(m); if (!(await runtime.router.getAccountStatuses()).some((a) => a.id === id)) return notFound(); await runtime.router.accounts.delete(id); return json({ ok: true }); }],
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
+    ["GET", /^\/api\/health$/u, () => json({ ok: true })],
+    ["GET", /^\/api\/service-check$/u, async () => json(await runtime.checkLocalService())],
     ["GET", /^\/api\/bootstrap$/u, async () => {
-      const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.getLastReport() ? Promise.resolve(runtime.diagnostics.getLastReport()!) : runtime.runDiagnostics()]);
+      const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.current()]);
       const inboxNow = Date.now(), cards = runtime.cards.list(), history = runtime.getChatHistory("firstmate"), { captainDecisions } = chatDecisions(runtime, history, Math.max(0, history.length - CHAT_PAGE_SIZE), history.length, "firstmate", true);
       return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), captainDecisions, accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
     }],
@@ -350,6 +352,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     hostname, port, idleTimeout: 120, maxRequestBodySize: maxFileBytes + 65536,
     async fetch(req, listener) {
       const url = new URL(req.url), attachments = /^\/api\/attachments(?:\/([^/]+))?$/u.exec(url.pathname);
+      if (url.pathname === "/api/service-check") listener.timeout(req, 0);
       const voiceRoute = /^\/api\/voice(?:\/|$)/u.test(url.pathname);
       if (voiceRoute && req.method !== "GET") {
         const origin = req.headers.get("origin");
