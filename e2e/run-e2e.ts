@@ -23,12 +23,6 @@ const fixtureChild = process.env["FLEET_E2E_FIXTURE_CHILD"] === "1";
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const fixture = createGitFixture();
 const E2E_ROOT = fixture.root;
-if (LIVE) {
-  const tools = join(E2E_ROOT, "review-tools");
-  installReviewFixture(tools);
-  process.env.PATH = `${tools}:${process.env.PATH}`;
-  process.env.REVIEW_HOME = E2E_ROOT;
-}
 const E2E_HOME = join(E2E_ROOT, "fleet-home");
 const E2E_REPO = join(E2E_ROOT, "demo-app");
 const SHOTS_DIR = join(REPO_ROOT, "e2e", "screenshots");

@@ -48,15 +48,14 @@ export class DiagnosticsEngine {
     } catch (err) { onError?.(err instanceof Error ? err.message : String(err)); return []; }
   }
 
-  async run(opts?: { readonly probeRemoteHosts?: boolean; readonly setupRemoteReview?: boolean }): Promise<DiagnosticsReport> {
+  async run(opts?: { readonly probeRemoteHosts?: boolean; readonly setupReview?: boolean }): Promise<DiagnosticsReport> {
     const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
     const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now();
     for (const host of cfg.hosts) {
       const cached = this.hostProbes.get(host.id);
       if (opts?.probeRemoteHosts || (!host.sshTarget && (!cached || now - cached.checkedAt >= 30_000)) || (!cached && host.enabled)) {
         const connection = await probeHost(host);
-        const setup = Boolean(opts?.setupRemoteReview && host.sshTarget && host.enabled);
-        const probe = setup || opts?.probeRemoteHosts || cached?.error ? await probeReview(this.deps.configStore, host, connection, setup) : connection;
+        const probe = await probeReview(this.deps.configStore, host, connection, Boolean(opts?.setupReview && host.enabled));
         this.hostProbes.set(host.id, probe); hostProbes.push(probe);
       }
       else if (cached) hostProbes.push(cached);

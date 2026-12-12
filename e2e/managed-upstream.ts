@@ -27,9 +27,9 @@ try {
   git(live, "remote", "set-url", "--push", "no-mistakes", "ssh://elsewhere.invalid/old-gate");
   await Promise.all([fleet.bootstrapHostById(host.id), fleet.bootstrapHostById(host.id)]);
   assert.equal(git(live, "remote", "get-url", "--push", "no-mistakes"), gate);
-  assert.equal(git(live, "remote", "get-url", "--push", "prior-no-mistakes"), "ssh://elsewhere.invalid/old-gate");
+  assert.equal(git(live, "remote"), "no-mistakes\norigin");
   assert.equal(readFileSync(join(gate, "registered"), "utf8"), "init\n");
-  console.log("PASS: Concurrent setup preserved a registered gate and moved a stale push URL aside without reinitializing.");
+  console.log("PASS: Concurrent setup preserved a registered gate and replaced a stale push URL without reinitializing.");
   fixture.clone(live, replica);
   git(replica, "remote", "set-url", "--push", "origin", legacy.path);
   git(legacy.path, "config", "receive.denyCurrentBranch", "ignore");

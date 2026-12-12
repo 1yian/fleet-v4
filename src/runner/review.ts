@@ -9,7 +9,7 @@ const failures: Record<number, string> = {
   22: "The local daemon is unavailable. Check no-mistakes daemon status.",
   23: "Expected a managed Git checkout with an origin remote.",
   24: "Cannot read the local gate registration. Check no-mistakes status.",
-  25: "Cannot preserve the previous no-mistakes remote.",
+  25: "Cannot replace the conflicting no-mistakes remote.",
   26: "Local gate setup failed. Check no-mistakes init in the managed checkout.",
   27: "Check the local gate registration, post-receive hook and no-mistakes remote.",
   28: "Cannot access the local review from this branch. Check no-mistakes axi status.",
@@ -58,11 +58,7 @@ const repairGate = `
 registered=false
 if inspect; then registered=true; fi
 if [ "$registered" = false ] || ! linked; then
-  if git remote get-url no-mistakes >/dev/null 2>&1 && ! linked; then
-    old=prior-no-mistakes
-    while git remote get-url "$old" >/dev/null 2>&1; do old="$old-old"; done
-    git remote rename no-mistakes "$old" || exit 25
-  fi
+  if git remote get-url no-mistakes >/dev/null 2>&1; then git remote remove no-mistakes || exit 25; fi
   if [ "$registered" = true ]; then
     git remote add no-mistakes "$gate" || exit 26
   else
@@ -92,12 +88,16 @@ inspect && linked || exit 27
 no-mistakes axi status >/dev/null || exit 28`, worktree);
 }
 
+export const prepareHostReview = (host: HostConfig) => reviewService(host, true);
+
 export async function machineReview(store: ConfigStore, host: HostConfig, repair: boolean) {
   await reviewService(host, repair);
+  const errors: string[] = [];
   for (const repo of store.get().repos) {
     const replica = store.getHost(repo.cloneHostId ?? repo.hostId).id !== host.id;
-    if (replica || store.isManagedRepo(repo)) await reviewGate(host, store.executionRepo(repo, host.id).path, repair, replica);
+    if (replica || store.isManagedRepo(repo)) await reviewGate(host, store.executionRepo(repo, host.id).path, repair, replica).catch((error: Error) => { errors.push(error.message); });
   }
+  if (errors.length) throw Error(errors.join("; "));
 }
 
 export async function probeReview(store: ConfigStore, host: HostConfig, probe: HostProbeResult, bootstrap: boolean): Promise<HostProbeResult> {

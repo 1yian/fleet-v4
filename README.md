@@ -14,7 +14,7 @@ bun run dev        # starts Fleet server + Web App at http://127.0.0.1:4100
 
 Put `no-mistakes` and a supported review agent on the worker PATH on each machine. Check `no-mistakes doctor` for a passing gate validation and configure a Git author and committer identity. Fleet does not install credentials or change your model settings.
 
-`fleet daemon install` and `fleet up` start the local reviewer if stopped and prepare existing managed checkouts. SSH bootstrap and startup check the remote machine in its own environment. Fleet registers new managed clones and rechecks the actual execution checkout and branch before handing work to a worker, including on resume. A conflicting `no-mistakes` remote is kept under `prior-no-mistakes` (with an extra `-old` if needed), never used as a fallback. Personal checkouts are not initialized.
+`fleet daemon install` starts the local reviewer if stopped and prepares existing managed checkouts, and fails if anything is missing. `fleet up` repeats that repair at startup and reports problems in Settings without blocking the rest of Fleet. SSH bootstrap and startup check the remote machine in its own environment, and new workers are placed only on machines that pass. Fleet registers new managed clones and rechecks the actual execution checkout and branch before handing work to a worker, including on resume. A conflicting `no-mistakes` remote in a managed checkout is replaced by the local gate. Personal checkouts are not initialized.
 
 Use `fleet host probe <id>` to diagnose a machine, then `fleet host bootstrap <id>` to retry setup. A successful check verifies registration, the local gate and Git URLs, and AXI access without submitting a review. Workers still follow the review requirements in the task brief.
 

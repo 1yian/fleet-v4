@@ -8,21 +8,24 @@ import { installReviewFixture } from "../test-support/reviewFixture.ts";
 const fixture = createGitFixture(), { root, git } = fixture;
 const tools = join(root, "bin"), home = join(root, "home"), store = new ConfigStore(join(root, "fleet"));
 const review = join(home, "review-fixture"), project = store.managedRepoPath("app"), personal = join(root, "personal");
-const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({}) });
+const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), servicePort = probe.port;
+probe.stop(true);
+const shim = resolve("test-support/serviceManagerShim.ts"), servicePid = join(home, "service.pid");
 try {
   mkdirSync(tools); mkdirSync(home); mkdirSync(personal);
   fixture.init(personal); git(personal, "commit", "--allow-empty", "-qm", "initial");
   fixture.clone(personal, project);
   git(project, "remote", "add", "no-mistakes", "ssh://other.invalid/old");
   for (const [id, path] of [["app", project], ["personal", personal]] as const) store.upsertRepo({ id, name: id, hostId: "", source: personal, path, baseBranch: "main", cowPaths: [], startupScript: "" });
-  for (const bin of ["systemctl", "launchctl"]) writeFileSync(join(tools, bin), `#!/bin/sh\necho "$1" >> "$HOME/service"\n`, { mode: 0o755 });
-  const env = { HOME: home, FLEET_HOME: store.fleetHome, PATH: `${tools}:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test", GIT_COMMITTER_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_EMAIL: "test@example.invalid" };
+  for (const bin of ["systemctl", "launchctl"]) writeFileSync(join(tools, bin), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shim)} ${bin} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.invalid\n");
+  const env = { HOME: home, FLEET_HOME: store.fleetHome, PATH: `${tools}:/usr/bin:/bin` };
   const cli = async (...args: string[]) => {
     const proc = Bun.spawn([process.execPath, resolve("src/cli.ts"), ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     return { output: out + err, code };
   };
-  const install = () => cli("daemon", "install", "--port", String(server.port));
+  const install = () => cli("daemon", "install", "--port", String(servicePort));
   const path = env.PATH;
   env.PATH = tools;
   const noBinary = await install();
@@ -32,7 +35,7 @@ try {
   mkdirSync(review); writeFileSync(join(review, "missing-agent"), "");
   const missing = await install();
   assert.notEqual(missing.code, 0); assert.match(missing.output, /runnable review agent/);
-  assert.equal(existsSync(join(home, "service")), false);
+  assert.equal(existsSync(servicePid), false);
   rmSync(join(review, "missing-agent"));
   const settings = join(home, ".no-mistakes", "config.yaml");
   mkdirSync(join(home, ".no-mistakes")); writeFileSync(settings, "agent: pi\n");
@@ -40,15 +43,20 @@ try {
     const result = await install();
     assert.equal(result.code, 0, result.output);
     assert.equal(JSON.parse(result.output).healthy, true);
+    const bootstrap = await (await fetch(`http://127.0.0.1:${servicePort}/api/bootstrap`)).json() as { diagnostics: { hosts: { hostId: string; reachable: boolean; error?: string }[] } };
+    const local = bootstrap.diagnostics.hosts.find((h) => h.hostId === store.getLocalHost().id);
+    assert.ok(local?.reachable && !local.error, `Installed Fleet service reports local review as unavailable: ${local?.error}`);
   }
-  assert.ok(existsSync(join(home, "service")));
+  assert.ok(existsSync(servicePid));
+  const stopService = () => { try { process.kill(Number(readFileSync(servicePid, "utf8")), "SIGTERM"); } catch {} };
+  stopService();
   const gate = git(project, "remote", "get-url", "no-mistakes");
   assert.ok(gate.startsWith(`${review}/`));
   assert.equal(readFileSync(join(gate, "registered"), "utf8"), "init\n");
   assert.equal(readFileSync(join(review, "running"), "utf8"), "start\n");
   assert.equal(readFileSync(settings, "utf8"), "agent: pi\n");
   assert.equal(git(personal, "remote"), "");
-  assert.equal(git(project, "remote", "get-url", "prior-no-mistakes"), "ssh://other.invalid/old");
+  assert.equal(git(project, "remote"), "no-mistakes\norigin");
   rmSync(join(gate, "registered"));
   const id = store.getLocalHost().id;
   const probe = await cli("host", "probe", id);
@@ -60,4 +68,7 @@ try {
   const unavailable = await install();
   assert.notEqual(unavailable.code, 0); assert.match(unavailable.output, /no-mistakes axi status/);
   console.log("PASS: Fleet install, rerun and bootstrap repair local review without changing personal repos or settings; missing CLI, missing agent and unreachable AXI fail visibly.");
-} finally { server.stop(true); fixture.close(); }
+} finally {
+  try { process.kill(Number(readFileSync(servicePid, "utf8")), "SIGKILL"); } catch {}
+  fixture.close();
+}

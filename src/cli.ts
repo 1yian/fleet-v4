@@ -52,7 +52,6 @@ export async function serveFleet(fleetHome: string, host: string, port: number, 
     };
     process.on("SIGINT", () => void shutdown(false)); process.on("SIGTERM", () => void shutdown(true)); process.on("exit", () => releaseLock());
     const instance = runtime;
-    await machineReview(instance.configStore, instance.configStore.getLocalHost(), true);
     await instance.start(() => { server = startFleetHttpServer(instance, { host, port }); console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${fleetHome})`); });
   } catch (err) { await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err; }
 }
