@@ -15,7 +15,7 @@ import { usePresence } from "./ui.tsx";
 interface Props {
   card: Card; embedded?: boolean; resolved?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
-  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<void>;
+  onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   onOpenCard?: (cardId: string) => void;
   hidden?: boolean;
   deferBusy?: boolean;
@@ -38,13 +38,21 @@ export function DecisionCardSurface({ card, embedded, resolved, onResolve, onSno
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false);
   const [secretValue, setSecretValue] = useState(""), [secretError, setSecretError] = useState<string | null>(null);
   const formEdits = useMemo(() => formEditValues(draft.edits), [draft.edits]);
-  const formState = useMemo(() => ({ ...card.cardUi?.uiState, ...formEdits }), [card.cardUi?.uiState, formEdits]);
+  const formState = useMemo(() => ({
+    ...card.cardUi?.uiState,
+    ...Object.fromEntries(Object.entries(draft.saved ?? {}).filter(([, saved]) => saved.at > card.updatedAt).map(([key, saved]) => [key, saved.value])),
+    ...formEdits,
+  }), [card.cardUi?.uiState, card.updatedAt, draft.saved, formEdits]);
   const editForm = (patch: Record<string, unknown>) => {
     const id = nextFormEditId();
     composer.patch((d) => ({ edits: { ...d.edits, ...Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, { value, id }])) } }));
-    void composer.enqueue(() => onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined)).then(() => composer.patch((d) => {
+    void composer.enqueue(() => onUiStateChange(card.id, patch, isCaptainHeld ? card.cardUi?.promptId : undefined)).then((saved) => composer.patch((d) => {
+      const acknowledged = Object.entries(d.edits ?? {}).filter(([key, edit]) => key in patch && edit.id === id);
       const outstanding = Object.fromEntries(Object.entries(d.edits ?? {}).filter(([key, edit]) => !(key in patch) || edit.id !== id));
-      return { edits: Object.keys(outstanding).length ? outstanding : undefined };
+      return {
+        edits: Object.keys(outstanding).length ? outstanding : undefined,
+        ...(saved ? { saved: { ...d.saved, ...Object.fromEntries(acknowledged.map(([key, edit]) => [key, { value: edit.value, at: saved.updatedAt }])) } } : {}),
+      };
     }), () => {});
   };
   const review = useReview(card.cardUi?.canvas, { pins: draft.pins ?? [], onChange: (next) => composer.patch(() => ({ pins: next.length ? next : undefined })) });

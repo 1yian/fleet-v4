@@ -17,7 +17,7 @@ interface Props {
   onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
-  onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<void>;
+  onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   onOpenCard: (cardId: string) => void;
   onOpenFleetSetup: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
   onRefresh: () => Promise<void>;

@@ -7,7 +7,7 @@ export const nextFormEditId = () => ++formEditId;
 export const formEditValues = (edits: Draft["edits"]): Record<string, unknown> => Object.fromEntries(Object.entries(edits ?? {}).map(([key, edit]) => [key, edit.value]));
 const saveChains = new Map<string, Promise<unknown>>();
 export type DraftKey = `${"chat" | "card"}:${string}`;
-type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string; pins?: CanvasAnnotation[]; edits?: Record<string, { readonly value: unknown; readonly id: number }> };
+type Draft = { readonly text: string; files?: Attachment[]; uploading?: number; error?: string; pins?: CanvasAnnotation[]; edits?: Record<string, { readonly value: unknown; readonly id: number }>; saved?: Record<string, { readonly value: unknown; readonly at: number }> };
 type Entry = { draft: Draft; timer?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
 const storageKey = (key: DraftKey) => `fleet-composer-draft:${key}`;
 const storageKinds = ["sessionStorage", "localStorage"] as const;

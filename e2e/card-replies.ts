@@ -736,6 +736,34 @@ try {
   assert.equal(fixture.runtime.cards.get(orderCard.id)?.cardUi?.uiState["$target"], "staging", "An older delayed save cannot commit after a newer edit");
   await page.clickText("main article button", orderLabel);
   await waitUntil(() => deliveredState(orderCard.id, "staging"), "The newest edit is the one delivered");
+  const lagTitle = "Confirm the lagging target", lagLabel = "Confirm lagging";
+  const lagCard = fixture.runtime.cards.create({ mate: "firstmate", title: lagTitle, body: "Confirm the lagging target.", state: "held", holder: "captain", cardUi: targetUi(lagLabel) });
+  await openDetail(lagTitle, lagLabel);
+  await page.eval(`(() => {
+    window.nativeFetch ??= window.fetch;
+    const send = window.nativeFetch;
+    window.heldReads = [];
+    window.fetch = (url, init) => {
+      const path = new URL(String(url), location.href).pathname, parts = path.split("/");
+      const read = (!init || !init.method || init.method === "GET") && (path === "/api/bootstrap" || (parts[2] === "cards" && (parts.length === 4 || (parts.length === 5 && parts[4] === "summary"))));
+      return read ? new Promise((resolve) => { window.heldReads.push(() => send(url, init).then(resolve)); }) : send(url, init);
+    };
+  })()`);
+  const targetIsActive = (label: string) => page!.eval<boolean>(`Array.from(document.querySelectorAll("main article button")).find((b) => b.innerText.trim() === ${JSON.stringify(label)})?.className.includes("bg-[var(--bg-segment-thumb)]") ?? false`);
+  await page.clickText("main article button", "production");
+  await waitUntil(() => fixture!.runtime.cards.get(lagCard.id)?.cardUi?.uiState["$target"] === "production", "The lagging card's save reaches the card");
+  await Bun.sleep(600);
+  assert.equal(await targetIsActive("production"), true, "The saved value stays visible while the card refresh is delayed");
+  await page.eval(`window.heldReads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
+  await page.clickText("main article button", lagLabel);
+  await waitUntil(() => deliveredState(lagCard.id, "production"), "The visible saved value is the delivered value");
+  const longTitle = "Confirm the long question", longLabel = "Confirm long", longTail = "Tail condition: staging only.";
+  const longCard = fixture.runtime.cards.create({ mate: "firstmate", title: longTitle, body: "Confirm the long question.", state: "held", holder: "captain", cardUi: {
+    summary: `${"Background detail. ".repeat(150)}${longTail}`,
+    actions: [{ id: "confirm", label: longLabel, effect: "approve", style: "primary", isDefault: true, declines: false }], uiState: {},
+  } });
+  assert.equal((await resolveCard(longCard.id, { promptId: longCard.cardUi?.promptId, actionId: "confirm" })).status, 200);
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${longCard.id} `) && text.includes(longTail)), "The whole displayed question reaches First Mate");
   const uploadTitle = "Confirm the upload target", uploadLabel = "Confirm upload", uploadNote = "Keep this note while the file uploads.";
   const uploadCard = fixture.runtime.cards.create({ mate: "firstmate", title: uploadTitle, body: "Confirm the upload target.", state: "held", holder: "captain", cardUi: targetUi(uploadLabel) });
   await openDetail(uploadTitle, uploadLabel);
