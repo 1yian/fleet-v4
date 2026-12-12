@@ -268,14 +268,14 @@ exec /bin/sh -c "$2"
 `, { mode: 0o755 });
     process.env["PATH"] = `${bin}:${path}`;
     try {
-      const { repo: fleet } = await app.runtime.addOrCloneRepo({ id: "fleet-v4", source });
+      const { repo: fleet } = await app.runtime.addOrCloneRepo({ id: "release-service", source });
       const { repo: other } = await app.runtime.addOrCloneRepo({ id: "replica-release", source });
       fixture.git(source, "switch", "-c", "publisher");
       for (const project of [fleet, other]) {
         const hooks = join(project.path, ".git", "hooks");
         fixture.git(project.path, "config", "core.hooksPath", hooks);
         writeFileSync(join(hooks, "post-merge"), `#!/bin/sh\ngit rev-parse HEAD > ${shellQuote(`${deployedFile}.new`)} && mv ${shellQuote(`${deployedFile}.new`)} ${shellQuote(deployedFile)}\n`, { mode: 0o755 });
-        await mate("setup", "update-repo", "--id", project.id, "--deploy", JSON.stringify({ liveVersion: `cat ${shellQuote(deployedFile)}`, health: "test -s releases", smoke: "test -z \"$(git status --porcelain)\"" }));
+        await mate("setup", "update-repo", "--id", project.id, "--deploy", JSON.stringify({ liveVersion: `cat ${shellQuote(deployedFile)}`, health: "test -s releases", smoke: "test -z \"$(git status --porcelain)\"", ...(project === fleet ? { refreshOnMerge: true } : {}) }));
       }
 
       const legacy = app.runtime.cards.create({ title: "Legacy release", body: "Finish a pre-watch release", project: fleet.id, mate: "firstmate", state: "queued" });
@@ -373,7 +373,7 @@ done
           assert.match(landed.watch?.evidence ?? "", /Smoke ok/u);
         }
       }
-      console.log("PASS: Approved P620 Fleet merge deploys without a Maverick task; legacy and other projects do not trigger it. Dirty and switched checkouts, and a failed fetch after push, leave the release unchanged.");
+      console.log("PASS: An opted-in P620 merge deploys without a Maverick task, regardless of the project name; legacy and watch-only projects do not trigger it. Dirty and switched checkouts, and a failed fetch after push, leave the release unchanged.");
     } finally { process.env["PATH"] = path; }
   } finally { await app.stop(); fixture.close(); }
 }

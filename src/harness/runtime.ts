@@ -580,7 +580,7 @@ export class FleetRuntime {
         if (!result) return fail(`Card ${p.cardId} is no longer running for this worker.`);
         const { card, unlocked, startedDeployWatch } = result;
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
-        if (startedDeployWatch && repo?.id === "fleet-v4" && repo.baseBranch === "main" && this.configStore.isManagedRepo(repo)) {
+        if (startedDeployWatch && repo?.deploy?.refreshOnMerge && this.configStore.isManagedRepo(repo)) {
           const refresh = fetchOriginBase(repo, this.homeHost(repo), true).then((result) => {
             if (!result.ok) throw new Error(result.reason);
           }).catch((err: unknown) => {

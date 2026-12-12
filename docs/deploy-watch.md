@@ -18,14 +18,18 @@ After the target lands, a health, smoke, or version failure wakes the same worke
 
 Only the owning mate may pass `--approve` on `fleet return <id>`. Escalated `ready-to-merge` or `regressed` cards stay approvable by the owning mate after being returned (using the current worker epoch's latest report, never stale reports from earlier attempts). Active merge approvals survive automatic worker retries and restarts, and clear on `merged` or any hold (including a fresh `ready-to-merge`).
 
+## Refresh the managed checkout on merge
+
+Set `refreshOnMerge: true` in a project's `deploy` settings when advancing its managed checkout should trigger deployment. It is off by default, so existing watches remain read-only unless you opt in.
+
+When an approved `merged` report starts a deployment watch, Fleet acknowledges the report without waiting for Git. It makes one attempt to fetch the configured base branch from `origin` and fast-forward the managed checkout on the clone host, even when the worker ran on a replica. After fetching, it rechecks that the checkout is clean and on the base branch in the same host command as the fast-forward. If the update fails, Fleet records the reason on the card for manual recovery. Resuming the watch does not retry the update. Merges made outside Fleet do not send a worker report and are not covered by this trigger.
+
 ## Fleet on maverick
 
-When an approved `merged` report starts a deployment watch for the managed `fleet-v4` project with `main` as its base, Fleet acknowledges the report without waiting for Git. It makes one attempt to fetch `origin/main` and fast-forward the checkout on the clone host, even when the worker ran on a replica. After fetching, it rechecks that the checkout is clean and on `main` in the same host command as the fast-forward. If the update fails, Fleet records the reason on the card for manual recovery. Resuming the watch does not retry the update.
-
-After the new server is live, apply the checked-in project settings with:
+After the new server is live, apply the checked-in project settings to opt in:
 
 ```sh
 fleet setup update-repo --id fleet-v4 --deploy "$(cat docs/fleet-v4-maverick-deploy.json)"
 ```
 
-This reads the last successful restart SHA, checks Fleet's own bootstrap endpoint and the web shell, and surfaces errors or rollbacks since the last restart. The watch checks do not pull, build, restart or revert Fleet. The existing deploy agent handles deployment when the managed checkout advances. Merges made outside Fleet do not send a worker report and are not covered by this trigger. No change is needed for Cleo.
+This reads the last successful restart SHA, checks Fleet's own bootstrap endpoint and the web shell, and surfaces errors or rollbacks since the last restart. The watch checks do not pull, build, restart or revert Fleet. The existing deploy agent handles deployment when the managed checkout advances. No change is needed for Cleo.

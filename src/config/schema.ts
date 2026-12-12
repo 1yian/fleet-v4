@@ -3,6 +3,7 @@ import { z } from "zod";
 export const DeploySchema = z.object({
   liveVersion: z.string().trim().min(1), smoke: z.string().trim().min(1), health: z.string().trim().min(1),
   windowMinutes: z.number().positive().default(30), timeoutMinutes: z.number().positive().default(30),
+  refreshOnMerge: z.boolean().optional(),
 });
 export type DeployConfig = z.infer<typeof DeploySchema>;
 
