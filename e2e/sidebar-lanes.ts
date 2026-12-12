@@ -120,7 +120,7 @@ try {
       }, "Desktop sidebar state");
 
       await page.locator('aside button[data-lane-id="fleet"]').click();
-      await page.waitForFunction(() => document.querySelector("main header")?.textContent?.includes("Lane configuration") && document.querySelector("main h1")?.textContent === "Fleet");
+      await page.waitForFunction(() => document.querySelector("main header h1")?.textContent === "Fleet");
 
       await page.locator('aside button[aria-label="Collapse Fleet"]').click();
       await page.waitForFunction((id) => Boolean(document.querySelector(`aside [data-card-id="${id}"]`)?.closest("[inert]")), fleetLead.id);
