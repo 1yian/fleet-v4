@@ -27,6 +27,9 @@ export class DiagnosticsEngine {
   private lastReport: DiagnosticsReport | null = null;
   private generation = 0;
   private reportGeneration = 0;
+  private clock = 0;
+  private reportWrittenAt = 0;
+  private readonly probeWrittenAt = new Map<string, number>();
 
   constructor(private readonly deps: { readonly configStore: ConfigStore; readonly router: ModelRouter; readonly decisions: DecisionLayer; readonly secretStore: SecretStore; readonly cards: CardStore; readonly peerDiscovery?: PeerDiscovery }) {}
 
@@ -34,7 +37,7 @@ export class DiagnosticsEngine {
   private addr() { const cfg = this.deps.configStore.get(); return { host: this.serverAddress?.host ?? cfg.host, port: this.serverAddress?.port ?? cfg.port }; }
   getLocalApiUrl() { const { host, port } = this.addr(); return `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`; }
   getRemoteApiUrl() { const { host, port } = this.addr(), ts = getLocalTailscaleInfo(); return (host === "0.0.0.0" || host === ts.ip) && ts.ip ? `http://${ts.ip}:${port}` : host !== "127.0.0.1" && host !== "localhost" && host !== "0.0.0.0" ? `http://${host}:${port}` : `http://127.0.0.1:${port}`; }
-  recordHostProbe(probe: HostProbeResult) { this.hostProbes.set(probe.hostId, probe); this.generation++; }
+  recordHostProbe(probe: HostProbeResult) { this.hostProbes.set(probe.hostId, probe); this.probeWrittenAt.set(probe.hostId, ++this.clock); this.generation++; }
   getCachedHostProbes = () => [...this.hostProbes.values()];
   current = (): Promise<DiagnosticsReport> => { const last = this.lastReport; return last && this.reportGeneration === this.generation && Date.now() - last.checkedAt < 30_000 ? Promise.resolve(last) : this.run(); };
 
@@ -51,14 +54,16 @@ export class DiagnosticsEngine {
   }
 
   async run(opts?: { readonly probeRemoteHosts?: boolean; readonly setupReview?: boolean }): Promise<DiagnosticsReport> {
-    const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
-    const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now(), generation = this.generation, probedAt: number[] = [now];
+    const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), generation = this.generation, sweep = ++this.clock, [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
+    const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now(), probedAt: number[] = [now];
     for (const host of cfg.hosts) {
       const cached = this.hostProbes.get(host.id);
       if (opts?.probeRemoteHosts || ((!host.sshTarget || host.enabled) && (!cached || now - cached.checkedAt >= 30_000))) {
         const connection = await probeHost(host);
         const probe = await probeReview(this.deps.configStore, host, connection, Boolean(opts?.setupReview && host.enabled));
-        this.hostProbes.set(host.id, probe); hostProbes.push(probe); probedAt.push(probe.checkedAt);
+        const current = sweep > (this.probeWrittenAt.get(host.id) ?? 0) ? probe : this.hostProbes.get(host.id) ?? probe;
+        if (current === probe) { this.hostProbes.set(host.id, probe); this.probeWrittenAt.set(host.id, sweep); }
+        hostProbes.push(current); probedAt.push(current.checkedAt);
       }
       else if (cached) { hostProbes.push(cached); if (!host.sshTarget || host.enabled) probedAt.push(cached.checkedAt); }
     }
@@ -93,13 +98,14 @@ export class DiagnosticsEngine {
       { id: "repo", label: "First project cloned into Fleet", done: repoHealths.some((r) => r.cloneExists), detail: repoHealths.length ? `${repoHealths.length} project(s) configured` : "No projects yet" },
       { id: "work", label: "First task dispatched", done: cardCount > 0, detail: cardCount ? `${cardCount} card(s)` : "Ask First Mate to build or fix something" },
     ];
-    this.reportGeneration = generation;
-    return (this.lastReport = {
+    const report: DiagnosticsReport = {
       overallStatus: issues.some((i) => i.severity === "error") ? "degraded" : !repoHealths.length || !healthyAccounts.length ? "needs_setup" : "healthy",
       server: { running: this.serverAddress !== null, url: `http://${bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost}:${bindPort}`, tailscaleUrl: this.serverAddress && (bindHost === "0.0.0.0" || bindHost === ts.ip) && ts.hostName ? `http://${ts.hostName}:${bindPort}` : null, localHostId: localHost.id },
       setupProgress: { completed: steps.filter((s) => s.done).length, total: steps.length, steps },
       issues, hosts: hostProbes, discoveredPeers, repos: repoHealths, checkedAt: Math.min(...probedAt),
-    });
+    };
+    if (generation === this.generation && sweep > this.reportWrittenAt) { this.lastReport = report; this.reportGeneration = generation; this.reportWrittenAt = sweep; }
+    return report;
   }
 
   renderEcosystemSnapshot(): string {

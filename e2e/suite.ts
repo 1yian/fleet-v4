@@ -1,6 +1,7 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { webkit } from "playwright";
 import { findChromeBinary } from "./cdp.ts";
 import { installReviewFixture, installServiceManagerShims } from "../test-support/reviewFixture.ts";
 
@@ -12,6 +13,7 @@ writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Fleet E2E\n\temail = e
 const isolated = { ...process.env, HOME: home, PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" } as Record<string, string>;
 delete isolated["REVIEW_HOME"];
 try { isolated["CHROME_PATH"] = findChromeBinary(); } catch {}
+try { const executable = webkit.executablePath(); if (existsSync(executable)) isolated["FLEET_E2E_WEBKIT"] = executable; } catch {}
 try {
   for (const script of [...scripts, "e2e/run-e2e.ts"]) {
     const last = script === "e2e/run-e2e.ts";

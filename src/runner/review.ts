@@ -89,7 +89,11 @@ fi`;
 function reviewGate(host: HostConfig, path: string, repair: boolean, optional = false) {
   const check = () => reviewCommand(host, `
 p=${resolveRemotePathExpr(path)}
-${optional ? 'test -e "$p" || test -L "$p" || exit 0' : ""}
+${optional ? `if [ ! -e "$p" ] && [ ! -L "$p" ]; then
+  d=$(dirname "$p")
+  while [ ! -e "$d" ] && [ ! -L "$d" ] && [ "$d" != / ]; do d=$(dirname "$d"); done
+  [ -d "$d" ] && [ -x "$d" ] && exit 0
+fi` : ""}
 test -d "$p/.git" && ! test -L "$p" && cd "$p" && git remote get-url origin >/dev/null || exit 23
 ${inspectGate}
 ${repair ? repairGate : "inspect && linked || exit 27"}

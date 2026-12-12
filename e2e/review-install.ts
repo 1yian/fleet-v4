@@ -72,10 +72,12 @@ try {
   const stopService = () => { try { process.kill(Number(readFileSync(servicePid, "utf8")), "SIGTERM"); } catch {} };
   stopService();
   await Bun.sleep(1000);
-  writeFileSync(join(home, "shim-main-pid"), "1");
-  const mismatched = await install();
-  rmSync(join(home, "shim-main-pid"));
-  assert.notEqual(mismatched.code, 0); assert.match(mismatched.output, /answered by another process \(\d+\), not the installed service \(1\)/);
+  for (const reported of ["1", "0"]) {
+    writeFileSync(join(home, "shim-main-pid"), reported);
+    const unconfirmed = await install();
+    rmSync(join(home, "shim-main-pid"));
+    assert.notEqual(unconfirmed.code, 0, `manager reporting ${reported}`); assert.match(unconfirmed.output, /did not start at/);
+  }
   try { process.kill(Number(readFileSync(servicePid, "utf8")), "SIGKILL"); } catch {}
   await Bun.sleep(1000);
   const impostor = Bun.serve({ hostname: "127.0.0.1", port: servicePort, fetch: (req) => new URL(req.url).pathname === "/api/service-check" ? Response.json({ pid: process.pid, hostId: localId, error: null }) : Response.json({ ok: true }) });

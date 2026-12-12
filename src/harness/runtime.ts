@@ -1630,7 +1630,7 @@ export class FleetRuntime {
   }
 
   private async resumeWorkers(beforeResume?: () => void): Promise<void> {
-    const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT), restored = new Set<string>();
+    const now = Date.now(), { submissions } = await this.harness.inspect(BACKGROUND_CONTEXT), restored = new Set<string>(), resumable: { settled: Card; repo: RepoConfig; owner: HostConfig; conversationId: string; branchName: string; worktreePath: string }[] = [];
     for (let card of this.cards.listExpiredRunning(now)) {
       await this.abortWorkerConversation(card.conversationId);
       try { card = await this.settleRename(card.id) ?? card; } catch (err) { this.reportCheckpointFailure(card, err); continue; }
@@ -1653,10 +1653,7 @@ export class FleetRuntime {
         if (!settled) { await this.abortWorkerConversation(card.conversationId); this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); continue; }
         const { conversationId, branchName, worktreePath } = settled;
         if (conversationId && branchName && worktreePath && (owner.sshTarget || existsSync(worktreePath)) && await restoreCheckpointCommit(owner, worktreePath, branchName).then(() => true, () => false)) {
-          if (!await this.ensureWorkerReview(settled, repo, owner, worktreePath)) { await this.abortWorkerConversation(conversationId); continue; }
-          restored.add(card.id);
-          const skills = await provisionSkills(owner, worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
-          this.bindWorker(settled, conversationId, repo, worktreePath, branchName, skills);
+          resumable.push({ settled, repo, owner, conversationId, branchName, worktreePath });
           continue;
         }
       }
@@ -1667,6 +1664,12 @@ export class FleetRuntime {
       }
     }
     beforeResume?.();
+    for (const { settled, repo, owner, conversationId, branchName, worktreePath } of resumable) {
+      if (!await this.ensureWorkerReview(settled, repo, owner, worktreePath)) { await this.abortWorkerConversation(conversationId); continue; }
+      restored.add(settled.id);
+      const skills = await provisionSkills(owner, worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
+      this.bindWorker(settled, conversationId, repo, worktreePath, branchName, skills);
+    }
     for (const card of this.cards.list({ state: "running" })) {
       if (this.activeWorkers.has(card.id)) continue;
       const isRestored = restored.has(card.id);
@@ -1862,7 +1865,13 @@ export class FleetRuntime {
     if (!this.stopped && live && live.state !== "done" && live.state !== "canceled") this.cards.hold(card.id, card.mate, { by: "system:runner", reason: message });
   };
 
-  private placeWorker(card: Card, repo: RepoConfig): Promise<Card | null> {
+  private async readyHosts(repo: RepoConfig): Promise<HostConfig[]> {
+    const ready = await Promise.all(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => prepareHostForProject(this.configStore, repo, h).then(() => h.id, () => null)));
+    return this.configStore.get().hosts.filter((h) => h.enabled && ready.includes(h.id));
+  }
+
+  private async placeWorker(card: Card, repo: RepoConfig): Promise<Card | null> {
+    const candidates = this.cards.get(card.id)?.worktreePath ? [] : await this.readyHosts(repo);
     const run = this.placementLock.then(async (): Promise<Card | null> => {
       const live = this.cards.get(card.id);
       if (!live || live.state !== card.state || live.epoch !== card.epoch) return null;
@@ -1872,9 +1881,10 @@ export class FleetRuntime {
         const current = this.cards.get(card.id);
         return !this.stopped && current?.state === live.state && current.epoch === live.epoch ? current : null;
       }
-      const ready = (await Promise.all(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => prepareHostForProject(this.configStore, repo, h).then(() => h, () => null)))).filter((h) => h !== null);
-      const choice = await choosePlacement(live, repo, ready, () => [...this.cards.list({ state: "running" }), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
-      if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch) return null;
+      const enabled = new Map(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => [h.id, h]));
+      const eligible = candidates.flatMap((h) => enabled.get(h.id) ?? []);
+      const choice = await choosePlacement(live, repo, eligible, () => [...this.cards.list({ state: "running" }), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
+      if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch || !this.configStore.get().hosts.some((h) => h.id === choice.host && h.enabled)) return null;
       if (choice.host === live.host) return live;
       const placed = this.cards.updateExecution(card.id, { host: choice.host });
       this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });
