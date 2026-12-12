@@ -961,13 +961,14 @@ export class FleetRuntime {
       const retryPrefix = `${requestId}-ack-retry`;
       const savedAck = isDecision && resumeNote && input.awaitingReply?.startsWith(`${retryPrefix}-`) ? input.awaitingReply : undefined;
       const retryAck = async (settled: Awaited<ReturnType<typeof waitForMateInput>>) => {
-        if ((!resumeNote && !isDecision) || settled.status !== "unanswered" || settled.reason === "aborted" || this.stopped) return settled;
-        if (!isDecision) return waitForMateInput(await submitAck(`${requestId}-ack-resume-${crypto.randomUUID()}`));
+        if ((!resumeNote && !isDecision) || settled.status !== "unanswered" || this.stopped) return settled;
+        if (!isDecision) return settled.reason === "aborted" ? settled : waitForMateInput(await submitAck(`${requestId}-ack-resume-${crypto.randomUUID()}`));
         const id = `${retryPrefix}-${crypto.randomUUID()}`;
         const row = replyRow();
         if (row) this.appendChatMessage(mateId, { ...row, awaitingReply: id });
+        if (settled.reason === "aborted") throw new Error("Card acknowledgement stopped");
         const retried = await waitForMateInput(await submitAck(id));
-        if (retried.status === "unanswered" && retried.reason !== "aborted" && !this.stopped) throw new Error(`Card acknowledgement not delivered (${retried.reason})`);
+        if (retried.status === "unanswered" && !this.stopped) throw new Error(`Card acknowledgement ${retried.reason === "aborted" ? "stopped" : `not delivered (${retried.reason})`}`);
         return retried;
       };
       const submitInput = (id: string) => conv.submit({ type: "input", content: prompt, requestId: id, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake" } } as const) : {}) }, BACKGROUND_CONTEXT);

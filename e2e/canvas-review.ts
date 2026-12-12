@@ -280,12 +280,13 @@ try {
   await visualPage.getByRole("menuitem", { name: "Cancel card", exact: true }).click();
   await visualPage.locator("main header").filter({ hasText: "Canceled" }).waitFor({ state: "visible" });
   await visualPage.getByRole("button", { name: "Expand", exact: true }).click();
-  await expandedPlan.getByText("Interactive state", { exact: true }).waitFor({ state: "visible" });
-  await expandedPlan.getByText('"$rollout": "staged"', { exact: false }).waitFor({ state: "visible" });
+  await expandedPlan.getByRole("button", { name: "Close", exact: true }).waitFor({ state: "visible" });
+  assert((await expandedPlan.getByText("Interactive state", { exact: true }).count()) === 0, "A consumed decision must not keep the saved form state on the card");
+  assert((await expandedPlan.getByText('"$rollout": "staged"', { exact: false }).count()) === 0, "The saved form value must not be shown after the decision was delivered");
   assert((await expandedPlan.getByRole("switch", { name: "Annotate", exact: true }).count()) === 0, "Canceled cards must not offer annotation capture");
   assert((await expandedPlan.getByRole("textbox", { name: "Overall feedback note" }).count()) === 0, "Canceled cards must not offer a feedback form");
   await expandedPlan.getByRole("button", { name: "Close", exact: true }).click();
-  console.log("PASS: Expanded canceled cards display saved interactive state without annotation or feedback controls.");
+  console.log("PASS: Expanded canceled cards hide consumed form state and offer no annotation or feedback controls.");
 
   const workerCard = runtime.cards.create({ mate: "firstmate", title: "Crewmate Visual Plan", body: "Design sidebar layout", project: "demo" });
   const claimed = runtime.cards.claimCard(workerCard.id)!;

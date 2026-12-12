@@ -465,7 +465,7 @@ export class CardStore {
 
   recordCaptainDecision(card: Card, input: { readonly text: string; readonly meta: Record<string, unknown>; readonly repeatQuestion?: RepeatQuestion }, uiState: Record<string, unknown>): Entry {
     return this.db.transaction(() => {
-      this.updateCardUi(card.id, { actions: [], todo: undefined, uiState });
+      this.updateCardUi(card.id, { actions: [], todo: undefined, uiState: {} });
       this.hold(card.id, "firstmate", { by: "captain", initiatedBy: "firstmate" });
       const entry = this.addEntry(card.id, { by: "captain", kind: "decision", ...input }, null);
       this.db.query("UPDATE entries SET pending_decision_delivery = 1, decision_state_json = ? WHERE id = ?").run(Object.keys(uiState).length ? JSON.stringify(uiState) : null, entry.id);

@@ -6,7 +6,7 @@ import { api } from "../api.ts";
 import { publishStream } from "../liveStream.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { ChatView } from "./ChatView.tsx";
-import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
+import { DecisionCardSurface, decisionDraftKey } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
 
@@ -288,7 +288,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       mateId={card.id}
       mateName={card.id}
       streamKey={streamKey}
-      composerKey={`card:${card.id}${promptId ? `:${promptId}` : ""}`}
+      composerKey={isCaptainHeld ? decisionDraftKey(card) : `card:${card.id}`}
       composerLabel={isCaptainHeld ? "Send decision to First Mate" : undefined}
       messages={messages}
       inlineItems={inlineItems}

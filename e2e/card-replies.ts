@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import type { ChatMessage } from "../src/harness/runtime.ts";
+import type { Card } from "../src/board/types.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
@@ -42,7 +43,8 @@ const dependencyTitle = "Choose a region for the dependent rollout", dependencyC
 const dependentTitle = "Rollout waiting for a region", dependentAck = "Ops can now start the dependent rollout.";
 const providerTitle = "Resume after the provider rejects a request", providerAnswer = "Use the secondary route", providerAck = "The secondary route is selected.";
 const uncertainTitle = "Do not redo work after a failed continuation", uncertainAck = "The existing work stays on file and nothing was repeated.";
-let expectUncertainAck = false;
+let expectUncertainAck = false, stopAckPhase: "off" | "block" | "answer" = "off";
+const stopAckTitle = "Keep the stopped acknowledgement pending", stopAckReply = "Recovered the stopped acknowledgement without repeating work.";
 let rejectDecision = true;
 const feedbackText = "Use a larger legend in the preview.", feedbackAck = "Ops received the visual feedback.";
 const dependencyAck = "I received your choice. The rollout is still waiting.";
@@ -111,6 +113,14 @@ const start = async (firstMateAvailable = true) => {
             if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: "printf 'Work already started'" })], { stopReason: "toolUse" });
             expectUncertainAck = true;
             return fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" });
+          }
+          if (text.startsWith("Captain message from card ") && text.includes(stopAckTitle)) {
+            if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: "printf 'Stop work already started'" })], { stopReason: "toolUse" });
+            return fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" });
+          }
+          if (stopAckPhase !== "off" && text.startsWith("The captain's card reply needs a visible acknowledgement")) {
+            if (stopAckPhase === "answer") return fauxAssistantMessage(stopAckReply);
+            if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
           }
           if (expectUncertainAck && text.startsWith("The captain's card reply needs a visible acknowledgement")) {
             expectUncertainAck = false;
@@ -605,9 +615,11 @@ try {
   const receipt = await fetch(`${fixture.url}/api/cards/${detailCard.id}/messages/receipt/${detailEntry.meta?.chatClientId}`);
   assert.deepEqual(await receipt.json(), { stored: true });
   for (const path of ["", "/summary"]) {
-    const { entries } = await (await fetch(`${fixture.url}/api/cards/${detailCard.id}${path}`)).json() as { entries: unknown[] };
-    assert(!JSON.stringify(entries).includes(formDraft), `Saved-only form state is absent from the public decision history in card${path || " detail"} JSON`);
+    const publicBody = await (await fetch(`${fixture.url}/api/cards/${detailCard.id}${path}`)).text();
+    assert(!publicBody.includes(formDraft), `Saved-only form state is absent from card${path || " detail"} JSON`);
   }
+  const lastCardEvent = fixture.runtime.bus.recent().filter((event) => (event.type === "card.held" || event.type === "card.updated") && (event.data["card"] as Card | undefined)?.id === detailCard.id).at(-1);
+  assert.deepEqual((lastCardEvent?.data["card"] as Card | undefined)?.cardUi?.uiState, {}, "Consumed form state is absent from card events");
   const detailInput = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${detailCard.id} (`))?.text;
   assert.match(detailInput ?? "", /Interactive state: \{"note":"backup-rotation-internal-only"\}/u);
   await waitUntil(() => optchatVerbatimEntries(fixture!.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${detailCard.id} · ${detailTitle}\n${detailAnswer}`)), "archive contains only the submitted reply");
@@ -665,6 +677,19 @@ try {
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `${uncertainInputId}-a` && m.role === "assistant" && m.text === uncertainAck), "provider failure after real tool work gets a visible acknowledgement without replaying the decision");
   assert(!fixture.runtime.getChatHistory("firstmate").find((m) => m.id === uncertainInputId)?.awaitingReply, "The acknowledged decision is no longer pending");
   assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${uncertainInputId}-a` && m.text.startsWith("Mate reply not delivered")), "The provider failure is not the final visible outcome");
+  const stopCard = fixture.runtime.cards.create({ mate: "firstmate", title: stopAckTitle, body: "Stop the acknowledgement.", state: "held", holder: "captain" });
+  entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
+  stopAckPhase = "block";
+  assert.equal((await resolveCard(stopCard.id, { reply: "Keep the stopped work on file" })).status, 200);
+  const stopEntry = fixture.runtime.cards.listEntries(stopCard.id).find((e) => e.kind === "decision")!;
+  const stopInputId = `captain-${stopEntry.id}`;
+  await entered.promise;
+  await fixture.runtime.stopChat("firstmate");
+  release.resolve();
+  await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "system" && m.text.includes("Card acknowledgement stopped")), "Stop ends the acknowledgement-only turn");
+  assert(fixture.runtime.getChatHistory("firstmate").find((m) => m.id === stopInputId)?.awaitingReply, "A stopped acknowledgement leaves the decision pending");
+  assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${stopInputId}-a`), "A stopped acknowledgement is not recorded as a completed acknowledgement");
+  stopAckPhase = "answer";
   const chatBeforeOutage = readFileSync(chatFile, "utf8");
   mkdirSync(chatTempPath);
   try {
@@ -704,7 +729,7 @@ try {
   await waitUntil(() => fixture!.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === unavailable.id && String(e.data["reason"]).includes("No authenticated LLM")), "model unavailable after decision acceptance");
   const unavailableRow = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === unavailable.id);
   assert(unavailableRow?.awaitingReply, "A chat row is saved even though no input reached First Mate");
-  const recoveredAnswers = [blockedOrdinary.id, blockedSource.id, unavailable.id].map((cardId) => {
+  const recoveredAnswers = [blockedOrdinary.id, blockedSource.id, unavailable.id, stopCard.id].map((cardId) => {
     const decision = fixture!.runtime.cards.listEntries(cardId).find((e) => e.kind === "decision")!;
     return { cardId, id: `captain-${decision.id}` };
   });
