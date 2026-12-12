@@ -53,7 +53,7 @@ export class DiagnosticsEngine {
     const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now();
     for (const host of cfg.hosts) {
       const cached = this.hostProbes.get(host.id);
-      if (opts?.probeRemoteHosts || (!host.sshTarget && (!cached || now - cached.checkedAt >= 30_000)) || (!cached && host.enabled)) {
+      if (opts?.probeRemoteHosts || ((!host.sshTarget || host.enabled) && (!cached || now - cached.checkedAt >= 30_000))) {
         const connection = await probeHost(host);
         const probe = await probeReview(this.deps.configStore, host, connection, Boolean(opts?.setupReview && host.enabled));
         this.hostProbes.set(host.id, probe); hostProbes.push(probe);

@@ -18,15 +18,16 @@ try {
   git(project, "remote", "add", "no-mistakes", "ssh://other.invalid/old");
   for (const [id, path] of [["app", project], ["personal", personal]] as const) store.upsertRepo({ id, name: id, hostId: "", source: personal, path, baseBranch: "main", cowPaths: [], startupScript: "" });
   for (const bin of ["systemctl", "launchctl"]) writeFileSync(join(tools, bin), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shim)} ${bin} "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.invalid\n");
-  const env = { HOME: home, FLEET_HOME: store.fleetHome, PATH: `${tools}:/usr/bin:/bin` };
+  const identity = "[user]\n\tname = Test\n\temail = test@example.invalid\n", installerConfig = join(root, "installer.gitconfig");
+  writeFileSync(installerConfig, identity);
+  const env: Record<string, string> = { HOME: home, FLEET_HOME: store.fleetHome, PATH: `${tools}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: installerConfig, GIT_CONFIG_NOSYSTEM: "1" };
   const cli = async (...args: string[]) => {
     const proc = Bun.spawn([process.execPath, resolve("src/cli.ts"), ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     return { output: out + err, code };
   };
   const install = () => cli("daemon", "install", "--port", String(servicePort));
-  const path = env.PATH;
+  const path = env.PATH!;
   env.PATH = tools;
   const noBinary = await install();
   assert.notEqual(noBinary.code, 0); assert.match(noBinary.output, /Install no-mistakes/);
@@ -37,6 +38,9 @@ try {
   assert.notEqual(missing.code, 0); assert.match(missing.output, /runnable review agent/);
   assert.equal(existsSync(servicePid), false);
   rmSync(join(review, "missing-agent"));
+  const noIdentity = await install();
+  assert.notEqual(noIdentity.code, 0); assert.match(noIdentity.output, /service cannot run local review.*Git author/s);
+  writeFileSync(join(home, ".gitconfig"), identity);
   const settings = join(home, ".no-mistakes", "config.yaml");
   mkdirSync(join(home, ".no-mistakes")); writeFileSync(settings, "agent: pi\n");
   for (let i = 0; i < 2; i++) {
@@ -67,7 +71,7 @@ try {
   writeFileSync(join(review, "axi-unavailable"), "");
   const unavailable = await install();
   assert.notEqual(unavailable.code, 0); assert.match(unavailable.output, /no-mistakes axi status/);
-  console.log("PASS: Fleet install, rerun and bootstrap repair local review without changing personal repos or settings; missing CLI, missing agent and unreachable AXI fail visibly.");
+  console.log("PASS: Fleet install, rerun and bootstrap repair local review without changing personal repos or settings; missing CLI, missing agent, an identity only the installer sees and unreachable AXI fail visibly.");
 } finally {
   try { process.kill(Number(readFileSync(servicePid, "utf8")), "SIGKILL"); } catch {}
   fixture.close();

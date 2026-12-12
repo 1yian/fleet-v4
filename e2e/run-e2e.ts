@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { skillsFor } from "../src/axi/skills.ts";
@@ -102,7 +102,7 @@ async function verifyFluidPlacement() {
         if (user.includes("Hold tool across offline restart") && tools === 0)
           return fauxAssistantMessage([fauxToolCall("bash", { command: `echo offline-edit >> README.md && curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
         if (user.includes("Card #") && tools === 0)
-          return fauxAssistantMessage([fauxToolCall("bash", { command: `test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && echo ok > done.txt && no-mistakes axi run --intent fixture && ${workerCommit} && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
+          return fauxAssistantMessage([fauxToolCall("bash", { command: `test "$(cat .startup)" = "ssh-secret-ok" && test -n "$FLEET_API_URL" && test -n "$FLEET_AXI_TOKEN" && test -f node_modules/cached.txt && git rev-parse --abbrev-ref HEAD > done.txt && ${workerCommit} && no-mistakes axi run --intent fixture && fleet-worker report --status done --summary "ready" --commit "$(git rev-parse HEAD)"` })], { stopReason: "toolUse" });
       },
     });
     const prevDecide = runtime.decisions.decide.bind(runtime.decisions);
@@ -148,10 +148,16 @@ async function verifyFluidPlacement() {
     assert(boot.reachable && boot.shimsInstalled, `Peer bootstrap failed: ${JSON.stringify(boot)}`);
     const blocker = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Busy local", body: "Busy local", host: local.id, state: "running" });
     nextPlacement = "peer";
+    const reviewRoot = join(remote, "review-fixture"), unready = join(reviewRoot, "missing-agent");
+    mkdirSync(reviewRoot, { recursive: true }); writeFileSync(unready, "");
+    const skipped = await runPlaced("Peer without a runnable reviewer");
+    assert(skipped.host !== "peer" && !(skipped.worktreePath ?? "").startsWith(`${remote}/`), `Review-unready peer received work: host=${skipped.host} state=${skipped.state}`);
+    rmSync(unready); runtime.cards.cancelCard(skipped.id, "done", "captain");
     const child = await runPlaced("Child work", { branchFrom: parent.id });
-    assert(child.host === "peer" && child.state === "held" && child.worktreePath!.startsWith(`${remote}/`) && fixture.git(child.worktreePath!, "rev-parse", "HEAD") === parentHead, `Child did not complete and report on idle peer: host=${child.host} state=${child.state}`);
+    assert(child.host === "peer" && child.state === "held" && child.worktreePath!.startsWith(`${remote}/`) && fixture.git(child.worktreePath!, "rev-list", "--count", `${parentHead}..HEAD`) === "1", `Child did not complete and report on idle peer: host=${child.host} state=${child.state}`);
     const gatePath = fixture.git(child.worktreePath!, "remote", "get-url", "--push", "no-mistakes");
-    assert(gatePath.startsWith(join(remote, "review-fixture") + "/") && fixture.git(gatePath, "rev-parse", child.branchName!) === parentHead, "Remote worker did not start review on its own machine");
+    const childHead = fixture.git(child.worktreePath!, "rev-parse", "HEAD");
+    assert(gatePath.startsWith(join(remote, "review-fixture") + "/") && childHead !== parentHead && fixture.git(gatePath, "rev-parse", child.branchName!) === childHead && fixture.git(gatePath, "show", `${childHead}:done.txt`) === child.branchName, "Remote worker did not send its committed implementation to review on its own machine");
     assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === child.worktreePath, "Review did not run in the SSH worktree");
     fixture.git(child.worktreePath!, "remote", "set-url", "no-mistakes", "ssh://other.invalid/old-gate");
     renameSync(join(gatePath, "registered"), join(gatePath, "lost-registration"));

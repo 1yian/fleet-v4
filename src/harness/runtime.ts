@@ -37,7 +37,7 @@ import {
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult, type PeerDiscovery,
 } from "../runner/hosts.ts";
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
-import { prepareHostReview, prepareProjectReview, probeReview } from "../runner/review.ts";
+import { prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../security/secretStore.ts";
@@ -1867,8 +1867,8 @@ export class FleetRuntime {
         const current = this.cards.get(card.id);
         return !this.stopped && current?.state === live.state && current.epoch === live.epoch ? current : null;
       }
-      const hosts = this.configStore.get().hosts, ready = (await Promise.all(hosts.filter((h) => h.enabled).map((h) => prepareHostReview(h).then(() => h, () => null)))).filter((h) => h !== null);
-      const choice = await choosePlacement(live, repo, ready.length ? ready : hosts, () => [...this.cards.list({ state: "running" }), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
+      const ready = (await Promise.all(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => prepareHostForProject(this.configStore, repo, h).then(() => h, () => null)))).filter((h) => h !== null);
+      const choice = await choosePlacement(live, repo, ready, () => [...this.cards.list({ state: "running" }), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
       if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch) return null;
       if (choice.host === live.host) return live;
       const placed = this.cards.updateExecution(card.id, { host: choice.host });

@@ -1,4 +1,4 @@
-import type { HostConfig } from "../config/schema.ts";
+import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import { resolveRemotePathExpr, runOnHost, shellQuote, type HostProbeResult } from "./hosts.ts";
 import { shareCheckoutSetup } from "./worktree.ts";
@@ -58,12 +58,17 @@ const repairGate = `
 registered=false
 if inspect; then registered=true; fi
 if [ "$registered" = false ] || ! linked; then
-  if git remote get-url no-mistakes >/dev/null 2>&1; then git remote remove no-mistakes || exit 25; fi
-  if [ "$registered" = true ]; then
-    git remote add no-mistakes "$gate" || exit 26
-  else
-    no-mistakes init --skip-user-skill >/dev/null || exit 26
+  if [ -n "$gate" ]; then
+    if git remote get-url no-mistakes >/dev/null 2>&1; then
+      git config --local --unset-all remote.no-mistakes.pushurl || true
+      git config --local --replace-all remote.no-mistakes.url "$gate" || exit 25
+    else
+      git remote add no-mistakes "$gate" || exit 26
+    fi
+  elif git remote get-url no-mistakes >/dev/null 2>&1; then
+    git remote remove no-mistakes || exit 25
   fi
+  if [ "$registered" = false ]; then no-mistakes init --skip-user-skill >/dev/null || exit 26; fi
   inspect && linked || exit 27
 fi`;
 
@@ -88,15 +93,21 @@ inspect && linked || exit 27
 no-mistakes axi status >/dev/null || exit 28`, worktree);
 }
 
-export const prepareHostReview = (host: HostConfig) => reviewService(host, true);
+function projectReview(store: ConfigStore, repo: RepoConfig, host: HostConfig, repair: boolean) {
+  const replica = store.getHost(repo.cloneHostId ?? repo.hostId).id !== host.id;
+  return replica || store.isManagedRepo(repo) ? reviewGate(host, store.executionRepo(repo, host.id).path, repair, replica) : Promise.resolve();
+}
+
+export async function prepareHostForProject(store: ConfigStore, repo: RepoConfig, host: HostConfig) {
+  if (store.getHost(repo.cloneHostId ?? repo.hostId).id === host.id && !store.isManagedRepo(repo)) return;
+  await reviewService(host, true);
+  await projectReview(store, repo, host, true);
+}
 
 export async function machineReview(store: ConfigStore, host: HostConfig, repair: boolean) {
   await reviewService(host, repair);
   const errors: string[] = [];
-  for (const repo of store.get().repos) {
-    const replica = store.getHost(repo.cloneHostId ?? repo.hostId).id !== host.id;
-    if (replica || store.isManagedRepo(repo)) await reviewGate(host, store.executionRepo(repo, host.id).path, repair, replica).catch((error: Error) => { errors.push(error.message); });
-  }
+  for (const repo of store.get().repos) await projectReview(store, repo, host, repair).catch((error: Error) => { errors.push(error.message); });
   if (errors.length) throw Error(errors.join("; "));
 }
 

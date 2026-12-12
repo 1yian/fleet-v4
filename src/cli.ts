@@ -56,6 +56,14 @@ export async function serveFleet(fleetHome: string, host: string, port: number, 
   } catch (err) { await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err; }
 }
 
+async function installedReviewFailure(url: string, hostId: string): Promise<string | null> {
+  try {
+    const { diagnostics } = await (await fetch(`${url}/api/bootstrap`, { signal: AbortSignal.timeout(60_000) })).json() as { diagnostics: { hosts: { hostId: string; reachable: boolean; error?: string }[] } };
+    const probe = diagnostics.hosts.find((h) => h.hostId === hostId);
+    return !probe ? "the service did not check this machine" : probe.error ?? (probe.reachable ? null : "this machine is unreachable");
+  } catch (error) { return (error as Error).message; }
+}
+
 const flagVal = (args: string[], flag: string) => { const idx = args.indexOf(flag); return idx >= 0 ? args[idx + 1] : undefined; };
 
 async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
@@ -85,7 +93,11 @@ async function main(): Promise<void> {
       const store = new ConfigStore(fleetHome), cfg = store.get(), port = Number(flagVal(args, "--port") ?? cfg.port), host = flagVal(args, "--host") ?? cfg.host;
       if (!Number.isInteger(port) || port < 1 || port > 65535) { console.error(`Invalid port: ${port}`); process.exit(1); }
       await machineReview(store, store.getLocalHost(), true);
-      const status = await installDaemon({ fleetHome, host, port }); console.log(JSON.stringify(status, null, 2)); if (!status.healthy) process.exitCode = 1; return;
+      const status = await installDaemon({ fleetHome, host, port }); console.log(JSON.stringify(status, null, 2));
+      if (!status.healthy) { process.exitCode = 1; return; }
+      const failure = await installedReviewFailure(status.url!, store.getLocalHost().id);
+      if (failure) { console.error(`Fleet is installed but its service cannot run local review: ${failure}`); process.exitCode = 1; }
+      return;
     }
     const actions: Record<string, () => Promise<{ healthy: boolean }>> = { status: () => getDaemonStatus(fleetHome), start: () => startDaemon(fleetHome), stop: () => stopDaemon(fleetHome), restart: () => restartDaemon(fleetHome), uninstall: () => uninstallDaemon(fleetHome) };
     const fn = actions[sub]; if (!fn) { console.error("Usage: fleet daemon install [--host H] [--port P] | status | start | stop | restart | logs [-f] | uninstall"); process.exit(1); }
