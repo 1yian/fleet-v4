@@ -88,7 +88,13 @@ export class ConfigStore {
   managedRepoPath(repoId: string, hostId?: string): string { const host = this.getHost(hostId); return host.sshTarget ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/repos/${repoId}` : join(this.reposDir, repoId); }
   executionRepo = (repo: RepoConfig, hostId?: string | null): RepoConfig => !hostId || this.getHost(repo.cloneHostId ?? repo.hostId).id === hostId ? repo : { ...repo, path: this.managedRepoPath(repo.id, hostId) };
   isManagedRepo(repo: RepoConfig): boolean { const expected = this.managedRepoPath(repo.id, repo.cloneHostId ?? repo.hostId); return !this.getHost(repo.cloneHostId ?? repo.hostId).sshTarget ? expandHome(repo.path) === expandHome(expected) : repo.path === expected || (expected.startsWith("~/") && repo.path.endsWith(expected.slice(1))); }
-  upsertRepo(repo: RepoConfig): RepoConfig { const normalized: RepoConfig = { ...repo, cloneHostId: repo.cloneHostId ?? repo.hostId, source: repo.source || repo.path }; this.update({ repos: upsertById(this.current.repos, normalized) }); return normalized; }
+  upsertRepo(repo: RepoConfig): RepoConfig {
+    const repos = this.get().repos;
+    const deploy = Object.hasOwn(repo, "deploy") ? repo.deploy : repos.find((prev) => prev.id === repo.id)?.deploy;
+    const normalized: RepoConfig = { ...repo, cloneHostId: repo.cloneHostId ?? repo.hostId, source: repo.source || repo.path, deploy };
+    this.update({ repos: upsertById(repos, normalized) });
+    return normalized;
+  }
   deleteRepo(repoId: string): boolean { const next = this.current.repos.filter((r) => r.id !== repoId); if (next.length === this.current.repos.length) return false; this.update({ repos: next }); return true; }
   getRepo = (repoId: string) => this.get().repos.find((r) => r.id === repoId);
 

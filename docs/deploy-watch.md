@@ -2,7 +2,7 @@
 
 Set `deploy` on a repo in `fleet.yaml`, or use First Mate's `fleet setup update-repo --id <project> --deploy '<json>'`. Pass `null` to disable future watches. Existing watches keep the commands and deadlines they started with. Existing cards from before this feature finish under the old workflow.
 
-The commands run in the managed checkout on its clone host. `liveVersion` must print a single deployed Git SHA; Fleet resolves it there and accepts only the landed commit or a descendant. Use read-only `health` and `smoke` commands that exit nonzero on failure. `timeoutMinutes` is measured from the merged report; `windowMinutes` starts when Fleet first confirms deployment and `endsAt` stays fixed for that watch. Both default to 30 minutes. Checks, waking reasons, and evidence resume from durable card state after a Fleet restart.
+The watch commands run in the managed checkout on its clone host. Only projects that do not name a clone host default to the local machine. If a project names a host that is not registered, Fleet reports it as unavailable and neither verifies nor refreshes on another machine. This also applies to older projects that saved the daemon's implicit local host ID: explicitly register that ID as a local host to restore deployment. `liveVersion` must print a single deployed Git SHA; Fleet resolves it there and accepts only the landed commit or a descendant. Use read-only `health` and `smoke` commands that exit nonzero on failure. `timeoutMinutes` is measured from the merged report; `windowMinutes` starts when Fleet first confirms deployment and `endsAt` stays fixed for that watch. Both default to 30 minutes. Checks, waking reasons, and evidence resume from durable card state after a Fleet restart.
 
 ## Pre-landing failures and timeout resume
 
@@ -18,12 +18,18 @@ After the target lands, a health, smoke, or version failure wakes the same worke
 
 Only the owning mate may pass `--approve` on `fleet return <id>`. Escalated `ready-to-merge` or `regressed` cards stay approvable by the owning mate after being returned (using the current worker epoch's latest report, never stale reports from earlier attempts). Active merge approvals survive automatic worker retries and restarts, and clear on `merged` or any hold (including a fresh `ready-to-merge`).
 
+## Refresh the managed checkout on merge
+
+Set `refreshOnMerge: true` in a project's `deploy` settings when advancing its managed checkout should trigger deployment. It is off by default, so existing watches remain read-only unless you opt in.
+
+When an approved `merged` report starts a deployment watch, Fleet acknowledges the report without waiting for Git. It makes one attempt to fetch the configured base branch from `origin` and fast-forward the managed checkout on the clone host, even when the worker ran on a replica. After fetching, it rechecks that the checkout is clean and on the base branch in the same host command as the fast-forward. If the configured clone host is no longer registered, Fleet records the reason on the card and does not use another machine. Fleet also records checkout update failures on the card for manual recovery. Resuming the watch does not retry the update. Merges made outside Fleet do not send a worker report and are not covered by this trigger.
+
 ## Fleet on maverick
 
-After the new server is live, apply the checked-in project settings with:
+After the new server is live, apply the checked-in project settings to opt in:
 
 ```sh
 fleet setup update-repo --id fleet-v4 --deploy "$(cat docs/fleet-v4-maverick-deploy.json)"
 ```
 
-This reads the last successful restart SHA, checks Fleet's own bootstrap endpoint and the web shell, and surfaces errors or rollbacks since the last restart. It does not pull, build, restart or revert Fleet. First Mate's existing two-minute origin/main routine still advances the managed checkout. No change is needed for Cleo.
+This reads the last successful restart SHA, checks Fleet's own bootstrap endpoint and the web shell, and surfaces errors or rollbacks since the last restart. The watch checks do not pull, build, restart or revert Fleet. The existing deploy agent handles deployment when the managed checkout advances. No change is needed for Cleo.

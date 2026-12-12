@@ -3,5 +3,6 @@
   "smoke": "curl --fail --silent --show-error http://127.0.0.1:4200/ | grep -q 'id=\"root\"'",
   "health": "curl --fail --silent --show-error -o /dev/null http://127.0.0.1:4200/api/bootstrap && awk '/restarted on [0-9a-f]+$/ {bad=0} /[Ee][Rr][Rr][Oo][Rr]|[Ff][Aa][Ii][Ll]|[Rr][Oo][Ll][Ll][Bb][Aa][Cc][Kk]|rolled back/ {bad=1; last=$0} END {if (bad) print last; exit bad}' ~/.fleet-v4/logs/deploy.log",
   "windowMinutes": 30,
-  "timeoutMinutes": 30
+  "timeoutMinutes": 30,
+  "refreshOnMerge": true
 }

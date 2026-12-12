@@ -181,6 +181,10 @@ export class FleetRuntime {
 
   private scrub = (s: string) => this.scrubber.scrubText(s);
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
+  private deployHost(repo: RepoConfig): HostConfig | undefined {
+    const id = repo.cloneHostId ?? repo.hostId;
+    return id ? this.configStore.get().hosts.find(host => host.id === id) : this.configStore.getLocalHost();
+  }
   private cardHost = (card: Card, repo: RepoConfig) => this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
   private captainArchive(): readonly OptChatEntry[] {
     try { return this.optchat.memory("firstmate").entries; }
@@ -565,7 +569,7 @@ export class FleetRuntime {
         if ((report.status === "watching" || report.status === "done") && current.watch?.reason === "unhealthy" && current.watch.endsAt !== null) {
           if (!clean.evidence) return fail(report.status === "done" ? "The live version and health must be confirmed at window end; include smoke evidence" : "Include verification evidence before re-parking into watching");
           if (report.status === "done" && Date.now() < current.watch.endsAt) return fail("Watch window has not ended yet. Report watching with evidence if healthy, or open a revert PR and report regressed if checks still fail.");
-          const host = repo && this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
+          const host = repo && this.deployHost(repo);
           if (!repo || !host || !host.enabled) return fail("Deployment machine unavailable for fresh verification. Open a revert PR and report regressed with --pr and --evidence, or wait for host recovery.");
           const check = await verifyDeploy(current.watch, host, repo.path, this.scrub);
           if (!check.ok) return fail(`Fresh deployment check failed (${check.evidence}). Open a revert PR and report regressed with --pr and --evidence instead of ${report.status === "done" ? "closing" : "re-parking"}.`);
@@ -578,8 +582,21 @@ export class FleetRuntime {
           return fail(err instanceof Error ? err.message : String(err));
         }
         if (!result) return fail(`Card ${p.cardId} is no longer running for this worker.`);
-        const { card, unlocked } = result;
+        const { card, unlocked, startedDeployWatch } = result;
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
+        if (startedDeployWatch && repo?.deploy?.refreshOnMerge) {
+          const refresh = Promise.resolve().then(async () => {
+            const host = this.deployHost(repo);
+            if (!host) throw new Error(`Clone host '${repo.cloneHostId ?? repo.hostId}' is not registered.`);
+            if (!this.configStore.isManagedRepo(repo)) return;
+            const result = await fetchOriginBase(repo, host, true);
+            if (!result.ok) throw new Error(result.reason);
+          }).catch((err: unknown) => {
+            this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(err instanceof Error ? err.message : String(err))}` });
+          }).catch((err: unknown) => { this.bus.publish("deploy.error", { reason: this.scrub(String(err)) }); })
+            .finally(() => { this.backgroundTicks.delete(refresh); });
+          this.backgroundTicks.add(refresh);
+        }
         if (card.state === "done") this.cleanupCardWorktreeIfPresent(card);
         return { status: "reported", report: report.status, card: card.id, state: card.state, message: `Reported ${report.status}. ${card.id} is now ${card.state}.${unlocked.length ? ` Unblocked: ${unlocked.map((u) => u.id).join(", ")}.` : ""} ${reportAdvice(report.status, card.state)}` };
       },
@@ -1444,7 +1461,7 @@ export class FleetRuntime {
       for (const card of this.cards.list({ state: "watching" })) {
         if (!card.watch) continue;
         const repo = card.project && this.configStore.getRepo(card.project);
-        const host = repo && this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
+        const host = repo && this.deployHost(repo);
         if (repo && host && host.enabled) {
           const res = await inspectDeploy(card.watch, host, repo.path, this.scrub);
           if (res.wake) this.cards.wakeWatch(card, res.watch);
