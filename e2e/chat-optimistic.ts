@@ -13,7 +13,7 @@ import { installFauxE2eProviders } from "./fauxModels.ts";
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-optimistic-")), shots = process.argv[2];
 const first = "Check the release checklist", steer = "Include the mobile release", failure = "Keep this unsuccessful draft", unrouted = "Send while no model is routable";
 const answer = "The mobile release is ready.", cardNote = "Add these details to the card";
-const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", afterBusyAnswer = "The desktop release is added.";
+const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", heldSteer = "Also check the docs", heldSteerAnswer = "The docs are checked.", afterBusyAnswer = "The desktop release is added.";
 const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>(), heldToolStarted = Promise.withResolvers<void>(), heldToolRelease = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { toolStarted.resolve(); await toolRelease.promise; return new Response("OK"); } });
 const lateGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { lateToolStarted.resolve(); await lateToolRelease.promise; return new Response("OK"); } });
@@ -27,6 +27,7 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
     if (text.startsWith(steer)) return fauxAssistantMessage(answer);
     if (text.startsWith(busyStart) && round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${busyGate.url.href}` })], { stopReason: "toolUse" });
     if (text.startsWith(otherPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${otherGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(otherAnswer);
+    if (text.startsWith(heldSteer)) return fauxAssistantMessage(heldSteerAnswer);
     if (text.startsWith(heldPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${heldGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(heldAnswer);
     if (text.startsWith(afterBusy)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${lateGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(afterBusyAnswer);
   },
@@ -62,6 +63,20 @@ try {
   const composer = page.getByRole("textbox", { name: "Message First Mate" }), thinking = page.locator(`[data-activity-drawer="live"] > button`).filter({ hasText: /^Thinking(?: ·|$)/u });
   const bubble = (text: string) => page.locator(".fleet-user-message").filter({ hasText: text });
   await page.exposeFunction("holdChatSnapshot", async (index: number) => { if (index === 1) { initialSnapshot.resolve(); await releaseSnapshot.promise; } else { resyncSnapshot.resolve(); await releaseResync.promise; } });
+  await page.addInitScript(() => {
+    const tracked = window as typeof window & { holdStamped?: boolean; heldFrames: (() => void)[]; releaseStamped: () => void };
+    tracked.heldFrames = [];
+    tracked.releaseStamped = () => { tracked.holdStamped = false; for (const deliver of tracked.heldFrames.splice(0)) deliver(); };
+    const addListener = EventSource.prototype.addEventListener as (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => void;
+    EventSource.prototype.addEventListener = function (this: EventSource, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
+      if (type !== "fleet" || typeof listener !== "function") return addListener.call(this, type, listener, options);
+      return addListener.call(this, type, (event: Event) => {
+        const parsed = JSON.parse((event as MessageEvent<string>).data) as { type: string; data: { stream?: { startedAt?: number } } };
+        if (parsed.type === "chat.stream" && tracked.holdStamped && (tracked.heldFrames.length > 0 || parsed.data.stream?.startedAt !== undefined)) tracked.heldFrames.push(() => listener.call(this, event));
+        else listener.call(this, event);
+      }, options);
+    } as typeof EventSource.prototype.addEventListener;
+  });
   await page.addInitScript((marker) => {
     const fetchFromServer = window.fetch;
     let chatFetches = 0;
@@ -201,7 +216,6 @@ try {
   await composer.fill(heldPrompt);
   await composer.press("Enter");
   await reached(heldSend.intercepted, "the held composer request");
-  const expandedHistory = page.locator('[data-activity-drawer="history"] > button[aria-expanded="true"]'), expandedBefore = await expandedHistory.count();
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /· [1-9]/u }).click();
   await page.evaluate(() => {
     const tracked = window as typeof window & { inheritedDrawer?: boolean };
@@ -218,18 +232,33 @@ try {
   otherToolRelease.resolve();
   await page.getByText(otherAnswer, { exact: true }).waitFor();
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).waitFor();
-  const trailingWake = { id: "trailing-wake", mateId: "firstmate", role: "system" as const, text: "- Routine housekeeping after the held send", ts: Date.now() + 5, fleetWake: { status: "delivered" as const } };
+  await page.evaluate(() => { (window as typeof window & { holdStamped?: boolean }).holdStamped = true; });
+  const heldStored = Promise.withResolvers<number>(), unsubscribe = runtime.bus.subscribe(({ type, data }) => {
+    const row = data.message as { role?: string; text?: string; ts?: number } | undefined;
+    if (type === "chat.message" && row?.role === "user" && row.text?.startsWith(heldPrompt)) heldStored.resolve(row.ts ?? 0);
+  });
+  heldSend.release();
+  const storedAt = await reached(heldStored.promise, "the stored held send");
+  unsubscribe();
+  const trailingWake = { id: "trailing-wake", mateId: "firstmate", role: "system" as const, text: "- Routine housekeeping after the held send", ts: storedAt + 1, fleetWake: { status: "delivered" as const } };
   runtime.getChatHistory("firstmate").push(trailingWake);
   runtime.bus.publish("chat.message", { mateId: "firstmate", message: trailingWake });
-  await page.locator("[data-fleet-wake]").waitFor({ state: "attached" });
-  heldSend.release();
   await reached(heldToolStarted.promise, "the held turn's tool gate");
+  await page.locator("[data-fleet-wake]").waitFor({ state: "attached" });
+  assert.equal(await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').count(), 1, "the pending send's drawer stays open while its timestamped frames are held");
+  assert.equal(await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${heldGate.port}`, "u")).count(), 0, "the held frames have not reached the page");
+  await page.evaluate(() => (window as typeof window & { releaseStamped: () => void }).releaseStamped());
   await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${heldGate.port}`, "u")).first().waitFor();
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').waitFor();
+  await composer.fill(heldSteer);
+  await composer.press("Enter");
+  await single(bubble(heldSteer));
   heldToolRelease.resolve();
-  await page.getByText(heldAnswer, { exact: true }).waitFor();
+  await page.getByText(heldSteerAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
-  assert.equal(await expandedHistory.count(), expandedBefore + 1, "only the held send's own drawer opens in history, not the wake that arrived after it");
+  const wakeDrawer = page.locator('[data-activity-drawer="history"]').filter({ hasText: /^Thinking · 1 step\d/u });
+  await wakeDrawer.waitFor();
+  assert.equal(await wakeDrawer.locator(":scope > button").getAttribute("aria-expanded"), "false", "the history drawer holding the wake and the held turn stays closed after the turn settles");
   await single(bubble(afterBusy));
 
   const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();
