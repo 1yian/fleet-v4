@@ -125,7 +125,7 @@ try {
   console.log("PASS: All AXI ui guide topics served cleanly.");
 
   const emitRes = await runAxi([
-    "emit",
+    "card", "create", "--ask",
     "--title", "Canvas Rollout Plan",
     "--openui", OPENUI_SUMMARY,
     "--tsx", TSX_V1,
@@ -272,29 +272,36 @@ try {
   const dependent = runtime.cards.create({ mate: "firstmate", title: "Implement the rollout plan", body: "Wait for approval of the plan.", needs: [card!.id] });
   await page.clickText("button", "Send 2 annotations");
   await page.waitForText(annotationAck);
-  await page.waitForText("You decided: Annotations (2)");
+  await page.waitForText("Sent to First Mate");
+  assert(runtime.cards.get(card!.id)?.holder === "captain", "Sending annotations iterates in place without closing the card");
+  assert(runtime.cards.get(card!.id)?.cardUi?.uiState["$rollout"] === "staged", "In-place iteration must preserve saved interactive state");
   assert(runtime.cards.get(dependent.id)?.state === "waiting" && !runtime.cards.listEntries(dependent.id).some((entry) => entry.by === "captain"), "First Mate receives the pins without starting or forwarding them to dependent work");
 
+  const iteratedEntries = runtime.cards.listEntries(card!.id);
+  const iterationEntry = iteratedEntries.find((e) => e.kind === "reply" && e.text.includes("Annotations (2)"));
+  assert(
+    iterationEntry &&
+      iterationEntry.text.includes("Tighten Phase 2 and document rollback switch") &&
+      iterationEntry.text.includes("Include mobile viewport screenshot too") &&
+      !iterationEntry.text.includes("staged"),
+    `Iteration entry should include annotations without private form state: ${JSON.stringify(iterationEntry)}`,
+  );
+  assert(
+    iterationEntry && iterationEntry.text.includes("(openui, selector") && !iterationEntry.text.includes("(v2)"),
+    `Iteration entry should label each pin with its source and target: ${JSON.stringify(iterationEntry)}`,
+  );
+  console.log("PASS: Batched annotations iterated in place with First Mate while preserving card state and keeping the card open.");
+
+  await page.clickText("button", "Approve plan");
+  await page.waitForText("You picked: Approve plan");
   await page.waitFor<boolean>(`(async () => {
     const r = await fetch('/api/cards/' + ${JSON.stringify(card!.id)});
     const j = await r.json();
     return j.card?.holder === 'firstmate';
-  })()`, "Sending batched annotations resolves captain hold as a decision", 10_000);
-  const decisionEntries = runtime.cards.listEntries(card!.id);
-  const decisionEntry = decisionEntries.find((e) => e.kind === "decision");
-  assert(
-    decisionEntry &&
-      decisionEntry.text.includes("Annotations (2)") &&
-      decisionEntry.text.includes("Tighten Phase 2 and document rollback switch") &&
-      decisionEntry.text.includes("Include mobile viewport screenshot too") &&
-      !decisionEntry.text.includes("staged"),
-    `Decision entry should include annotations without private form state: ${JSON.stringify(decisionEntry)}`,
-  );
-  assert(
-    decisionEntry && decisionEntry.text.includes("(openui, selector") && !decisionEntry.text.includes("(v2)"),
-    `Decision entry should label each pin with its source and target: ${JSON.stringify(decisionEntry)}`,
-  );
-  console.log("PASS: Batched annotations sent together as a first-class decision resolved the captain hold with all pins + state.");
+  })()`, "Clicking Approve plan resolves captain hold as a decision", 10_000);
+  const decisionEntry = runtime.cards.listEntries(card!.id).find((e) => e.kind === "decision");
+  assert(decisionEntry && decisionEntry.text.includes("Approve plan"), `Decision entry missing action label: ${JSON.stringify(decisionEntry)}`);
+  console.log("PASS: Action click resolved the captain hold to First Mate.");
 
   await visualPage.getByRole("button", { name: "Open command palette" }).click();
   await visualPage.getByRole("combobox", { name: "Search commands" }).fill(card!.id);
@@ -328,16 +335,16 @@ try {
   assert(handoffRes.status === 200, `Worker handoff failed: ${handoffRes.status} ${handoffRes.text}`);
   const afterHandoff = runtime.cards.get(claimed.id)!;
   assert(afterHandoff.state === "held" && afterHandoff.holder === "firstmate" && afterHandoff.cardUi?.canvas?.version === 1 && afterHandoff.cardUi.actions.length === 1, `Handoff failed to preserve worker Canvas: ${JSON.stringify(afterHandoff.cardUi)}`);
-  const cardDetail = await runAxi(["card", claimed.id]);
-  assert(cardDetail.status === 200 && cardDetail.text.includes("canvas v1 (tsx)") && cardDetail.text.includes("Build this"), `Mate card detail missing visual metadata: ${cardDetail.text}`);
-  const escRes = await runAxi(["escalate", claimed.id]);
+  const cardDetail = await runAxi(["card", "get", claimed.id]);
+  assert(cardDetail.status === 200 && cardDetail.text.includes("canvas v1 (tsx)") && cardDetail.text.includes("visual_author: worker") && cardDetail.text.includes("Build this"), `Mate card detail missing visual metadata: ${cardDetail.text}`);
+  const escRes = await runAxi(["card", "escalate", claimed.id]);
   assert(escRes.status === 200, `Mate escalate failed: ${escRes.status} ${escRes.text}`);
   const escalated = runtime.cards.get(claimed.id)!;
-  assert(escalated.state === "held" && escalated.holder === "captain" && escalated.cardUi?.canvas?.version === 1 && escalated.cardUi.actions[0]?.label === "Build this", `Escalation dropped worker Canvas or actions: ${JSON.stringify(escalated.cardUi)}`);
+  assert(escalated.state === "held" && escalated.holder === "captain" && escalated.cardUi?.canvas?.version === 1 && escalated.cardUi.visualAuthor === "worker" && escalated.cardUi.actions[0]?.label === "Build this", `Escalation dropped worker Canvas or actions: ${JSON.stringify(escalated.cardUi)}`);
   console.log("PASS: Worker ui -> handoff merge, Mate card visual visibility, and escalate passthrough verified.");
 
   const tallEmit = await runAxi([
-    "emit",
+    "card", "create", "--ask",
     "--title", "Tall Canvas Stability Card",
     "--html", TALL_HTML,
     "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, effect: "approve" }]),

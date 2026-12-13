@@ -62,7 +62,7 @@ try {
 
   stubbedIcon = "view";
   const todoEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", "Paste VinSolutions Connect Event secret",
     "--summary", "Open the one-time VinSolutions link, complete the human check, and paste the Connect Event secret into Fleet so the final Cox e2e test can run.",
     "--step", "Click Open link to reveal the one-time Connect Event secret in your browser.",
@@ -85,8 +85,7 @@ try {
   });
   stubbedIcon = "task";
   const visualEmit = await runtime.executeAxi(mateToken, [
-    "emit",
-    "--card", visualCard.id,
+    "card", "ask", visualCard.id,
     "--title", visualCard.title,
     "--summary", "Adds numbered steps, Open link, write-only secret paste box, and Done button to Inbox cards. Verified across Safari and Chrome on desktop and phone; secret leak check passed.",
     "--openui", openui,
@@ -100,7 +99,7 @@ try {
 
   stubbedIcon = "approve";
   const quickEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", "Choose rollout channel for Friday",
     "--summary", "Should the new Inbox deploy to canary first or go straight to all machines after checks pass?",
     "--actions", JSON.stringify([
@@ -113,7 +112,7 @@ try {
 
   stubbedIcon = "approve";
   const peekEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", "Pick the release window",
     "--summary", "Plain decision used to prove an opened row stops offering one-click resolution.",
     "--actions", JSON.stringify([
@@ -127,7 +126,7 @@ try {
   const secondaryOnlyTitle = "Pick notification cadence";
   stubbedIcon = "reply";
   const secondaryOnlyEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", secondaryOnlyTitle,
     "--summary", "Two secondary choices with no explicit default should expand instead of quick-resolving.",
     "--actions", JSON.stringify([
@@ -141,7 +140,7 @@ try {
   const inPlaceTitle = "Approve the staging deploy";
   stubbedIcon = "approve";
   const inPlaceEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", inPlaceTitle,
     "--summary", "Plain decision that later gains a visual in place.",
     "--actions", JSON.stringify([
@@ -160,13 +159,13 @@ try {
     holder: "firstmate",
   });
   stubbedIcon = "reply";
-  const escRes = await runtime.executeAxi(mateToken, ["escalate", escalatedCard.id]);
+  const escRes = await runtime.executeAxi(mateToken, ["card", "escalate", escalatedCard.id]);
   assert.equal(escRes.exitCode, 0, escRes.stdout);
 
   const unclassifiedTitle = "Unclassified deploy decision";
   stubbedIconFails = true;
   const unclassifiedEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", unclassifiedTitle,
     "--summary", "When Jev cannot answer, the row omits the icon instead of calling fallback models.",
     "--actions", JSON.stringify([
@@ -495,7 +494,7 @@ try {
 
   const playTitle = "Review the demo clip";
   const playEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", playTitle,
     "--summary", "Playable clip used to prove hidden reviews stop playing.",
     "--openui", `root = Col([Title("Demo clip", "md"), Video("/api/attachments/media-demo/demo.webm", "Demo clip")])`,
@@ -541,11 +540,11 @@ try {
 
   const repeatCard = runtime.cards.create({ mate: "firstmate", title: "Deploy billing worker?", body: "Ship billing worker to prod.", state: "held", holder: "firstmate" });
   stubbedIconFails = true;
-  const firstRepeatEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
+  const firstRepeatEmit = await runtime.executeAxi(mateToken, ["card", "ask", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
   assert.equal(firstRepeatEmit.exitCode, 0, firstRepeatEmit.stdout);
   await runtime.resolveCaptainCard(repeatCard.id, { promptId: runtime.cards.get(repeatCard.id)?.cardUi?.promptId, actionId: "approve" });
   runtime.cards.hold(repeatCard.id, "firstmate", { by: "firstmate", reason: "Re-checking" });
-  const captainHeldReemit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod.", "--force-ask"]);
+  const captainHeldReemit = await runtime.executeAxi(mateToken, ["card", "ask", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod.", "--force-ask"]);
   assert.equal(captainHeldReemit.exitCode, 0, captainHeldReemit.stdout);
   assert.equal(runtime.cards.get(repeatCard.id)?.holder, "captain");
   assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, undefined);
@@ -557,7 +556,7 @@ try {
     iconLandedDuringScreening = updated?.cardUi?.rowIcon === "approve";
     return "prior_1";
   };
-  const duplicateEmit = await runtime.executeAxi(mateToken, ["emit", "--card", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
+  const duplicateEmit = await runtime.executeAxi(mateToken, ["card", "ask", repeatCard.id, "--title", repeatCard.title, "--summary", "Ship billing worker to prod."]);
   repeatHook = undefined;
   assert.equal(iconLandedDuringScreening, true, "setRowIcon must actually land while the card is captain-held during repeat screening");
   assert.equal(runtime.cards.get(repeatCard.id)?.cardUi?.rowIcon, "approve");
@@ -566,7 +565,7 @@ try {
   const longToken = "release-candidate-".repeat(8) + "final";
   const longCard = runtime.cards.create({ mate: "firstmate", title: "Old title", body: "Prior rollout body that must not show", state: "held", holder: "firstmate" });
   stubbedIcon = "approve";
-  const longEmit = await runtime.executeAxi(mateToken, ["emit", "--card", longCard.id, "--title", longToken, "--summary", longToken, "--force-ask"]);
+  const longEmit = await runtime.executeAxi(mateToken, ["card", "ask", longCard.id, "--title", longToken, "--summary", longToken, "--force-ask"]);
   assert.equal(longEmit.exitCode, 0, longEmit.stdout);
   await page.setViewportSize({ width: 390, height: 844 });
   const longRow = page.getByRole("article", { name: longToken, exact: true });

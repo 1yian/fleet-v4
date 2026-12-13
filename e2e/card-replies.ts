@@ -453,7 +453,7 @@ try {
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.includes(laneDecisionAck)), "firstmate ack for escalated lane decision");
   assert.equal(fixture.runtime.cards.get(laneEscalated.id)?.holder, "firstmate");
   assert(!modelRequests.some(({ text }) => text.startsWith("Fleet inbox for ops") && text.includes(laneDecisionTitle)), "The lane does not wake when the captain answers");
-  const returned = await fixture.runtime.executeAxi(fixture.runtime.getOperatorToken(), ["return", laneEscalated.id, "--summary", "Plan staging, but do not deploy yet."]);
+  const returned = await fixture.runtime.executeAxi(fixture.runtime.getOperatorToken(), ["card", "return", laneEscalated.id, "--summary", "Plan staging, but do not deploy yet."]);
   assert.equal(returned.exitCode, 0, returned.stdout);
   assert.equal(fixture.runtime.cards.get(laneEscalated.id)?.holder, "ops");
 
@@ -576,7 +576,7 @@ try {
   assert.equal(fixture.runtime.cards.get(dependent.id)?.state, "waiting");
   assert(!fixture.runtime.cards.listEntries(dependent.id).some((e) => e.by === "captain"));
   assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${source.id} `) && text.endsWith(dependencyChoice)).length, 1);
-  const closed = await fixture.runtime.executeAxi(fixture.runtime.getOperatorToken(), ["close", source.id, "--result", "Deploy in Dublin"]);
+  const closed = await fixture.runtime.executeAxi(fixture.runtime.getOperatorToken(), ["card", "close", source.id, "--result", "Deploy in Dublin"]);
   assert.equal(closed.exitCode, 0, closed.stdout);
   assert.equal(fixture.runtime.cards.get(dependent.id)?.state, "held");
   await waitUntil(() => fixture!.runtime.getChatHistory("ops").some((m) => m.text === dependentAck), "dependent mate wake after explicit close");
@@ -625,8 +625,7 @@ try {
   assert.equal(await page.eval(`window.staleFormStatus`), 400, "The old tab's in-flight edit cannot change the replacement prompt");
   assert.equal((await patchForm(detailCard.id, { note: "unbound-window" })).status, 400);
   assert.equal((await resolveCard(detailCard.id, { mode: "iterate", promptId: oldVisual.cardUi?.promptId, uiState: { note: "stale-iteration" } })).status, 400);
-  assert.equal((await resolveCard(detailCard.id, { mode: "iterate", promptId: newVisual.cardUi?.promptId, reply: "Send this to Ops instead" })).status, 400, "Current-prompt iterate cannot bypass First Mate");
-  assert.equal((await resolveCard(detailCard.id, { mode: "iterate", reply: "Send this to Ops instead", annotations: [{ id: "pin-1", source: "card", targetLabel: "Chart", comment: "Wrong axis" }] })).status, 400, "Unbound iterate cannot bypass First Mate");
+  assert.equal((await resolveCard(detailCard.id, { mode: "iterate", promptId: undefined, reply: "Send this to Ops instead", annotations: [{ id: "pin-1", source: "card", targetLabel: "Chart", comment: "Wrong axis" }] })).status, 400, "Unbound iterate cannot bypass prompt validation");
   assert.equal(fixture.runtime.cards.listEntries(detailCard.id).filter((entry) => entry.by === "captain").length, 0, "Rejected feedback leaves no captain entry");
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", detailTitle);

@@ -91,9 +91,18 @@ export type CardTodo = z.infer<typeof CardTodoSchema>;
 export const INBOX_ROW_ICONS = ["approve", "reply", "view", "task"] as const;
 export type InboxRowIcon = (typeof INBOX_ROW_ICONS)[number];
 
+export const CardPlanSnapshotSchema = z.object({
+  openui: z.string().optional(),
+  canvas: CanvasMetaSchema.optional(),
+  uiState: z.record(z.string(), z.unknown()).default({}),
+  approvedAt: z.number().int(),
+});
+export type CardPlanSnapshot = z.infer<typeof CardPlanSnapshotSchema>;
+
 export const CardUiPayloadSchema = z.object({
   promptId: z.string().optional(), summary: z.string().optional(), recommendation: z.string().optional(), consequences: z.string().optional(),
   openui: z.string().optional(), canvas: CanvasMetaSchema.optional(),
+  visualAuthor: z.enum(["mate", "worker"]).optional(),
   todo: CardTodoSchema.optional(),
   rowIcon: z.enum(INBOX_ROW_ICONS).optional(),
   actions: z.array(CardActionSchema).default([]),
@@ -115,7 +124,7 @@ export interface Card {
   readonly branchFrom: string | null; readonly mate: string; readonly title: string; readonly searchDescription: string; readonly body: string;
   readonly state: CardState; readonly holder: string; readonly project: string | null; readonly host: string | null; readonly needs: readonly string[];
   readonly conversationId: string | null; readonly worktreePath: string | null; readonly branchName: string | null; readonly branchRenameAvailable?: boolean; readonly prUrl: string | null;
-  readonly cardUi: CardUiPayload | null; readonly attachments: readonly CardAttachment[];
+  readonly cardUi: CardUiPayload | null; readonly plan?: CardPlanSnapshot | null; readonly attachments: readonly CardAttachment[];
   readonly workerStatus: WorkerStatus; readonly captainMsgId: number | null;
   readonly snoozeUntil: number | null; readonly epoch: number; readonly attempts: number;
   readonly leaseUntil: number | null; readonly runningSince: number | null; readonly result: string; readonly createdBy: string;

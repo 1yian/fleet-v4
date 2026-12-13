@@ -68,7 +68,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
       const task = app.runtime.cards.create({ title: `Release: ${mode}`, body: `Stage release ${mode}`, project: repo.id, mate: "firstmate", state: "queued" });
       const dependent = app.runtime.cards.create({ title: "Follow-up", body: "Follow-up", project: repo.id, mate: "firstmate", needs: [task.id] });
       const ready = await run(task.id); assert.equal(ready.workerStatus, "ready-to-merge");
-      await mate("return", task.id, "--approve", "--summary", "Ship approved release");
+      await mate("card", "return", task.id, "--approve", "--summary", "Ship approved release");
       const merged = await run(task.id); assert.equal(merged.state, mode === "unwatched" ? "done" : "watching"); assert.equal(app.runtime.cards.get(dependent.id)?.state, "queued");
       if (mode === "unwatched") continue;
 
@@ -106,14 +106,14 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
         assert.equal(timedOut.state, "held");
         assert.equal(timedOut.watch?.reason, "timeout");
 
-        const badApprove = await axiHttp(app.runtime.getOperatorToken(), ["return", task.id, "--approve", "--summary", "No stale approval"]);
+        const badApprove = await axiHttp(app.runtime.getOperatorToken(), ["card", "return", task.id, "--approve", "--summary", "No stale approval"]);
         assert.equal(badApprove.status, 422, badApprove.text);
-        const badCombo = await axiHttp(app.runtime.getOperatorToken(), ["return", task.id, "--approve", "--resume-watch", "--summary", "Invalid combo"]);
+        const badCombo = await axiHttp(app.runtime.getOperatorToken(), ["card", "return", task.id, "--approve", "--resume-watch", "--summary", "Invalid combo"]);
         assert.equal(badCombo.status, 422, badCombo.text);
 
         await mate("setup", "update-repo", "--id", repo.id, "--deploy", "null");
         const prevTimeoutAt = timedOut.watch!.timeoutAt;
-        await mate("return", task.id, "--resume-watch", "--summary", "Deploy runner fixed; resume watching");
+        await mate("card", "return", task.id, "--resume-watch", "--summary", "Deploy runner fixed; resume watching");
         const resumed = app.runtime.cards.get(task.id)!;
         assert.equal(resumed.state, "watching");
         assert.equal(resumed.holder, "worker");
@@ -227,7 +227,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
       await app.runtime.checkDeployments(); const finished = await run(task.id); assert.equal(finished.conversationId, ready.conversationId); assert.equal(finished.state, mode === "clean" ? "done" : "held");
       if (mode === "regressed") {
         assert.equal(finished.prUrl, "https://github.com/example/app/pull/2");
-        const rejectResume = await axiHttp(app.runtime.getOperatorToken(), ["return", task.id, "--resume-watch", "--summary", "Not timeout-blocked"]);
+        const rejectResume = await axiHttp(app.runtime.getOperatorToken(), ["card", "return", task.id, "--resume-watch", "--summary", "Not timeout-blocked"]);
         assert.equal(rejectResume.status, 422, rejectResume.text);
       }
     }
@@ -239,18 +239,18 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     const escalated = app.runtime.cards.create({ title: "Escalated approval", body: "Stage release escalated", project: repo.id, mate: "release-lane", state: "queued" });
     const escReady = await run(escalated.id);
     assert.equal(escReady.workerStatus, "ready-to-merge");
-    const badResumeReady = await axiHttp(laneToken, ["return", escalated.id, "--resume-watch", "--summary", "Not watching"]);
+    const badResumeReady = await axiHttp(laneToken, ["card", "return", escalated.id, "--resume-watch", "--summary", "Not watching"]);
     assert.equal(badResumeReady.status, 422, badResumeReady.text);
-    const escUp = await axiHttp(laneToken, ["escalate", escalated.id, "--summary", "Please double-check"]);
+    const escUp = await axiHttp(laneToken, ["card", "escalate", escalated.id, "--summary", "Please double-check"]);
     assert.equal(escUp.status, 200, escUp.text);
-    const parentApprove = await axiHttp(app.runtime.getOperatorToken(), ["return", escalated.id, "--approve", "--summary", "Parent cannot approve"]);
+    const parentApprove = await axiHttp(app.runtime.getOperatorToken(), ["card", "return", escalated.id, "--approve", "--summary", "Parent cannot approve"]);
     assert.equal(parentApprove.status, 422, parentApprove.text);
-    const parentResume = await axiHttp(app.runtime.getOperatorToken(), ["return", escalated.id, "--resume-watch", "--summary", "Parent cannot resume watch"]);
+    const parentResume = await axiHttp(app.runtime.getOperatorToken(), ["card", "return", escalated.id, "--resume-watch", "--summary", "Parent cannot resume watch"]);
     assert.equal(parentResume.status, 422, parentResume.text);
-    const parentReturn = await axiHttp(app.runtime.getOperatorToken(), ["return", escalated.id, "--summary", "Looks good to ship"]);
+    const parentReturn = await axiHttp(app.runtime.getOperatorToken(), ["card", "return", escalated.id, "--summary", "Looks good to ship"]);
     assert.equal(parentReturn.status, 200, parentReturn.text);
     assert.equal(app.runtime.cards.get(escalated.id)?.workerStatus, null);
-    const laneApprove = await axiHttp(laneToken, ["return", escalated.id, "--approve", "--summary", "Ship approved release"]);
+    const laneApprove = await axiHttp(laneToken, ["card", "return", escalated.id, "--approve", "--summary", "Ship approved release"]);
     assert.equal(laneApprove.status, 200, laneApprove.text);
     const firstClaim = app.runtime.cards.claimCard(escalated.id)!;
     app.runtime.cards.queue(escalated.id);
@@ -261,15 +261,15 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
 
     const stale = app.runtime.cards.create({ title: "Stale approval check", body: "Stage release stale", project: repo.id, mate: "release-lane", state: "queued" });
     await run(stale.id);
-    const approveOnce = await axiHttp(laneToken, ["return", stale.id, "--approve", "--summary", "Initial approval"]);
+    const approveOnce = await axiHttp(laneToken, ["card", "return", stale.id, "--approve", "--summary", "Initial approval"]);
     assert.equal(approveOnce.status, 200, approveOnce.text);
     const staleClaim = app.runtime.cards.claimCard(stale.id)!;
     const staleWorkerTok = app.runtime.mintAxiToken({ role: "worker", cardId: staleClaim.id, mateId: staleClaim.mate, convId: staleClaim.conversationId!, epoch: staleClaim.epoch });
     const blockRes = await axiHttp(staleWorkerTok, ["report", "--status", "blocked", "--summary", "Hit conflict"]);
     assert.equal(blockRes.status, 200, blockRes.text);
-    const staleApprove = await axiHttp(laneToken, ["return", stale.id, "--approve", "--summary", "Should reject stale report"]);
+    const staleApprove = await axiHttp(laneToken, ["card", "return", stale.id, "--approve", "--summary", "Should reject stale report"]);
     assert.equal(staleApprove.status, 422, staleApprove.text);
-    const plainReturn = await axiHttp(laneToken, ["return", stale.id, "--summary", "Resolve conflict without approval"]);
+    const plainReturn = await axiHttp(laneToken, ["card", "return", stale.id, "--summary", "Resolve conflict without approval"]);
     assert.equal(plainReturn.status, 200, plainReturn.text);
     const afterHoldClaim = app.runtime.cards.claimCard(stale.id)!;
     const afterHoldTok = app.runtime.mintAxiToken({ role: "worker", cardId: afterHoldClaim.id, mateId: afterHoldClaim.mate, convId: afterHoldClaim.conversationId!, epoch: afterHoldClaim.epoch });
@@ -370,7 +370,7 @@ done
         const capture = mode === "fetch-failure" ? ` > ${shellQuote(reply)} && cat ${shellQuote(reply)}` : "";
         const removeHost = mode === "deleted-host" ? `curl -fsS -X DELETE ${shellQuote(`${app.server.url.href}api/hosts/${encodeURIComponent(maverick.id)}`)} >/dev/null && ` : "";
         publishViaOrigin = `git push origin ${shellQuote(`HEAD:${base}`)} && test "$(git -C ${shellQuote(live)} rev-parse ${shellQuote(base)})" = ${before} && ${disconnect}${removeHost}fleet-worker report --status merged --commit "$(git rev-parse HEAD)" --summary "Merged via origin"${capture}`;
-        await mate("return", task.id, "--approve", "--summary", "Publish via origin");
+        await mate("card", "return", task.id, "--approve", "--summary", "Publish via origin");
         if (mode === "clean") {
           app.runtime.configStore.upsertRepo({ ...registered, cloneHostId: undefined, hostId: "" });
           app.runtime.configStore.update({ hosts: hosts.filter(host => host.sshTarget) });

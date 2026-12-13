@@ -1,6 +1,6 @@
 import { decisionActions } from "../../../src/board/decisionActions.ts";
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, CheckSquare, Clock, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip } from "lucide-react";
+import { ArrowUpRight, CheckSquare, Clock, Compass, CornerDownLeft, Expand, ExternalLink, GitBranch, KeyRound, Lock, Paperclip } from "lucide-react";
 import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { formEditValues, nextFormEditId, retireSupersededDrafts, useComposerDraft } from "../composerDrafts.ts";
@@ -76,8 +76,10 @@ function DecisionPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsno
   const secretLink = todo?.secretLink;
   const todoSteps = todo?.steps ?? [];
   const pullUrl = card.prUrl ?? undefined;
-  const targetMateLabel = card.mate === "firstmate" ? "First Mate" : card.mate;
+  const isWorkerVisual = card.cardUi?.visualAuthor === "worker" && Boolean(card.project) && (card.attempts > 0 || Boolean(card.conversationId));
+  const targetMateLabel = isWorkerVisual ? "worker" : "First Mate";
   const hasVisual = Boolean(card.cardUi?.openui || card.cardUi?.canvas);
+  const isPlanCard = card.attempts === 0 && !card.branchName && hasVisual && !todo;
   const showVisual = !resolved && hasVisual;
   const annotateActive = isCaptainHeld && (!showVisual || annotateMode);
   const latestVersion = card.cardUi?.canvas?.version;
@@ -91,15 +93,19 @@ function DecisionPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsno
   useEffect(() => { onFeedbackPendingChange?.(feedbackPending); }, [feedbackPending, onFeedbackPendingChange]);
 
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [iterateNotice, setIterateNotice] = useState<string | null>(null);
+  useEffect(() => { if (annotations.length > 0) setIterateNotice(null); }, [annotations.length]);
   const handleAction = async (actionId?: string) => {
     if (busy || viewingHistory || draft.uploading) return;
     setBusy(true);
     setSubmitError(null);
+    setIterateNotice(null);
+    const mode = !actionId && annotations.length > 0 ? "iterate" : "resolve";
     try {
       await onResolve(card.id, {
         promptId: card.cardUi?.promptId,
         actionId,
-        mode: "resolve",
+        mode,
         attachments: draft.files?.map((f) => f.id),
         reply: reply.trim() || undefined,
         uiState: formEdits,
@@ -107,7 +113,11 @@ function DecisionPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsno
       });
       cancelPin();
       composer.patch(() => ({ text: "", files: [], pins: undefined }));
-      if (activePrompt.current) setExpanded(false);
+      if (mode === "iterate") {
+        if (activePrompt.current) setIterateNotice(`Sent to ${targetMateLabel} - revising in place...`);
+      } else if (activePrompt.current) {
+        setExpanded(false);
+      }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Could not send the decision. Reload the card and try again.");
     } finally { setBusy(false); }
@@ -136,6 +146,11 @@ function DecisionPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsno
       {todo && (
         <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
           <CheckSquare className="h-3 w-3 text-[var(--text-muted)]" /> To-do
+        </span>
+      )}
+      {isPlanCard && (
+        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+          <Compass className="h-3 w-3 text-[var(--text-muted)]" /> Plan
         </span>
       )}
       {card.branchName && <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-muted)]"><GitBranch className="h-3.5 w-3.5" /> {card.branchName}</span>}
@@ -327,9 +342,10 @@ function DecisionPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsno
         {isCaptainHeld && (
           <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
             {submitError && <p role="alert" className="text-[12.5px] text-[var(--danger)] m-0">{submitError}</p>}
+            {iterateNotice && <p role="status" className="text-[12.5px] text-[var(--ok)] m-0">{iterateNotice}</p>}
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-stretch gap-2 flex-wrap min-w-0 max-w-full">
-                <DecisionButtons actions={actions} busy={busy || viewingHistory} count={annotations.length} onAction={handleAction} />
+                <DecisionButtons actions={actions} busy={busy || viewingHistory} count={annotations.length} iterateTargetLabel={targetMateLabel} onAction={handleAction} />
               </div>
               <div className="flex items-center gap-3 ml-auto">
                 {annotateActive && annotations.length === 0 && !secretRequest && <span className="hidden md:inline text-[11.5px] text-[var(--text-muted)]">Click anything or highlight text to annotate</span>}
