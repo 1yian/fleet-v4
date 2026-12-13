@@ -119,7 +119,8 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
   background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; localClock?: boolean; thinkingActive?: boolean;
 } & FleetNav) {
   const choices = useContext(ActivityChoices), startedAt = trace?.startedAt, first = background[0];
-  const id = live && trace?.choiceId === undefined && startedAt !== undefined ? `local:${startedAt}` : first?.fleetWake ? first.id : first?.startedAt ?? first?.id ?? trace?.choiceId ?? startedAt;
+  const backgroundId = first?.fleetWake ? first.id : first?.startedAt ?? first?.id;
+  const id = !trace ? backgroundId : live && trace.choiceId === undefined && startedAt !== undefined ? `local:${startedAt}` : trace.choiceId ?? startedAt ?? backgroundId;
   const [state, setState] = useState(() => id !== undefined && choices?.has(id) ? "open" : "initial");
   const open = state === "open";
   useEffect(() => { if (open && id !== undefined) choices?.add(id); }, [open, id, choices]);

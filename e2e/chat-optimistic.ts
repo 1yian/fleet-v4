@@ -14,10 +14,11 @@ const home = mkdtempSync(join(tmpdir(), "fleet-chat-optimistic-")), shots = proc
 const first = "Check the release checklist", steer = "Include the mobile release", failure = "Keep this unsuccessful draft", unrouted = "Send while no model is routable";
 const answer = "The mobile release is ready.", cardNote = "Add these details to the card";
 const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", afterBusyAnswer = "The desktop release is added.";
-const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>();
+const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>(), heldToolStarted = Promise.withResolvers<void>(), heldToolRelease = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { toolStarted.resolve(); await toolRelease.promise; return new Response("OK"); } });
 const lateGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { lateToolStarted.resolve(); await lateToolRelease.promise; return new Response("OK"); } });
 const otherGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { otherToolStarted.resolve(); await otherToolRelease.promise; return new Response("OK"); } });
+const heldGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { heldToolStarted.resolve(); await heldToolRelease.promise; return new Response("OK"); } });
 const busyGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { busyToolStarted.resolve(); await busyToolRelease.promise; return new Response("OK"); } });
 new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
 const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
@@ -26,7 +27,7 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
     if (text.startsWith(steer)) return fauxAssistantMessage(answer);
     if (text.startsWith(busyStart) && round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${busyGate.url.href}` })], { stopReason: "toolUse" });
     if (text.startsWith(otherPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${otherGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(otherAnswer);
-    if (text.startsWith(heldPrompt)) return fauxAssistantMessage(heldAnswer);
+    if (text.startsWith(heldPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${heldGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(heldAnswer);
     if (text.startsWith(afterBusy)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${lateGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(afterBusyAnswer);
   },
 }) });
@@ -200,11 +201,8 @@ try {
   await composer.fill(heldPrompt);
   await composer.press("Enter");
   await reached(heldSend.intercepted, "the held composer request");
-  const trailingWake = { id: "trailing-wake", mateId: "firstmate", role: "system" as const, text: "- Routine housekeeping after the held send", ts: Date.now() + 5, fleetWake: { status: "delivered" as const } };
-  runtime.getChatHistory("firstmate").push(trailingWake);
-  runtime.bus.publish("chat.message", { mateId: "firstmate", message: trailingWake });
+  const expandedHistory = page.locator('[data-activity-drawer="history"] > button[aria-expanded="true"]'), expandedBefore = await expandedHistory.count();
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /· [1-9]/u }).click();
-  await page.locator("[data-fleet-wake]").waitFor({ state: "attached" });
   await page.evaluate(() => {
     const tracked = window as typeof window & { inheritedDrawer?: boolean };
     tracked.inheritedDrawer = false;
@@ -218,10 +216,20 @@ try {
   assert.equal(await page.evaluate(() => (window as typeof window & { inheritedDrawer?: boolean }).inheritedDrawer), false, "no frame of a turn from elsewhere shows a pending send's open drawer");
   assert.equal(await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').count(), 0, "a turn from elsewhere does not inherit a pending send's open drawer");
   otherToolRelease.resolve();
+  await page.getByText(otherAnswer, { exact: true }).waitFor();
+  await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).waitFor();
+  const trailingWake = { id: "trailing-wake", mateId: "firstmate", role: "system" as const, text: "- Routine housekeeping after the held send", ts: Date.now() + 5, fleetWake: { status: "delivered" as const } };
+  runtime.getChatHistory("firstmate").push(trailingWake);
+  runtime.bus.publish("chat.message", { mateId: "firstmate", message: trailingWake });
+  await page.locator("[data-fleet-wake]").waitFor({ state: "attached" });
   heldSend.release();
+  await reached(heldToolStarted.promise, "the held turn's tool gate");
+  await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${heldGate.port}`, "u")).first().waitFor();
+  await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').waitFor();
+  heldToolRelease.resolve();
   await page.getByText(heldAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
-  assert.equal(await page.locator('[data-activity-drawer="history"]').filter({ has: page.locator("[data-fleet-wake]") }).locator(':scope > button[aria-expanded="true"]').count(), 0, "opening a pending send's drawer does not open the wake drawer that arrived after it");
+  assert.equal(await expandedHistory.count(), expandedBefore + 1, "only the held send's own drawer opens in history, not the wake that arrived after it");
   await single(bubble(afterBusy));
 
   const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();
@@ -253,6 +261,7 @@ try {
   busyToolRelease.resolve();
   lateToolRelease.resolve();
   otherToolRelease.resolve();
+  heldToolRelease.resolve();
   releaseSnapshot.resolve();
   releaseResync.resolve();
   await browser.close();
@@ -260,6 +269,7 @@ try {
   busyGate.stop(true);
   lateGate.stop(true);
   otherGate.stop(true);
+  heldGate.stop(true);
   server.stop(true);
   await runtime.stop();
   runtime.cards.close();
