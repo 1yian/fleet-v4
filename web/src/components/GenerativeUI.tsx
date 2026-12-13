@@ -45,19 +45,23 @@ const danger = "border-[var(--border-strong)] text-[var(--danger)] hover:bg-[var
 const buttonBase = "inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-center leading-snug font-medium cursor-pointer";
 const modalButton = `${buttonBase} px-3 text-[12.5px] disabled:opacity-40`;
 
-export function DecisionButtons({ actions, busy, count, onAction, modal, showSend = count > 0 }: {
+export function DecisionButtons({ actions, busy, count, onAction, modal, showSend = count > 0, iterateTargetLabel }: {
   actions: readonly CardAction[];
   busy: boolean;
   count: number;
   onAction: (id?: string) => Promise<void>;
   modal?: boolean;
   showSend?: boolean;
+  iterateTargetLabel?: string;
 }) {
   const base = modal ? modalButton : `fleet-press min-h-[44px] sm:min-h-0 max-w-full ${buttonBase} px-3.5 text-[13.5px] disabled:opacity-50`;
+  const sendLabel = count
+    ? `Send ${count} annotation${count === 1 ? "" : "s"}${iterateTargetLabel ? ` to ${iterateTargetLabel}` : ""}`
+    : "Send decision";
   const send = showSend && (
     <button type="button" disabled={busy} onClick={() => void onAction()} className={`${base} ${modal ? "w-full" : ""} ${primary}`}>
       <Send className="h-3.5 w-3.5 shrink-0" />
-      <span>{count ? `Send ${count} annotation${count === 1 ? "" : "s"}` : "Send decision"}</span>
+      <span>{sendLabel}</span>
     </button>
   );
   const buttons = actions.map((action) => {
@@ -357,7 +361,7 @@ export function Visuals({
                 {decision?.error && <div role="alert" className="text-[12px] text-[var(--danger)]">{decision.error}</div>}
                 <div className="flex flex-col gap-2">
                   {decision && onResolve && (
-                    <DecisionButtons modal actions={decision.actions} busy={busy || !!decision.locked} count={pins.length} showSend={hasFeedback} onAction={submit} />
+                    <DecisionButtons modal actions={decision.actions} busy={busy || !!decision.locked} count={pins.length} showSend={hasFeedback} iterateTargetLabel={targetMateLabel} onAction={submit} />
                   )}
                   {onIterate && (
                     <button type="button" disabled={busy || !hasFeedback} onClick={() => void submit()} className={`${modalButton} w-full ${secondary}`}>

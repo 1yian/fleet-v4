@@ -90,7 +90,7 @@ try {
               return fauxAssistantMessage([
                 fauxToolCall("bash", {
                   command: [
-                    "fleet emit",
+                    "fleet card create --ask",
                     `--title ${JSON.stringify(todoTitle)}`,
                     '--summary "VinSolutions requires a human check before revealing this one-time secret."',
                     '--step "Open the one-time VinSolutions link and pass the human check"',
@@ -119,18 +119,18 @@ try {
   const baseUrl = `http://127.0.0.1:${server.port}`;
 
   const mateToken = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
-  const bad1 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--secret-name", "FOO"]);
+  const bad1 = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", "Bad", "--secret-name", "FOO"]);
   assert.equal(bad1.exitCode, 2, "Missing --secret-scope must fail");
-  const bad2 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--secret-scope", "cleo"]);
+  const bad2 = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", "Bad", "--secret-scope", "cleo"]);
   assert.equal(bad2.exitCode, 2, "Missing --secret-name must fail");
-  const bad3 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--secret-scope", "cleo", "--secret-name", "bad-name"]);
+  const bad3 = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", "Bad", "--secret-scope", "cleo", "--secret-name", "bad-name"]);
   assert.equal(bad3.exitCode, 2, "Invalid secret name must fail");
-  const bad4 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--link-secret", "no-colon"]);
+  const bad4 = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", "Bad", "--link-secret", "no-colon"]);
   assert.equal(bad4.exitCode, 2, "Malformed --link-secret must fail");
-  const bad5 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--link-secret", "cleo:MISSING_LINK"]);
+  const bad5 = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", "Bad", "--link-secret", "cleo:MISSING_LINK"]);
   assert.match(bad5.stdout, /status: failed/u);
   assert.match(bad5.stdout, /was not found/u);
-  const bad6 = await runtime.executeAxi(mateToken, ["emit", "--title", "Bad", "--link-secret", "cleo:BAD_LINK"]);
+  const bad6 = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", "Bad", "--link-secret", "cleo:BAD_LINK"]);
   assert.match(bad6.stdout, /status: failed/u);
   assert.match(bad6.stdout, /valid http\(s\) URL/u);
   assert(!bad6.stdout.includes("javascript:alert"), "Error output must never echo secret value");
@@ -244,7 +244,7 @@ try {
 
   const depCard = runtime.cards.create({ mate: "firstmate", title: "Run Cox sync after login", body: "Sync leads after captain signs in." });
   const plainEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", plainTodoTitle,
     "--step", "Sign in to Cox dealer portal",
     "--step", "Confirm Santa Cruz Subaru is active",
@@ -264,13 +264,13 @@ try {
   assert.equal(plainCard.holder, "firstmate");
   assert.equal(runtime.cards.get(depCard.id)?.state, "waiting", "Clicking Done must not unblock dependent work");
   await waitUntil(() => seenModelPrompts.some((p) => p.startsWith(`Captain message from card ${plainCard.id} `) && p.endsWith("\n\nDone")), "First Mate receives Done");
-  const plainClose = await runtime.executeAxi(mateToken, ["close", plainCard.id, "--result", "Captain confirmed portal access."]);
+  const plainClose = await runtime.executeAxi(mateToken, ["card", "close", plainCard.id, "--result", "Captain confirmed portal access."]);
   assert.equal(plainClose.exitCode, 0, plainClose.stdout);
   assert.equal(runtime.cards.get(depCard.id)?.state, "held", "First Mate closes the to-do before the dependent unblocks");
 
   const secretDep = runtime.cards.create({ mate: "firstmate", title: "Webhook worker", body: "Needs backup webhook secret." });
   const blockedSecretEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", blockedSecretTitle,
     "--step", "Paste the backup webhook secret",
     "--secret-scope", secretScope,
@@ -291,8 +291,7 @@ try {
   const blockedCard = runtime.cards.list().find((c) => c.title === blockedSecretTitle)!;
   assert.equal(blockedCard.holder, "firstmate");
   const retryEmit = await runtime.executeAxi(mateToken, [
-    "emit",
-    "--card", blockedCard.id,
+    "card", "ask", blockedCard.id,
     "--title", blockedSecretTitle,
     "--step", "Paste the backup webhook secret from the fresh link",
     "--secret-scope", secretScope,
@@ -310,7 +309,7 @@ try {
   assert.equal(runtime.cards.get(secretDep.id)?.state, "waiting", "Saving the reissued secret must wait for First Mate to act");
 
   const actionEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", "Secret with custom action",
     "--step", "Paste it",
     "--secret-scope", secretScope,
@@ -320,7 +319,7 @@ try {
   assert.match(actionEmit.stdout, /status: failed/u, "Secret to-dos must not accept custom actions that bypass saving");
 
   const staleEmit = await runtime.executeAxi(mateToken, [
-    "emit",
+    "card", "create", "--ask",
     "--title", staleSecretTitle,
     "--step", "Open the link and paste the secret",
     "--secret-scope", secretScope,
@@ -331,8 +330,7 @@ try {
   const staleCard = runtime.cards.list().find((c) => c.title === staleSecretTitle)!;
   const stalePromptId = staleCard.cardUi?.promptId;
   const supersede = await runtime.executeAxi(mateToken, [
-    "emit",
-    "--card", staleCard.id,
+    "card", "ask", staleCard.id,
     "--title", staleSecretTitle,
     "--step", "Paste the replacement secret",
     "--secret-scope", secretScope,
@@ -361,7 +359,7 @@ try {
   assert.equal(staleOpen.status, 404, "A superseded prompt must not open the replacement link");
   assert.equal(revealHits, hitsBeforeStaleOpen);
 
-  const escalationEmit = await runtime.executeAxi(mateToken, ["emit", "--title", escalationTitle, "--step", "Confirm the dealer portal is reachable"]);
+  const escalationEmit = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", escalationTitle, "--step", "Confirm the dealer portal is reachable"]);
   assert.match(escalationEmit.stdout, /status: surfaced/u, escalationEmit.stdout);
   const escalationCard = runtime.cards.list().find((c) => c.title === escalationTitle)!;
   const stuckReply = await fetch(`${baseUrl}/api/cards/${escalationCard.id}/resolve`, {
@@ -373,7 +371,7 @@ try {
   assert.equal(runtime.cards.get(escalationCard.id)?.holder, "firstmate", "A to-do help reply goes to First Mate");
 
   const helpDep = runtime.cards.create({ mate: "firstmate", title: "Portal sync worker", body: "Needs the captain to sign in." });
-  const helpEmit = await runtime.executeAxi(mateToken, ["emit", "--title", helpTitle, "--step", "Sign in to the portal", "--blocks", helpDep.id]);
+  const helpEmit = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", helpTitle, "--step", "Sign in to the portal", "--blocks", helpDep.id]);
   assert.match(helpEmit.stdout, /status: surfaced/u, helpEmit.stdout);
   const helpCard = runtime.cards.list().find((c) => c.title === helpTitle)!;
   const helpReply = await fetch(`${baseUrl}/api/cards/${helpCard.id}/resolve`, {
@@ -388,7 +386,7 @@ try {
 
   const lane = runtime.cards.create({ mate: "ops", title: delegatedTitle, body: "Lane work needing a captain secret.", state: "held", holder: "ops" });
   runtime.cards.hold(lane.id, "firstmate", { by: "ops", reason: "Needs a captain secret." });
-  const delegatedArgs = ["emit", "--card", lane.id, "--title", delegatedTitle, "--step", "Paste the token", "--secret-scope", secretScope, "--secret-name", "DELEGATED_TOKEN"];
+  const delegatedArgs = ["card", "ask", lane.id, "--title", delegatedTitle, "--step", "Paste the token", "--secret-scope", secretScope, "--secret-name", "DELEGATED_TOKEN"];
   assert.match((await runtime.executeAxi(mateToken, delegatedArgs)).stdout, /status: surfaced/u);
   await fetch(`${baseUrl}/api/cards/${lane.id}/resolve`, {
     method: "POST",
@@ -408,17 +406,17 @@ try {
   assert.equal(runtime.cards.get(lane.id)?.state, "held", "Saving a delegated secret must return the original card, not close it");
   assert.equal(runtime.cards.get(lane.id)?.holder, "firstmate");
 
-  const emptyActionsEmit = await runtime.executeAxi(mateToken, ["emit", "--title", emptyActionsTitle, "--step", "Sign in", "--actions", "[]"]);
+  const emptyActionsEmit = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", emptyActionsTitle, "--step", "Sign in", "--actions", "[]"]);
   assert.match(emptyActionsEmit.stdout, /status: surfaced/u, emptyActionsEmit.stdout);
   const emptyActionsCard = runtime.cards.list().find((c) => c.title === emptyActionsTitle)!;
   assert.deepEqual(emptyActionsCard.cardUi?.actions.map((x) => x.id), ["done"], "An empty actions array still gets the Done action");
 
   runtime.secretStore.set("vendor:portal", "COLON_LINK", `http://127.0.0.1:${revealServer.port}/reveal/${linkToken}`);
-  const colonEmit = await runtime.executeAxi(mateToken, ["emit", "--title", "Colon scope link", "--step", "Open it", "--link-secret", "vendor:portal:COLON_LINK"]);
+  const colonEmit = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", "Colon scope link", "--step", "Open it", "--link-secret", "vendor:portal:COLON_LINK"]);
   assert.match(colonEmit.stdout, /status: surfaced/u, colonEmit.stdout);
 
   for (const protoScope of ["constructor", "__proto__"]) {
-    const protoEmit = await runtime.executeAxi(mateToken, ["emit", "--title", `Secret in ${protoScope}`, "--step", "Paste it", "--secret-scope", protoScope, "--secret-name", "PORTAL_TOKEN"]);
+    const protoEmit = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", `Secret in ${protoScope}`, "--step", "Paste it", "--secret-scope", protoScope, "--secret-name", "PORTAL_TOKEN"]);
     assert.match(protoEmit.stdout, /status: surfaced/u, protoEmit.stdout);
     const protoCard: { id: string; cardUi?: { promptId?: string } | null } = runtime.cards.list().find((c) => c.title === `Secret in ${protoScope}`)!;
     const protoSave: Response = await fetch(`${baseUrl}/api/secrets`, {

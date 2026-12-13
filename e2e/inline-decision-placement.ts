@@ -92,7 +92,7 @@ const runtime = await createFleetInstance({
             { id: "staged", label: "Ship staged", style: "primary", isDefault: true, effect: "approve" },
             { id: "decline", label: "Not yet", style: "danger", declines: true, effect: "decline" },
           ]);
-          const cmd = `fleet emit --title ${shellQuote(OPENUI_TITLE)} --openui ${shellQuote(OPENUI_SPEC)} --force-ask --actions ${shellQuote(actions)} && curl -fsS ${shellQuote(emitGate.url.href)}`;
+          const cmd = `fleet card create --ask --title ${shellQuote(OPENUI_TITLE)} --openui ${shellQuote(OPENUI_SPEC)} --force-ask --actions ${shellQuote(actions)} && curl -fsS ${shellQuote(emitGate.url.href)}`;
           return fauxAssistantMessage([fauxText(PRE_STEER), fauxToolCall("bash", { command: cmd })], { stopReason: "toolUse" });
         }
         if (user.includes(STEER)) {
@@ -101,7 +101,7 @@ const runtime = await createFleetInstance({
               { id: "approve", label: "Approve retry", style: "primary", isDefault: true, effect: "approve" },
               { id: "decline", label: "Reject retry", style: "danger", declines: true, effect: "decline" },
             ]);
-            const cmd = `fleet emit --title ${shellQuote(CANVAS_TITLE)} --tsx ${shellQuote(CANVAS_TSX)} --force-ask --actions ${shellQuote(actions)}`;
+            const cmd = `fleet card create --ask --title ${shellQuote(CANVAS_TITLE)} --tsx ${shellQuote(CANVAS_TSX)} --force-ask --actions ${shellQuote(actions)}`;
             return fauxAssistantMessage([fauxToolCall("bash", { command: cmd })], { stopReason: "toolUse" });
           }
           const match = /card:\s*(c-[a-z0-9-]+)/iu.exec(ctx.lastToolResult);
@@ -134,7 +134,7 @@ const runtime = await createFleetInstance({
               { id: "approve", label: "Confirm fallback", style: "primary", isDefault: true, effect: "approve" },
               { id: "decline", label: "Skip", style: "danger", declines: true, effect: "decline" },
             ]);
-            const cmd = `fleet emit --title ${shellQuote(FALLBACK_TITLE)} --summary ${shellQuote("Unreferenced card should keep default top placement.")} --force-ask --actions ${shellQuote(actions)}`;
+            const cmd = `fleet card create --ask --title ${shellQuote(FALLBACK_TITLE)} --summary ${shellQuote("Unreferenced card should keep default top placement.")} --force-ask --actions ${shellQuote(actions)}`;
             return fauxAssistantMessage([fauxToolCall("bash", { command: cmd })], { stopReason: "toolUse" });
           }
           return fauxAssistantMessage(FALLBACK_REPLY);
@@ -205,14 +205,17 @@ try {
   await runtime.start();
 
   const opTok = runtime.getOperatorToken();
-  const [guideRes, emitHelpRes] = await Promise.all([
+  const [guideRes, createHelpRes, askHelpRes] = await Promise.all([
     runtime.executeAxi(opTok, ["ui", "guide"]),
-    runtime.executeAxi(opTok, ["emit", "--help"]),
+    runtime.executeAxi(opTok, ["card", "create", "--help"]),
+    runtime.executeAxi(opTok, ["card", "ask", "--help"]),
   ]);
   assert.equal(guideRes.exitCode, 0);
-  assert.equal(emitHelpRes.exitCode, 0);
+  assert.equal(createHelpRes.exitCode, 0);
+  assert.equal(askHelpRes.exitCode, 0);
   assert(guideRes.stdout.includes("[[card:<id>]]"), "fleet ui guide must document [[card:<id>]]");
-  assert(emitHelpRes.stdout.includes("[[card:<id>]]"), "fleet emit --help must document [[card:<id>]]");
+  assert(createHelpRes.stdout.includes("[[card:<id>]]"), "fleet card create --help must document [[card:<id>]]");
+  assert(askHelpRes.stdout.includes("[[card:<id>]]"), "fleet card ask --help must document [[card:<id>]]");
 
   const laneId = "inline-placement-lane";
   const unreferenced = runtime.cards.create({ mate: laneId, title: "Unrelated historical decision", body: "Do not include in older placement lookups.", state: "held", holder: "captain", createdBy: "captain" });
@@ -267,9 +270,14 @@ try {
     await pinInput.fill("Keep canary watch at 15 minutes");
     await page.getByRole("button", { name: "Add pin" }).click();
     await openuiCard.getByRole("button", { name: "Send 1 annotation" }).click();
+    await openuiCard.getByText(/Sent to First Mate/u).waitFor();
+    assert.equal(runtime.cards.get(openuiCardId)?.holder, "captain", "Sending annotations iterates in place without closing the card");
+    const iteratedEntries = runtime.cards.listEntries(openuiCardId);
+    assert(iteratedEntries.some((e) => e.kind === "reply" && e.text.includes("Keep canary watch at 15 minutes")), "Inline annotation iteration must be recorded on card");
+    await openuiCard.getByRole("button", { name: "Ship staged" }).click();
     await openuiCard.getByText("Resolved", { exact: true }).waitFor();
     const openuiEntries = runtime.cards.listEntries(openuiCardId);
-    assert(openuiEntries.some((e) => e.kind === "decision" && e.text.includes("Keep canary watch at 15 minutes")), "Inline annotation decision must be recorded on card");
+    assert(openuiEntries.some((e) => e.kind === "decision" && e.text.includes("Ship staged")), "Inline action decision must be recorded on card");
 
     const nav = page.getByRole("navigation", { name: "Main navigation" });
     await nav.getByRole("button", { name: /^Inbox\b/u }).click();

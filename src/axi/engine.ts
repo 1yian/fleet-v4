@@ -29,6 +29,27 @@ export interface AxiSetupInput {
 }
 export type ActionReply = Record<string, unknown> & { readonly status: string; readonly message: string };
 export interface AxiResult { readonly exitCode: 0 | 1 | 2; readonly stdout: string; readonly action?: StructuredAction; }
+export interface CreateCardAxiArgs {
+  readonly title?: string; readonly body?: string; readonly project?: string; readonly mate?: string;
+  readonly branchFrom?: string; readonly needs?: readonly string[]; readonly blocks?: readonly string[]; readonly initiativeId?: string;
+  readonly summary?: string; readonly recommendation?: string; readonly consequences?: string;
+  readonly actions?: readonly CardAction[]; readonly todo?: CardTodo; readonly visual?: VisualInput;
+  readonly ask?: boolean; readonly dispatch?: boolean; readonly forceAsk?: boolean;
+}
+export interface UpdateCardAxiArgs {
+  readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
+  readonly summary?: string; readonly recommendation?: string; readonly consequences?: string;
+  readonly actions?: readonly CardAction[]; readonly visual?: VisualInput;
+}
+export interface DispatchCardAxiArgs {
+  readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
+  readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[];
+}
+export interface AskCardAxiArgs {
+  readonly cardId: string; readonly title?: string; readonly summary?: string; readonly recommendation?: string;
+  readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly todo?: CardTodo;
+  readonly visual?: VisualInput; readonly forceAsk?: boolean;
+}
 export interface AxiBackend {
   readonly trigger: (owner: string, op: string, id: string, spec: Record<string, unknown>) => Record<string, unknown>;
   readonly getPulse: () => FleetPulse;
@@ -37,11 +58,13 @@ export interface AxiBackend {
   readonly getModels?: () => Promise<Record<string, unknown>>;
   readonly getAccounts: () => Promise<readonly unknown[]>;
   readonly getStatus: (probeMachines: boolean) => Promise<Record<string, unknown>>;
-  readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }) => Promise<ActionReply>;
+  readonly createCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: CreateCardAxiArgs) => Promise<ActionReply>;
+  readonly updateCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: UpdateCardAxiArgs) => Promise<ActionReply>;
+  readonly dispatchCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: DispatchCardAxiArgs) => Promise<ActionReply>;
+  readonly askCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AskCardAxiArgs) => Promise<ActionReply>;
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
   readonly routeHold: (id: string, mate: string, command: "return" | "escalate", summary?: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean }) => Promise<Card> | Card;
-  readonly emitCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary?: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly todo?: CardTodo; readonly visual?: VisualInput; readonly forceAsk?: boolean }) => Promise<ActionReply>;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
@@ -152,8 +175,16 @@ function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDeta
           card.cardUi.openui ? "openui" : "",
           card.cardUi.canvas ? `canvas v${card.cardUi.canvas.version} (${card.cardUi.canvas.kind})` : "",
         ].filter(Boolean).join(" + "),
+        ...(card.cardUi.visualAuthor ? { visual_author: card.cardUi.visualAuthor } : {}),
       } : {}),
       ...(card.cardUi?.actions?.length ? { visual_actions: card.cardUi.actions.map((a) => a.label) } : {}),
+      ...(card.plan && (card.plan.openui || card.plan.canvas || Object.keys(card.plan.uiState).length) ? {
+        approved_plan: [
+          card.plan.openui ? "openui" : "",
+          card.plan.canvas ? `canvas v${card.plan.canvas.version} (${card.plan.canvas.kind})` : "",
+        ].filter(Boolean).join(" + ") || "saved",
+        ...(Object.keys(card.plan.uiState).length ? { approved_plan_state: card.plan.uiState } : {}),
+      } : {}),
       ...(card.result ? { result: card.result } : {}),
       entries_count: entries.length,
     },
@@ -162,17 +193,18 @@ function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDeta
 }
 
 function handleCardsList(backend: AxiBackend, bin: string, args: readonly string[], allowCreateHint: boolean): AxiResult {
-  const p = parseCmd(args, `${bin} cards [flags]`, "List Fleet cards", { holder: ["string", "Filter by current holder"], mate: ["string", "Filter by owning mate"], all: ["boolean", "Include done and canceled cards"], limit: ["number", "Max cards to return (default 100)"], fields: ["string", "Comma-separated fields"] }, { status: "all", owner: "holder" });
+  const listCmd = allowCreateHint ? `${bin} card list` : `${bin} cards`;
+  const p = parseCmd(args, `${listCmd} [flags]`, "List Fleet cards", { holder: ["string", "Filter by current holder"], mate: ["string", "Filter by owning mate"], all: ["boolean", "Include done and canceled cards"], limit: ["number", "Max cards to return (default 100)"], fields: ["string", "Comma-separated fields"] }, { status: "all", owner: "holder" });
   if (!p.ok) return p.res;
   const holder = p.f.holder as string | undefined, mate = p.f.mate as string | undefined, all = Boolean(p.f.all), limit = Math.max(1, Math.min(500, Number(p.f.limit ?? 100) || 100));
   const fields = (p.f.fields as string | undefined)?.split(",").map((s) => s.trim()).filter(Boolean) ?? ["id", "state", "holder", "title"];
   const matched = backend.listCards({ holder, mate }).filter((c) => all || (c.state !== "done" && c.state !== "canceled"));
   if (!matched.length) {
     const scope = [holder && `holder=${holder}`, mate && `mate=${mate}`, !all && "open"].filter(Boolean).join(", ");
-    return ok({ cards: `0 ${scope ? `${scope} ` : ""}cards found`, ...(allowCreateHint ? { help: [`Run \`${bin} dispatch --body "<task>" --project <id>\` to create a card`, `Run \`${bin} cards --all\` to include closed cards`] } : !all ? { help: [`Run \`${bin} cards --all\` to include closed cards`] } : {}) });
+    return ok({ cards: `0 ${scope ? `${scope} ` : ""}cards found`, ...(allowCreateHint ? { help: [`Run \`${bin} card create --title "..." --ask\` to create a card`, `Run \`${listCmd} --all\` to include closed cards`] } : !all ? { help: [`Run \`${listCmd} --all\` to include closed cards`] } : {}) });
   }
   const shown = matched.slice(0, limit);
-  return ok({ count: shown.length < matched.length ? `${shown.length} of ${matched.length} total` : `${matched.length} total`, cards: shown.map((c) => cardRow(c, fields)), help: [`Run \`${bin} card <id>\` to inspect a card`, ...(shown.length < matched.length ? [`Run \`${bin} cards --limit ${matched.length}\` to list all ${matched.length} cards`] : [])] });
+  return ok({ count: shown.length < matched.length ? `${shown.length} of ${matched.length} total` : `${matched.length} total`, cards: shown.map((c) => cardRow(c, fields)), help: [`Run \`${bin} card <id>\` to inspect a card`, ...(shown.length < matched.length ? [`Run \`${listCmd} --limit ${matched.length}\` to list all ${matched.length} cards`] : [])] });
 }
 
 function handleCardView(backend: AxiBackend, bin: string, rest: readonly string[], fixedId?: string): AxiResult {
@@ -180,7 +212,7 @@ function handleCardView(backend: AxiBackend, bin: string, rest: readonly string[
   if (!p.ok) return p.res;
   const id = fixedId ?? p.pos[0], detail = id ? backend.getCardDetail(id) : null;
   if (!id) return usageErr("card id is required", p.help);
-  return detail ? ok(renderCardDetail(detail, Boolean(p.f.full), `${bin} card${fixedId ? "" : ` ${id}`} --full`), fixedId ? undefined : { kind: "card", text: `Inspected ${id}`, cardId: id, tone: "quiet" }) : cmdErr(`Card ${id} not found.`, fixedId ? undefined : `Run \`${bin} cards --all\` to list cards`);
+  return detail ? ok(renderCardDetail(detail, Boolean(p.f.full), `${bin} card${fixedId ? "" : ` ${id}`} --full`), fixedId ? undefined : { kind: "card", text: `Inspected ${id}`, cardId: id, tone: "quiet" }) : cmdErr(`Card ${id} not found.`, fixedId ? undefined : `Run \`${bin} card list --all\` to list cards`);
 }
 
 const handleStatus = async (backend: AxiBackend, bin: string, rest: readonly string[]) => {
@@ -259,18 +291,19 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
   }
   if (cmd === "report" || cmd === "handoff") {
     const alias = cmd === "handoff";
-    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"], ...(alias ? { recommendation: ["string", "Recommended path"] as const, actions: ["string", "JSON decision choices"] as const, openui: ["string", "OpenUI Lang 1.0 program"] as const, tsx: ["string", "Interactive TSX Canvas source"] as const, html: ["string", "Interactive HTML/SVG Canvas source"] as const, file: ["string", "Path to .tsx/.html/.oui visual file"] as const } : {}) });
+    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"], recommendation: ["string", "Recommended path"], actions: ["string", "JSON decision choices"], openui: ["string", "OpenUI Lang 1.0 program"], tsx: ["string", "Interactive TSX Canvas source"], html: ["string", "Interactive HTML/SVG Canvas source"], file: ["string", "Path to .tsx/.html/.oui visual file"] });
     if (!p.ok) return p.res;
     if (p.pos.length) return usageErr("Unexpected positional arguments.", p.help);
     const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help);
     if (!actionsParsed.ok) return actionsParsed.res;
-    const visualParsed = alias ? parseVisualInput(p.f, p.help) : { ok: true as const, value: undefined };
+    const visualParsed = parseVisualInput(p.f, p.help);
     if (!visualParsed.ok) return visualParsed.res;
     const status = (p.f.status as string | undefined) ?? (p.f.recommendation || p.f.needs || p.f.actions ? "needs-decision" : "done");
     if (alias && status !== "ready-to-merge" && status !== "done" && status !== "merged" && status !== "needs-decision") return usageErr("handoff accepts only ready-to-merge, done, merged, or needs-decision.", p.help);
     const parsed = WorkerReportSchema.safeParse({ status, summary: p.f.summary, evidence: p.f.evidence, commit: p.f.commit, needs: p.f.needs ?? p.f.recommendation, pr: p.f.pr, replyTo: p.f["reply-to"] });
     if (!parsed.success) return usageErr(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), p.help);
-    const res = await backend.workerReport(principal, parsed.data, alias ? { actions: normalizeActions(actionsParsed.value as never), visual: visualParsed.value } : undefined);
+    const hasUi = Boolean(actionsParsed.value || visualParsed.value);
+    const res = await backend.workerReport(principal, parsed.data, alias || hasUi ? { actions: normalizeActions(actionsParsed.value as never), visual: visualParsed.value } : undefined);
     const action: StructuredAction = { kind: "report", text: `Reported ${parsed.data.status}`, cardId: principal.cardId, tone: res.status === "failed" ? "error" : "neutral" };
     return res.status === "failed" ? cmdErr(res.message, undefined, action) : ok(alias ? { ...res, status: "handed_off" } : res, action);
   }
@@ -292,13 +325,256 @@ async function runDreamerAxi(principal: Extract<AxiPrincipal, { readonly role: "
 const setupSettingsTab = (action: string): StructuredAction["settings"] =>
   action.includes("machine") ? "machines" : action.includes("repo") ? "projects" : action.includes("lane") ? "lanes" : "general";
 
+function parseTodoFlags(f: ParsedFlags, help: string): { readonly ok: true; readonly value?: CardTodo } | { readonly ok: false; readonly res: AxiResult } {
+  const rawSteps = ((f.step as string[] | undefined) ?? []).map((s) => s.trim()).filter(Boolean);
+  const rawSecretScope = typeof f["secret-scope"] === "string" ? f["secret-scope"].trim() : "";
+  const rawSecretName = typeof f["secret-name"] === "string" ? f["secret-name"].trim() : "";
+  const rawLinkSecret = typeof f["link-secret"] === "string" ? f["link-secret"].trim() : "";
+  if (Boolean(rawSecretScope) !== Boolean(rawSecretName)) return { ok: false, res: usageErr("--secret-scope and --secret-name must be provided together.", help) };
+  let secretRequest: SecretRef | undefined;
+  if (rawSecretName) {
+    const parsed = SecretRefSchema.safeParse({ scope: rawSecretScope, name: rawSecretName });
+    if (!parsed.success) return { ok: false, res: usageErr(parsed.error.issues.map((i) => i.message).join("; "), help) };
+    secretRequest = parsed.data;
+  }
+  let secretLink: SecretRef | undefined;
+  if (rawLinkSecret) {
+    const sep = rawLinkSecret.lastIndexOf(":");
+    if (sep <= 0 || sep === rawLinkSecret.length - 1) return { ok: false, res: usageErr("--link-secret must be formatted as scope:name (for example cleo:REVEAL_LINK).", help) };
+    const parsed = SecretRefSchema.safeParse({ scope: rawLinkSecret.slice(0, sep), name: rawLinkSecret.slice(sep + 1) });
+    if (!parsed.success) return { ok: false, res: usageErr(parsed.error.issues.map((i) => i.message).join("; "), help) };
+    secretLink = parsed.data;
+  }
+  if (!rawSteps.length && !secretRequest && !secretLink) return { ok: true, value: undefined };
+  return { ok: true, value: CardTodoSchema.parse({ steps: rawSteps, ...(secretRequest ? { secretRequest } : {}), ...(secretLink ? { secretLink } : {}) }) };
+}
+
+const CARD_VISUAL_FLAGS: FlagMap = {
+  summary: ["string", "Concise 1-line plain-text fallback"],
+  recommendation: ["string", "Optional concise recommendation (prefer putting inside visual)"],
+  consequences: ["string", "Optional concise impact/risk (prefer putting inside visual)"],
+  actions: ["string", "JSON array of choices"],
+  openui: ["string", "OpenUI Lang 1.0 declarative visual (renders as the card body)"],
+  tsx: ["string", "Interactive TSX React Canvas source (renders as the card body with @ui-sdk)"],
+  html: ["string", "Interactive HTML/SVG Canvas source (renders as the card body)"],
+  file: ["string", "Path to .tsx, .html, or .oui visual file"],
+  "canvas-title": ["string", "Canvas revision title"],
+  "canvas-summary": ["string", "Canvas revision summary"],
+};
+
+const CARD_TODO_FLAGS: FlagMap = {
+  step: ["repeat", "Numbered manual step for the captain (repeatable)"],
+  "secret-scope": ["string", "Target secret scope for a write-only password field (requires --secret-name)"],
+  "secret-name": ["string", "Target secret name for a write-only password field (requires --secret-scope)"],
+  "link-secret": ["string", "Stored secret holding an http(s) URL as scope:name for an Open link button"],
+};
+
+async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, bin: string, rest: readonly string[]): Promise<AxiResult> {
+  const cardHelp = `usage: ${bin} card <subcommand> [flags]\ndescription: Manage Fleet cards through their full lifecycle (create, update, ask, dispatch, escalate, return, close, cancel, list, get, needs, initiative)\nsubcommands:\n  create | update <id> | dispatch <id> | ask <id> | escalate <id> | return <id> | close <id> | cancel <id> | list | get <id> | <id> | needs <id> | initiative <id>`;
+  const [sub, ...args] = rest;
+  if (!sub || sub === "--help" || sub === "-h" || sub === "help") return ok(cardHelp);
+  if (sub === "list" || sub === "ls") return handleCardsList(backend, bin, args, true);
+  if (sub === "get" || sub === "view") return handleCardView(backend, bin, args);
+  if (/^c-[a-z0-9]/u.test(sub)) return handleCardView(backend, bin, rest);
+
+  if (sub === "create") {
+    const p = parseCmd(args, `${bin} card create [--title "..."] [--body "..."] [--project <id>] [--openui '...' | --tsx '...' | --file <path>] [--actions '[...]'] [--ask | --dispatch] [flags]`, "Create a Fleet card. Write [[card:<id>]] on its own line in your reply to show it inline in chat; run `fleet card dispatch <id>` to start a worker.", {
+      title: ["string", "Short title (required unless --body is given)"],
+      body: ["string", "Worker specification (## Spec / ## Out of scope) or background notes"],
+      project: ["string", "Project id"],
+      mate: ["string", "Target lane id"],
+      "branch-from": ["string", "Card id to branch from"],
+      needs: ["list", "Prerequisite card ids"],
+      blocks: ["list", "Open card IDs blocked on this card"],
+      initiative: ["string", "Initiative id"],
+      ask: ["boolean", "Put the card in the captain's Inbox (holder=captain)"],
+      dispatch: ["boolean", "Immediately dispatch a worker on this card"],
+      "force-ask": ["boolean", "Bypass repeat-decision gate when --ask is used"],
+      ...CARD_VISUAL_FLAGS,
+      ...CARD_TODO_FLAGS,
+    }, { repo: "project", lane: "mate", need: "needs" });
+    if (!p.ok) return p.res;
+    if (p.f.ask && p.f.dispatch) return usageErr("Use either --ask or --dispatch, not both.", p.help);
+    const blocks = p.f.blocks as string[] | undefined;
+    if (blocks?.length && p.f.dispatch) return usageErr("Cannot combine --blocks with --dispatch.", p.help);
+    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help);
+    if (!actionsParsed.ok) return actionsParsed.res;
+    const visualParsed = parseVisualInput(p.f, p.help);
+    if (!visualParsed.ok) return visualParsed.res;
+    const todoParsed = parseTodoFlags(p.f, p.help);
+    if (!todoParsed.ok) return todoParsed.res;
+    const title = typeof p.f.title === "string" ? p.f.title.trim() : "";
+    const body = typeof p.f.body === "string" ? p.f.body : undefined;
+    const rawSummary = typeof p.f.summary === "string" ? p.f.summary.trim() : "";
+    if (!title && !body?.trim()) return usageErr("Provide --title or --body.", p.help);
+    if (p.f.dispatch && !body?.trim()) return usageErr("--body is required when using --dispatch.", p.help);
+    if (p.f.ask && !title) return usageErr("--title is required when using --ask.", p.help);
+    if (p.f.ask && !rawSummary && !visualParsed.value && !todoParsed.value && !body?.trim()) {
+      return usageErr("Provide a visual (--openui, --tsx, --html, or --file), --step/--secret-name/--link-secret, --summary, or --body with --ask.", p.help);
+    }
+    const summary = rawSummary || visualParsed.value?.canvas?.summary || visualParsed.value?.canvas?.title || (!todoParsed.value && p.f.ask ? (body?.trim() || title) : undefined);
+    const reply = await backend.createCard(principal, {
+      title: title || undefined,
+      body,
+      project: p.f.project as string | undefined,
+      mate: p.f.mate as string | undefined,
+      branchFrom: p.f["branch-from"] as string | undefined,
+      needs: p.f.needs as string[] | undefined,
+      blocks,
+      initiativeId: p.f.initiative as string | undefined,
+      summary,
+      recommendation: p.f.recommendation as string | undefined,
+      consequences: p.f.consequences as string | undefined,
+      actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined,
+      todo: todoParsed.value,
+      visual: visualParsed.value,
+      ask: Boolean(p.f.ask),
+      dispatch: Boolean(p.f.dispatch),
+      forceAsk: Boolean(p.f["force-ask"]),
+    });
+    const cardId = typeof reply.card === "string" ? reply.card : undefined;
+    const labelTitle = typeof reply.title === "string" ? reply.title : "";
+    const actionKind = p.f.dispatch ? "dispatch" : p.f.ask ? "ask" : "card:create";
+    const actionText = reply.status === "failed"
+      ? (p.f.dispatch ? "Dispatch failed" : p.f.ask ? "Decision bounced" : "Create failed")
+      : p.f.dispatch
+        ? `Dispatched ${cardId ?? "card"}${labelTitle ? ` · ${labelTitle}` : ""}`
+        : p.f.ask
+          ? `Surfaced ${todoParsed.value ? "to-do" : "card"} ${cardId ?? ""}`.trim()
+          : `Created ${cardId ?? "card"}${labelTitle ? ` · ${labelTitle}` : ""}`;
+    const action: StructuredAction = { kind: actionKind, text: actionText, cardId, tone: reply.status === "failed" ? "error" : "neutral" };
+    return reply.status === "failed" && !p.f.ask ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`, action) : ok(reply, action);
+  }
+
+  if (sub === "update") {
+    const p = parseCmd(args, `${bin} card update <card_id> [flags]`, "Update a card's visual (v1 -> v2), title, body, or actions in place while preserving captain UI selections.", {
+      title: ["string", "Updated title"],
+      body: ["string", "Updated specification/body"],
+      project: ["string", "Assign project id"],
+      ...CARD_VISUAL_FLAGS,
+    }, { repo: "project" });
+    if (!p.ok) return p.res;
+    if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
+    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help);
+    if (!actionsParsed.ok) return actionsParsed.res;
+    const visualParsed = parseVisualInput(p.f, p.help);
+    if (!visualParsed.ok) return visualParsed.res;
+    const hasChanges = Boolean(p.f.title !== undefined || p.f.body !== undefined || p.f.project !== undefined || p.f.summary !== undefined || p.f.recommendation !== undefined || p.f.consequences !== undefined || actionsParsed.value !== undefined || visualParsed.value);
+    if (!hasChanges) return usageErr("Provide at least one field to update (--openui, --tsx, --html, --file, --title, --body, --summary, --actions, or --project).", p.help);
+    const reply = await backend.updateCard(principal, {
+      cardId: p.pos[0],
+      title: p.f.title as string | undefined,
+      body: p.f.body as string | undefined,
+      project: p.f.project as string | undefined,
+      summary: p.f.summary as string | undefined,
+      recommendation: p.f.recommendation as string | undefined,
+      consequences: p.f.consequences as string | undefined,
+      actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined,
+      visual: visualParsed.value,
+    });
+    const action: StructuredAction = { kind: "ui", text: reply.status === "failed" ? "Update failed" : `Updated ${p.pos[0]}`, cardId: p.pos[0], tone: reply.status === "failed" ? "error" : "quiet" };
+    return reply.status === "failed" ? cmdErr(reply.message, undefined, action) : ok(reply, action);
+  }
+
+  if (sub === "dispatch") {
+    const p = parseCmd(args, `${bin} card dispatch <card_id> [--body "..."] [--project <id>] [--mate <lane>] [flags]`, "Dispatch a worker on an existing card (snapshots its approved visual plan and selections).", {
+      body: ["string", "Task specification (## Spec / ## Out of scope)"],
+      title: ["string", "Updated short title"],
+      project: ["string", "Project id"],
+      mate: ["string", "Target lane id"],
+      "branch-from": ["string", "Card id to branch from"],
+      needs: ["list", "Prerequisite card ids"],
+    }, { repo: "project", lane: "mate", need: "needs" });
+    if (!p.ok) return p.res;
+    if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
+    const reply = await backend.dispatchCard(principal, {
+      cardId: p.pos[0],
+      body: p.f.body as string | undefined,
+      title: p.f.title as string | undefined,
+      project: p.f.project as string | undefined,
+      mate: p.f.mate as string | undefined,
+      branchFrom: p.f["branch-from"] as string | undefined,
+      needs: p.f.needs as string[] | undefined,
+    });
+    const title = typeof reply.title === "string" ? reply.title : "";
+    const action: StructuredAction = { kind: "dispatch", text: reply.status === "failed" ? "Dispatch failed" : `Dispatched ${p.pos[0]}${title ? ` · ${title}` : ""}`, cardId: p.pos[0], tone: reply.status === "failed" ? "error" : "neutral" };
+    return reply.status === "failed" ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`, action) : ok(reply, action);
+  }
+
+  if (sub === "ask") {
+    const p = parseCmd(args, `${bin} card ask <card_id> [flags]`, "Put an existing card in the captain's Inbox for review or decision. Write [[card:<id>]] on its own line in your reply to show it inline in chat.", {
+      title: ["string", "Optional updated title"],
+      "force-ask": ["boolean", "Bypass repeat-decision gate"],
+      ...CARD_VISUAL_FLAGS,
+      ...CARD_TODO_FLAGS,
+    });
+    if (!p.ok) return p.res;
+    if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
+    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help);
+    if (!actionsParsed.ok) return actionsParsed.res;
+    const visualParsed = parseVisualInput(p.f, p.help);
+    if (!visualParsed.ok) return visualParsed.res;
+    const todoParsed = parseTodoFlags(p.f, p.help);
+    if (!todoParsed.ok) return todoParsed.res;
+    const rawSummary = typeof p.f.summary === "string" ? p.f.summary.trim() : "";
+    const summary = rawSummary || visualParsed.value?.canvas?.summary || visualParsed.value?.canvas?.title || undefined;
+    const reply = await backend.askCard(principal, {
+      cardId: p.pos[0],
+      title: typeof p.f.title === "string" && p.f.title.trim() ? p.f.title.trim() : undefined,
+      summary,
+      recommendation: p.f.recommendation as string | undefined,
+      consequences: p.f.consequences as string | undefined,
+      actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined,
+      todo: todoParsed.value,
+      visual: visualParsed.value,
+      forceAsk: Boolean(p.f["force-ask"]),
+    });
+    const action: StructuredAction = { kind: "ask", text: reply.status === "failed" ? "Decision bounced" : `Asked captain on ${p.pos[0]}`, cardId: p.pos[0], tone: reply.status === "failed" ? "error" : "neutral" };
+    return ok(reply, action);
+  }
+
+  if (sub === "escalate" || sub === "return") {
+    const returning = sub === "return";
+    const p = parseCmd(args, `${bin} card ${sub} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return a held card to its worker or owning mate with guidance" : "Pass your hold one level up", { ...(returning ? { approve: ["boolean", "Approve this worker to merge the reviewed PR"] as const, "resume-watch": ["boolean", "Re-park a timeout-blocked deployment watch with a fresh deploy timeout"] as const } : {}), summary: [returning ? "string!" : "string", "Decision, answer, or guidance"] });
+    if (!p.ok) return p.res;
+    if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
+    try { const card = await backend.routeHold(p.pos[0], principal.mateId, sub, p.f.summary as string | undefined, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true }); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: sub, text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
+  }
+
+  if (sub === "close" || sub === "cancel") {
+    const closing = sub === "close";
+    const p = parseCmd(args, `${bin} card ${sub} <card_id> --${closing ? "result" : "reason"} "..."`, closing ? "Mark a finished card done" : "Cancel an obsolete card", closing ? { result: ["string!", "Concise final result"] } : { reason: ["string!", "Why canceled"], "cancel-exclusive-needs": ["boolean", "Also cancel exclusive unmet needs"] });
+    if (!p.ok) return p.res;
+    if (!p.pos[0]) return usageErr("card id is required", p.help);
+    const r = closing ? backend.closeCard(principal, p.pos[0], p.f.result as string) : backend.cancelCard(principal, p.pos[0], p.f.reason as string, Boolean(p.f["cancel-exclusive-needs"]));
+    return r.status === "not_found" ? cmdErr(r.message, `Run \`${bin} card list --all\` to list cards`) : ok({ ...r, card: p.pos[0] }, { kind: sub, text: `${closing ? "Closed" : "Canceled"} ${p.pos[0]}`, cardId: p.pos[0] });
+  }
+
+  if (sub === "needs") {
+    const p = parseCmd(args, `${bin} card needs <card_id> --add <id1,id2>`, "Attach prerequisite cards to an open card", { add: ["list!", "Prerequisite card ids"] });
+    if (!p.ok) return p.res;
+    if (!p.pos[0]) return usageErr("card id is required", p.help);
+    const reply = backend.addNeeds(p.pos[0], p.f.add as string[]);
+    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply, { kind: "needs", text: `Updated dependencies on ${p.pos[0]}`, cardId: p.pos[0], tone: "quiet" });
+  }
+
+  if (sub === "initiative") {
+    const p = parseCmd(args, `${bin} card initiative <card_id> <initiative_id|none>`, "Manually set or clear the initiative", {});
+    if (!p.ok) return p.res;
+    const [cardId, initiativeId] = p.pos;
+    if (!cardId || !initiativeId) return usageErr("card and initiative are required", p.help);
+    try { const card = backend.assignInitiative(cardId, initiativeId === "none" ? null : initiativeId); return card ? ok({ card: card.id, initiative: card.initiativeId ?? "none" }, { kind: "initiative", text: `Updated initiative on ${card.id}`, cardId: card.id, tone: "quiet" }) : cmdErr("Card not found"); } catch (err) { return cmdErr(String(err)); }
+  }
+
+  return usageErr(`unknown card subcommand '${sub}' (valid: create, update, dispatch, ask, escalate, return, close, cancel, list, get, needs, initiative)`, cardHelp);
+}
+
 async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, projects, machines, and lanes\ncommands:\n  cards | card <id> | dispatch | trigger | initiative <id> | needs <id> | return | escalate | emit | close <id> | cancel <id> | models | accounts | status | skill [name [file]] | setup <action> | ui`;
-  if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects, machines, and lanes", [`Run \`${bin} card <id>\` to inspect a card`, `Run \`${bin} dispatch --project <id> --body "<task>"\` to start work`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, projects, machines, and lanes\ncommands:\n  card <create|update|dispatch|ask|escalate|return|close|cancel|list|get|needs|initiative> | trigger | models | accounts | status | skill [name [file]] | setup <action> | ui`;
+  if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects, machines, and lanes", [`Run \`${bin} card list\` or \`${bin} card <id>\` to inspect cards`, `Run \`${bin} card create --title "..." --ask\` to create a visual Plan Card`, `Run \`${bin} card dispatch <id> --project <id> --body "..."\` to start a worker`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
-  if (cmd === "cards") return handleCardsList(backend, bin, rest, true);
-  if (cmd === "card" || cmd === "view") return handleCardView(backend, bin, rest);
+  if (cmd === "card") return runMateCardAxi(principal, backend, bin, rest);
   if (cmd === "status") return handleStatus(backend, bin, rest);
   if (cmd === "ui") return handleUi(principal, backend, bin, rest);
   if (cmd === "trigger") {
@@ -317,97 +593,6 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
   }
   if (cmd === "models") { const p = parseCmd(rest, `${bin} models`, "Show current routing and health (read-only)", {}); return !p.ok ? p.res : p.pos.length || !backend.getModels ? usageErr("Read-only command", p.help) : ok(await backend.getModels(), { kind: "models", text: "Checked models", settings: "models", tone: "quiet" }); }
   if (cmd === "accounts") { const p = parseCmd(rest, `${bin} accounts [list|status]`, "List account status (read-only)", {}); return !p.ok ? p.res : p.pos.length > 1 || (p.pos[0] && !["list", "status"].includes(p.pos[0])) ? usageErr("Read-only command", p.help) : ok({ accounts: await backend.getAccounts() }); }
-  if (cmd === "dispatch") {
-    const p = parseCmd(rest, `${bin} dispatch --body "..." [flags]`, "Create a flat card and dispatch a worker or lane", { body: ["string!", "Task specification"], title: ["string", "Short title"], project: ["string", "Project id"], mate: ["string", "Target lane id"], "branch-from": ["string", "Card id to branch from"], needs: ["list", "Prerequisite card ids"] }, { repo: "project", lane: "mate", need: "needs" });
-    if (!p.ok) return p.res;
-    const reply = await backend.dispatchCard(principal, { body: p.f.body as string, title: p.f.title as string | undefined, project: p.f.project as string | undefined, mate: p.f.mate as string | undefined, branchFrom: p.f["branch-from"] as string | undefined, needs: p.f.needs as string[] | undefined });
-    const cardId = typeof reply.card === "string" ? reply.card : undefined, title = typeof reply.title === "string" ? reply.title : "";
-    const action: StructuredAction = { kind: "dispatch", text: reply.status === "failed" ? "Dispatch failed" : `Dispatched ${cardId ?? "card"}${title ? ` · ${title}` : ""}`, cardId, tone: reply.status === "failed" ? "error" : "neutral" };
-    return reply.status === "failed" ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`, action) : ok(reply, action);
-  }
-  if (cmd === "initiative") {
-    const p = parseCmd(rest, `${bin} initiative <card_id> <initiative_id|none>`, "Manually set or clear the initiative", {});
-    if (!p.ok) return p.res;
-    const [cardId, initiativeId] = p.pos;
-    if (!cardId || !initiativeId) return usageErr("card and initiative are required", p.help);
-    try { const card = backend.assignInitiative(cardId, initiativeId === "none" ? null : initiativeId); return card ? ok({ card: card.id, initiative: card.initiativeId ?? "none" }, { kind: "initiative", text: `Updated initiative on ${card.id}`, cardId: card.id, tone: "quiet" }) : cmdErr("Card not found"); } catch (err) { return cmdErr(String(err)); }
-  }
-  if (cmd === "needs") {
-    const p = parseCmd(rest, `${bin} needs <card_id> --add <id1,id2>`, "Attach prerequisite cards to an open card", { add: ["list!", "Prerequisite card ids"] });
-    if (!p.ok) return p.res;
-    if (!p.pos[0]) return usageErr("card id is required", p.help);
-    const reply = backend.addNeeds(p.pos[0], p.f.add as string[]);
-    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply, { kind: "needs", text: `Updated dependencies on ${p.pos[0]}`, cardId: p.pos[0], tone: "quiet" });
-  }
-  if (cmd === "escalate" || cmd === "return" || cmd === "reply") {
-    const returning = cmd !== "escalate", p = parseCmd(rest, `${bin} ${cmd} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return a held card to its worker or owning mate with guidance" : "Pass your hold one level up", { ...(cmd === "return" ? { approve: ["boolean", "Approve this worker to merge the reviewed PR"] as const, "resume-watch": ["boolean", "Re-park a timeout-blocked deployment watch with a fresh deploy timeout"] as const } : {}), summary: [returning ? "string!" : "string", "Decision, answer, or guidance"] });
-    if (!p.ok) return p.res;
-    if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
-    try { const card = await backend.routeHold(p.pos[0], principal.mateId, returning ? "return" : "escalate", p.f.summary as string | undefined, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true }); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: returning ? "return" : "escalate", text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
-  }
-  if (cmd === "emit" || cmd === "decide") {
-    const p = parseCmd(rest, `${bin} emit --title "..." [--openui '...' | --tsx '...' | --html '...' | --file <path> | --step "..." | --secret-scope <scope> --secret-name <NAME> | --summary "..."] [flags]`, "Surface a primarily visual decision, plan, merge-review, or captain to-do card to captain's Inbox. In First Mate's reply, write [[card:<id>]] on its own line to place the card inline instead of above your message.", {
-      title: ["string!", "Short title"],
-      summary: ["string", "Concise 1-line plain-text fallback (required only when no visual or to-do step, secret, or link is attached)"],
-      card: ["string", "Existing card id"],
-      blocks: ["list", "Open card IDs blocked on this decision"],
-      project: ["string", "Project id"],
-      initiative: ["string", "Initiative id"],
-      recommendation: ["string", "Optional concise recommendation (prefer putting inside visual)"],
-      consequences: ["string", "Optional concise impact/risk (prefer putting inside visual)"],
-      actions: ["string", "JSON array of choices"],
-      step: ["repeat", "Numbered manual step for the captain; makes this a captain to-do card (repeatable)"],
-      "secret-scope": ["string", "Target secret scope for a write-only password field on a to-do card (requires --secret-name)"],
-      "secret-name": ["string", "Target secret name for a write-only password field on a to-do card (requires --secret-scope)"],
-      "link-secret": ["string", "Stored secret holding an http(s) URL as scope:name for an Open link button on a to-do card"],
-      openui: ["string", "OpenUI Lang 1.0 declarative visual (renders as the card body)"],
-      tsx: ["string", "Interactive TSX React Canvas source (renders as the card body with @ui-sdk)"],
-      html: ["string", "Interactive HTML/SVG Canvas source (renders as the card body)"],
-      file: ["string", "Path to .tsx, .html, or .oui visual file"],
-      "canvas-title": ["string", "Canvas revision title"],
-      "canvas-summary": ["string", "Canvas revision summary"],
-      "force-ask": ["boolean", "Bypass repeat-decision gate"],
-    }, { "card-id": "card" });
-    if (!p.ok) return p.res;
-    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help), visualParsed = parseVisualInput(p.f, p.help);
-    if (!actionsParsed.ok) return actionsParsed.res;
-    if (!visualParsed.ok) return visualParsed.res;
-    const rawSteps = ((p.f.step as string[] | undefined) ?? []).map((s) => s.trim()).filter(Boolean);
-    const rawSecretScope = typeof p.f["secret-scope"] === "string" ? p.f["secret-scope"].trim() : "";
-    const rawSecretName = typeof p.f["secret-name"] === "string" ? p.f["secret-name"].trim() : "";
-    const rawLinkSecret = typeof p.f["link-secret"] === "string" ? p.f["link-secret"].trim() : "";
-    if (Boolean(rawSecretScope) !== Boolean(rawSecretName)) return usageErr("--secret-scope and --secret-name must be provided together.", p.help);
-    let secretRequest: SecretRef | undefined;
-    if (rawSecretName) {
-      const parsed = SecretRefSchema.safeParse({ scope: rawSecretScope, name: rawSecretName });
-      if (!parsed.success) return usageErr(parsed.error.issues.map((i) => i.message).join("; "), p.help);
-      secretRequest = parsed.data;
-    }
-    let secretLink: SecretRef | undefined;
-    if (rawLinkSecret) {
-      const sep = rawLinkSecret.lastIndexOf(":");
-      if (sep <= 0 || sep === rawLinkSecret.length - 1) return usageErr("--link-secret must be formatted as scope:name (for example cleo:REVEAL_LINK).", p.help);
-      const parsed = SecretRefSchema.safeParse({ scope: rawLinkSecret.slice(0, sep), name: rawLinkSecret.slice(sep + 1) });
-      if (!parsed.success) return usageErr(parsed.error.issues.map((i) => i.message).join("; "), p.help);
-      secretLink = parsed.data;
-    }
-    const isTodo = Boolean(rawSteps.length || secretRequest || secretLink);
-    const todo = isTodo ? CardTodoSchema.parse({ steps: rawSteps, ...(secretRequest ? { secretRequest } : {}), ...(secretLink ? { secretLink } : {}) }) : undefined;
-    const rawSummary = typeof p.f.summary === "string" ? p.f.summary.trim() : "";
-    if (!rawSummary && !visualParsed.value && !todo) return usageErr("Provide a visual (--openui, --tsx, --html, or --file), --step/--secret-name/--link-secret, or --summary.", p.help);
-    const summary = rawSummary || visualParsed.value?.canvas?.summary || visualParsed.value?.canvas?.title || (!todo ? (p.f.title as string) : undefined);
-    const reply = await backend.emitCard(principal, { cardId: p.f.card as string | undefined, blocks: p.f.blocks as string[] | undefined, project: p.f.project as string | undefined, initiativeId: p.f.initiative as string | undefined, title: p.f.title as string, summary, recommendation: p.f.recommendation as string | undefined, consequences: p.f.consequences as string | undefined, actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined, todo, visual: visualParsed.value, forceAsk: Boolean(p.f["force-ask"]) });
-    const cardId = typeof reply.card === "string" ? reply.card : undefined;
-    const action: StructuredAction = { kind: "emit", text: reply.status === "failed" ? "Decision bounced" : `Surfaced ${todo ? "to-do" : "decision"} ${cardId ?? ""}`.trim(), cardId, tone: reply.status === "failed" ? "error" : "neutral" };
-    return ok(reply, action);
-  }
-  if (cmd === "close" || cmd === "cancel") {
-    const closing = cmd === "close", p = parseCmd(rest, `${bin} ${cmd} <card_id> --${closing ? "result" : "reason"} "..."`, closing ? "Mark a finished card done" : "Cancel an obsolete card", closing ? { result: ["string!", "Concise final result"] } : { reason: ["string!", "Why canceled"], "cancel-exclusive-needs": ["boolean", "Also cancel exclusive unmet needs"] });
-    if (!p.ok) return p.res;
-    if (!p.pos[0]) return usageErr("card id is required", p.help);
-    const r = closing ? backend.closeCard(principal, p.pos[0], p.f.result as string) : backend.cancelCard(principal, p.pos[0], p.f.reason as string, Boolean(p.f["cancel-exclusive-needs"]));
-    return r.status === "not_found" ? cmdErr(r.message, `Run \`${bin} cards --all\` to list cards`) : ok({ ...r, card: p.pos[0] }, { kind: cmd, text: `${closing ? "Closed" : "Canceled"} ${p.pos[0]}`, cardId: p.pos[0] });
-  }
   if (cmd === "setup") {
     const setupHelp = `usage: ${bin} setup <action> [flags]\nactions: ${Object.keys(SETUP_SPECS).map((k) => k.replaceAll("_", "-")).join(", ")}`, rawAction = rest[0];
     if (!rawAction || rawAction === "--help" || rawAction === "-h") return ok(setupHelp);
@@ -421,7 +606,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const actionChip: StructuredAction = { kind: `setup:${action}`, text: `${rawAction}${targetId ? ` · ${targetId}` : ""}`, settings: setupSettingsTab(action), targetId, tone: reply.status === "failed" ? "error" : "neutral" };
     return reply.status === "failed" ? cmdErr(reply.message, undefined, actionChip) : ok({ ...reply, action }, actionChip);
   }
-  return usageErr(`unknown command '${cmd}' (valid: cards, card, dispatch, initiative, needs, escalate, return, emit, close, cancel, models, accounts, status, skill, setup, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: card, trigger, models, accounts, status, skill, setup, ui)`, topHelp);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {

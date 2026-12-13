@@ -34,7 +34,7 @@ const addMessage = (text: string, role: "user" | "assistant", ts: number) => {
   runtime.bus.publish("chat.message", { message });
 };
 const emit = async (title: string, summary: string, flags: string[] = []) => {
-  const emitted = await runtime.executeAxi(mate, ["emit", "--title", title, "--summary", summary, "--force-ask", "--actions", JSON.stringify([
+  const emitted = await runtime.executeAxi(mate, ["card", "create", "--ask", "--title", title, "--summary", summary, "--force-ask", "--actions", JSON.stringify([
     { id: "choose", label: "Use this plan", isDefault: true, effect: "approve" },
     { id: "decline", label: "Decline", effect: "decline" },
   ]), ...flags]);

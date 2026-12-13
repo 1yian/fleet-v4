@@ -256,9 +256,45 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     const notice = streamStatus === "unavailable" ? "Worker transcript unavailable." : streamStatus === "reconnecting" ? "Reconnecting to worker transcript..." : "Loading worker transcript...";
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <p key="transcript-status" role="status" className="text-center text-[13px] text-[var(--text-muted)]">{notice}</p> });
   }
+  const planMatchesCurrentUi = Boolean(
+    card.plan && card.cardUi
+    && card.cardUi.openui === card.plan.openui
+    && card.cardUi.canvas?.version === card.plan.canvas?.version,
+  );
+  const showApprovedPlan = Boolean(card.plan && (card.plan.openui || card.plan.canvas) && (!isCaptainHeld || !planMatchesCurrentUi));
+  if (showApprovedPlan && card.plan) {
+    const planSelections = Object.keys(card.plan.uiState);
+    inlineItems.push({
+      ts: card.plan.approvedAt,
+      element: (
+        <details key={`${card.id}-approved-plan`} className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+          <summary className="cursor-pointer select-none px-4 py-2.5 text-[13px] font-medium text-[var(--text-primary)] bg-[var(--bg-elevated)]/50 hover:bg-[var(--bg-hover)]">
+            <span>Approved Plan</span>
+            {planSelections.length > 0 && <span className="ml-2 text-[12px] font-normal text-[var(--text-muted)]">· {planSelections.length} selection{planSelections.length === 1 ? "" : "s"}</span>}
+          </summary>
+          <div className="p-4 space-y-3 border-t border-[var(--border-hairline)]">
+            <GenerativeUI
+              openui={card.plan.openui}
+              canvas={card.plan.canvas}
+              uiState={card.plan.uiState}
+              onStateChange={() => {}}
+              annotatable={false}
+              title={`${card.title} (Approved Plan)`}
+            />
+            {planSelections.length > 0 && (
+              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
+                <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
+                <pre className="m-0 font-mono text-[11.5px] whitespace-pre-wrap break-all">{JSON.stringify(card.plan.uiState, null, 2)}</pre>
+              </div>
+            )}
+          </div>
+        </details>
+      ),
+    });
+  }
   if (isCaptainHeld) {
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
-  } else if (card.cardUi?.openui || card.cardUi?.canvas) {
+  } else if ((card.cardUi?.openui || card.cardUi?.canvas) && !(showApprovedPlan && planMatchesCurrentUi)) {
     inlineItems.push({
       ts: Number.MAX_SAFE_INTEGER,
       element: (

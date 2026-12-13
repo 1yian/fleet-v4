@@ -27,8 +27,8 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
         : fauxAssistantMessage("Fleet is healthy with the demo machine online and Demo App cloned cleanly. Ready to dispatch work whenever you are.");
     } else if (userText.includes("Call the codemode tool once")) {
       msg = toolResults === 0
-        ? fauxAssistantMessage([fauxToolCall("codemode", { code: 'const r = await tools.bash({ command: "fleet cards" }); return { exitCode: r.exitCode, len: r.output.length };' })], { stopReason: "toolUse" })
-        : fauxAssistantMessage("Executed codemode bash call for fleet cards with exit code 0.");
+        ? fauxAssistantMessage([fauxToolCall("codemode", { code: 'const r = await tools.bash({ command: "fleet card list" }); return { exitCode: r.exitCode, len: r.output.length };' })], { stopReason: "toolUse" })
+        : fauxAssistantMessage("Executed codemode bash call for fleet card list with exit code 0.");
     } else if (userText.includes("Fleet inbox for firstmate") || userText.includes("Background board update for firstmate")) {
       msg = fauxAssistantMessage(userText.includes("Routine housekeeping") ? "FLEET_SILENT" : "Acknowledged wake notification and reviewed open cards.");
     } else if (isMultiplyTask(userText)) {

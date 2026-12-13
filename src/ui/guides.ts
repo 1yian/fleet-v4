@@ -8,32 +8,37 @@ const INDEX_GUIDE = `# Fleet Visual UI & Canvas Guide
 Make captain-facing cards, plans, proposals, comparisons, and merge reviews **primarily visual**.
 When you attach OpenUI or an Interactive Canvas to a card, **that visual IS the entire card body** - do not write a prose wall in \`--summary\` / \`--recommendation\` / \`--consequences\` and bolt a widget underneath. Put the whole review (screenshots, diagrams, metrics, tradeoffs, risks, recommendation callout, interactive controls) directly in the visual surface.
 
-The entire UI supports opt-in annotation via the **Annotate** toggle at the top of the card (off by default): when switched on, the captain can click any block, screenshot, row, or diagram node - or highlight any text - to stack multiple numbered annotations and send them all together as a decision.
+The entire UI supports opt-in annotation via the **Annotate** toggle at the top of the card (off by default): when switched on, the captain can click any block, screenshot, row, or diagram node - or highlight any text - to stack multiple numbered annotations and send them directly to the visual's author (First Mate on mate-authored plans, or the worker directly on worker-authored prototypes) to iterate in place while keeping their interactive selections (\`uiState\`) intact.
 
 1. **OpenUI (\`--openui\`)** - Declarative, reactive native Fleet components.
-   Use for: clean visual review cards, screenshot galleries, metrics, comparison tables, charts, diffs, timelines, checklists, and interactive option/scope pickers with \`$variables\`.
+   Use for: clean visual plan cards, screenshot galleries, metrics, comparison tables, charts, diffs, timelines, checklists, and interactive option/scope pickers with \`$variables\`.
 2. **Interactive Canvas (\`--tsx\`, \`--html\`, or \`--file\`)** - File-backed versioned (\`v1\`, \`v2\`, ...) sandboxed TSX/HTML pages with Fleet theme tokens and pre-bundled \`react\`, \`lucide-react\`, \`@ui-sdk/core\`, and \`@ui-sdk/react\`.
    Use for: rich plans, scratchpads, pan/zoom architecture diagrams, interactive prototypes, side-by-side mockups, drag-to-reorder roadmaps, resizable before/after comparisons, and bespoke visual reviews.
 
 ## Commands
 
-- Inline chat visual (mate):
+- Create a persistent visual Plan / Decision Card and put it in front of the captain (\`--summary\` is optional when a visual is attached - omit it or keep it to a 1-line plain-text fallback):
+  \`fleet card create --title "..." [--project <id>] --openui '...' [--actions '[...]'] --ask\`
+  \`fleet card create --title "..." [--project <id>] --tsx '...' | --file <path> [--actions '[...]'] --ask\`
+  In First Mate's reply, write \`[[card:<id>]]\` on its own line to render that card inline at that spot; omit it to keep the card above your reply.
+- Revise a card's visual / Canvas in place (\`v1\` -> \`v2\` live reload, preserves captain \`uiState\` selections):
+  \`fleet card update <card_id> --openui '<openui-lang>'\`
+  \`fleet card update <card_id> --tsx '<tsx>' | --html '<html>' | --file <path> [--title "..."] [--summary "..."]\`
+- Surface an existing card to the captain's Inbox (preserving a worker's visual/author when not replaced):
+  \`fleet card ask <card_id> [--openui '...' | --file <path>] [--actions '[...]']\`
+- Promote an approved Plan Card to a worker on the same card ID (locks the approved visual + \`uiState\` onto the card):
+  \`fleet card dispatch <card_id> --project <id> [--mate <lane>] --body "## Spec\\n..."\`
+- Inline read-only chat visual (no card, one-off only - never use for plans or ideas):
   \`fleet ui --openui '<openui-lang>'\`
-  \`fleet ui --tsx '<tsx>' | --html '<html>' | --file <path> [--title "..."]\`
-- Attach or revise a card's visual / Canvas (\`v1\` -> \`v2\` live reload):
-  \`fleet ui --card <card_id> --openui '<openui-lang>'\`
-  \`fleet ui --card <card_id> --tsx '<tsx>' | --html '<html>' | --file <path> [--title "..."] [--summary "..."]\`
-- Surface a primarily visual decision / planning / merge-review card to Captain's Inbox (\`--summary\` is optional when a visual is attached - omit it or keep it to a 1-line plain-text fallback):
-  \`fleet emit --title "..." --openui '...' [--card <id>] [--actions '[...]']\`
-  \`fleet emit --title "..." --tsx '...' | --file <path> [--card <id>] [--actions '[...]']\`
-  In First Mate's reply, write \`[[card:<id>]]\` on its own line to render that decision card inline at that spot; omit it to keep the card above your reply.
-- Worker visual attachment:
+- Worker visual attachment / prototype handoff:
   \`fleet-worker ui --openui '...' | --tsx '...' | --html '...' | --file <path>\`
+  \`fleet-worker report --status needs-decision --summary "..." --file <path> --actions '[...]'\`
 
 ## Decision button & density hygiene
 
-- Keep \`--actions\` to 2-3 short buttons (2-4 words each, e.g. \`"Approve plan"\`, \`"Use folders"\`, \`"Decline"\`) and mark the recommended action \`"style": "primary", "isDefault": true\`.
-- Never add a "Revise / Annotate" button to \`--actions\` - Fleet automatically adds **Send N annotations** as soon as the captain pins feedback.
+- Keep \`--actions\` to 2-3 short buttons (2-4 words each, e.g. \`"Build this"\`, \`"Park"\`, \`"Drop"\`, or \`"Approve"\`, \`"Decline"\`) and mark the recommended action \`"style": "primary", "isDefault": true\`.
+- Never add a "Revise / Annotate" button to \`--actions\` - Fleet automatically adds **Send N annotations to First Mate** (or **to worker**) as soon as the captain pins feedback, keeping the card open in place.
+- Persist interactive choices via OpenUI \`$variables\` or \`window.fleetCanvas?.setState({ ... })\` so captain picks survive \`v1 -> v2\` revisions and carry straight into \`fleet card dispatch\`.
 - Keep layouts scannable and tight: use \`Tabs\` or \`Accordion\` (\`@ui-sdk/react/tabs\`, \`@ui-sdk/react/accordion\`) to organize secondary details instead of tall stacked walls.
 
 ## Playbooks (load on demand before authoring)

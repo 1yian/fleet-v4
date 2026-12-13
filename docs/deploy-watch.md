@@ -8,7 +8,7 @@ The watch commands run in the managed checkout on its clone host. Only projects 
 
 Before the target commit or a descendant is live, health failures (including an unavailable deployment machine) are recorded durably on the watch without waking the worker. Fleet waits until `timeoutMinutes` expires, then wakes the worker with `timeout` so it can report `blocked`.
 
-Once the underlying deployment issue is resolved, the owning mate can explicitly re-park a timeout-blocked watch with `fleet return <id> --resume-watch --summary "..."`. This sets a fresh deploy timeout from the watch's stored config, grants no merge approval, keeps the same worker conversation parked in Watching, and lets the scheduler wake it when the release lands or times out again. `--resume-watch` is rejected for non-owning mates and for cards that are not timeout-blocked watches.
+Once the underlying deployment issue is resolved, the owning mate can explicitly re-park a timeout-blocked watch with `fleet card return <id> --resume-watch --summary "..."`. This sets a fresh deploy timeout from the watch's stored config, grants no merge approval, keeps the same worker conversation parked in Watching, and lets the scheduler wake it when the release lands or times out again. `--resume-watch` is rejected for non-owning mates and for cards that are not timeout-blocked watches.
 
 ## Post-landing health alarms and recovery
 
@@ -16,7 +16,7 @@ After the target lands, a health, smoke, or version failure wakes the same worke
 
 ## Merge approval rules
 
-Only the owning mate may pass `--approve` on `fleet return <id>`. Escalated `ready-to-merge` or `regressed` cards stay approvable by the owning mate after being returned (using the current worker epoch's latest report, never stale reports from earlier attempts). Active merge approvals survive automatic worker retries and restarts, and clear on `merged` or any hold (including a fresh `ready-to-merge`).
+Only the owning mate may pass `--approve` on `fleet card return <id>`. Escalated `ready-to-merge` or `regressed` cards stay approvable by the owning mate after being returned (using the current worker epoch's latest report, never stale reports from earlier attempts). Active merge approvals survive automatic worker retries and restarts, and clear on `merged` or any hold (including a fresh `ready-to-merge`).
 
 ## Refresh the managed checkout on merge
 

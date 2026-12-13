@@ -12,13 +12,13 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { encode as encodeToon } from "@toon-format/toon";
 import { attachedText, type Attachment } from "../attachments.ts";
-import { runAxi, type ActionReply, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type VisualInput } from "../axi/engine.ts";
+import { runAxi, type ActionReply, type AskCardAxiArgs, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type CreateCardAxiArgs, type DispatchCardAxiArgs, type UpdateCardAxiArgs, type VisualInput } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor, type Skill } from "../axi/skills.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
-  type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
+  type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardPlanSnapshot, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
 } from "../board/types.ts";
 import { decisionActions } from "../board/decisionActions.ts";
 import { quickResolveAction } from "../board/quickResolve.ts";
@@ -480,7 +480,10 @@ export class FleetRuntime {
           issues: r.issues.map((i) => ({ severity: i.severity, title: i.title, detail: i.detail })),
         };
       },
-      dispatchCard: (p, args) => this.handleToolDispatch(p.convId ?? "", { ...args, mate: args.mate ?? p.mateId }, p.mateId),
+      createCard: (p, args) => this.handleToolCreateCard(p.convId ?? "", args, p.mateId),
+      updateCard: (p, args) => this.handleToolUpdateCard(p.convId ?? "", args, p.mateId),
+      dispatchCard: (p, args) => this.handleToolDispatchExisting(p.convId ?? "", args, p.mateId),
+      askCard: (p, args) => this.handleToolAskCard(p.convId ?? "", args, p.mateId),
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
       addNeeds: (cardId, needs) => { try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; } catch (err) { return fail(`Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}`); } },
       routeHold: async (id, mate, command, summary, opts) => {
@@ -511,16 +514,16 @@ export class FleetRuntime {
             return this.cards.hold(id, card.mate, { by: mate, reason: stamped })!;
           }
           if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
-          return this.cards.returnWorker(id, mate, stamped, { approve, resumeWatch });
+          const snapshotPlan = !approve && !resumeWatch ? this.buildPlanSnapshot(card) : null;
+          return this.cards.returnWorker(id, mate, stamped, { approve, resumeWatch, snapshotPlan });
         }
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
         const text = this.scrub(summary?.trim() || card.cardUi?.summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.title);
-        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: {}, rowIcon: undefined }, reason: text, by: mate })!;
+        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: {}, rowIcon: undefined }, reason: text, by: mate, emitted: true })!;
         await this.attachRowIcon(held);
         return held;
       },
-      emitCard: (p, args) => this.handleToolEmitCard(p.convId ?? "", args, p.mateId),
       closeCard: (p, cardId, result) => {
         const ex = this.cards.get(cardId); if (!ex) return { status: "not_found", message: `Card ${cardId} not found.` };
         if (ex.state === "done") return { status: "already_done", message: `Card ${cardId} already done (no-op).` };
@@ -547,7 +550,8 @@ export class FleetRuntime {
           const existing = this.cards.get(targetCardId);
           if (!existing) throw new Error(`Card ${targetCardId} not found.`);
           const savedCanvas = cleanCanvas ? this.canvas.save(targetCardId, cleanCanvas) : undefined;
-          this.cards.updateCardUi(targetCardId, { ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}), rowIcon: undefined });
+          const visualAuthor = p.role === "worker" ? "worker" : "mate";
+          this.cards.updateCardUi(targetCardId, { ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}), visualAuthor, rowIcon: undefined });
           return savedCanvas ? `Canvas v${savedCanvas.version} (${savedCanvas.kind}) attached to card ${targetCardId}.` : `OpenUI visual attached to card ${targetCardId}.`;
         }
         const sink = p.convId && this.visualSink.get(p.convId);
@@ -602,8 +606,9 @@ export class FleetRuntime {
         const nextCanvas = savedCanvas ?? prevUi?.canvas;
         const nextActions = ui?.actions?.length ? ui.actions.map((a) => ({ ...a, id: opt(a.id)!, label: opt(a.label)! })) : (prevUi?.actions ?? []);
         const hasVisual = nextOpenUi !== undefined || Boolean(nextCanvas);
+        const visualAuthor = cleanOpenUi !== undefined || savedCanvas ? "worker" : prevUi?.visualAuthor;
         const cardUi = ui && (ui.actions?.length || cleanOpenUi !== undefined || savedCanvas || prevUi)
-          ? { ...prevUi, summary: clean.summary, ...(!hasVisual && clean.needs ? { recommendation: clean.needs } : {}), actions: nextActions, ...(nextOpenUi !== undefined ? { openui: nextOpenUi } : {}), ...(nextCanvas ? { canvas: nextCanvas } : {}), uiState: prevUi?.uiState ?? {} }
+          ? { ...prevUi, summary: clean.summary, ...(!hasVisual && clean.needs ? { recommendation: clean.needs } : {}), actions: nextActions, ...(nextOpenUi !== undefined ? { openui: nextOpenUi } : {}), ...(nextCanvas ? { canvas: nextCanvas } : {}), ...(visualAuthor ? { visualAuthor } : {}), uiState: prevUi?.uiState ?? {} }
           : undefined;
         const repo = current.project ? this.configStore.getRepo(current.project) : undefined;
         let verifiedWatch: { readonly live: string | null; readonly evidence: string } | undefined;
@@ -616,14 +621,25 @@ export class FleetRuntime {
           if (!check.ok) return fail(`Fresh deployment check failed (${check.evidence}). Open a revert PR and report regressed with --pr and --evidence instead of ${report.status === "done" ? "closing" : "re-parking"}.`);
           verifiedWatch = { live: check.live, evidence: check.evidence };
         }
+        const directResurface = report.status === "needs-decision" && this.isDirectCaptainIterateTurn(p.cardId);
         let result: ReturnType<CardStore["recordWorkerReport"]>;
         try {
-          result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { cardUi, deploy: repo?.deploy, verifiedWatch });
+          result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { cardUi, deploy: repo?.deploy, verifiedWatch, quietWake: directResurface });
         } catch (err) {
           return fail(err instanceof Error ? err.message : String(err));
         }
         if (!result) return fail(`Card ${p.cardId} is no longer running for this worker.`);
-        const { card, unlocked, startedDeployWatch } = result;
+        let { card } = result;
+        const { unlocked, startedDeployWatch } = result;
+        if (directResurface && card.state === "held") {
+          const refreshedUi = { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: clean.summary, visualAuthor: "worker" as const, rowIcon: undefined };
+          if (card.holder !== "firstmate") this.cards.hold(card.id, "firstmate", { by: card.holder, initiatedBy: "firstmate", reason: clean.summary });
+          const returned = this.cards.hold(card.id, "captain", { cardUi: refreshedUi, by: "firstmate", initiatedBy: "firstmate", reason: clean.summary, emitted: true });
+          if (returned) {
+            card = returned;
+            await this.attachRowIcon(card);
+          }
+        }
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
         if (startedDeployWatch && repo?.deploy?.refreshOnMerge) {
           const refresh = Promise.resolve().then(async () => {
@@ -896,13 +912,16 @@ export class FleetRuntime {
 
   private async driveMateTurn(mateId: string, input: ChatMessage, inbox: CaptainInbox, resumeNote?: string): Promise<ChatMessage> {
     const { id: requestId, text, cardReply } = input, wake = input.role === "system", isDecision = Boolean(cardReply?.kind);
-    const decisionEntryId = isDecision && requestId.startsWith("captain-") ? requestId.slice("captain-".length) : undefined;
+    const decisionEntryId = requestId.startsWith("captain-") ? requestId.slice("captain-".length) : undefined;
     const selection = decisionEntryId && cardReply ? this.cards.listEntries(cardReply.id).find((entry) => entry.id === decisionEntryId)?.meta : undefined;
-    const action = typeof selection?.actionId === "string" ? this.scrub(`\nAction ID: ${JSON.stringify(selection.actionId)}`) : "";
-    const snapshot = decisionEntryId ? this.cards.decisionSnapshot(decisionEntryId) : undefined;
-    const formState = `${snapshot?.question ? this.scrub(`\nQuestion shown to the captain: ${JSON.stringify(snapshot.question)}`) : ""}${snapshot?.state ? this.scrub(`\nInteractive state: ${JSON.stringify(snapshot.state)}`) : ""}`;
+    const isIterate = selection?.mode === "iterate";
+    const action = isDecision && typeof selection?.actionId === "string" ? this.scrub(`\nAction ID: ${JSON.stringify(selection.actionId)}`) : "";
+    const snapshot = isDecision && decisionEntryId ? this.cards.decisionSnapshot(decisionEntryId) : undefined;
+    const iterateState = isIterate && selection?.uiState && typeof selection.uiState === "object" && Object.keys(selection.uiState as Record<string, unknown>).length ? selection.uiState : undefined;
+    const formState = `${snapshot?.question ? this.scrub(`\nQuestion shown to the captain: ${JSON.stringify(snapshot.question)}`) : ""}${snapshot?.state ? this.scrub(`\nInteractive state: ${JSON.stringify(snapshot.state)}`) : iterateState ? this.scrub(`\nInteractive state: ${JSON.stringify(iterateState)}`) : ""}`;
+    const iterateHint = isIterate && cardReply ? ` This is in-place visual feedback; ${cardReply.id} stays open in the captain's court. Revise it in place with \`fleet card update ${cardReply.id} ...\` without closing or re-asking.` : "";
     const prompt = cardReply
-      ? `Captain message from card ${cardReply.id} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}${action}${formState}\n\n${text}`
+      ? `Captain message from card ${cardReply.id} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${iterateHint}${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}${action}${formState}\n\n${text}`
       : resumeNote ?? text;
     const replyRow = (id = requestId) => {
       const row = this.getChatHistory(mateId).find((m) => m.id === id);
@@ -1270,18 +1289,6 @@ export class FleetRuntime {
     return card;
   }
 
-  private async handleToolDispatch(convId: string, args: { readonly title?: string; readonly body: string; readonly project?: string; readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[] }, fallbackMateId: string): Promise<ActionReply> {
-    const mateId = this.conversationMeta.get(convId)?.mateId ?? fallbackMateId, targetMate = args.mate ?? mateId;
-    if (args.project) {
-      if (!this.configStore.getRepo(args.project)) return fail(`Unknown project '${args.project}'. Configured projects: ${this.configStore.get().repos.map((r) => r.id).join(", ") || "(none)"}. Use fleet setup add-repo first.`);
-      const lane = this.configStore.get().lanes.find((l) => l.id === targetMate);
-      if (lane?.allowedRepos.length && !lane.allowedRepos.includes(args.project)) return fail(`Blocked: lane '${targetMate}' is not allowed to dispatch to project '${args.project}'.`);
-    }
-    const card = await this.dispatchCard({ mate: targetMate, title: args.title, body: args.body, project: args.project ?? null, branchFrom: args.branchFrom ?? null, needs: args.needs ?? [], createdBy: mateId });
-    const title = this.scrub(card.title);
-    return { status: "dispatched", card: card.id, title, host: card.host, captainMsgId: card.captainMsgId, message: `Created card ${card.id} (${card.state}, holder=${card.holder}, title="${title}"${card.host ? `, machine=${card.host}` : ""}${card.captainMsgId !== null ? `, captain_msg=#${card.captainMsgId}` : ""}).` };
-  }
-
   private cardCanvasSource(card: Card | null): VisualInput["canvas"] {
     const saved = card?.cardUi?.canvas;
     const stored = saved ? this.canvas.readSource(saved.scopeId, saved.version) : null;
@@ -1327,22 +1334,70 @@ export class FleetRuntime {
     this.cards.setRowIcon(card.id, promptId, answer.value);
   }
 
-  private async handleToolEmitCard(convId: string, args: { readonly cardId?: string; readonly blocks?: readonly string[]; readonly project?: string; readonly initiativeId?: string; readonly title: string; readonly summary?: string; readonly recommendation?: string; readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly todo?: CardTodo; readonly visual?: VisualInput; readonly forceAsk?: boolean }, mateId: string): Promise<ActionReply> {
-    const targetCardId = args.cardId ?? this.conversationMeta.get(convId)?.cardId, blockIds = [...new Set((args.blocks ?? []).map((id) => id.trim()).filter(Boolean))].sort();
-    if (blockIds.length && targetCardId) return fail("Use either --card or --blocks, not both.");
-    if (mateId !== "firstmate") return fail("Only First Mate emits to the captain. Use fleet escalate <card>.");
-    if (args.todo?.secretRequest && args.actions?.length) return fail("A secret to-do completes only when the captain saves the secret. Do not pass --actions.");
-    if (args.todo?.secretLink) {
-      const { scope, name } = args.todo.secretLink;
-      const rawUrl = this.secretStore.get(scope, name);
-      if (rawUrl === undefined) return fail(`Link secret '${scope}:${name}' was not found in Fleet secrets.`);
-      if (!parseSecretHttpUrl(rawUrl)) return fail(`Link secret '${scope}:${name}' does not contain a valid http(s) URL.`);
+  private buildPlanSnapshot(card: Card): CardPlanSnapshot | null {
+    const ui = card.cardUi;
+    let uiState: Record<string, unknown> = { ...ui?.uiState };
+    if (!Object.keys(uiState).length) {
+      const latestDecision = this.cards.listEntries(card.id, false).findLast((e) => e.by === "captain" && e.kind === "decision");
+      const snap = latestDecision ? this.cards.decisionSnapshot(latestDecision.id).state : undefined;
+      if (snap && Object.keys(snap).length) uiState = { ...snap };
     }
-    const cleanTodo: CardTodo | undefined = args.todo ? { ...args.todo, steps: args.todo.steps.map((s) => this.scrub(s)) } : undefined;
+    const openui = ui?.openui;
+    const canvas = ui?.canvas;
+    if (!openui && !canvas && !Object.keys(uiState).length) return null;
+    if (card.plan && card.plan.openui === openui && card.plan.canvas?.version === canvas?.version && JSON.stringify(card.plan.uiState) === JSON.stringify(uiState)) {
+      return null;
+    }
+    return { ...(openui !== undefined ? { openui } : {}), ...(canvas ? { canvas } : {}), uiState, approvedAt: Date.now() };
+  }
+
+  private isDirectCaptainIterateTurn(cardId: string): boolean {
+    const entries = this.cards.listEntries(cardId, false);
+    const prior = entries.findLast((e) => e.by === "captain" || e.by === "firstmate" || e.kind === "report" || e.kind === "decision");
+    return Boolean(prior && prior.by === "captain" && prior.meta?.mode === "iterate" && prior.meta?.directToWorker === true);
+  }
+
+  private validateRepoAccess(targetMate: string, project?: string): string | null {
+    if (!project) return null;
+    if (!this.configStore.getRepo(project)) return `Unknown project '${project}'. Configured projects: ${this.configStore.get().repos.map((r) => r.id).join(", ") || "(none)"}. Use fleet setup add-repo first.`;
+    const lane = this.configStore.get().lanes.find((l) => l.id === targetMate);
+    if (lane?.allowedRepos.length && !lane.allowedRepos.includes(project)) return `Blocked: lane '${targetMate}' is not allowed to dispatch to project '${project}'.`;
+    return null;
+  }
+
+  private validateTodoInput(todo?: CardTodo, actions?: readonly CardAction[]): { readonly ok: true; readonly cleanTodo?: CardTodo } | { readonly ok: false; readonly error: string } {
+    if (!todo) return { ok: true };
+    if (todo.secretRequest && actions?.length) return { ok: false, error: "A secret to-do completes only when the captain saves the secret. Do not pass --actions." };
+    if (todo.secretLink) {
+      const { scope, name } = todo.secretLink;
+      const rawUrl = this.secretStore.get(scope, name);
+      if (rawUrl === undefined) return { ok: false, error: `Link secret '${scope}:${name}' was not found in Fleet secrets.` };
+      if (!parseSecretHttpUrl(rawUrl)) return { ok: false, error: `Link secret '${scope}:${name}' does not contain a valid http(s) URL.` };
+    }
+    return { ok: true, cleanTodo: { ...todo, steps: todo.steps.map((s) => this.scrub(s)) } };
+  }
+
+  private async handleToolCreateCard(convId: string, args: CreateCardAxiArgs, fallbackMateId: string): Promise<ActionReply> {
+    const mateId = this.conversationMeta.get(convId)?.mateId ?? fallbackMateId;
+    const targetMate = args.mate ?? mateId;
+    const blockIds = [...new Set((args.blocks ?? []).map((id) => id.trim()).filter(Boolean))].sort();
+    if (args.ask && mateId !== "firstmate") return fail("Only First Mate may ask the captain. Create the card and run fleet card escalate <id>.");
+    const repoErr = this.validateRepoAccess(targetMate, args.project);
+    if (repoErr) return fail(repoErr);
+    if (args.initiativeId !== undefined && this.cards.getInitiative(args.initiativeId)?.mate !== targetMate && this.cards.getInitiative(args.initiativeId)?.mate !== mateId) {
+      return fail(`Initiative ${args.initiativeId} not found for ${mateId}.`);
+    }
+    const todoCheck = this.validateTodoInput(args.todo, args.actions);
+    if (!todoCheck.ok) return fail(todoCheck.error);
+    const cleanTodo = todoCheck.cleanTodo;
     const defaultTodoActions: readonly CardAction[] = cleanTodo && !cleanTodo.secretRequest
       ? [{ id: "done", label: "Done", style: "primary", isDefault: true, declines: false, effect: "approve" }]
       : [];
-    const readTargets = () => {
+    const suppliedOpenUi = args.visual?.openui === undefined ? undefined : this.scrub(args.visual.openui);
+    if (suppliedOpenUi !== undefined) { const err = validateOpenUi(suppliedOpenUi); if (err) return fail(err); }
+    const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
+    if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
+    const readBlocked = () => {
       const blockedCards: Card[] = [];
       for (const id of blockIds) {
         const card = this.cards.get(id);
@@ -1350,72 +1405,246 @@ export class FleetRuntime {
         if (card.state === "done" || card.state === "canceled") return `Blocked card ${id} is already closed.`;
         blockedCards.push(card);
       }
-      const existing = targetCardId ? this.cards.get(targetCardId) : null;
-      if (targetCardId && !existing) return `Card ${targetCardId} not found.`;
-      return { existing, blockedCards, blockedTargets: blockedCards.length ? blockedCards.map((card) => this.repeatTarget(card)) : undefined };
+      return { blockedCards, blockedTargets: blockedCards.length ? blockedCards.map((card) => this.repeatTarget(card)) : undefined };
     };
-    let targets = readTargets();
-    if (typeof targets === "string") return fail(targets);
-    const suppliedOpenUi = args.visual?.openui === undefined ? undefined : this.scrub(args.visual.openui);
-    const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
-    const title = this.scrub(args.title.trim());
+    const initialBlocked = readBlocked();
+    if (typeof initialBlocked === "string") return fail(initialBlocked);
+    let blocked = initialBlocked;
+    const rawBody = args.body?.trim() ? this.scrub(args.body) : undefined;
     const explicitSummary = args.summary?.trim() ? this.scrub(args.summary.trim()) : undefined;
-    const bodyText = explicitSummary ?? (cleanTodo?.steps.length ? cleanTodo.steps.map((s, i) => `${i + 1}. ${s}`).join("\n") : title);
-    const searchDescription = bodyText.slice(0, 100);
-    const proposedUi = (existing: Card | null): CardUiPayload => ({
+    const titled = args.title?.trim()
+      ? { title: this.scrub(args.title.trim()), searchDescription: (rawBody ?? explicitSummary ?? args.title).replaceAll(/\s+/gu, " ").trim().slice(0, 100) }
+      : await generateCardTitle(this.router, rawBody ?? explicitSummary ?? "Untitled card");
+    const bodyText = rawBody ?? explicitSummary ?? (cleanTodo?.steps.length ? cleanTodo.steps.map((s, i) => `${i + 1}. ${s}`).join("\n") : titled.title);
+    const hasVisual = suppliedOpenUi !== undefined || Boolean(cleanCanvas);
+    const cardUi: CardUiPayload | null = (args.ask || hasVisual || cleanTodo || args.actions?.length || explicitSummary || args.recommendation || args.consequences) ? {
       ...(explicitSummary !== undefined ? { summary: explicitSummary } : {}),
       recommendation: args.recommendation ? this.scrub(args.recommendation) : undefined,
       consequences: args.consequences ? this.scrub(args.consequences) : undefined,
-      openui: suppliedOpenUi ?? existing?.cardUi?.openui,
+      ...(suppliedOpenUi !== undefined ? { openui: suppliedOpenUi } : {}),
+      ...(hasVisual ? { visualAuthor: "mate" as const } : {}),
       ...(cleanTodo ? { todo: cleanTodo } : {}),
-      actions: [...((cleanTodo && !args.actions?.length ? undefined : args.actions) ?? (cleanTodo ? defaultTodoActions : (existing?.state === "held" && existing.holder === mateId ? existing.cardUi?.actions : undefined)) ?? [])],
+      actions: [...((cleanTodo && !args.actions?.length ? undefined : args.actions) ?? (cleanTodo ? defaultTodoActions : undefined) ?? [])],
       uiState: {},
-    });
-    const reviewTarget = targets.existing ? this.repeatTarget(targets.existing) : targets.blockedTargets?.[0];
-    if (!args.forceAsk && !cleanTodo && reviewTarget) {
-      const { existing, blockedTargets } = targets;
-      const question = this.repeatQuestion(reviewTarget, title, existing?.body ?? "", proposedUi(existing), cleanCanvas ?? this.cardCanvasSource(existing), blockedTargets);
-      const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget, blockedTargets));
-      const live = readTargets();
-      if (typeof live === "string") return fail(live);
-      targets = live;
-      const uiWithoutRowIcon = (ui: CardUiPayload | null | undefined) => ui ? { ...ui, rowIcon: undefined } : ui;
-      if (match && live.existing?.prUrl === existing?.prUrl && live.existing?.state === existing?.state && live.existing?.holder === existing?.holder
-        && JSON.stringify(uiWithoutRowIcon(live.existing?.cardUi)) === JSON.stringify(uiWithoutRowIcon(existing?.cardUi))
-        && live.blockedTargets?.every((target, i) => target.prUrl === blockedTargets?.[i]?.prUrl) !== false) {
+    } : null;
+
+    if (args.ask && !args.forceAsk && !cleanTodo && blocked.blockedTargets?.[0]) {
+      const reviewTarget = blocked.blockedTargets[0];
+      const question = this.repeatQuestion(reviewTarget, titled.title, bodyText, cardUi, cleanCanvas, blocked.blockedTargets);
+      const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget, blocked.blockedTargets));
+      const liveBlocked = readBlocked();
+      if (typeof liveBlocked === "string") return fail(liveBlocked);
+      if (match && liveBlocked.blockedTargets?.every((t, i) => t.prUrl === blocked.blockedTargets?.[i]?.prUrl) !== false) {
         this.bus.publish("decision.repeat_bounced", { cardId: reviewTarget.cardId, priorCardId: match.cardId });
-        return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-emit with --force-ask if facts materially changed.`);
+        return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-run with --force-ask if facts materially changed.`);
       }
+      blocked = liveBlocked;
     }
-    const { existing, blockedCards, blockedTargets } = targets;
-    const cardUi = proposedUi(existing);
-    if (existing?.state === "done" || existing?.state === "canceled") return fail(`Card ${existing.id} is already closed.`);
-    if (args.project !== undefined && !this.configStore.getRepo(args.project)) return fail(`Unknown project '${args.project}'.`);
-    if (args.project && existing?.project && existing.project !== args.project) return fail(`Card ${existing.id} already belongs to project '${existing.project}'.`);
-    if (args.initiativeId !== undefined && (existing || this.cards.getInitiative(args.initiativeId)?.mate !== mateId)) return fail(existing ? "Use fleet initiative to change an existing card's initiative." : `Initiative ${args.initiativeId} not found for ${mateId}.`);
-    if (existing && (existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain"))) return fail("The card must be held by First Mate before emitting.");
-    if (cardUi.openui !== undefined) { const err = validateOpenUi(cardUi.openui); if (err) return fail(err); }
-    if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
-    const related = [...new Set([...blockIds, ...referencedCards(`${args.title}\n${bodyText}`).filter((id) => id !== targetCardId)])].flatMap((id) => this.cards.get(id) ?? []);
+
+    const related = [...new Set([...blockIds, ...referencedCards(`${titled.title}\n${bodyText}`)])].flatMap((id) => this.cards.get(id) ?? []);
     const linkedProjects = [...new Set(related.map((c) => c.project).filter((p): p is string => Boolean(p)))];
     const linkedInits = [...new Set(related.map((c) => c.initiativeId).filter((i): i is string => Boolean(i)))];
-    const project = args.project ?? existing?.project ?? (linkedProjects.length === 1 ? linkedProjects[0]! : null);
-    const initiativeId = args.initiativeId ?? (existing ? existing.initiativeId : (linkedInits.length === 1 ? linkedInits[0]! : null));
-    let card: Card;
-    if (existing) {
-      if (project && !existing.project) this.cards.assignCardProject(existing.id, project);
-      const savedCanvas = cleanCanvas ? this.canvas.save(existing.id, cleanCanvas) : existing.cardUi?.canvas;
-      card = this.cards.hold(existing.id, "captain", { cardUi: { ...cardUi, ...(savedCanvas ? { canvas: savedCanvas } : {}) }, title, searchDescription, reason: bodyText, by: mateId, emitted: true })!;
-    } else {
-      card = this.cards.create({ mate: mateId, title, searchDescription, body: bodyText, state: "held", holder: "captain", project, initiativeId, cardUi, createdBy: mateId, kindSource: "mate:emit", repeatTargets: blockedTargets, captainMsgId: this.captainAnchorId() });
-      if (cleanCanvas) {
-        const savedCanvas = this.canvas.save(card.id, cleanCanvas);
-        card = this.cards.updateCardUi(card.id, { canvas: savedCanvas }) ?? card;
-      }
-      for (const b of blockedCards) this.cards.addNeeds(b.id, [card.id]);
+    const project = args.project ?? (linkedProjects.length === 1 ? linkedProjects[0]! : null);
+    const initiativeId = args.initiativeId ?? (linkedInits.length === 1 ? linkedInits[0]! : null);
+    const captainMsgId = this.captainAnchorId();
+
+    const state = args.dispatch ? undefined : "held";
+    const holder = args.dispatch ? undefined : (args.ask ? "captain" : targetMate);
+    let card = this.cards.create({
+      mate: targetMate,
+      title: titled.title,
+      searchDescription: titled.searchDescription,
+      body: bodyText,
+      state,
+      holder,
+      project,
+      host: null,
+      initiativeId,
+      branchFrom: args.branchFrom ?? null,
+      needs: args.needs ?? [],
+      cardUi,
+      createdBy: mateId,
+      captainMsgId,
+      repeatTargets: blocked.blockedTargets,
+    });
+    if (cleanCanvas) {
+      const savedCanvas = this.canvas.save(card.id, cleanCanvas);
+      card = this.cards.updateCardUi(card.id, { canvas: savedCanvas, visualAuthor: "mate" }) ?? card;
     }
+    for (const b of blocked.blockedCards) this.cards.addNeeds(b.id, [card.id]);
+    if (args.ask) {
+      await this.attachRowIcon(card);
+      return {
+        status: "surfaced",
+        card: card.id,
+        holder: card.holder,
+        title: card.title,
+        ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}),
+        message: `Created card ${card.id} ("${card.title}", holder=captain). Write [[card:${card.id}]] on its own line in your reply to show it inline in chat. Revise in place with \`fleet card update ${card.id} ...\`, or start a worker with \`fleet card dispatch ${card.id} --project <id> --body "..."\`.`,
+      };
+    }
+    if (args.dispatch) {
+      return {
+        status: "dispatched",
+        card: card.id,
+        title: card.title,
+        host: card.host,
+        captainMsgId: card.captainMsgId,
+        message: `Created & dispatched card ${card.id} (${card.state}, holder=${card.holder}, title="${card.title}"${card.host ? `, machine=${card.host}` : ""}${card.captainMsgId !== null ? `, captain_msg=#${card.captainMsgId}` : ""}).`,
+      };
+    }
+    return {
+      status: "created",
+      card: card.id,
+      holder: card.holder,
+      title: card.title,
+      ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}),
+      message: `Created card ${card.id} ("${card.title}", open, holder=${card.holder}). Surface to captain with \`fleet card ask ${card.id}\` and write [[card:${card.id}]] in your reply, revise with \`fleet card update ${card.id} ...\`, or start a worker with \`fleet card dispatch ${card.id} --project <id> --body "..."\`.`,
+    };
+  }
+
+  private async handleToolUpdateCard(convId: string, args: UpdateCardAxiArgs, fallbackMateId: string): Promise<ActionReply> {
+    const mateId = this.conversationMeta.get(convId)?.mateId ?? fallbackMateId;
+    const existing = this.cards.get(args.cardId);
+    if (!existing) return fail(`Card ${args.cardId} not found.`);
+    if (existing.state === "done" || existing.state === "canceled") return fail(`Card ${existing.id} is already ${existing.state}.`);
+    if (args.project !== undefined) {
+      const repoErr = this.validateRepoAccess(existing.mate, args.project);
+      if (repoErr) return fail(repoErr);
+      if (existing.project && existing.project !== args.project) return fail(`Card ${existing.id} already belongs to project '${existing.project}'.`);
+    }
+    const cleanOpenUi = args.visual?.openui === undefined ? undefined : this.scrub(args.visual.openui);
+    if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) return fail(err); }
+    const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
+    if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
+    const savedCanvas = cleanCanvas ? this.canvas.save(existing.id, cleanCanvas) : undefined;
+    const hasVisualUpdate = cleanOpenUi !== undefined || Boolean(savedCanvas);
+    const uiPatch: Partial<CardUiPayload> | undefined = (hasVisualUpdate || args.summary !== undefined || args.recommendation !== undefined || args.consequences !== undefined || args.actions !== undefined) ? {
+      ...(args.summary !== undefined ? { summary: this.scrub(args.summary.trim()) } : {}),
+      ...(args.recommendation !== undefined ? { recommendation: this.scrub(args.recommendation) } : {}),
+      ...(args.consequences !== undefined ? { consequences: this.scrub(args.consequences) } : {}),
+      ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}),
+      ...(savedCanvas ? { canvas: savedCanvas } : {}),
+      ...(hasVisualUpdate ? { visualAuthor: "mate" as const } : {}),
+      ...(args.actions !== undefined ? { actions: [...args.actions] } : {}),
+      rowIcon: undefined,
+    } : undefined;
+    const updated = this.cards.updateCard(existing.id, {
+      ...(args.title !== undefined ? { title: this.scrub(args.title.trim()) } : {}),
+      ...(args.body !== undefined ? { body: this.scrub(args.body), searchDescription: this.scrub(args.body).replaceAll(/\s+/gu, " ").trim().slice(0, 100) } : {}),
+      ...(args.project !== undefined ? { project: args.project } : {}),
+      ...(uiPatch ? { cardUi: uiPatch } : {}),
+    })!;
+    if (updated.state === "held" && updated.holder === "captain") await this.attachRowIcon(updated);
+    const revNote = savedCanvas ? ` (canvas v${savedCanvas.version})` : "";
+    return { status: "updated", card: updated.id, holder: updated.holder, title: updated.title, ...(savedCanvas ? { canvasVersion: savedCanvas.version } : {}), message: `Updated card ${updated.id}${revNote} by ${mateId}.` };
+  }
+
+  private async handleToolDispatchExisting(convId: string, args: DispatchCardAxiArgs, fallbackMateId: string): Promise<ActionReply> {
+    const mateId = this.conversationMeta.get(convId)?.mateId ?? fallbackMateId;
+    const existing = this.cards.get(args.cardId);
+    if (!existing) return fail(`Card ${args.cardId} not found.`);
+    if (existing.state === "done" || existing.state === "canceled" || existing.state === "running" || existing.state === "watching") {
+      return fail(`Card ${existing.id} cannot be dispatched from state '${existing.state}'.`);
+    }
+    const targetMate = args.mate ?? existing.mate ?? mateId;
+    const targetProject = args.project ?? existing.project ?? undefined;
+    const repoErr = this.validateRepoAccess(targetMate, targetProject);
+    if (repoErr) return fail(repoErr);
+    if (args.project && existing.project && existing.project !== args.project) return fail(`Card ${existing.id} already belongs to project '${existing.project}'.`);
+    const snapshotPlan = this.buildPlanSnapshot(existing);
+    try {
+      const updated = this.cards.dispatchExisting(existing.id, {
+        body: args.body !== undefined ? this.scrub(args.body) : undefined,
+        title: args.title !== undefined ? this.scrub(args.title.trim()) : undefined,
+        project: targetProject ?? null,
+        mate: targetMate,
+        branchFrom: args.branchFrom,
+        needs: args.needs,
+        captainMsgId: this.captainAnchorId(),
+        snapshotPlan,
+      });
+      return {
+        status: "dispatched",
+        card: updated.id,
+        title: updated.title,
+        state: updated.state,
+        holder: updated.holder,
+        host: updated.host,
+        captainMsgId: updated.captainMsgId,
+        ...(updated.plan ? { planLocked: true } : {}),
+        message: `Dispatched card ${updated.id} (${updated.state}, holder=${updated.holder}, title="${updated.title}"${updated.plan ? ", approved plan locked" : ""}).`,
+      };
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async handleToolAskCard(convId: string, args: AskCardAxiArgs, mateId: string): Promise<ActionReply> {
+    const targetCardId = args.cardId || this.conversationMeta.get(convId)?.cardId;
+    if (!targetCardId) return fail("Card id is required.");
+    if (mateId !== "firstmate") return fail("Only First Mate may ask the captain. Use fleet card escalate <id>.");
+    const todoCheck = this.validateTodoInput(args.todo, args.actions);
+    if (!todoCheck.ok) return fail(todoCheck.error);
+    const cleanTodo = todoCheck.cleanTodo;
+    const defaultTodoActions: readonly CardAction[] = cleanTodo && !cleanTodo.secretRequest
+      ? [{ id: "done", label: "Done", style: "primary", isDefault: true, declines: false, effect: "approve" }]
+      : [];
+    const readTarget = () => {
+      const existing = this.cards.get(targetCardId);
+      if (!existing) return `Card ${targetCardId} not found.`;
+      return existing;
+    };
+    let existing = readTarget();
+    if (typeof existing === "string") return fail(existing);
+    const suppliedOpenUi = args.visual?.openui === undefined ? undefined : this.scrub(args.visual.openui);
+    if (suppliedOpenUi !== undefined) { const err = validateOpenUi(suppliedOpenUi); if (err) return fail(err); }
+    const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
+    if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
+    const title = this.scrub((args.title ?? existing.title).trim());
+    const explicitSummary = args.summary?.trim() ? this.scrub(args.summary.trim()) : undefined;
+    const fallbackSummary = explicitSummary ?? existing.cardUi?.summary;
+    const bodyText = fallbackSummary ?? (cleanTodo?.steps.length ? cleanTodo.steps.map((s, i) => `${i + 1}. ${s}`).join("\n") : title);
+    const searchDescription = bodyText.slice(0, 100);
+    const newVisual = suppliedOpenUi !== undefined || Boolean(cleanCanvas);
+    const proposedUi = (card: Card): CardUiPayload => ({
+      ...(fallbackSummary !== undefined ? { summary: fallbackSummary } : {}),
+      recommendation: args.recommendation !== undefined ? this.scrub(args.recommendation) : card.cardUi?.recommendation,
+      consequences: args.consequences !== undefined ? this.scrub(args.consequences) : card.cardUi?.consequences,
+      openui: suppliedOpenUi ?? card.cardUi?.openui,
+      visualAuthor: newVisual ? "mate" : card.cardUi?.visualAuthor,
+      ...(cleanTodo ? { todo: cleanTodo } : {}),
+      actions: [...((cleanTodo && !args.actions?.length ? undefined : args.actions) ?? (cleanTodo ? defaultTodoActions : card.cardUi?.actions) ?? [])],
+      uiState: {},
+    });
+    const reviewTarget = this.repeatTarget(existing);
+    if (!args.forceAsk && !cleanTodo) {
+      const question = this.repeatQuestion(reviewTarget, title, existing.body, proposedUi(existing), cleanCanvas ?? this.cardCanvasSource(existing));
+      const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget));
+      const live = readTarget();
+      if (typeof live === "string") return fail(live);
+      const uiWithoutRowIcon = (ui: CardUiPayload | null | undefined) => ui ? { ...ui, rowIcon: undefined } : ui;
+      if (match && live.prUrl === existing.prUrl && live.state === existing.state && live.holder === existing.holder
+        && JSON.stringify(uiWithoutRowIcon(live.cardUi)) === JSON.stringify(uiWithoutRowIcon(existing.cardUi))) {
+        this.bus.publish("decision.repeat_bounced", { cardId: reviewTarget.cardId, priorCardId: match.cardId });
+        return fail(`Bounced by repeat-decision gate: captain already decided this in ${match.cardId} ("${match.decision}"). Apply that prior decision, or re-run with --force-ask if facts materially changed.`);
+      }
+      existing = live;
+    }
+    if (existing.state === "done" || existing.state === "canceled") return fail(`Card ${existing.id} is already closed.`);
+    if (existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain")) return fail("The card must be held by First Mate before asking the captain.");
+    const savedCanvas = cleanCanvas ? this.canvas.save(existing.id, cleanCanvas) : existing.cardUi?.canvas;
+    const cardUi = { ...proposedUi(existing), ...(savedCanvas ? { canvas: savedCanvas } : {}) };
+    const card = this.cards.hold(existing.id, "captain", { cardUi, title, searchDescription, reason: bodyText, by: mateId, emitted: true })!;
     await this.attachRowIcon(card);
-    return { status: "surfaced", card: card.id, holder: card.holder, title: card.title, ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}), message: `Surfaced ${cleanTodo ? "to-do" : "decision"} card ${card.id} ("${card.title}") to captain Inbox.` };
+    return {
+      status: "surfaced",
+      card: card.id,
+      holder: card.holder,
+      title: card.title,
+      ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}),
+      message: `Surfaced card ${card.id} ("${card.title}") to captain Inbox. Write [[card:${card.id}]] on its own line in your reply to show it inline in chat.`,
+    };
   }
 
   private formatFeedbackBody(card: Card, input: { readonly reply?: string; readonly annotations?: readonly CanvasAnnotation[]; readonly uiState?: Record<string, unknown> }): string {
@@ -1450,8 +1679,43 @@ export class FleetRuntime {
     const card = this.cards.get(cardId);
     if (!card) return card;
     if (input.mode === "iterate") {
-      if (input.promptId !== undefined || isCaptainHeld(card)) throw new InvalidCardAction("Decision cards take decisions, not visual feedback. Send the decision to First Mate.");
       if (card.state === "done" || card.state === "canceled") return card;
+      if (isCaptainHeld(card)) {
+        const cardUi = this.requireDecisionPrompt(card, input.promptId);
+        const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
+        const attachments = resolveAttachments(input.attachments);
+        const reply = attachedText(input.reply ?? "", attachments);
+        if (!reply && !annotations.length && !Object.keys(input.uiState ?? {}).length) throw new InvalidCardAction("Feedback text or annotations required");
+        if (input.uiState && Object.keys(input.uiState).length) this.cards.updateUiState(cardId, input.uiState);
+        const liveUi = this.cards.get(cardId)?.cardUi ?? cardUi;
+        const mergedUiState = { ...(liveUi.openui ? openUiDeclaredState(liveUi.openui) : {}), ...liveUi.uiState, ...input.uiState };
+        const feedback = this.scrub(this.formatFeedbackBody(card, { reply, annotations }));
+        const workerFeedback = this.scrub(this.formatFeedbackBody(card, { reply, annotations, uiState: mergedUiState }));
+        if (!feedback && !Object.keys(mergedUiState).length) return this.cards.get(cardId);
+        const label = annotations.length ? `Annotations (${annotations.length})` : undefined;
+        const summaryText = [label, feedback].filter(Boolean).join(": ") || "Updated visual feedback";
+        const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summaryText}`);
+        const stampedText = this.stampAnchor(summaryText, answerAnchor);
+        const directToWorker = cardUi.visualAuthor === "worker" && Boolean(card.project) && (card.attempts > 0 || card.conversationId !== null) && !this.cards.unmetNeeds(card.needs).length;
+        if (directToWorker) {
+          this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: summaryText, meta: { attachments, annotations, uiState: mergedUiState, mode: "iterate", directToWorker: true, promptId: input.promptId, answerAnchor } }, { mate: card.mate, note: `${card.id} ${card.title} - captain sent visual feedback directly to worker:\n${stampedText}`, quiet: true, terminal: false });
+          this.cards.queue(cardId, { resetAttempts: true, holder: "worker" });
+          const claimed = this.cards.claimCard(cardId);
+          if (claimed) {
+            const workerNote = `Captain sent visual annotations directly on ${card.id} (${card.title}). Revise the visual in place with \`fleet-worker ui\` and report \`needs-decision\` when ready:\n\n${this.stampAnchor(workerFeedback || summaryText, answerAnchor)}`;
+            void this.runWorkerCard(claimed, workerNote);
+          }
+          return this.cards.get(cardId);
+        }
+        const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: summaryText, meta: { attachments, annotations, uiState: mergedUiState, mode: "iterate", promptId: input.promptId, answerAnchor } }, null);
+        if (!this.draining && !this.stopped && this.harness) {
+          const id = `captain-${entry.id}`;
+          const row: ChatMessage = { id, mateId: "firstmate", role: "user", text: summaryText, cardReply: { id: card.id, title: this.scrub(card.title) }, ts: entry.createdAt, awaitingReply: id, attachments };
+          if (this.trySaveCardReply(row)) this.queueCardReply(row);
+        }
+        return this.cards.get(cardId);
+      }
+      if (input.promptId !== undefined) throw new InvalidCardAction("This decision prompt is no longer active. Reload the card.");
       const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
       const attachments = resolveAttachments(input.attachments);
       const feedback = this.scrub(this.formatFeedbackBody(card, { reply: attachedText(input.reply ?? "", attachments), annotations, uiState: input.uiState }));
@@ -1459,7 +1723,7 @@ export class FleetRuntime {
       if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
       const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${feedback}`);
       const text = this.stampAnchor(feedback, answerAnchor);
-      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: { attachments, annotations, uiState: input.uiState, mode: "iterate", answerAnchor } }, { mate: card.mate, note: `${card.id} ${card.title} - captain sent visual feedback (keep card open & revise with \`fleet ui --card ${card.id}\` or act):\n${text}`, terminal: true });
+      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: { attachments, annotations, uiState: input.uiState, mode: "iterate", answerAnchor } }, { mate: card.mate, note: `${card.id} ${card.title} - captain sent visual feedback (keep card open & revise with \`fleet card update ${card.id}\` or act):\n${text}`, terminal: true });
       return this.cards.get(cardId);
     }
     const cardUi = this.requireDecisionPrompt(card, input.promptId);
@@ -1803,7 +2067,7 @@ export class FleetRuntime {
     if (isCaptainHeld(card)) throw new InvalidCardAction("This card is waiting on your decision. Reload it and send the decision to First Mate.");
     const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
-    const isWorkerCard = Boolean(card.project && card.kindSource !== "mate:emit"), closed = card.state === "done" || card.state === "canceled";
+    const isWorkerCard = Boolean(card.project && (card.state === "queued" || card.state === "running" || card.state === "watching" || card.attempts > 0 || card.conversationId !== null || card.kindSource !== "mate:emit")), closed = card.state === "done" || card.state === "canceled";
     if (this.activeWorkers.has(cardId) || card.state === "running") {
       const submit = this.activeWorkerInputs.get(cardId);
       if (!submit) throw new InvalidCardAction("The worker is transitioning. Retry in a moment.");
@@ -2115,7 +2379,7 @@ export class FleetRuntime {
           return `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${direct ?? ""}`;
         }
         const latestNote = notes.findLast((e) => e.by === card.mate || (hadConversation && e.by.startsWith("system:"))
-          || (e.by === "captain" && (hadConversation || card.watch || routedLegacyDecision(e) || e.meta?.mode === "iterate")));
+          || (e.by === "captain" && (hadConversation || card.watch || routedLegacyDecision(e) || e.meta?.directToWorker === true)));
         const directPrompt = direct ? (chat.length && !hadConversation ? `Card #${card.id}: ${card.title}\n\n${card.body}\n\nCaptain: ${direct}` : direct) : null;
         return directPrompt ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
           ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`
@@ -2135,7 +2399,15 @@ export class FleetRuntime {
         const chat = !step && !resumeMessage ? handoff.filter((entry) => entry.meta?.cardChat === true) : [];
         const source = chat.at(-1)?.id;
         const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff, chat);
-        if (prompt === null) return { text: [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n"), source };
+        if (prompt === null) {
+          const planLines: string[] = [];
+          if (card.plan) {
+            const planKind = [card.plan.openui ? "OpenUI" : "", card.plan.canvas ? `Canvas v${card.plan.canvas.version} (${card.plan.canvas.kind})` : ""].filter(Boolean).join(" + ");
+            if (planKind) planLines.push(`Approved visual plan attached (${planKind}); inspect via \`fleet-worker card\`.`);
+            if (Object.keys(card.plan.uiState).length) planLines.push(`Approved plan selections: ${JSON.stringify(card.plan.uiState)}`);
+          }
+          return { text: [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), ...planLines, `Task:\n${card.body}`].join("\n\n"), source };
+        }
         if (source) return { text: prompt, source };
         const archive = this.captainArchive();
         const anchor = this.cardAnswerAnchor(handoff, archive) ?? this.captainAnchorId(archive);

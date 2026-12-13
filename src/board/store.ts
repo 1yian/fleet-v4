@@ -4,8 +4,8 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
-  CardUiPayloadSchema, EventBus, formatReportLine, latestWorkerReport, REPORT_EFFECTS, reportIsTerminal,
-  type BoardEvent, type CaptainDecision, type Card, type CardAttachment, type CardState, type CardUiPayload,
+  CardPlanSnapshotSchema, CardUiPayloadSchema, EventBus, formatReportLine, latestWorkerReport, REPORT_EFFECTS, reportIsTerminal,
+  type BoardEvent, type CaptainDecision, type Card, type CardAttachment, type CardPlanSnapshot, type CardState, type CardUiPayload,
   type DeployWatch, type Entry, type EntryKind, type FleetPulse, type InboxRowIcon, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
 } from "./types.ts";
 
@@ -26,7 +26,7 @@ const rowToEntry = (r: Row): Entry => ({ id: r.id as string, cardId: r.card_id a
 const normalizeAttachments = (raw: unknown): CardAttachment[] =>
   Array.isArray(raw) ? raw.map((a: Partial<CardAttachment>) => ({ id: a?.id ?? "", name: a?.name ?? "", mimeType: typeof a?.mimeType === "string" && a.mimeType ? a.mimeType : "application/octet-stream", url: a?.url ?? "", size: typeof a?.size === "number" ? a.size : 0, createdAt: typeof a?.createdAt === "number" ? a.createdAt : 0 })) : [];
 const isEmittedDecision = (type: string, payload: { readonly card?: Card; readonly emitted?: unknown }) =>
-  type === "card.created" ? payload.card?.kindSource === "mate:emit" : payload.emitted === true;
+  type === "card.created" ? (payload.card?.kindSource === "mate:emit" || payload.emitted === true || (payload.card?.state === "held" && payload.card?.holder === "captain")) : payload.emitted === true;
 const CAPTAIN_DECISION_EVENT = `type IN ('card.created', 'card.held') AND json_extract(payload_json, '$.card.holder') = 'captain' AND json_extract(payload_json, '$.card.state') = 'held' AND json_extract(payload_json, '$.sameDecision') IS NOT 1`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS initiatives (id TEXT PRIMARY KEY, mate TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY, initiative_id TEXT, initiative_source TEXT NOT NULL DEFAULT 'auto', branch_from TEXT, mate TEXT NOT NULL, title TEXT NOT NULL,
   search_description TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, holder TEXT NOT NULL, project TEXT, host TEXT,
   needs_json TEXT NOT NULL DEFAULT '[]', conversation_id TEXT, worktree_path TEXT, branch_name TEXT, pr_url TEXT,
-  card_ui_json TEXT, attachments_json TEXT NOT NULL DEFAULT '[]', worker_status TEXT, captain_msg_id INTEGER, repeat_targets_json TEXT,
+  card_ui_json TEXT, plan_json TEXT, attachments_json TEXT NOT NULL DEFAULT '[]', worker_status TEXT, captain_msg_id INTEGER, repeat_targets_json TEXT,
   snooze_until INTEGER, epoch INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0, claim_by TEXT, lease_until INTEGER,
   running_since INTEGER, result TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT 'firstmate', kind_source TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -100,6 +100,7 @@ export class CardStore {
     addCol("cards", "merge_approval", "INTEGER");
     addCol("cards", "captain_msg_id", "INTEGER");
     addCol("cards", "repeat_targets_json", "TEXT");
+    addCol("cards", "plan_json", "TEXT");
     addCol("entries", "repeat_question_json", "TEXT");
     addCol("entries", "pending_decision_delivery", "INTEGER");
     addCol("entries", "decision_state_json", "TEXT");
@@ -387,10 +388,80 @@ export class CardStore {
     if (!card) return null;
     const changesVisual = (patch.openui !== undefined && patch.openui !== card.cardUi?.openui) || (patch.canvas !== undefined && patch.canvas.version !== card.cardUi?.canvas?.version);
     const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
-    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: {} } : {}) });
+    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: patch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
     const { updated, decision } = this.db.transaction(() => ({ updated: this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!, decision: rotatesPrompt ? this.rebindDecision(id, merged) : undefined }))();
     this.emit("card.updated", id, { card: updated, ...(decision ? { decision } : {}) });
     return updated;
+  }
+
+  updateCard(id: string, patch: { readonly title?: string; readonly searchDescription?: string; readonly body?: string; readonly project?: string | null; readonly cardUi?: Partial<CardUiPayload>; readonly plan?: CardPlanSnapshot | null }): Card | null {
+    return this.db.transaction(() => {
+      const card = this.get(id);
+      if (!card) return null;
+      const cols: Record<string, string | number | null> = {};
+      if (patch.title !== undefined) cols.title = patch.title.trim() || card.title;
+      if (patch.searchDescription !== undefined) cols.search_description = patch.searchDescription.trim().slice(0, 140);
+      if (patch.body !== undefined) cols.body = patch.body;
+      if (patch.project !== undefined) cols.project = patch.project;
+      if (patch.plan !== undefined) cols.plan_json = patch.plan ? JSON.stringify(CardPlanSnapshotSchema.parse(patch.plan)) : null;
+      let decision: { readonly seq: number; readonly ts: number; readonly emitted?: true } | undefined;
+      if (patch.cardUi) {
+        const uiPatch = patch.cardUi;
+        const changesVisual = (uiPatch.openui !== undefined && uiPatch.openui !== card.cardUi?.openui) || (uiPatch.canvas !== undefined && uiPatch.canvas.version !== card.cardUi?.canvas?.version);
+        const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
+        const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...uiPatch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: uiPatch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
+        cols.card_ui_json = JSON.stringify(merged);
+        if (rotatesPrompt || (card.state === "held" && card.holder === "captain")) decision = this.rebindDecision(id, merged);
+      }
+      if (!Object.keys(cols).length) return card;
+      const updated = this.patchCard(id, cols)!;
+      if (decision && (patch.title !== undefined || patch.body !== undefined || patch.project !== undefined)) {
+        this.db.query("UPDATE events SET payload_json = json_set(payload_json, '$.card', json(?)) WHERE seq = ?").run(JSON.stringify(updated), decision.seq);
+      }
+      this.emit("card.updated", id, { card: updated, ...(decision ? { decision } : {}) });
+      return updated;
+    })();
+  }
+
+  dispatchExisting(id: string, opts: { readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly mate?: string; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null }): Card {
+    return this.db.transaction(() => {
+      const card = this.get(id);
+      if (!card) throw new Error(`Card ${id} not found.`);
+      if (card.state === "done" || card.state === "canceled") throw new Error(`Card ${id} is already ${card.state}.`);
+      if (card.state === "running" || card.state === "watching") throw new Error(`Card ${id} is already ${card.state}.`);
+      const nextProject = opts.project !== undefined ? opts.project : card.project;
+      const nextMate = opts.mate ?? card.mate;
+      const mergedNeeds = opts.needs?.length ? this.assertValidNeeds(id, [...card.needs, ...opts.needs]) : card.needs;
+      const nextBody = opts.body !== undefined ? opts.body : card.body;
+      const nextTitle = opts.title?.trim() || card.title;
+      const nextSearch = (opts.searchDescription ?? nextBody.slice(0, 140)).trim().slice(0, 140);
+      const nextState: CardState = this.unmetNeeds(mergedNeeds).length ? "waiting" : nextProject ? "queued" : "held";
+      const nextHolder = nextState === "waiting" || nextState === "queued" ? "worker" : nextMate;
+      const cleanedUi = card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, actions: [], todo: undefined, uiState: {}, rowIcon: undefined }) : null;
+      const cols: Record<string, string | number | null> = {
+        mate: nextMate,
+        title: nextTitle,
+        search_description: nextSearch,
+        body: nextBody,
+        project: nextProject,
+        needs_json: JSON.stringify(mergedNeeds),
+        state: nextState,
+        holder: nextHolder,
+        kind_source: null,
+        worker_status: null,
+        claim_by: null,
+        lease_until: null,
+        snooze_until: null,
+        attempts: 0,
+        card_ui_json: cleanedUi ? JSON.stringify(cleanedUi) : null,
+      };
+      if (opts.branchFrom !== undefined) cols.branch_from = opts.branchFrom;
+      if (opts.captainMsgId !== undefined && opts.captainMsgId !== null) cols.captain_msg_id = opts.captainMsgId;
+      if (opts.snapshotPlan) cols.plan_json = JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan));
+      const updated = this.patchCard(id, cols)!;
+      this.emit(nextState === "queued" ? "card.queued" : "card.updated", id, { card: updated });
+      return updated;
+    })();
   }
 
   private rebindDecision(cardId: string, cardUi: CardUiPayload): { readonly seq: number; readonly ts: number; readonly emitted?: true } | undefined {
@@ -603,7 +674,7 @@ export class CardStore {
     })();
   }
 
-  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean }) {
+  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
     return this.db.transaction(() => {
       const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
       if (approve && resumeWatch) throw Error("Cannot combine --approve and --resume-watch");
@@ -629,6 +700,7 @@ export class CardStore {
         return updated;
       }
       this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary }, null);
+      if (opts?.snapshotPlan) this.patchCard(id, { plan_json: JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan)) });
       if (card.cardUi?.actions.length) this.updateCardUi(id, { actions: [] });
       return this.queue(id, { resetAttempts: true, holder: "worker" })!;
     })();
@@ -654,7 +726,7 @@ export class CardStore {
     })();
   }
 
-  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { cardUi?: CardUiPayload; synthetic?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string } }): { readonly card: Card; readonly unlocked: readonly Card[]; readonly startedDeployWatch: boolean } | null {
+  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { cardUi?: CardUiPayload; synthetic?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string }; quietWake?: boolean }): { readonly card: Card; readonly unlocked: readonly Card[]; readonly startedDeployWatch: boolean } | null {
     return this.db.transaction(() => {
       const live = this.get(id);
       if (!live || live.state !== "running" || live.epoch !== epoch) return null;
@@ -708,8 +780,8 @@ export class CardStore {
       }
       const card = Object.keys(patch).length ? this.patchCard(id, patch)! : live;
       const report: RecordedReport = { ...fields, epoch, stateAfter: card.state }, by = opts?.synthetic ? "system:runner" : `worker:${id}`;
-      const terminal = reportIsTerminal(report.status);
-      this.addEntry(id, { by, kind: "report", text: summary, meta: { report } }, { mate: card.mate, note: formatReportLine(card.id, summary, report), quiet: effect === "continue", terminal });
+      const terminal = opts?.quietWake ? false : reportIsTerminal(report.status);
+      this.addEntry(id, { by, kind: "report", text: summary, meta: { report } }, { mate: card.mate, note: formatReportLine(card.id, summary, report), quiet: effect === "continue" || Boolean(opts?.quietWake), terminal });
       const updated = this.get(id)!;
       if (input.status === "failed") this.emit("card.failed", id, { card: updated });
       if (effect === "done" || effect === "park") {
@@ -818,7 +890,7 @@ export class CardStore {
       body: (r.body as string) ?? "", state: r.state as CardState, holder: r.holder as string, project: (r.project as string | null) ?? null,
       host: (r.host as string | null) ?? null, needs: parseJson<string[]>(r.needs_json, []), conversationId: (r.conversation_id as string | null) ?? null,
       worktreePath: (r.worktree_path as string | null) ?? null, branchRenameAvailable: Boolean(r.branch_rename_available), branchName: (r.branch_name as string | null) ?? null, prUrl: (r.pr_url as string | null) ?? null,
-      cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
+      cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), plan: parseJson<CardPlanSnapshot | null>(r.plan_json, null), attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
       watch: parseJson<DeployWatch | null>(r.watch_json, null), workerStatus, captainMsgId: typeof r.captain_msg_id === "number" ? r.captain_msg_id : null,
       snoozeUntil: (r.snooze_until as number | null) ?? null, epoch: r.epoch as number, attempts: r.attempts as number,
       leaseUntil: (r.lease_until as number | null) ?? null, runningSince: (r.running_since as number | null) ?? null,

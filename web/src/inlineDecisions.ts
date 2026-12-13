@@ -83,7 +83,7 @@ export function bindInlineDecisions(params: {
     const bound = new Map<string, ResolvedDecision>();
     for (const cardId of refs) {
       const latest = all.findLast((d) => d.card.id === cardId && (after === undefined || d.ts > after) && d.ts <= msg.ts);
-      if (latest?.emitted) {
+      if (latest) {
         claimed.add(latest.seq);
         bound.set(cardId, latest);
       }

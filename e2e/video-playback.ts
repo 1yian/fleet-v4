@@ -276,7 +276,7 @@ try {
       headers: { Authorization: `Bearer ${runtime.getOperatorToken()}`, "Content-Type": "application/json" },
       body: JSON.stringify({ args }),
     });
-    const emit = await axi(["emit", "--title", title, "--openui", openui, "--html", html, "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, effect: "approve" }])]);
+    const emit = await axi(["card", "create", "--ask", "--title", title, "--openui", openui, "--html", html, "--actions", JSON.stringify([{ id: "approve", label: "Approve", style: "primary", isDefault: true, effect: "approve" }])]);
     assert.ok(emit.ok, await emit.text());
     const emittedCard = runtime.cards.list().find((card) => card.title === title);
     const canvas = emittedCard?.cardUi?.canvas;
@@ -576,7 +576,7 @@ try {
     await dialogToggle.click();
     assert.equal(await dialogToggle.getAttribute("aria-checked"), "false");
     assert.equal(await overallNote.inputValue(), "The clip played in both layouts.");
-    await dialog.getByRole("button", { name: "Send 1 annotation", exact: true }).click({ trial: true });
+    await dialog.getByRole("button", { name: "Send 1 annotation to First Mate", exact: true }).click({ trial: true });
     await dialog.getByRole("button", { name: /^Approve\b/u }).click();
     await dialog.waitFor({ state: "hidden" });
     assert.ok(runtime.cards.listEntries(emittedCard.id).some((entry) => entry.kind === "decision" && entry.meta?.actionId === "approve" && entry.text.includes(revisedPin) && entry.text.includes("canvas, v2") && !entry.text.includes("Review the intro") && entry.text.includes("The clip played in both layouts.")),
