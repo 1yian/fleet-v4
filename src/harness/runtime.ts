@@ -225,6 +225,10 @@ export class FleetRuntime {
   getWorkerLogs = (cardId: string): ChatMessage[] => this.workerLogByCard.get(cardId) ?? [];
   private appendWorkerLog(cardId: string, msg: ChatMessage) { const list = this.workerLogByCard.get(cardId) ?? []; list.push(msg); this.workerLogByCard.set(cardId, list.slice(-200)); this.bus.publish("worker.log", { cardId, message: msg }); }
   getLiveStream = (mateId: string): LiveStreamState => this.liveStreams.get(mateId) ?? { mateId, busy: false, partialText: "", activeTools: [] };
+  private ownLiveInput(mateId: string, id: string) {
+    const clientId = this.getChatHistory(mateId).find((m) => m.id === id)?.clientId;
+    if (clientId) this.liveInputs.set(mateId, clientId); else this.liveInputs.delete(mateId);
+  }
   private setLiveStream(base: LiveStreamState) {
     const input = base.busy ? this.liveInputs.get(base.mateId) : undefined, state = input ? { ...base, input } : base;
     this.liveStreams.set(state.mateId, state); this.bus.publish("chat.stream", { stream: state });
@@ -1004,6 +1008,7 @@ export class FleetRuntime {
               hideStream = false;
               hideCardText = false;
               this.deliverChatMessage(mateId, e.data);
+              this.ownLiveInput(mateId, e.data);
               liveTools.clear();
               stream = new ChatTurnStream({ ...c.value, entries: upToSteer }, this.scrubParts);
               activity = new ChatTurnActivity(e.id, this.scrub);
@@ -1016,6 +1021,7 @@ export class FleetRuntime {
               hideStream = false;
               hideCardText = false;
               this.deliverChatMessage(mateId, e.data);
+              this.ownLiveInput(mateId, e.data);
               activeRunFirst = runFirst;
               segmentFirstEntry = runFirst;
               this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt: e.model?.[0]?.timestamp ?? Date.now() });
@@ -1113,7 +1119,7 @@ export class FleetRuntime {
         activeRunFirst = pendingRunFirst;
         segmentFirstEntry = pendingRunFirst;
         pendingRunFirst = undefined;
-        if (queued.length) { hideStream = false; hideCardText = false; }
+        if (queued.length) { hideStream = false; hideCardText = false; this.ownLiveInput(mateId, queued[0]!); }
         if (activeRunFirst !== undefined && !hideStream) {
           const startedAt = entryStartedAt(watch.value.entries, activeRunFirst);
           this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt });

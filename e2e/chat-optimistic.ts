@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { chromium, type Locator, type Page } from "playwright";
+import { chromium, type Locator, type Page, type Route } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
@@ -13,13 +13,15 @@ import { installFauxE2eProviders } from "./fauxModels.ts";
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-optimistic-")), shots = process.argv[2];
 const first = "Check the release checklist", steer = "Include the mobile release", failure = "Keep this unsuccessful draft", unrouted = "Send while no model is routable";
 const answer = "The mobile release is ready.", cardNote = "Add these details to the card";
-const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", heldSteer = "Also check the docs", heldSteerAnswer = "The docs are checked.", afterBusyAnswer = "The desktop release is added.", busyReply = "The rollout notes are audited.", idleSecond = "And the mobile release too", rapidFirst = "Check the changelog", rapidFirstAnswer = "The changelog is checked.", rapidSecond = "Check the license", rapidSecondAnswer = "The license is checked.", idleSecondAnswer = "The mobile release is added.";
-const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>(), heldToolStarted = Promise.withResolvers<void>(), rapidToolStarted = Promise.withResolvers<void>(), rapidToolRelease = Promise.withResolvers<void>(), heldToolRelease = Promise.withResolvers<void>();
+const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", heldSteer = "Also check the docs", heldSteerAnswer = "The docs are checked.", afterBusyAnswer = "The desktop release is added.", busyReply = "The rollout notes are audited.", idleSecond = "And the mobile release too", rapidFirst = "Check the changelog", rapidFirstAnswer = "The changelog is checked.", rapidSecond = "Check the license", rapidSecondAnswer = "The license is checked.", seg1 = "Review the roadmap", seg2 = "Also check the owners", seg2Answer = "The owners are checked.", idleSecondAnswer = "The mobile release is added.";
+const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>(), heldToolStarted = Promise.withResolvers<void>(), rapidToolStarted = Promise.withResolvers<void>(), seg1ToolStarted = Promise.withResolvers<void>(), seg1ToolRelease = Promise.withResolvers<void>(), seg2ToolStarted = Promise.withResolvers<void>(), seg2ToolRelease = Promise.withResolvers<void>(), rapidToolRelease = Promise.withResolvers<void>(), heldToolRelease = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { toolStarted.resolve(); await toolRelease.promise; return new Response("OK"); } });
 const lateGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { lateToolStarted.resolve(); await lateToolRelease.promise; return new Response("OK"); } });
 const otherGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { otherToolStarted.resolve(); await otherToolRelease.promise; return new Response("OK"); } });
 const heldGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { heldToolStarted.resolve(); await heldToolRelease.promise; return new Response("OK"); } });
 const rapidGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { rapidToolStarted.resolve(); await rapidToolRelease.promise; return new Response("OK"); } });
+const seg1Gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { seg1ToolStarted.resolve(); await seg1ToolRelease.promise; return new Response("OK"); } });
+const seg2Gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { seg2ToolStarted.resolve(); await seg2ToolRelease.promise; return new Response("OK"); } });
 const busyGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { busyToolStarted.resolve(); await busyToolRelease.promise; return new Response("OK"); } });
 new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
 const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
@@ -31,6 +33,8 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
     if (text.startsWith(heldSteer)) return fauxAssistantMessage(heldSteerAnswer);
     if (text.startsWith(heldPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${heldGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(heldAnswer);
     if (text.startsWith(busyStart)) return fauxAssistantMessage(busyReply);
+    if (text.startsWith(seg2)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${seg2Gate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(seg2Answer);
+    if (text.startsWith(seg1)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${seg1Gate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage("The roadmap is reviewed.");
     if (text.startsWith(rapidFirst)) return fauxAssistantMessage(rapidFirstAnswer);
     if (text.startsWith(rapidSecond)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${rapidGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(rapidSecondAnswer);
     if (text.startsWith(idleSecond)) return fauxAssistantMessage(idleSecondAnswer);
@@ -332,8 +336,11 @@ try {
   await composer.fill(rapidSecond);
   await composer.press("Enter");
   await reached(rapidB.intercepted, "the second rapid send request");
+  await page.evaluate(() => { (window as typeof window & { holdStamped?: boolean }).holdStamped = true; });
   rapidB.release();
   await reached(rapidToolStarted.promise, "the second rapid send's tool gate");
+  await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /^Thinking · [1-9]/u }).waitFor();
+  await page.evaluate(() => (window as typeof window & { releaseStamped: () => void }).releaseStamped());
   await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${rapidGate.port}`, "u")).first().waitFor();
   assert(await page.evaluate(([earlier, later]) => {
     const chat = document.querySelector(".fleet-chat")!, bubble = (text: string) => [...chat.querySelectorAll(".fleet-user-message")].find((node) => node.textContent?.includes(text)), live = chat.querySelector('[data-activity-drawer="live"]');
@@ -341,10 +348,35 @@ try {
     return before(bubble(later!), live) && before(live, bubble(earlier!));
   }, [rapidFirst, rapidSecond]), "a later send that the server started first stays above its live reply, with the still-unsent earlier send below");
   rapidToolRelease.resolve();
+  await page.getByText(rapidSecondAnswer, { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
   await page.evaluate(() => (window as typeof window & { releaseRows: () => void }).releaseRows());
   rapidA.release();
-  await page.getByText(rapidSecondAnswer, { exact: true }).waitFor();
   await page.getByText(rapidFirstAnswer, { exact: true }).waitFor();
+  await thinking.waitFor({ state: "hidden" });
+
+  await page.evaluate(() => { (window as typeof window & { holdRows?: boolean }).holdRows = true; });
+  const isHistory = (url: URL) => url.pathname === "/api/chats/firstmate";
+  const offlineHistory = (route: Route) => route.abort();
+  await page.route(isHistory, offlineHistory);
+  await composer.fill(seg1);
+  await composer.press("Enter");
+  await reached(seg1ToolStarted.promise, "the first segment's tool gate");
+  const segSteerAdmitted = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === matePath);
+  await composer.fill(seg2);
+  await composer.press("Enter");
+  assert.equal((await segSteerAdmitted).ok(), true, "the steer is accepted while the first segment's tool is held");
+  seg1ToolRelease.resolve();
+  await reached(seg2ToolStarted.promise, "the steer segment's tool gate");
+  await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${seg2Gate.port}`, "u")).first().waitFor();
+  assert(await page.evaluate((steer) => {
+    const chat = document.querySelector(".fleet-chat")!, prompt = [...chat.querySelectorAll(".fleet-user-message")].find((node) => node.textContent?.includes(steer)), live = chat.querySelector('[data-activity-drawer="live"]');
+    return !!prompt && !!live && !!(prompt.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }, seg2), "the live segment belongs to the steer that started it, so that prompt sits above it");
+  seg2ToolRelease.resolve();
+  await page.unroute(isHistory, offlineHistory);
+  await page.evaluate(() => (window as typeof window & { releaseRows: () => void }).releaseRows());
+  await page.getByText(seg2Answer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
 
   const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();
@@ -377,6 +409,8 @@ try {
   lateToolRelease.resolve();
   otherToolRelease.resolve();
   rapidToolRelease.resolve();
+  seg1ToolRelease.resolve();
+  seg2ToolRelease.resolve();
   heldToolRelease.resolve();
   releaseSnapshot.resolve();
   releaseResync.resolve();
@@ -387,6 +421,8 @@ try {
   otherGate.stop(true);
   heldGate.stop(true);
   rapidGate.stop(true);
+  seg1Gate.stop(true);
+  seg2Gate.stop(true);
   server.stop(true);
   await runtime.stop();
   runtime.cards.close();

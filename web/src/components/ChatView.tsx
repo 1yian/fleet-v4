@@ -325,10 +325,9 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
 function MateReply({ streamKey, background, thinkingSince, sendId, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; sendId?: string; mateName: string } & FleetNav) {
   const stream = useMateStream(streamKey, (state) => state), s = stream?.busy ? stream : undefined, owned = useRef<number | undefined>(undefined), ownedInput = useRef<string | undefined>(undefined), anchor = useRef<number | undefined>(undefined);
   if (!s) { owned.current = thinkingSince; ownedInput.current = undefined; }
-  else if (ownedInput.current === undefined || s.input !== ownedInput.current) {
-    if (owned.current !== thinkingSince || sendId === undefined || s.input !== sendId) { owned.current = undefined; ownedInput.current = undefined; }
-    else ownedInput.current = sendId;
-  }
+  else if (sendId !== undefined && s.input === sendId) {
+    if (ownedInput.current !== sendId) { owned.current = thinkingSince; ownedInput.current = sendId; anchor.current = undefined; }
+  } else if (ownedInput.current === undefined || s.input !== ownedInput.current) { owned.current = undefined; ownedInput.current = undefined; }
   const own = owned.current;
   if (!s || own === undefined) anchor.current = undefined;
   else if (anchor.current === undefined) anchor.current = s.startedAt;
@@ -386,7 +385,7 @@ class PreservePageAnchor extends Component<AnchorProps> {
 
 export function ChatView(p: ChatProps) {
   const streamKey = p.streamKey ?? p.mateId, composerKey = p.composerKey ?? `chat:${p.mateId}`;
-  const busy = useMateStream(streamKey, (s) => !!s?.busy), streamStartedAt = useMateStream(streamKey, (s) => (s?.busy ? s.startedAt : undefined)), loadingEarlier = useRef(false);
+  const busy = useMateStream(streamKey, (s) => !!s?.busy), streamStartedAt = useMateStream(streamKey, (s) => (s?.busy ? s.startedAt : undefined)), liveInput = useMateStream(streamKey, (s) => (s?.busy ? s.input : undefined)), loadingEarlier = useRef(false);
   const chatRef = useRef<HTMLDivElement>(null), initialTail = useRef<string | undefined>(undefined);
   const [optimistic, setOptimistic] = useState<OptimisticSend[]>([]), sentFiles = useRef(new Map<string, Attachment[]>());
   const { messages, mateId, cards, captainDecisions, previousReplyTs, inlineItems, onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
@@ -405,7 +404,7 @@ export function ChatView(p: ChatProps) {
     const saved = confirmed.get(message.clientId);
     return !saved || (saved.role === "user" && !!saved.awaitingReply);
   }, [confirmed]);
-  const waiting = optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, sendId = waiting?.message.clientId;
+  const waiting = optimistic.find((send) => waitsForTurn(send) && send.message.clientId === liveInput) ?? optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, sendId = waiting?.message.clientId;
   useLayoutEffect(() => {
     if (!optimistic.some((send) => !waitsForTurn(send))) return;
     setOptimistic((prev) => prev.filter(waitsForTurn));
