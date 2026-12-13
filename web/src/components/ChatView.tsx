@@ -310,8 +310,8 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
     } else output.push(row.element);
     background = [];
   }
-  for (const msg of pending) output.push(<MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />);
   output.push(<MateReply key="tail" thinkingSince={thinkingSince} streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />);
+  for (const msg of pending) output.push(<MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />);
   return output;
 });
 
