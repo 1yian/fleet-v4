@@ -14,8 +14,9 @@ const home = mkdtempSync(join(tmpdir(), "fleet-chat-optimistic-")), shots = proc
 const first = "Check the release checklist", steer = "Include the mobile release", failure = "Keep this unsuccessful draft", unrouted = "Send while no model is routable";
 const answer = "The mobile release is ready.", cardNote = "Add these details to the card";
 const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", afterBusyAnswer = "The desktop release is added.";
-const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>();
+const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { toolStarted.resolve(); await toolRelease.promise; return new Response("OK"); } });
+const lateGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { lateToolStarted.resolve(); await lateToolRelease.promise; return new Response("OK"); } });
 const busyGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { busyToolStarted.resolve(); await busyToolRelease.promise; return new Response("OK"); } });
 new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
 const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
@@ -23,7 +24,7 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
     if (text.startsWith(first) && round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
     if (text.startsWith(steer)) return fauxAssistantMessage(answer);
     if (text.startsWith(busyStart) && round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${busyGate.url.href}` })], { stopReason: "toolUse" });
-    if (text.startsWith(afterBusy)) return fauxAssistantMessage(afterBusyAnswer);
+    if (text.startsWith(afterBusy)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${lateGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(afterBusyAnswer);
   },
 }) });
 const card = runtime.cards.create({ mate: "firstmate", title: "Track the release", body: "Audit the rollout", state: "held", holder: "firstmate" });
@@ -175,7 +176,11 @@ try {
   await thinking.waitFor();
   await single(bubble(afterBusy));
   assert((await bubble(afterBusy).boundingBox())!.y < (await thinking.boundingBox())!.y, "Thinking for a send appears after that send");
+  await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /· [1-9]/u }).click();
   lateSteer.release();
+  await reached(lateToolStarted.promise, "the late tool gate");
+  await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).waitFor();
+  lateToolRelease.resolve();
   await page.getByText(afterBusyAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
   await single(bubble(afterBusy));
@@ -207,11 +212,13 @@ try {
 } finally {
   toolRelease.resolve();
   busyToolRelease.resolve();
+  lateToolRelease.resolve();
   releaseSnapshot.resolve();
   releaseResync.resolve();
   await browser.close();
   gate.stop(true);
   busyGate.stop(true);
+  lateGate.stop(true);
   server.stop(true);
   await runtime.stop();
   runtime.cards.close();
