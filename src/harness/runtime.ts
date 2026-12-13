@@ -907,7 +907,7 @@ export class FleetRuntime {
   private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake && !m.cardReply?.routed); }
 
   private async runMateTurn(mateId: string, msg: ChatMessage, resumeNote?: string): Promise<ChatMessage> {
-    const inbox = new CaptainInbox(); this.captainInboxes.set(mateId, inbox); this.liveInputs.set(mateId, msg.clientId ?? msg.id);
+    const inbox = new CaptainInbox(); this.captainInboxes.set(mateId, inbox); if (msg.clientId) this.liveInputs.set(mateId, msg.clientId);
     try { return await this.driveMateTurn(mateId, msg, inbox, resumeNote); }
     catch (error) {
       inbox.fail(error);

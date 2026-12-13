@@ -295,7 +295,7 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
 
 type DecisionRow = { ts: number; element: ReactElement };
 const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, streamKey, pending, thinkingSince, sendId, sentFiles, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string; streamKey: string; pending: ChatMessage[]; thinkingSince?: number; sendId?: string; sentFiles?: ReadonlyMap<string, Attachment[]> } & Pick<ChatProps, "mateName"> & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
-  const streamBusy = useMateStream(streamKey, (s) => !!s?.busy);
+  const streamBusy = useMateStream(streamKey, (s) => !!s?.busy), liveInput = useMateStream(streamKey, (s) => (s?.busy ? s.input : undefined));
   const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
   const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
   const output: ReactElement[] = [];
@@ -317,7 +317,9 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
   }
   const reply = <MateReply key="tail" thinkingSince={thinkingSince} sendId={sendId} streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />;
   const queued = pending.map((msg) => <MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />);
-  return streamBusy ? [...output, reply, ...queued] : [...output, ...queued, reply];
+  if (!streamBusy) return [...output, ...queued, reply];
+  const ownerAt = sendId === undefined || liveInput !== sendId ? -1 : pending.findIndex((msg) => msg.clientId === sendId);
+  return ownerAt < 0 ? [...output, reply, ...queued] : [...output, queued[ownerAt]!, reply, ...queued.filter((_, i) => i !== ownerAt)];
 });
 
 function MateReply({ streamKey, background, thinkingSince, sendId, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; sendId?: string; mateName: string } & FleetNav) {
@@ -451,8 +453,7 @@ export function ChatView(p: ChatProps) {
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
   const submit = useCallback<SubmitChat>(async (text, attachments) => {
     const clientId = newChatClientId(), started = performance.now();
-    const ts = Math.max(Date.now(), serverNow(), messages.at(-1)?.ts ?? 0, optimistic.at(-1)?.message.ts ?? 0) + 1;
-    const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts } as const;
+    const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts: Date.now() } as const;
     if (attachments?.length && p.streamKey) sentFiles.current.set(clientId, attachments);
     setOptimistic((prev) => [...prev, { message, thinkingSince: started }]);
     try {
@@ -462,7 +463,7 @@ export function ChatView(p: ChatProps) {
       setOptimistic((prev) => prev.filter((send) => send.message.clientId !== clientId));
       throw error;
     }
-  }, [mateId, messages, optimistic, p.onSend, p.streamKey]);
+  }, [mateId, p.onSend, p.streamKey]);
   const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { scrollToBottom(); return submit(text, files); }, busy }} stopChat={stopChat} />;
   return <ChatSubmit.Provider value={submit}><div {...attachmentEvents(draftComposer.upload)} onInputCapture={settle} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (

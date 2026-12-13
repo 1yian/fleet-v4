@@ -138,6 +138,10 @@ try {
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).waitFor();
   assert((await seconds()) >= firstElapsed, "the live frame keeps the optimistic Thinking timer");
   assert.equal(await ownedNode?.evaluate((node) => node.isConnected), true, "a live start ahead of the stored row still belongs to the pending send");
+  assert(await page.evaluate((text) => {
+    const prompt = [...document.querySelectorAll(".fleet-user-message")].find((node) => node.textContent?.includes(text)), live = document.querySelector('[data-activity-drawer="live"]');
+    return !!prompt && !!live && !!(prompt.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }, first), "the owning prompt stays above its live reply while the stored row is still in flight");
   await page.evaluate(() => (window as typeof window & { releaseRows: () => void }).releaseRows());
   const ackedDrawer = await drawerButton.elementHandle();
   const firstHistory = runtime.getChatHistory("firstmate"), firstRow = firstHistory.findIndex((row) => row.role === "user" && row.text.startsWith(first));
