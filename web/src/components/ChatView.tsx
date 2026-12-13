@@ -346,6 +346,8 @@ function MateReply({ streamKey, background, thinkingSince, sendId, ...nav }: { s
   </div>;
 }
 
+const sendFailureMessage = (err: unknown, rejected: string) => err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : rejected;
+
 function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: SubmitChat; busy: boolean; onInput: () => void }; stopChat: () => void }) {
   const { draft, setDraft, restoreCursor, restoreFailedSend } = composer, [sendError, setSendError] = useState<string>(), textarea = useRef<HTMLTextAreaElement>(null);
   const [voice, setVoice] = useState<VoicePhase>("idle"), voiceMic = useRef<VoiceMicHandle>(null);
@@ -359,7 +361,7 @@ function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeo
     setSendError(undefined);
     try { await chat.onSend(text, files); } catch (err) {
       restore();
-      setSendError(err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : "Message not sent. Your draft is ready to resend.");
+      setSendError(sendFailureMessage(err, "Message not sent. Your draft is ready to resend."));
     }
   };
   return <form onSubmit={(e) => {
@@ -459,6 +461,7 @@ export function ChatView(p: ChatProps) {
   const projectCount = p.projectCount ?? 0, machineCount = p.machineCount ?? 0;
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
+  const [starterError, setStarterError] = useState<string>();
   const submit = useCallback<SubmitChat>(async (text, attachments) => {
     const clientId = newChatClientId(), started = performance.now();
     const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts: Date.now() } as const;
@@ -517,7 +520,8 @@ export function ChatView(p: ChatProps) {
       <div className="relative w-full shrink-0">
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>
-      {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { void submit(prompt).catch(() => {}); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
+      {isEmpty && isFirstMate && starterError && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{starterError}</p>}
+      {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setStarterError(undefined); void submit(prompt).catch((err) => setStarterError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
   </div></ChatSubmit.Provider>;
 }

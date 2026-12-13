@@ -185,7 +185,11 @@ export function App() {
 
   const handleSendChat = async (mateId: string, text: string, attachments?: string[], clientId?: string): Promise<void> => {
     try {
-      await api.sendChat(mateId, text, "steer", attachments, clientId);
+      const sent = (await api.sendChat(mateId, text, "steer", attachments, clientId))?.message;
+      if (sent?.role === "assistant") setChatHistory((prev) => {
+        const t = prev[mateId];
+        return t?.messages.some((row) => row.id === sent.id) ? prev : { ...prev, [mateId]: { ...t, captainDecisions: t?.captainDecisions ?? [], messages: applyChatMessage(t?.messages ?? [], sent) } };
+      });
     } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
