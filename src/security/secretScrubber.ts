@@ -44,13 +44,17 @@ export class SecretScrubber {
     const starts: number[] = [], names = new Set<string>();
     let offset = 0;
     for (const part of parts) { starts.push(offset); offset += part.length + 2; }
+    const display = new Uint8Array(text.length);
+    parts.forEach((part, i) => display.fill(1, starts[i]!, starts[i]! + part.length));
     const redact = (name: string, spans: ReadonlyArray<readonly [number, number]>) => {
       if (!spans.length) return;
       const marker = `[REDACTED:${name}]`, texts: string[] = [], origins: number[][] = [];
       let at = 0;
       for (const [start, end] of spans) {
+        let anchor = origin[start]!;
+        for (let k = start; k < end; k++) if (display[origin[k]!]) { anchor = origin[k]!; break; }
         texts.push(text.slice(at, start), marker);
-        origins.push(origin.slice(at, start), Array.from({ length: marker.length }, () => origin[start]!));
+        origins.push(origin.slice(at, start), Array.from({ length: marker.length }, () => anchor));
         at = end;
       }
       texts.push(text.slice(at));
