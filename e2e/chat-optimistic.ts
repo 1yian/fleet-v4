@@ -13,10 +13,11 @@ import { installFauxE2eProviders } from "./fauxModels.ts";
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-optimistic-")), shots = process.argv[2];
 const first = "Check the release checklist", steer = "Include the mobile release", failure = "Keep this unsuccessful draft", unrouted = "Send while no model is routable";
 const answer = "The mobile release is ready.", cardNote = "Add these details to the card";
-const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", afterBusyAnswer = "The desktop release is added.";
-const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>();
+const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", afterBusyAnswer = "The desktop release is added.";
+const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { toolStarted.resolve(); await toolRelease.promise; return new Response("OK"); } });
 const lateGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { lateToolStarted.resolve(); await lateToolRelease.promise; return new Response("OK"); } });
+const otherGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { otherToolStarted.resolve(); await otherToolRelease.promise; return new Response("OK"); } });
 const busyGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { busyToolStarted.resolve(); await busyToolRelease.promise; return new Response("OK"); } });
 new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
 const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
@@ -24,6 +25,8 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
     if (text.startsWith(first) && round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
     if (text.startsWith(steer)) return fauxAssistantMessage(answer);
     if (text.startsWith(busyStart) && round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${busyGate.url.href}` })], { stopReason: "toolUse" });
+    if (text.startsWith(otherPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${otherGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(otherAnswer);
+    if (text.startsWith(heldPrompt)) return fauxAssistantMessage(heldAnswer);
     if (text.startsWith(afterBusy)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${lateGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(afterBusyAnswer);
   },
 }) });
@@ -185,6 +188,21 @@ try {
   await thinking.waitFor({ state: "hidden" });
   await single(bubble(afterBusy));
 
+  const heldSend = await delayPost(page, matePath);
+  await composer.fill(heldPrompt);
+  await composer.press("Enter");
+  await reached(heldSend.intercepted, "the held composer request");
+  await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /· [1-9]/u }).click();
+  void runtime.sendChatMessage("firstmate", otherPrompt);
+  await reached(otherToolStarted.promise, "the other turn's tool gate");
+  await page.locator('[data-activity-drawer="live"] > button[aria-expanded="false"]').first().waitFor();
+  assert.equal(await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').count(), 0, "a turn from elsewhere does not inherit a pending send's open drawer");
+  otherToolRelease.resolve();
+  heldSend.release();
+  await page.getByText(heldAnswer, { exact: true }).waitFor();
+  await thinking.waitFor({ state: "hidden" });
+  await single(bubble(afterBusy));
+
   const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();
   await openCard();
   const cardComposer = page.getByRole("textbox", { name: `Message ${card.id}` });
@@ -213,12 +231,14 @@ try {
   toolRelease.resolve();
   busyToolRelease.resolve();
   lateToolRelease.resolve();
+  otherToolRelease.resolve();
   releaseSnapshot.resolve();
   releaseResync.resolve();
   await browser.close();
   gate.stop(true);
   busyGate.stop(true);
   lateGate.stop(true);
+  otherGate.stop(true);
   server.stop(true);
   await runtime.stop();
   runtime.cards.close();
