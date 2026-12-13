@@ -115,8 +115,8 @@ function orderedSteps({ activity, thinking, tools = [] }: Trace): (string | Chat
   return steps;
 }
 
-function ActivityDrawer({ background = [], trace, mateName, live, thinkingActive, ...nav }: {
-  background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; thinkingActive?: boolean;
+function ActivityDrawer({ background = [], trace, mateName, live, localClock, thinkingActive, ...nav }: {
+  background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; localClock?: boolean; thinkingActive?: boolean;
 } & FleetNav) {
   const choices = useContext(ActivityChoices), startedAt = trace?.startedAt, first = background[0];
   const id = first?.fleetWake ? first.id : first?.startedAt ?? first?.id ?? startedAt;
@@ -124,11 +124,11 @@ function ActivityDrawer({ background = [], trace, mateName, live, thinkingActive
   const open = state === "open", [elapsed, setElapsed] = useState(0), boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!live || !startedAt) return;
-    const tick = () => setElapsed(Math.max(0, serverNow() - startedAt));
+    const tick = () => setElapsed(Math.max(0, (localClock ? performance.now() : serverNow()) - startedAt));
     tick();
     const timer = window.setInterval(tick, 250);
     return () => window.clearInterval(timer);
-  }, [live, startedAt]);
+  }, [live, startedAt, localClock]);
   const lastBlock = trace?.activity?.at(-1);
   useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = Number.MAX_SAFE_INTEGER; }, [live, open, lastBlock?.type === "thinking" ? lastBlock.text : undefined]);
   const wakes = background.filter((m) => m.fleetWake);
@@ -291,6 +291,7 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
 
 type DecisionRow = { ts: number; element: ReactElement };
 const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, streamKey, pending, thinkingSince, sentFiles, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string; streamKey: string; pending: ChatMessage[]; thinkingSince?: number; sentFiles?: ReadonlyMap<string, Attachment[]> } & Pick<ChatProps, "mateName"> & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
+  const streamBusy = useMateStream(streamKey, (s) => !!s?.busy);
   const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
   const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
   const output: ReactElement[] = [];
@@ -310,9 +311,9 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
     } else output.push(row.element);
     background = [];
   }
-  output.push(<MateReply key="tail" thinkingSince={thinkingSince} streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />);
-  for (const msg of pending) output.push(<MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />);
-  return output;
+  const reply = <MateReply key="tail" thinkingSince={thinkingSince} streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />;
+  const queued = pending.map((msg) => <MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />);
+  return streamBusy ? [...output, reply, ...queued] : [...output, ...queued, reply];
 });
 
 function MateReply({ streamKey, background, thinkingSince, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; mateName: string } & FleetNav) {
@@ -320,7 +321,7 @@ function MateReply({ streamKey, background, thinkingSince, ...nav }: { streamKey
   if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} {...nav} /> : null;
   const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length);
   return <div className="space-y-2.5 fleet-msg-enter">
-    <ActivityDrawer key={s?.startedAt} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: s ? s.startedAt : thinkingSince }} thinkingActive={s?.thinkingActive || (thinkingSince !== undefined && atStart)} live {...nav} />
+    <ActivityDrawer key={s?.startedAt} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: s ? s.startedAt : thinkingSince }} localClock={!s} thinkingActive={s?.thinkingActive || (thinkingSince !== undefined && atStart)} live {...nav} />
     <TurnContent blocks={s?.turnContent} text={s?.partialText} live />
   </div>;
 }
@@ -442,11 +443,11 @@ export function ChatView(p: ChatProps) {
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
   const submit = useCallback<SubmitChat>(async (text, attachments) => {
-    const clientId = newChatClientId(), now = serverNow();
-    const ts = Math.max(now, messages.at(-1)?.ts ?? 0, optimistic.at(-1)?.message.ts ?? 0) + 1;
+    const clientId = newChatClientId(), started = performance.now();
+    const ts = Math.max(Date.now(), serverNow(), messages.at(-1)?.ts ?? 0, optimistic.at(-1)?.message.ts ?? 0) + 1;
     const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts } as const;
     if (attachments?.length && p.streamKey) sentFiles.current.set(clientId, attachments);
-    setOptimistic((prev) => [...prev, { message, queued: busy, thinkingSince: now }]);
+    setOptimistic((prev) => [...prev, { message, queued: busy, thinkingSince: started }]);
     try {
       if (await p.onSend(text, attachments?.map((file) => file.id), clientId) === "no-turn") {
         setOptimistic((prev) => prev.map((send) => send.message.clientId === clientId ? { ...send, thinkingSince: undefined } : send));

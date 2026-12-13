@@ -172,6 +172,7 @@ try {
   await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
   await thinking.waitFor();
   await single(bubble(afterBusy));
+  assert((await bubble(afterBusy).boundingBox())!.y < (await thinking.boundingBox())!.y, "Thinking for a send appears after that send");
   lateSteer.release();
   await page.getByText(afterBusyAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
