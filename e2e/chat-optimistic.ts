@@ -193,8 +193,16 @@ try {
   await composer.press("Enter");
   await reached(heldSend.intercepted, "the held composer request");
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /· [1-9]/u }).click();
+  await page.evaluate(() => {
+    const tracked = window as typeof window & { inheritedDrawer?: boolean };
+    tracked.inheritedDrawer = false;
+    new MutationObserver(() => {
+      if (document.querySelector('button[aria-label="Stop"]') && document.querySelector('[data-activity-drawer="live"] > button[aria-expanded="true"]')) tracked.inheritedDrawer = true;
+    }).observe(document.body, { subtree: true, childList: true, attributes: true });
+  });
   void runtime.sendChatMessage("firstmate", otherPrompt);
   await reached(otherToolStarted.promise, "the other turn's tool gate");
+  assert.equal(await page.evaluate(() => (window as typeof window & { inheritedDrawer?: boolean }).inheritedDrawer), false, "no frame of a turn from elsewhere shows a pending send's open drawer");
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="false"]').first().waitFor();
   assert.equal(await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').count(), 0, "a turn from elsewhere does not inherit a pending send's open drawer");
   otherToolRelease.resolve();

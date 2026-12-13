@@ -328,7 +328,7 @@ function MateReply({ streamKey, background, thinkingSince, sendConfirmed, ...nav
   if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} {...nav} /> : null;
   const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length), local = !s || (own !== undefined && (s.startedAt === undefined || s.startedAt === anchor.current));
   return <div className="space-y-2.5 fleet-msg-enter">
-    <ActivityDrawer key={local ? undefined : s?.startedAt} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt, choiceId: s?.startedAt }} localClock={local} thinkingActive={s?.thinkingActive || (thinkingSince !== undefined && atStart)} live {...nav} />
+    <ActivityDrawer key={local ? "local" : `live:${s.startedAt ?? "pending"}`} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt, choiceId: s?.startedAt }} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live {...nav} />
     <TurnContent blocks={s?.turnContent} text={s?.partialText} live />
   </div>;
 }
