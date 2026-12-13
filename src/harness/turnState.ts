@@ -22,7 +22,7 @@ export type ChatActivityBlock =
 
 function activityFrom(msg: AssistantMessage | undefined): ChatActivityBlock[] {
   return msg?.content.flatMap<ChatActivityBlock>((b) => {
-    if (b.type === "thinking" && b.thinking.trim()) return [{ type: "thinking", text: b.thinking }];
+    if (b.type === "thinking" && b.thinking) return [{ type: "thinking", text: b.thinking }];
     if (b.type === "toolCall") return [{ type: "tool", callId: b.id }];
     return [];
   }) ?? [];
@@ -248,7 +248,7 @@ export async function olderWorkerTrace(conv: Conversation, owner: Owner, through
   return { ...owner, earlier: page.items[20]?.id ?? null, messages: page.items.slice(0, 20).reverse().flatMap((e) => traceRow(e, owner, scrubber)) };
 }
 
-export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubber: SecretScrubber, publish: (event: WorkerUpdate) => void, currentTools: () => ReadonlyMap<string, ChatToolTrace> | undefined) {
+export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubber: SecretScrubber, publish: (event: WorkerUpdate) => void, currentTools: () => ReadonlyMap<string, ChatToolTrace> | undefined, subscribeActions: (refresh: () => void) => () => void) {
   const watch = await conv.watch(BACKGROUND_CONTEXT, { min: 20 });
   const clean = (s: string) => scrubber.scrubText(s);
   let newest = 0;
@@ -290,5 +290,6 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
   };
   update(watch.value, true);
   watch.start(async (call) => { if (call.kind === "value") update(call.value); });
+  void watch.closed.then(subscribeActions(() => update(watch.value)));
   return watch;
 }

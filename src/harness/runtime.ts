@@ -218,7 +218,9 @@ export class FleetRuntime {
   private appendChatMessage(mateId: string, msg: ChatMessage): ChatMessage { const list = [...this.getChatHistory(mateId)], i = list.findIndex((m) => m.id === msg.id); if (i < 0) list.push(msg); else list[i] = msg; this.saveChat(mateId, list); this.bus.publish("chat.message", { mateId, message: msg }); return msg; }
   updateChatMessageUiState(mateId: string, messageId: string, patch: Record<string, unknown>): ChatMessage | null { const list = [...this.getChatHistory(mateId)], idx = list.findIndex((m) => m.id === messageId); if (idx < 0) return null; const cur = list[idx]!, updated: ChatMessage = { ...cur, ui: { ...cur.ui, uiState: { ...cur.ui?.uiState, ...patch } } }; list[idx] = updated; this.saveChat(mateId, list); this.bus.publish("chat.ui_state", { mateId, messageId, uiState: updated.ui?.uiState }); return updated; }
   private async workerConversation(cardId: string) { const card = this.cards.get(cardId); if (!card?.conversationId) throw new Error("No worker conversation for this card."); const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT); if (!conv) throw new Error("Worker transcript unavailable."); return { conv, owner: { cardId, conversationId: card.conversationId, mateId: card.mate } }; }
-  watchWorkerTrace = async (cardId: string, publish: (event: unknown) => void) => { const { conv, owner } = await this.workerConversation(cardId); return watchWorkerTrace(conv, owner, this.scrubber, publish, () => this.activeTurnTools.get(owner.conversationId)); };
+  watchWorkerTrace = async (cardId: string, publish: (event: unknown) => void) => { const { conv, owner } = await this.workerConversation(cardId); return watchWorkerTrace(conv, owner, this.scrubber, publish, () => this.activeTurnTools.get(owner.conversationId), (refresh) => this.subscribeWorkerActions(owner.conversationId, refresh)); };
+  private readonly workerActionRefreshers = new Map<string, Set<() => void>>();
+  private subscribeWorkerActions(convId: string, refresh: () => void) { const set = this.workerActionRefreshers.get(convId) ?? new Set<() => void>(); set.add(refresh); this.workerActionRefreshers.set(convId, set); return () => { set.delete(refresh); if (!set.size) this.workerActionRefreshers.delete(convId); }; }
   olderWorkerTrace = async (cardId: string, through: number) => { const { conv, owner } = await this.workerConversation(cardId); return olderWorkerTrace(conv, owner, through, this.scrubber); };
   getWorkerLogs = (cardId: string): ChatMessage[] => this.workerLogByCard.get(cardId) ?? [];
   private appendWorkerLog(cardId: string, msg: ChatMessage) { const list = this.workerLogByCard.get(cardId) ?? []; list.push(msg); this.workerLogByCard.set(cardId, list.slice(-200)); this.bus.publish("worker.log", { cardId, message: msg }); }
@@ -442,6 +444,7 @@ export class FleetRuntime {
     tools.set(running.id, { ...running, actions: [...(running.actions ?? []), cleanAction] });
     const m = this.conversationMeta.get(convId);
     if (m?.role === "mate" && this.getLiveStream(m.mateId).busy) this.setLiveStream({ ...this.getLiveStream(m.mateId), activeTools: [...tools.values()] });
+    if (m?.role === "worker") for (const refresh of this.workerActionRefreshers.get(convId) ?? []) refresh();
   }
 
   async executeAxi(token: string | null, args: readonly string[]): Promise<AxiResult> {
