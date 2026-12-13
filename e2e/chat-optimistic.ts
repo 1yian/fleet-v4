@@ -87,7 +87,10 @@ try {
   await reached(firstPost.intercepted, "the first send request");
   await single(bubble(first));
   await thinking.waitFor();
+  const drawerButton = page.locator('[data-activity-drawer="live"] > button');
+  const seconds = async () => Number.parseFloat((await drawerButton.textContent())?.match(/· (\d+(?:\.\d+)?)s$/u)?.[1] ?? "NaN");
   await page.getByRole("button", { name: /^Thinking · [1-9]/u }).click();
+  const firstElapsed = await seconds();
   assert.equal(await composer.inputValue(), "");
   const firstNode = await bubble(first).elementHandle();
   await bubble(first).getByRole("link", { name: /release\.txt/u }).waitFor();
@@ -96,7 +99,9 @@ try {
   firstPost.release();
   await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
   await reached(toolStarted.promise, "the live tool gate");
-  await page.locator('button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).first().waitFor();
+  await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${gate.port}`, "u")).first().waitFor();
+  await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).waitFor();
+  assert((await seconds()) >= firstElapsed, "the live frame keeps the optimistic Thinking timer");
   const liveNote = { id: "live-note", mateId: "firstmate", role: "assistant" as const, text: liveText, ts: Date.now() };
   runtime.getChatHistory("firstmate").push(liveNote);
   runtime.bus.publish("chat.message", { mateId: "firstmate", message: liveNote });
@@ -180,9 +185,12 @@ try {
   await single(bubble(afterBusy));
   assert((await bubble(afterBusy).boundingBox())!.y < (await thinking.boundingBox())!.y, "Thinking for a send appears after that send");
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /· [1-9]/u }).click();
+  const lateElapsed = await seconds();
   lateSteer.release();
   await reached(lateToolStarted.promise, "the late tool gate");
+  await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${lateGate.port}`, "u")).first().waitFor();
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).waitFor();
+  assert((await seconds()) >= lateElapsed, "the late handoff keeps the optimistic Thinking timer");
   lateToolRelease.resolve();
   await page.getByText(afterBusyAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });

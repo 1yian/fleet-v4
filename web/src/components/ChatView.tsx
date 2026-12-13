@@ -21,7 +21,7 @@ interface ChatProps {
   streamKey?: string; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
-  onSend: (text: string, attachments?: string[], clientId?: string) => Promise<void | "no-turn">;
+  onSend: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onResolveCard?: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard?: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -456,9 +456,7 @@ export function ChatView(p: ChatProps) {
     if (attachments?.length && p.streamKey) sentFiles.current.set(clientId, attachments);
     setOptimistic((prev) => [...prev, { message, queued: busy, thinkingSince: started }]);
     try {
-      if (await p.onSend(text, attachments?.map((file) => file.id), clientId) === "no-turn") {
-        setOptimistic((prev) => prev.map((send) => send.message.clientId === clientId ? { ...send, thinkingSince: undefined } : send));
-      }
+      await p.onSend(text, attachments?.map((file) => file.id), clientId);
     } catch (error) {
       sentFiles.current.delete(clientId);
       setOptimistic((prev) => prev.filter((send) => send.message.clientId !== clientId));

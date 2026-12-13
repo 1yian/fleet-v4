@@ -183,10 +183,9 @@ export function App() {
     return () => { window.clearInterval(resync); closed = true; window.clearTimeout(timer); es.close(); };
   }, [refreshBootstrap, loadMateChat]);
 
-  const handleSendChat = async (mateId: string, text: string, attachments?: string[], clientId?: string): Promise<void | "no-turn"> => {
+  const handleSendChat = async (mateId: string, text: string, attachments?: string[], clientId?: string): Promise<void> => {
     try {
-      const res = await api.sendChat(mateId, text, "steer", attachments, clientId);
-      if (res && res.message.role !== "user") return "no-turn";
+      await api.sendChat(mateId, text, "steer", attachments, clientId);
     } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
