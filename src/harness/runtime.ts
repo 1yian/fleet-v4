@@ -46,7 +46,7 @@ import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
-import { ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, turnTranscript, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
+import { ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, fleetActionChildren, turnTranscript, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
 const slugify = (raw: string) => raw.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-").replace(/^-|-$/gu, "");
@@ -85,10 +85,10 @@ export interface LiveStreamState {
   readonly model?: string; readonly startedAt?: number;
 }
 
-function extractText(content: unknown): string {
-  if (typeof content === "string") return content.trim();
+function extractBlocks(content: unknown, kind: "text" | "thinking"): string {
+  if (kind === "text" && typeof content === "string") return content.trim();
   if (!Array.isArray(content)) return "";
-  return content.flatMap((b) => b?.type === "text" && typeof b.text === "string" ? [b.text.trim()] : []).filter(Boolean).join("\n");
+  return content.flatMap((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === kind && typeof (b as Record<string, unknown>)[kind] === "string" ? [((b as Record<string, unknown>)[kind] as string).trim()] : [])).filter(Boolean).join(kind === "thinking" ? "\n\n" : "\n").trim();
 }
 
 async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promise<{ title: string; searchDescription: string }> {
@@ -346,7 +346,7 @@ export class FleetRuntime {
           if (m?.role !== "worker") return;
           const tools = this.activeTurnTools.get(convId), tool = tools?.get(info.id);
           if (!tools || !tool || tool.parentCallId) return;
-          const fleetTools = tool.name === "codemode" ? [...tools.values()].filter((t) => t.parentCallId === info.id) : [];
+          const fleetTools = tool.name === "codemode" ? fleetActionChildren(tools.values(), info.id) : [];
           if (tool.actions?.length || fleetTools.length) return { fleetActions: tool.actions, fleetTools };
         },
         consumeTerminateTurn: (convId) => this.terminateConvs.delete(convId),
@@ -1069,7 +1069,7 @@ export class FleetRuntime {
         const answerId = settled.status === "done" && settled.type === "input" ? settled.answer : undefined;
         const answer = answerId !== undefined ? (watch.value.entries.find((e) => e.id === answerId) ?? await conv.commit((tx) => tx.entry(AssistantEntry, answerId), BACKGROUND_CONTEXT)) : undefined;
         const modelMessage = answer?.model?.findLast((m) => m.role === "assistant");
-        return { answerId, answer, modelMessage, text: this.scrub(extractText(modelMessage?.content)) };
+        return { answerId, answer, modelMessage, text: this.scrub(extractBlocks(modelMessage?.content, "text")) };
       };
       let pendingCompactReason: "tokens" | "cache_cold" | undefined;
       const deliverDeferred = () => {
@@ -1236,7 +1236,7 @@ export class FleetRuntime {
       let checkpointMd = "";
       if (settled.status === "done" && settled.type === "input") {
         const firstMsg = (await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT))?.model?.[0];
-        checkpointMd = extractText(firstMsg?.content);
+        checkpointMd = extractBlocks(firstMsg?.content, "text");
         this.recordUsageFromMessage(sel.provider, sel.tier, firstMsg as never);
       }
       const saved = await this.dreaming.saveProactiveCheckpoint(kind, checkpointMd, Boolean(alerts[0]), alerts[0] ?? "", startedAt);
@@ -1974,7 +1974,7 @@ export class FleetRuntime {
     const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < 5_000)) return; lastRenewAt = now; this.cards.renewLease(card.id, leaseMs); };
     this.workerLeaseRenewers.set(card.id, renew); renew(WORKER_ACTIVE_LEASE_MS, true);
     this.workerCheckpoints.set(card.id, () => {
-      const view = watch?.value, last = view && (generationSnapshot(view).partialText || [...view.entries].reverse().map((e) => (AssistantEntry.is(e) ? extractText(e.model?.[0]?.content) : "")).find(Boolean));
+      const view = watch?.value, last = view && (generationSnapshot(view).partialText || [...view.entries].reverse().map((e) => (AssistantEntry.is(e) ? extractBlocks(e.model?.[0]?.content, "text") : "")).find(Boolean));
       this.cards.suspendWorker(card.id, card.epoch, last ? this.scrub(last).slice(-2000) : undefined);
     });
     try {
@@ -2093,13 +2093,8 @@ export class FleetRuntime {
       const dispatchAnchor = this.bindWorker(card, convKey, repo, worktreePath, branchName, skills, reviewed);
       this.activeWorkerAborts.set(card.id, async () => { await conv!.abort(BACKGROUND_CONTEXT).catch(() => {}); });
       watch = await conv.watch(BACKGROUND_CONTEXT);
-      let workerStream = new ChatTurnStream(watch.value, this.scrub), prevSig = "";
-      watch.start(async (call) => {
-        if (call.kind !== "value") return;
-        const snap = workerStream.update(call.value), last = snap.activity.at(-1);
-        const sig = `${call.value.entries.at(-1)?.id}:${snap.partialText.length}:${last?.type === "thinking" ? last.text.length : 0}`;
-        if (sig !== prevSig) { prevSig = sig; renew(WORKER_ACTIVE_LEASE_MS); }
-      });
+      let prevSig = `${watch.value.entries.length}:0:0`;
+      watch.start(async (call) => { if (call.kind !== "value") return; const snap = generationSnapshot(call.value), sig = `${call.value.entries.length}:${snap.partialText.length}:${snap.partialThinking.length}`; if (sig !== prevSig) { prevSig = sig; renew(WORKER_ACTIVE_LEASE_MS); } });
       this.activeTurnTools.set(convKey, workerTools);
       const anchorLine = dispatchAnchor !== null ? `Captain chat anchor: #${dispatchAnchor} (call captain_zoom(${dispatchAnchor}, 1) for exact captain words, or captain_zoom() to browse)` : "";
       const watchHint = card.watch?.reason === "unhealthy"
@@ -2178,13 +2173,15 @@ export class FleetRuntime {
           this.activeWorkerInputs.delete(card.id);
           await Promise.all(steering);
         });
-        const answer = settled.status === "done" && settled.type === "input" ? await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT) : undefined;
-        const firstMsg = answer?.model?.[0];
-        if (firstMsg?.role === "assistant") this.recordUsageFromMessage(sel.provider, sel.tier, firstMsg);
-        const cleanReply = this.scrub(extractText(firstMsg?.content));
-        this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, activity: workerStream.finish(answer), durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
+        let replyText = "", thinkingText = "";
+        if (settled.status === "done" && settled.type === "input") {
+          const firstMsg = (await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT))?.model?.[0];
+          replyText = extractBlocks(firstMsg?.content, "text"); thinkingText = extractBlocks(firstMsg?.content, "thinking");
+          this.recordUsageFromMessage(sel.provider, sel.tier, firstMsg as never);
+        }
+        const cleanReply = this.scrub(replyText);
+        this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrub(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
         workerTools.clear();
-        workerStream = new ChatTurnStream(watch.value, this.scrub);
         if (this.stopped) return;
         if (this.draining) {
           const live = this.cards.get(card.id);
@@ -2200,7 +2197,7 @@ export class FleetRuntime {
         const decision = workerSettlement(settled, nudges, transientRetries), message = this.scrub(decision.message);
         if (decision.action === "fail") throw new Error(message);
         if (decision.action === "stop") {
-          const lastText = cleanReply.trim() || [...watch.value.entries].reverse().map((e) => (AssistantEntry.is(e) ? extractText(e.model?.[0]?.content).trim() : "")).find(Boolean);
+          const lastText = cleanReply.trim() || [...watch.value.entries].reverse().map((e) => (AssistantEntry.is(e) ? extractBlocks(e.model?.[0]?.content, "text").trim() : "")).find(Boolean);
           this.cards.recordWorkerReport(card.id, card.epoch, { status: "stopped", summary: lastText ? this.scrub(lastText).slice(0, 2000) : message, needs: `${message} Resume or redirect work.` }, { synthetic: true });
           return;
         }

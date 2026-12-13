@@ -128,8 +128,8 @@ try {
     await page!.waitFor(`(() => {
       const prompt = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.firstPrompt)}));
       const btn = [...document.querySelectorAll('[data-activity-drawer] > button')].at(-1);
-      return Boolean(prompt && btn && btn.getBoundingClientRect().top > prompt.getBoundingClientRect().bottom && btn.getAttribute("aria-expanded") === "false");
-    })()`, `${opts.prefix}: collapsed live drawer below prompt`);
+      return Boolean(prompt && btn && btn.getBoundingClientRect().top > prompt.getBoundingClientRect().bottom && btn.getAttribute("aria-expanded") === "false" && / \u00b7 \\d/u.test(btn.textContent ?? ""));
+    })()`, `${opts.prefix}: collapsed running drawer with elapsed time below prompt`);
     assert(!await page!.eval("document.querySelector('main').innerText.includes('Checked models')"), "Live action is hidden until expansion");
 
     const openLiveDrawer = async () => {

@@ -15,6 +15,7 @@ export type ChatTurnBlock =
   | { readonly type: "tools"; readonly callId: string };
 
 const textFrom = (m?: AssistantMessage) => m?.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("") ?? "";
+const thinkingFrom = (m?: AssistantMessage) => m?.content.flatMap((b) => (b.type === "thinking" && b.thinking ? [b.thinking] : [])).join("\n\n") ?? "";
 export type ChatActivityBlock =
   | { readonly type: "thinking"; readonly text: string }
   | { readonly type: "tool"; readonly callId: string };
@@ -29,7 +30,7 @@ function activityFrom(msg: AssistantMessage | undefined, clean: (text: string) =
 
 export function generationSnapshot(view: ConversationView) {
   const live = view.docs["pi.live"] as LiveState | undefined, msg = live?.generation?.message;
-  return { msg, partialText: textFrom(msg), thinkingActive: msg?.content.at(-1)?.type === "thinking", hasGeneration: Boolean(live?.generation) };
+  return { msg, partialText: textFrom(msg), partialThinking: thinkingFrom(msg), thinkingActive: msg?.content.at(-1)?.type === "thinking", hasGeneration: Boolean(live?.generation) };
 }
 
 export class ChatTurnStream {
@@ -200,6 +201,8 @@ export function summarizeToolCall(name: string, args: Record<string, unknown>, s
 
 const traceJson = (args: Record<string, unknown>, clean: (s: string) => string) => clean(JSON.stringify(args, (_, v: unknown) => typeof v === "string" ? clean(v) : v, 2));
 
+export const fleetActionChildren = (tools: Iterable<ChatToolTrace>, parentId: string): ChatToolTrace[] => [...tools].filter((t) => t.parentCallId === parentId && t.actions?.length).map((t) => ({ ...t, input: "", output: "" }));
+
 export type WorkerToolDetails = { fleetActions?: ChatToolTrace["actions"]; fleetTools?: ChatToolTrace[] };
 
 function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): ChatMessage[] {
@@ -259,7 +262,7 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
     const tools = currentTools();
     const activeTools = (live?.tools ?? []).filter((s) => s.status !== "done").flatMap<ChatToolTrace>((s) => {
       const meta = callMeta.get(s.callId), trace = tools?.get(s.callId);
-      const children = tools && s.name === "codemode" ? [...tools.values()].filter((t) => t.parentCallId === s.callId) : [];
+      const children = tools && s.name === "codemode" ? fleetActionChildren(tools.values(), s.callId) : [];
       return [{ id: s.callId, name: clean(s.name), summary: meta?.summary ?? clean(s.name), status: "running", startedAt: meta?.startedAt ?? 0, input: meta?.input ?? "", output: clean(s.output ?? ""), actions: trace?.actions }, ...children];
     });
     const busy = Boolean(live?.run || live?.generation);

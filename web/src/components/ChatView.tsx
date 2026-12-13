@@ -136,7 +136,7 @@ function ActivityDrawer({ background = [], trace, mateName, live, thinkingActive
   const active = trace?.tools?.find((t) => t.status === "running");
   const status = active ? (active.actions?.length ? "Working" : active.summary || active.name) : thinkingActive || thought ? "Thinking" : "Working";
   const label = live ? status + (elapsed >= 1000 ? ` · ${fmtDur(elapsed)}` : "")
-    : (thought && !wakes.length && trace?.durationMs ? `Thought for ${fmtDur(trace.durationMs)}` : "Thinking") + (count ? ` · ${count} ${count === 1 ? "step" : "steps"}` : "");
+    : "Thinking" + (count ? ` · ${count} ${count === 1 ? "step" : "steps"}` : "");
   const time = wakes.length ? chatTime.formatRange(wakes[0]!.ts, wakes.at(-1)!.ts).replace(/\s*\u2013\s*/gu, "-") : "";
   const toggle = () => {
     if (id !== undefined) { if (open) choices?.delete(id); else choices?.add(id); }
