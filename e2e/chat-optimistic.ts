@@ -83,7 +83,7 @@ try {
   await reached(firstPost.intercepted, "the first send request");
   await single(bubble(first));
   await thinking.waitFor();
-  await page.getByRole("button", { name: /^Thinking · [1-9]/u }).waitFor();
+  await page.getByRole("button", { name: /^Thinking · [1-9]/u }).click();
   assert.equal(await composer.inputValue(), "");
   const firstNode = await bubble(first).elementHandle();
   await bubble(first).getByRole("link", { name: /release\.txt/u }).waitFor();
@@ -92,6 +92,7 @@ try {
   firstPost.release();
   await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
   await reached(toolStarted.promise, "the live tool gate");
+  await page.locator('button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).first().waitFor();
   const liveNote = { id: "live-note", mateId: "firstmate", role: "assistant" as const, text: liveText, ts: Date.now() };
   runtime.getChatHistory("firstmate").push(liveNote);
   runtime.bus.publish("chat.message", { mateId: "firstmate", message: liveNote });

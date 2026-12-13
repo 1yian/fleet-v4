@@ -92,7 +92,7 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
 const ActivityChoices = createContext<Set<string | number> | null>(null);
 function ActivityTranscript({ children }: { children: ReactNode }) { const [choices] = useState(() => new Set<string | number>()); return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>; }
 
-type Trace = Pick<ChatMessage, "activity" | "thinking" | "tools" | "startedAt">;
+type Trace = Pick<ChatMessage, "activity" | "thinking" | "tools" | "startedAt"> & { choiceId?: number };
 
 function orderedSteps({ activity, thinking, tools = [] }: Trace): (string | ChatToolTrace)[] {
   if (!activity?.length) return thinking?.trim() ? [thinking, ...tools] : tools;
@@ -119,9 +119,11 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
   background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; localClock?: boolean; thinkingActive?: boolean;
 } & FleetNav) {
   const choices = useContext(ActivityChoices), startedAt = trace?.startedAt, first = background[0];
-  const id = first?.fleetWake ? first.id : first?.startedAt ?? first?.id ?? startedAt;
+  const id = first?.fleetWake ? first.id : first?.startedAt ?? first?.id ?? trace?.choiceId ?? startedAt;
   const [state, setState] = useState(() => id !== undefined && choices?.has(id) ? "open" : "initial");
-  const open = state === "open", [elapsed, setElapsed] = useState(0), boxRef = useRef<HTMLDivElement>(null);
+  const open = state === "open";
+  useEffect(() => { if (open && id !== undefined) choices?.add(id); }, [open, id, choices]);
+  const [elapsed, setElapsed] = useState(0), boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!live || !startedAt) return;
     const tick = () => setElapsed(Math.max(0, (localClock ? performance.now() : serverNow()) - startedAt));
@@ -290,7 +292,7 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
 });
 
 type DecisionRow = { ts: number; element: ReactElement };
-const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, streamKey, pending, thinkingSince, sentFiles, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string; streamKey: string; pending: ChatMessage[]; thinkingSince?: number; sentFiles?: ReadonlyMap<string, Attachment[]> } & Pick<ChatProps, "mateName"> & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
+const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, streamKey, pending, thinkingSince, idleSince, sentFiles, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string; streamKey: string; pending: ChatMessage[]; thinkingSince?: number; idleSince?: number; sentFiles?: ReadonlyMap<string, Attachment[]> } & Pick<ChatProps, "mateName"> & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
   const streamBusy = useMateStream(streamKey, (s) => !!s?.busy);
   const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
   const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
@@ -311,17 +313,19 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
     } else output.push(row.element);
     background = [];
   }
-  const reply = <MateReply key="tail" thinkingSince={thinkingSince} streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />;
+  const reply = <MateReply key="tail" thinkingSince={thinkingSince} idleSince={idleSince} streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />;
   const queued = pending.map((msg) => <MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />);
   return streamBusy ? [...output, reply, ...queued] : [...output, ...queued, reply];
 });
 
-function MateReply({ streamKey, background, thinkingSince, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; mateName: string } & FleetNav) {
-  const stream = useMateStream(streamKey, (state) => state), s = stream?.busy ? stream : undefined;
+function MateReply({ streamKey, background, thinkingSince, idleSince, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; idleSince?: number; mateName: string } & FleetNav) {
+  const stream = useMateStream(streamKey, (state) => state), s = stream?.busy ? stream : undefined, anchor = useRef<number | undefined>(undefined);
+  if (!s || idleSince === undefined) anchor.current = undefined;
+  else if (anchor.current === undefined) anchor.current = s.startedAt;
   if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} {...nav} /> : null;
-  const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length), local = !s || (thinkingSince !== undefined && atStart);
+  const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length), local = !s || (idleSince !== undefined && (s.startedAt === undefined || s.startedAt === anchor.current));
   return <div className="space-y-2.5 fleet-msg-enter">
-    <ActivityDrawer key={local ? undefined : s?.startedAt} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? thinkingSince : s.startedAt }} localClock={local} thinkingActive={s?.thinkingActive || (thinkingSince !== undefined && atStart)} live {...nav} />
+    <ActivityDrawer key={local ? undefined : s?.startedAt} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (idleSince ?? thinkingSince) : s.startedAt, choiceId: s?.startedAt }} localClock={local} thinkingActive={s?.thinkingActive || (thinkingSince !== undefined && atStart)} live {...nav} />
     <TurnContent blocks={s?.turnContent} text={s?.partialText} live />
   </div>;
 }
@@ -392,7 +396,7 @@ export function ChatView(p: ChatProps) {
     const saved = confirmed.get(message.clientId);
     return !saved || (saved.role === "user" && !!saved.awaitingReply);
   }, [confirmed]);
-  const thinkingSince = optimistic.find(waitsForTurn)?.thinkingSince;
+  const thinkingSince = optimistic.find(waitsForTurn)?.thinkingSince, idleSince = optimistic.find((send) => !send.queued && waitsForTurn(send))?.thinkingSince;
   useLayoutEffect(() => {
     if (!optimistic.some((send) => !waitsForTurn(send) && (send.thinkingSince !== undefined || confirmed.has(send.message.clientId)))) return;
     setOptimistic((prev) => prev.flatMap((send) => {
@@ -492,7 +496,7 @@ export function ChatView(p: ChatProps) {
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
-            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages streamKey={streamKey} thinkingSince={thinkingSince} pending={pending} sentFiles={sentFiles.current} mateName={p.mateName} messages={delivered} decisions={decisions} inlineByMessage={inlineByMessage} decisionHandlers={decisionHandlers} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={submit} /></PreservePageAnchor>
+            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages streamKey={streamKey} thinkingSince={thinkingSince} idleSince={idleSince} pending={pending} sentFiles={sentFiles.current} mateName={p.mateName} messages={delivered} decisions={decisions} inlineByMessage={inlineByMessage} decisionHandlers={decisionHandlers} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={submit} /></PreservePageAnchor>
           </ActivityTranscript>
           <div className="h-1" />
         </div>
