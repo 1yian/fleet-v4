@@ -909,7 +909,7 @@ export class FleetRuntime {
     catch (error) {
       inbox.fail(error);
       if (this.stopped && msg.role === "user") return this.getChatHistory(mateId).find((m) => m.id === `${msg.id}-resume`) ?? msg;
-      const saved = msg.role === "user" && !msg.cardReply ? this.getChatHistory(mateId).find((m) => m.id === msg.id) : undefined;
+      const saved = msg.role === "user" && !msg.cardReply && resumeNote === undefined ? this.getChatHistory(mateId).find((m) => m.id === msg.id) : undefined;
       if (saved?.awaitingReply) {
         if (!inbox.reported) this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: "system", text: `Mate reply not delivered: ${this.scrub(String(error))}`, ts: this.nextChatTs(mateId) });
         this.appendChatMessage(mateId, { ...saved, awaitingReply: undefined, delivery: undefined });

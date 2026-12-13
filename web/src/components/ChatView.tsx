@@ -399,7 +399,7 @@ export function ChatView(p: ChatProps) {
     const saved = confirmed.get(message.clientId);
     return !saved || (saved.role === "user" && !!saved.awaitingReply);
   }, [confirmed]);
-  const waiting = optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, sendConfirmed = waiting ? confirmed.has(waiting.message.clientId) : false;
+  const waiting = optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, saved = waiting ? confirmed.get(waiting.message.clientId) : undefined, sendConfirmed = !!saved && !isPendingDelivery(saved);
   useLayoutEffect(() => {
     if (!optimistic.some((send) => !waitsForTurn(send) && (send.thinkingSince !== undefined || confirmed.has(send.message.clientId)))) return;
     setOptimistic((prev) => prev.flatMap((send) => {
