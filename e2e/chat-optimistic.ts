@@ -202,8 +202,8 @@ try {
   });
   void runtime.sendChatMessage("firstmate", otherPrompt);
   await reached(otherToolStarted.promise, "the other turn's tool gate");
-  assert.equal(await page.evaluate(() => (window as typeof window & { inheritedDrawer?: boolean }).inheritedDrawer), false, "no frame of a turn from elsewhere shows a pending send's open drawer");
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="false"]').first().waitFor();
+  assert.equal(await page.evaluate(() => (window as typeof window & { inheritedDrawer?: boolean }).inheritedDrawer), false, "no frame of a turn from elsewhere shows a pending send's open drawer");
   assert.equal(await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').count(), 0, "a turn from elsewhere does not inherit a pending send's open drawer");
   otherToolRelease.resolve();
   heldSend.release();
