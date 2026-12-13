@@ -319,9 +319,9 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
 function MateReply({ streamKey, background, thinkingSince, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; mateName: string } & FleetNav) {
   const stream = useMateStream(streamKey, (state) => state), s = stream?.busy ? stream : undefined;
   if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} {...nav} /> : null;
-  const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length);
+  const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length), local = !s || (thinkingSince !== undefined && atStart);
   return <div className="space-y-2.5 fleet-msg-enter">
-    <ActivityDrawer key={s?.startedAt} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: s ? s.startedAt : thinkingSince }} localClock={!s} thinkingActive={s?.thinkingActive || (thinkingSince !== undefined && atStart)} live {...nav} />
+    <ActivityDrawer key={local ? undefined : s?.startedAt} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? thinkingSince : s.startedAt }} localClock={local} thinkingActive={s?.thinkingActive || (thinkingSince !== undefined && atStart)} live {...nav} />
     <TurnContent blocks={s?.turnContent} text={s?.partialText} live />
   </div>;
 }

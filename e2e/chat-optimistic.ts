@@ -83,6 +83,7 @@ try {
   await reached(firstPost.intercepted, "the first send request");
   await single(bubble(first));
   await thinking.waitFor();
+  await page.getByRole("button", { name: /^Thinking · [1-9]/u }).waitFor();
   assert.equal(await composer.inputValue(), "");
   const firstNode = await bubble(first).elementHandle();
   await bubble(first).getByRole("link", { name: /release\.txt/u }).waitFor();
