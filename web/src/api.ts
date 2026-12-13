@@ -22,7 +22,7 @@ const send = <T>(method: string, path: string, body?: unknown) =>
 
 export const newChatClientId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("");
 
-async function sendChatMessage<T>(path: string, body: object, clientId = newChatClientId(), receiptPath = path): Promise<T | "accepted"> {
+async function sendChatMessage<T>(path: string, body: object, clientId = newChatClientId(), receiptPath = path): Promise<T | undefined> {
   try {
     return await send<T>("POST", path, { ...body, clientId });
   } catch (err) {
@@ -32,7 +32,7 @@ async function sendChatMessage<T>(path: string, body: object, clientId = newChat
       const receipt = await req<{ stored: boolean }>(`${receiptPath}/receipt/${clientId}`, {
         cache: "no-store", signal: AbortSignal.timeout(Math.min(2_000, remaining)),
       }).catch(() => undefined);
-      if (receipt?.stored === true) return "accepted";
+      if (receipt?.stored === true) return;
       if (receipt?.stored === false && Date.now() - started >= 1_000) throw err;
       await new Promise((resolve) => setTimeout(resolve, 500));
     }

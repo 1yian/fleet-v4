@@ -252,7 +252,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     if (promptId && version !== undefined && latestVersion !== undefined && version !== latestVersion) throw new Error("Return to the latest revision to send the decision.");
     const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, formEditValues(edits), clientId) : await api.sendCardMessage(cardId, text, attachments, clientId);
     if (promptId) clearDecisionDraft(() => ({ pins: undefined, edits: undefined }));
-    if (res !== "accepted" && "card" in res) setCard(res.card);
+    if (res) setCard(res.card);
     await onRefresh();
   }, [cardId, onRefresh, isCaptainHeld, promptId, pins, edits, version, latestVersion, clearDecisionDraft]);
 

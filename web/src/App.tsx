@@ -186,7 +186,7 @@ export function App() {
   const handleSendChat = async (mateId: string, text: string, attachments?: string[], clientId?: string): Promise<void | "no-turn"> => {
     try {
       const res = await api.sendChat(mateId, text, "steer", attachments, clientId);
-      if (res !== "accepted" && res.message.role !== "user") return "no-turn";
+      if (res && res.message.role !== "user") return "no-turn";
     } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);

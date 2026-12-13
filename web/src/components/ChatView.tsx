@@ -321,7 +321,7 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
 function MateReply({ streamKey, background, thinkingSince, sendId, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; sendId?: string; mateName: string } & FleetNav) {
   const stream = useMateStream(streamKey, (state) => state), s = stream?.busy ? stream : undefined, owned = useRef<number | undefined>(undefined), anchor = useRef<number | undefined>(undefined);
   if (!s) owned.current = thinkingSince;
-  else if (owned.current !== thinkingSince || (anchor.current === undefined && (sendId === undefined || s.input !== sendId))) owned.current = undefined;
+  else if (owned.current !== thinkingSince || sendId === undefined || s.input !== sendId) owned.current = undefined;
   const own = owned.current;
   if (!s || own === undefined) anchor.current = undefined;
   else if (anchor.current === undefined) anchor.current = s.startedAt;
