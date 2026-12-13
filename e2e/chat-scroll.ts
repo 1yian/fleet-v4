@@ -38,7 +38,7 @@ const url = `http://127.0.0.1:${server.port}`;
 const args = process.argv.slice(2), shots = args.find((arg) => !arg.startsWith("--"));
 const engines = process.platform === "darwin" || args.includes("--webkit") ? [webkit, chromium] : [chromium];
 const selector = ".fleet-chat .overflow-y-auto";
-const stream = (text: string) => runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt: ts, partialText: text, partialThinking: "", activeTools: [] } });
+const stream = (text: string) => runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt: ts, partialText: text, activeTools: [] } });
 const watchRenderedProps = (locator: Locator) => locator.evaluateHandle((node) => {
   const key = Object.keys(node).find((key) => key.startsWith("__reactProps$"));
   if (!key) throw new Error("Expected a React DOM host node");
@@ -64,8 +64,9 @@ try {
         const floatingDecision = page.getByRole("article", { name: floatingTitle });
         const table = floatingDecision.getByRole("table");
         await table.getByRole("cell", { name: "Release checkpoint 32", exact: true }).waitFor();
-        const wakes = page.locator("[data-fleet-activity]:not([open])").getByText("9 Fleet wakes · 0 skipped");
-        await wakes.waitFor();
+        const wakes = page.locator("[data-activity-drawer] > button");
+        await wakes.getByText("Thinking", { exact: true }).waitFor();
+        assert.equal(await wakes.count(), 1);
         const jump = page.getByRole("button", { name: "Jump to latest" });
         const scroller = page.locator(selector);
         const position = () => scroller.evaluate((el) => ({ top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }));

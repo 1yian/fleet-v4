@@ -193,7 +193,9 @@ try {
   await receiptChecked(lanePath);
   await page.waitForText("Frontend lane chat is live and ready.");
   await assertSentOnce(lanePrompt);
-  await page.waitFor('document.querySelector("main").innerText.includes("echo lane-chat-ok")', "Lane collapsed activity drawer");
+  const drawer = "main [data-activity-drawer] > button";
+  await page.clickText(drawer, "1 step");
+  await page.waitForText("echo lane-chat-ok");
 
   await page.clickSelector(`aside [data-card-id="${runningCard.id}"] button[title]`);
   await page.waitFor(`document.querySelector("main header h1")?.textContent === ${JSON.stringify(runningCard.title)}`, "Running crewmate header");
@@ -245,6 +247,9 @@ try {
   await page.waitForText("README headings look clean.");
   await page.waitForSelector(`main a[href="${auditPr}"]`);
   await page.waitForSelector(`textarea[placeholder="Message ${finishedCard.id}..."]`);
+  await page.clickText(drawer, "2 steps");
+  await page.waitForText("Reported done");
+  assert.match(await page.eval<string>("document.querySelector('[data-activity-drawer]').innerText"), /Inspecting README\.md\.[\s\S]+Read \.\/[\s\S]+Reporting done\.[\s\S]+Reported done/u);
   const finishedText = await page.eval<string>('document.querySelector("main").innerText');
   for (const banned of ["Worker trace", "Summary", "Read only", "Loaded activity", "Load earlier activity"]) {
     assert(!finishedText.includes(banned), `Finished crewmate page must not contain "${banned}"`);
