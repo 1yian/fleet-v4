@@ -72,7 +72,7 @@ export interface ChatMessage {
   readonly fleetWake?: FleetWake;
   readonly cardReply?: CardReplyMeta;
   readonly archived?: boolean;
-  readonly clientId?: string;
+  readonly clientId?: string; readonly replyTo?: string;
   readonly attachments?: Attachment[]; readonly awaitingReply?: string; readonly delivery?: BusyMode | "withdrawn" | "failed";
   readonly id: string; readonly mateId: string; readonly role: "user" | "assistant" | "system"; readonly text: string;
   readonly ts: number; readonly startedAt?: number; readonly model?: string; readonly thinking?: string; readonly durationMs?: number;
@@ -1168,7 +1168,7 @@ export class FleetRuntime {
         const ts = this.nextChatTs(mateId);
         const durationMs = startedAt === undefined ? undefined : Math.max(1, ts - startedAt);
         const trace = { startedAt, durationMs, activity: stream.finish(answer), tools: toolsList.length ? toolsList : undefined };
-        const response: ChatMessage = { id, mateId, role, text: silentWake ? "" : transcript, turnContent: silentWake ? undefined : turnContent, ts, model: selectionLabel, ...trace };
+        const response: ChatMessage = { id, mateId, role, text: silentWake ? "" : transcript, turnContent: silentWake ? undefined : turnContent, ts, model: selectionLabel, replyTo: this.liveInputs.get(mateId), ...trace };
         const msg = silentWake ? response : this.appendChatMessage(mateId, response);
         recordWake(silentWake ? trace : undefined);
         if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, transcript, Boolean(wakeRequest));

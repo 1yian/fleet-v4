@@ -328,6 +328,8 @@ try {
   assert.equal(await wakeOnly.locator(":scope > button").getAttribute("aria-expanded"), "false", "a background-only wake drawer never inherits a send's open choice");
   await single(bubble(afterBusy));
 
+  const isHistory = (url: URL) => url.pathname === "/api/chats/firstmate";
+  const offlineHistory = (route: Route) => route.abort();
   const rapidGates = await delayPosts(page, matePath, 2), rapidA = rapidGates[0]!, rapidB = rapidGates[1]!;
   await page.evaluate(() => { (window as typeof window & { holdRows?: boolean }).holdRows = true; });
   await composer.fill(rapidFirst);
@@ -338,9 +340,15 @@ try {
   await reached(rapidB.intercepted, "the second rapid send request");
   await drawerButton.click();
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').waitFor();
+  await page.route(isHistory, offlineHistory);
   await page.evaluate(() => { (window as typeof window & { holdStamped?: boolean }).holdStamped = true; });
   rapidB.release();
   await reached(rapidToolStarted.promise, "the second rapid send's tool gate");
+  await page.waitForFunction(([earlier, later]) => {
+    const chat = document.querySelector(".fleet-chat")!, bubble = (text: string) => [...chat.querySelectorAll(".fleet-user-message")].find((node) => node.textContent?.includes(text)), live = chat.querySelector('[data-activity-drawer="live"]');
+    const before = (a?: Node | null, b?: Node | null) => !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return before(bubble(later!), live) && before(live, bubble(earlier!));
+  }, [rapidFirst, rapidSecond]);
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /^Thinking · [1-9]/u }).waitFor();
   assert.equal(await drawerButton.getAttribute("aria-expanded"), "false", "the later send's drawer does not inherit the earlier unsent send's open choice");
   await drawerButton.click();
@@ -359,14 +367,18 @@ try {
   rapidToolRelease.resolve();
   await page.getByText(rapidSecondAnswer, { exact: true }).waitFor();
   await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+  assert(await page.evaluate(([prompt, answer]) => {
+    const chat = document.querySelector(".fleet-chat")!, bubble = [...chat.querySelectorAll(".fleet-user-message")].find((node) => node.textContent?.includes(prompt!));
+    const reply = [...chat.querySelectorAll<HTMLElement>("*")].find((node) => node.childElementCount === 0 && node.textContent === answer && node.checkVisibility({ visibilityProperty: true }));
+    return !!bubble && !!reply && !!(bubble.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }, [rapidSecond, rapidSecondAnswer]), "a finished reply stays below the prompt that started it while that prompt is still unconfirmed");
+  await page.unroute(isHistory, offlineHistory);
   await page.evaluate(() => (window as typeof window & { releaseRows: () => void }).releaseRows());
   rapidA.release();
   await page.getByText(rapidFirstAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
 
   await page.evaluate(() => { (window as typeof window & { holdRows?: boolean }).holdRows = true; });
-  const isHistory = (url: URL) => url.pathname === "/api/chats/firstmate";
-  const offlineHistory = (route: Route) => route.abort();
   await page.route(isHistory, offlineHistory);
   await composer.fill(seg1);
   await composer.press("Enter");

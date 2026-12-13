@@ -298,7 +298,8 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
   const streamBusy = useMateStream(streamKey, (s) => !!s?.busy), liveInput = useMateStream(streamKey, (s) => (s?.busy ? s.input : undefined));
   const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
   const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
-  const output: ReactElement[] = [];
+  const output: ReactElement[] = [], placed = new Set<string>();
+  const pendingRow = (msg: ChatMessage) => <MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />;
   let background: ChatMessage[] = [];
   for (const row of rows) {
     if ("msg" in row && isBackgroundMessage(row.msg)) {
@@ -310,15 +311,16 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
       background = [];
     }
     if ("msg" in row) {
-      const { msg } = row;
+      const { msg } = row, owner = msg.role === "assistant" && msg.replyTo ? pending.find((p) => p.clientId === msg.replyTo && !placed.has(p.id)) : undefined;
+      if (owner) { placed.add(owner.id); output.push(pendingRow(owner)); }
       output.push(<MessageRow key={messageKey(msg)} msg={msg} background={background.length ? background : undefined} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} inlineDecisions={inlineByMessage.get(msg.id)} decisionHandlers={decisionHandlers} sentFiles={sentFiles} {...rest} />);
     } else output.push(row.element);
     background = [];
   }
   const reply = <MateReply key="tail" thinkingSince={thinkingSince} sendId={sendId} streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />;
-  const queued = pending.map((msg) => <MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />);
+  const waiting = pending.filter((msg) => !placed.has(msg.id)), queued = waiting.map(pendingRow);
   if (!streamBusy) return [...output, ...queued, reply];
-  const ownerAt = liveInput === undefined ? -1 : pending.findIndex((msg) => msg.clientId === liveInput);
+  const ownerAt = liveInput === undefined ? -1 : waiting.findIndex((msg) => msg.clientId === liveInput);
   return ownerAt < 0 ? [...output, reply, ...queued] : [...output, queued[ownerAt]!, reply, ...queued.filter((_, i) => i !== ownerAt)];
 });
 
@@ -339,7 +341,7 @@ function MateReply({ streamKey, background, thinkingSince, sendId, ...nav }: { s
   </div>;
 }
 
-function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: SubmitChat; busy: boolean }; stopChat: () => void }) {
+function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: SubmitChat; busy: boolean; onInput: () => void }; stopChat: () => void }) {
   const { draft, setDraft, restoreCursor, restoreFailedSend } = composer, [sendError, setSendError] = useState<string>(), textarea = useRef<HTMLTextAreaElement>(null);
   const [voice, setVoice] = useState<VoicePhase>("idle"), voiceMic = useRef<VoiceMicHandle>(null);
   const dictating = voice !== "idle", voiceSend = voice === "recording", input = draft.text;
@@ -363,7 +365,7 @@ function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeo
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
     {sendError && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError}</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
-    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
+    <textarea ref={attachTextarea} value={input} readOnly={dictating} onInput={chat.onInput} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
       <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={text => void submit(text, undefined, () => composer.appendTranscript(text))} /></div>
@@ -463,8 +465,8 @@ export function ChatView(p: ChatProps) {
       throw error;
     }
   }, [mateId, p.onSend, p.streamKey]);
-  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { scrollToBottom(); return submit(text, files); }, busy }} stopChat={stopChat} />;
-  return <ChatSubmit.Provider value={submit}><div {...attachmentEvents(draftComposer.upload)} onInputCapture={settle} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { scrollToBottom(); return submit(text, files); }, busy, onInput: settle }} stopChat={stopChat} />;
+  return <ChatSubmit.Provider value={submit}><div {...attachmentEvents(draftComposer.upload)} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
