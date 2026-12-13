@@ -250,9 +250,12 @@ try {
   await page.evaluate(() => (window as typeof window & { releaseStamped: () => void }).releaseStamped());
   await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${heldGate.port}`, "u")).first().waitFor();
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').waitFor();
+  const steerAdmitted = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === matePath);
   await composer.fill(heldSteer);
   await composer.press("Enter");
   await single(bubble(heldSteer));
+  assert.equal((await steerAdmitted).ok(), true, "the steer request is accepted while the held tool is still running");
+  assert.equal(runtime.getChatHistory("firstmate").find((row) => row.text.startsWith(heldSteer))?.delivery, "steer", "the steer joins the running turn instead of starting a new one");
   heldToolRelease.resolve();
   await page.getByText(heldSteerAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
