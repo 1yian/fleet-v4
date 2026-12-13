@@ -336,10 +336,13 @@ try {
   await composer.fill(rapidSecond);
   await composer.press("Enter");
   await reached(rapidB.intercepted, "the second rapid send request");
+  await drawerButton.click();
+  await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').waitFor();
   await page.evaluate(() => { (window as typeof window & { holdStamped?: boolean }).holdStamped = true; });
   rapidB.release();
   await reached(rapidToolStarted.promise, "the second rapid send's tool gate");
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /^Thinking · [1-9]/u }).waitFor();
+  assert.equal(await drawerButton.getAttribute("aria-expanded"), "false", "the later send's drawer does not inherit the earlier unsent send's open choice");
   await drawerButton.click();
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').waitFor();
   const rapidNode = await drawerButton.elementHandle(), rapidElapsed = await seconds();
