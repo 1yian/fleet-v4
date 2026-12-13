@@ -395,15 +395,15 @@ export function ChatView(p: ChatProps) {
       (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
     }
     for (const { message } of optimistic) {
-      if (!confirmed.has(message.clientId)) (busy ? pending : delivered).push(message);
+      if (!confirmed.has(message.clientId)) pending.push(message);
     }
     return { delivered, pending, confirmed };
-  }, [messages, streamStartedAt, optimistic, busy]);
+  }, [messages, streamStartedAt, optimistic]);
   const waitsForTurn = useCallback(({ message }: OptimisticSend) => {
     const saved = confirmed.get(message.clientId);
     return !saved || (saved.role === "user" && !!saved.awaitingReply);
   }, [confirmed]);
-  const waiting = optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, saved = waiting ? confirmed.get(waiting.message.clientId) : undefined, sendId = saved?.id;
+  const waiting = optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, sendId = waiting?.message.clientId;
   useLayoutEffect(() => {
     if (!optimistic.some((send) => !waitsForTurn(send))) return;
     setOptimistic((prev) => prev.filter(waitsForTurn));

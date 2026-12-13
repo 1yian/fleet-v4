@@ -13,7 +13,7 @@ import { installFauxE2eProviders } from "./fauxModels.ts";
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-optimistic-")), shots = process.argv[2];
 const first = "Check the release checklist", steer = "Include the mobile release", failure = "Keep this unsuccessful draft", unrouted = "Send while no model is routable";
 const answer = "The mobile release is ready.", cardNote = "Add these details to the card";
-const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", heldSteer = "Also check the docs", heldSteerAnswer = "The docs are checked.", afterBusyAnswer = "The desktop release is added.", idleSecond = "And the mobile release too", idleSecondAnswer = "The mobile release is added.";
+const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", heldSteer = "Also check the docs", heldSteerAnswer = "The docs are checked.", afterBusyAnswer = "The desktop release is added.", busyReply = "The rollout notes are audited.", idleSecond = "And the mobile release too", idleSecondAnswer = "The mobile release is added.";
 const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>(), heldToolStarted = Promise.withResolvers<void>(), heldToolRelease = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { toolStarted.resolve(); await toolRelease.promise; return new Response("OK"); } });
 const lateGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { lateToolStarted.resolve(); await lateToolRelease.promise; return new Response("OK"); } });
@@ -29,6 +29,7 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
     if (text.startsWith(otherPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${otherGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(otherAnswer);
     if (text.startsWith(heldSteer)) return fauxAssistantMessage(heldSteerAnswer);
     if (text.startsWith(heldPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${heldGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(heldAnswer);
+    if (text.startsWith(busyStart)) return fauxAssistantMessage(busyReply);
     if (text.startsWith(idleSecond)) return fauxAssistantMessage(idleSecondAnswer);
     if (text.startsWith(afterBusy)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${lateGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(afterBusyAnswer);
   },
@@ -77,15 +78,18 @@ try {
   const bubble = (text: string) => page.locator(".fleet-user-message").filter({ hasText: text });
   await page.exposeFunction("holdChatSnapshot", async (index: number) => { if (index === 1) { initialSnapshot.resolve(); await releaseSnapshot.promise; } else { resyncSnapshot.resolve(); await releaseResync.promise; } });
   await page.addInitScript(() => {
-    const tracked = window as typeof window & { holdStamped?: boolean; heldFrames: (() => void)[]; releaseStamped: () => void };
+    const tracked = window as typeof window & { holdStamped?: boolean; holdRows?: boolean; heldFrames: (() => void)[]; heldRows: (() => void)[]; releaseStamped: () => void; releaseRows: () => void };
     tracked.heldFrames = [];
+    tracked.heldRows = [];
+    tracked.releaseRows = () => { tracked.holdRows = false; for (const deliver of tracked.heldRows.splice(0)) deliver(); };
     tracked.releaseStamped = () => { tracked.holdStamped = false; for (const deliver of tracked.heldFrames.splice(0)) deliver(); };
     const addListener = EventSource.prototype.addEventListener as (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => void;
     EventSource.prototype.addEventListener = function (this: EventSource, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
       if (type !== "fleet" || typeof listener !== "function") return addListener.call(this, type, listener, options);
       return addListener.call(this, type, (event: Event) => {
-        const parsed = JSON.parse((event as MessageEvent<string>).data) as { type: string; data: { stream?: { startedAt?: number } } };
-        if (parsed.type === "chat.stream" && tracked.holdStamped && (tracked.heldFrames.length > 0 || parsed.data.stream?.startedAt !== undefined)) tracked.heldFrames.push(() => listener.call(this, event));
+        const parsed = JSON.parse((event as MessageEvent<string>).data) as { type: string; data: { stream?: { startedAt?: number }; message?: { role?: string } } };
+        if (parsed.type === "chat.message" && tracked.holdRows && parsed.data.message?.role === "user") tracked.heldRows.push(() => listener.call(this, event));
+        else if (parsed.type === "chat.stream" && tracked.holdStamped && (tracked.heldFrames.length > 0 || parsed.data.stream?.startedAt !== undefined)) tracked.heldFrames.push(() => listener.call(this, event));
         else listener.call(this, event);
       }, options);
     } as typeof EventSource.prototype.addEventListener;
@@ -125,12 +129,16 @@ try {
   await bubble(first).getByRole("link", { name: /release\.txt/u }).waitFor();
   if (shots) await page.screenshot({ path: join(shots, "optimistic-thinking.png") });
 
+  await page.evaluate(() => { (window as typeof window & { holdRows?: boolean }).holdRows = true; });
+  const ownedNode = await drawerButton.elementHandle();
   firstPost.release();
   await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
   await reached(toolStarted.promise, "the live tool gate");
   await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${gate.port}`, "u")).first().waitFor();
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).waitFor();
   assert((await seconds()) >= firstElapsed, "the live frame keeps the optimistic Thinking timer");
+  assert.equal(await ownedNode?.evaluate((node) => node.isConnected), true, "a live start ahead of the stored row still belongs to the pending send");
+  await page.evaluate(() => (window as typeof window & { releaseRows: () => void }).releaseRows());
   const ackedDrawer = await drawerButton.elementHandle();
   const firstHistory = runtime.getChatHistory("firstmate"), firstRow = firstHistory.findIndex((row) => row.role === "user" && row.text.startsWith(first));
   const acknowledged = { ...firstHistory[firstRow]!, awaitingReply: undefined };
@@ -225,13 +233,15 @@ try {
   await composer.press("Enter");
   await reached(secondPost.intercepted, "the second idle send request");
   await single(bubble(idleSecond));
-  const inOrder = await page.evaluate(([first, second]) => {
-    const nodes = [...document.querySelectorAll<HTMLElement>(".fleet-user-message, [data-activity-drawer=\"live\"]")];
-    const at = (text: string) => nodes.findIndex((node) => node.classList.contains("fleet-user-message") && node.textContent?.includes(text));
-    const live = nodes.findIndex((node) => node.dataset.activityDrawer === "live");
-    return at(first!) >= 0 && at(first!) < at(second!) && at(second!) < live;
-  }, [afterBusy, idleSecond]);
-  assert(inOrder, "unconfirmed sends keep their send order above Thinking once the stream is idle");
+  const inOrder = await page.evaluate(([reply, first, second]) => {
+    const chat = document.querySelector(".fleet-chat")!;
+    const replyNode = [...chat.querySelectorAll<HTMLElement>("*")].find((node) => node.childElementCount === 0 && node.textContent === reply && node.checkVisibility({ visibilityProperty: true }));
+    const bubble = (text: string) => [...chat.querySelectorAll<HTMLElement>(".fleet-user-message")].find((node) => node.textContent?.includes(text));
+    const live = chat.querySelector<HTMLElement>('[data-activity-drawer="live"]');
+    const before = (a?: Node | null, b?: Node | null) => !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return before(replyNode, bubble(first!)) && before(bubble(first!), bubble(second!)) && before(bubble(second!), live);
+  }, [busyReply, afterBusy, idleSecond]);
+  assert(inOrder, "the settled reply, then each unconfirmed send in send order, then Thinking");
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /· [1-9]/u }).click();
   const lateElapsed = await seconds();
   lateSteer.release();
