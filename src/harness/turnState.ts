@@ -201,7 +201,7 @@ export function summarizeToolCall(name: string, args: Record<string, unknown>, s
 
 const traceJson = (args: Record<string, unknown>, clean: (s: string) => string) => clean(JSON.stringify(args, (_, v: unknown) => typeof v === "string" ? clean(v) : v, 2));
 
-export const fleetActionChildren = (tools: Iterable<ChatToolTrace>, parentId: string): ChatToolTrace[] => [...tools].filter((t) => t.parentCallId === parentId && t.actions?.length).map((t) => ({ ...t, input: "", output: "" }));
+export const fleetActionChildren = (tools: Iterable<ChatToolTrace>, parentId: string): ChatToolTrace[] => [...tools].filter((t) => t.parentCallId === parentId && t.actions?.length).map((t) => ({ ...t, summary: t.name, input: "", output: "" }));
 
 export type WorkerToolDetails = { fleetActions?: ChatToolTrace["actions"]; fleetTools?: ChatToolTrace[] };
 

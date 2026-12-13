@@ -56,18 +56,17 @@ function groupAssistantTurns(rows: readonly ChatMessage[]): ChatMessage[] {
     if (!batch.length) return;
     const first = batch[0]!, last = batch.at(-1)!;
     const activity: NonNullable<ChatMessage["activity"]> = [], tools: ChatToolTrace[] = [], blocks: ChatTurnBlock[] = [], texts: string[] = [];
-    let thinkingMs = 0;
     for (const row of batch) {
-      if (row.thinking?.trim()) { activity.push({ type: "thinking", text: row.thinking }); thinkingMs += row.durationMs ?? 0; }
+      if (row.thinking?.trim()) activity.push({ type: "thinking", text: row.thinking });
       for (const t of row.tools ?? []) {
         tools.push(t);
-        activity.push({ type: "tool", callId: t.id });
+        if (!t.parentCallId) activity.push({ type: "tool", callId: t.id });
       }
       if (row.text.trim()) { texts.push(row.text.trim()); blocks.push({ type: "text", partId: row.id, text: row.text }); }
     }
     out.push({
       id: first.id, mateId: first.mateId, role: "assistant", text: texts.join("\n\n"),
-      ts: last.ts, startedAt: first.ts, activity, durationMs: thinkingMs || undefined,
+      ts: last.ts, startedAt: first.ts, activity,
       tools: tools.length ? tools : undefined, turnContent: blocks.length ? blocks : undefined,
     });
     batch = [];

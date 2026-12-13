@@ -89,7 +89,7 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
 const ActivityChoices = createContext<Set<string | number> | null>(null);
 function ActivityTranscript({ children }: { children: ReactNode }) { const [choices] = useState(() => new Set<string | number>()); return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>; }
 
-type Trace = Pick<ChatMessage, "activity" | "thinking" | "tools" | "startedAt" | "durationMs">;
+type Trace = Pick<ChatMessage, "activity" | "thinking" | "tools" | "startedAt">;
 
 function orderedSteps({ activity, thinking, tools = [] }: Trace): (string | ChatToolTrace)[] {
   if (!activity?.length) return thinking?.trim() ? [thinking, ...tools] : tools;
@@ -169,7 +169,7 @@ function ActivityDrawer({ background = [], trace, mateName, live, thinkingActive
 }
 
 function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTool & FleetNav) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false), hasDetails = Boolean(tool.input || tool.output);
   return <div>
     <div className="flex flex-wrap items-center gap-1.5">
       {actions.map((a, i) => {
@@ -178,9 +178,9 @@ function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTo
         const style = `inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-left text-[12.5px] ${tone}`, label = <span className="break-words min-w-0">{a.text}</span>;
         return navigate ? <button key={i} type="button" className={`fleet-press cursor-pointer hover:bg-[var(--bg-hover)] ${style}`} onClick={navigate}>{label}</button> : <span key={i} className={style}>{label}</span>;
       })}
-      <button type="button" className="fleet-press shrink-0 rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer" aria-expanded={open} aria-label="Fleet command details" title="Fleet command details" onClick={() => setOpen(!open)}><Chevron open={open} /></button>
+      {hasDetails && <button type="button" className="fleet-press shrink-0 rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer" aria-expanded={open} aria-label="Fleet command details" title="Fleet command details" onClick={() => setOpen(!open)}><Chevron open={open} /></button>}
     </div>
-    <Collapsible open={open}>{open && <div className="mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)]"><ToolDetails tool={tool} /></div>}</Collapsible>
+    <Collapsible open={open}>{hasDetails && open && <div className="mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)]"><ToolDetails tool={tool} /></div>}</Collapsible>
   </div>;
 }
 
