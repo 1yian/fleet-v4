@@ -127,8 +127,6 @@ function entryMessages(card: Card, entries: readonly EntryRecord[]): ChatMessage
 
 function mergeCardMessages(card: Card, entries: readonly EntryRecord[], rows: readonly ChatMessage[], chat: readonly ChatMessage[]): ChatMessage[] {
   const board = entryMessages(card, entries), byId = new Map(board.map((msg) => [msg.id, msg]));
-  const byClient = new Map(board.flatMap((msg) => msg.clientId && !msg.delivery ? [[msg.clientId, msg] as const] : []));
-  const traceClients = new Set([...rows, ...chat].flatMap((row) => row.clientId ? [row.clientId] : []));
   const normalize = (text: string) => text.trim().replaceAll(/\s+/gu, " ");
   const assistant = new Map<string, string>(), traceIds = new Set<string>();
   const mirrored = new Set<string>();
@@ -137,12 +135,12 @@ function mergeCardMessages(card: Card, entries: readonly EntryRecord[], rows: re
     if (row.role === "assistant" && row.text.trim()) {
       const id = row.id.split(":")[0]!;
       assistant.set(id, `${assistant.get(id) ?? ""} ${row.text}`);
-    } else if (row.role === "user" && !row.clientId) mirrored.add(`user:${normalize(row.text)}`);
+    } else if (row.role === "user") mirrored.add(`user:${normalize(row.text)}`);
   }
   for (const text of assistant.values()) mirrored.add(`assistant:${normalize(text)}`);
   const brief = normalize(card.body);
   const inTrace = rows.some((row) => row.role === "user" && !byId.has(row.id) && normalize(row.text).includes(brief));
-  const messages = [...chat.map((row) => byId.get(row.id) ?? (row.clientId ? byClient.get(row.clientId) : undefined) ?? row), ...board.filter((row) => !traceIds.has(row.id) && (row.delivery || (row.clientId ? !traceClients.has(row.clientId) : !mirrored.delete(`${row.role}:${normalize(row.text)}`))))];
+  const messages = [...chat.map((row) => byId.get(row.id) ?? row), ...board.filter((row) => !traceIds.has(row.id) && (row.delivery || !mirrored.delete(`${row.role}:${normalize(row.text)}`)))];
   if (brief && !inTrace) messages.push({ id: `${card.id}-brief`, mateId: card.mate, role: "user", text: card.body, ts: card.createdAt });
   return messages.sort((a, b) => a.ts - b.ts);
 }

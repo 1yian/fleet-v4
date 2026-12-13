@@ -340,8 +340,14 @@ try {
   rapidB.release();
   await reached(rapidToolStarted.promise, "the second rapid send's tool gate");
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /^Thinking · [1-9]/u }).waitFor();
+  await drawerButton.click();
+  await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').waitFor();
+  const rapidNode = await drawerButton.elementHandle(), rapidElapsed = await seconds();
   await page.evaluate(() => (window as typeof window & { releaseStamped: () => void }).releaseStamped());
   await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${rapidGate.port}`, "u")).first().waitFor();
+  assert.equal(await rapidNode?.evaluate((node) => node.isConnected), true, "the later send's Thinking drawer carries into its live reply");
+  assert.equal(await drawerButton.getAttribute("aria-expanded"), "true", "the later send's open drawer stays open through the handoff");
+  assert((await seconds()) >= rapidElapsed, "the later send's Thinking clock keeps running through the handoff");
   assert(await page.evaluate(([earlier, later]) => {
     const chat = document.querySelector(".fleet-chat")!, bubble = (text: string) => [...chat.querySelectorAll(".fleet-user-message")].find((node) => node.textContent?.includes(text)), live = chat.querySelector('[data-activity-drawer="live"]');
     const before = (a?: Node | null, b?: Node | null) => !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
