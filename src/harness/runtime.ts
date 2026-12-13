@@ -82,7 +82,7 @@ export interface ChatMessage {
 export interface LiveStreamState {
   readonly mateId: string; readonly busy: boolean; readonly partialText: string; readonly activity?: ChatActivityBlock[];
   readonly thinkingActive?: boolean; readonly activeTools: ChatToolTrace[]; readonly turnContent?: ChatTurnBlock[];
-  readonly model?: string; readonly startedAt?: number;
+  readonly model?: string; readonly startedAt?: number; readonly input?: string;
 }
 
 function extractBlocks(content: unknown, kind: "text" | "thinking"): string {
@@ -134,7 +134,7 @@ export class FleetRuntime {
   private readonly mateConversations = new Map<string, ConversationId>(); private readonly conversationMeta = new Map<string, ConversationMeta>();
   private readonly visualSink = new Map<string, (visual: VisualPayload) => void>();
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>(); private readonly chatMessages = new Map<string, ChatMessage[]>();
-  private readonly liveStreams = new Map<string, LiveStreamState>();
+  private readonly liveStreams = new Map<string, LiveStreamState>(); private readonly liveInputs = new Map<string, string>();
   private readonly activeWorkers = new Map<string, Promise<void>>(); private readonly deferredCleanup = new Set<string>();
   private readonly inFlightWorkerTools = new Map<string, Set<string>>();
   private readonly workerCheckpoints = new Map<string, () => void>(); private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
@@ -225,7 +225,10 @@ export class FleetRuntime {
   getWorkerLogs = (cardId: string): ChatMessage[] => this.workerLogByCard.get(cardId) ?? [];
   private appendWorkerLog(cardId: string, msg: ChatMessage) { const list = this.workerLogByCard.get(cardId) ?? []; list.push(msg); this.workerLogByCard.set(cardId, list.slice(-200)); this.bus.publish("worker.log", { cardId, message: msg }); }
   getLiveStream = (mateId: string): LiveStreamState => this.liveStreams.get(mateId) ?? { mateId, busy: false, partialText: "", activeTools: [] };
-  private setLiveStream(state: LiveStreamState) { this.liveStreams.set(state.mateId, state); this.bus.publish("chat.stream", { stream: state }); }
+  private setLiveStream(base: LiveStreamState) {
+    const input = base.busy ? this.liveInputs.get(base.mateId) : undefined, state = input ? { ...base, input } : base;
+    this.liveStreams.set(state.mateId, state); this.bus.publish("chat.stream", { stream: state });
+  }
   private recordUsageFromMessage(provider: string, tier: string, msg: { readonly role?: string; readonly usage?: { input: number; output: number; cacheRead: number; cost?: { total: number } } } | undefined) { if (msg?.role === "assistant" && msg.usage) this.router.recordUsage(provider, { inputTokens: msg.usage.input, outputTokens: msg.usage.output, cacheReadTokens: msg.usage.cacheRead, costUsd: msg.usage.cost?.total }, tier); }
   runDiagnostics = (opts?: { readonly probeRemoteHosts?: boolean }): Promise<DiagnosticsReport> => this.diagnostics.run(opts);
   discoverPeers = (): DiscoveredPeer[] => this.diagnostics.discoverPeers();
@@ -904,7 +907,7 @@ export class FleetRuntime {
   private conversationHistory(mateId: string) { return this.getChatHistory(mateId).filter((m) => !m.fleetWake && !m.cardReply?.routed); }
 
   private async runMateTurn(mateId: string, msg: ChatMessage, resumeNote?: string): Promise<ChatMessage> {
-    const inbox = new CaptainInbox(); this.captainInboxes.set(mateId, inbox);
+    const inbox = new CaptainInbox(); this.captainInboxes.set(mateId, inbox); this.liveInputs.set(mateId, msg.id);
     try { return await this.driveMateTurn(mateId, msg, inbox, resumeNote); }
     catch (error) {
       inbox.fail(error);
@@ -916,7 +919,7 @@ export class FleetRuntime {
       }
       throw error;
     }
-    finally { this.captainInboxes.delete(mateId); }
+    finally { this.captainInboxes.delete(mateId); this.liveInputs.delete(mateId); }
   }
 
   private async driveMateTurn(mateId: string, input: ChatMessage, inbox: CaptainInbox, resumeNote?: string): Promise<ChatMessage> {
@@ -2071,7 +2074,7 @@ export class FleetRuntime {
     }
   }
 
-  async sendCardMessage(cardId: string, rawText: string, attachments: Attachment[], clientId?: string): Promise<{ readonly card: Card; readonly turn: boolean }> {
+  async sendCardMessage(cardId: string, rawText: string, attachments: Attachment[], clientId?: string): Promise<{ readonly card: Card }> {
     if (this.stopped || this.draining) throw new InvalidCardAction("Fleet is restarting. Retry after reconnecting.");
     const card = this.cards.get(cardId);
     if (!card) throw new InvalidCardAction("Card not found");
@@ -2079,7 +2082,6 @@ export class FleetRuntime {
     const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
     const isWorkerCard = Boolean(card.project && (card.state === "queued" || card.state === "running" || card.state === "watching" || card.attempts > 0 || card.conversationId !== null || card.kindSource !== "mate:emit")), closed = card.state === "done" || card.state === "canceled";
-    let turn = true;
     if (this.activeWorkers.has(cardId) || card.state === "running") {
       const submit = this.activeWorkerInputs.get(cardId);
       if (!submit) throw new InvalidCardAction("The worker is transitioning. Retry in a moment.");
@@ -2087,7 +2089,6 @@ export class FleetRuntime {
     } else if (card.conversationId && (closed || !isWorkerCard)) {
       await this.sendCardFollowUp(cardId, card.conversationId, text, attachments, clientId);
     } else {
-      turn = false;
       const forWorker = isWorkerCard && !closed;
       this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: forWorker || attachments?.length || clientId ? { attachments, chatClientId: clientId, ...(forWorker ? { cardChat: true } : {}) } : null }, forWorker ? null : undefined);
       if (forWorker && !this.cards.unmetNeeds(card.needs).length) {
@@ -2096,11 +2097,11 @@ export class FleetRuntime {
         if (stopped) this.cards.queue(cardId, { resetAttempts: true, holder: "worker" });
         if (stopped || card.state === "queued") {
           const claimed = this.cards.claimCard(cardId);
-          if (claimed) { turn = true; void this.runWorkerCard(claimed); }
+          if (claimed) void this.runWorkerCard(claimed);
         }
       }
     }
-    return { card: this.cards.get(cardId) ?? card, turn };
+    return { card: this.cards.get(cardId) ?? card };
   }
 
   async stopCardWorker(cardId: string): Promise<void> {
