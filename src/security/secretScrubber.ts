@@ -18,25 +18,49 @@ export class SecretScrubber {
   private totalRedactions = 0;
   constructor(private readonly store: SecretStore, private readonly onRedact?: (event: RedactionEvent) => void) {}
   getStats = () => ({ totalRedactions: this.totalRedactions, registeredSecrets: this.store.getAllRegisteredPairs().length });
-  scrub(input: string): { readonly text: string; readonly redacted: number; readonly names: readonly string[] } {
+  private run(input: string, origin?: number[]): { readonly text: string; readonly redacted: number; readonly names: readonly string[] } {
     if (!input) return { text: input, redacted: 0, names: [] };
     let text = input, count = 0;
     const names = new Set<string>();
+    const redact = (name: string, spans: ReadonlyArray<readonly [number, number]>) => {
+      if (!spans.length) return;
+      const marker = `[REDACTED:${name}]`;
+      for (let i = spans.length - 1; i >= 0; i--) {
+        const [start, end] = spans[i]!;
+        text = text.slice(0, start) + marker + text.slice(end);
+        origin?.splice(start, end - start, ...Array.from({ length: marker.length }, () => origin[start]!));
+      }
+      count += spans.length;
+      names.add(name);
+    };
     for (const { name, value } of this.store.getAllRegisteredPairs()) {
       for (const variant of [...new Set([value, value.trim(), Buffer.from(value, "utf8").toString("base64"), encodeURIComponent(value)])].filter((v) => v.length >= 6)) {
-        if (!text.includes(variant)) continue;
-        const parts = text.split(variant);
-        count += parts.length - 1;
-        text = parts.join(`[REDACTED:${name}]`);
-        names.add(name);
+        const spans: Array<readonly [number, number]> = [];
+        for (let at = text.indexOf(variant); at >= 0; at = text.indexOf(variant, at + variant.length)) spans.push([at, at + variant.length]);
+        redact(name, spans);
       }
     }
     for (const [name, regex] of GENERIC_PATTERNS) {
       regex.lastIndex = 0;
-      text = text.replace(regex, () => { count++; names.add(name); return `[REDACTED:${name}]`; });
+      redact(name, [...text.matchAll(regex)].map((m) => [m.index!, m.index! + m[0].length] as const));
     }
     if (count > 0) { this.totalRedactions += count; this.onRedact?.({ count, names: [...names] }); }
     return { text, redacted: count, names: [...names] };
+  }
+  scrub(input: string) { return this.run(input); }
+  scrubParts(parts: readonly string[]): string[] {
+    const joined = parts.join("\n\n"), origin = Array.from({ length: joined.length }, (_, i) => i), starts: number[] = [];
+    let offset = 0;
+    for (const part of parts) { starts.push(offset); offset += part.length + 2; }
+    const out = parts.map(() => [] as string[]);
+    let block = 0;
+    const { text } = this.run(joined, origin);
+    for (let k = 0; k < text.length; k++) {
+      const at = origin[k]!;
+      while (block + 1 < parts.length && at >= starts[block + 1]!) block++;
+      if (at < starts[block]! + parts[block]!.length) out[block]!.push(text[k]!);
+    }
+    return out.map((chars) => chars.join(""));
   }
   scrubText = (input: string) => this.scrub(input).text;
 }

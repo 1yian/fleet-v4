@@ -177,6 +177,7 @@ export class FleetRuntime {
   }
 
   private scrub = (s: string) => this.scrubber.scrubText(s);
+  private scrubParts = (parts: string[]) => this.scrubber.scrubParts(parts);
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private deployHost(repo: RepoConfig): HostConfig | undefined {
     const id = repo.cloneHostId ?? repo.hostId;
@@ -921,7 +922,7 @@ export class FleetRuntime {
     this.activeTurnTools.set(convKey, liveTools);
     if (!hideStream) this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     const watch = await conv.watch(BACKGROUND_CONTEXT);
-    let stream = new ChatTurnStream(watch.value, this.scrub), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.scrub);
+    let stream = new ChatTurnStream(watch.value, this.scrubParts), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.scrub);
     const entryStartedAt = (entries: readonly (typeof watch.value.entries)[number][], first?: EntryId) =>
       first === undefined ? undefined : entries.find((e) => e.id >= first && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
     this.visualSink.set(convKey, (spec) => { activity.observe(watch.value.entries); activity.visual(spec); if (!hideStream && !hideCardText) this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks([...liveTools.values()]) }); });
@@ -970,7 +971,7 @@ export class FleetRuntime {
               hideCardText = false;
               this.deliverChatMessage(mateId, e.data);
               liveTools.clear();
-              stream = new ChatTurnStream({ ...c.value, entries: upToSteer }, this.scrub);
+              stream = new ChatTurnStream({ ...c.value, entries: upToSteer }, this.scrubParts);
               activity = new ChatTurnActivity(e.id, this.scrub);
               segmentFirstEntry = e.id;
               this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt: e.model?.[0]?.timestamp ?? Date.now() });
@@ -1140,7 +1141,7 @@ export class FleetRuntime {
         try { this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, modelMessage); } catch (e) { this.bus.publish("chat.accounting_error", { mateId, reason: this.scrub(String(e)) }); }
         try { if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId); } catch (e) { this.reportDreamError(e); }
         const nextBoundary = pendingRunFirst;
-        stream = new ChatTurnStream(nextBoundary === undefined ? watch.value : { ...watch.value, entries: watch.value.entries.filter((x) => x.id <= nextBoundary) }, this.scrub);
+        stream = new ChatTurnStream(nextBoundary === undefined ? watch.value : { ...watch.value, entries: watch.value.entries.filter((x) => x.id <= nextBoundary) }, this.scrubParts);
         activity = new ChatTurnActivity(nextBoundary ?? watch.value.entries.at(-1)?.id, this.scrub);
         liveTools.clear();
         deliverDeferred();

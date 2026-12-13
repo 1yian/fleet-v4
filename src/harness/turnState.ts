@@ -28,13 +28,13 @@ function activityFrom(msg: AssistantMessage | undefined): ChatActivityBlock[] {
   }) ?? [];
 }
 
-function scrubActivity(blocks: ChatActivityBlock[], clean: (text: string) => string): ChatActivityBlock[] {
-  const sep = "\u0000", thoughts = blocks.flatMap((b) => (b.type === "thinking" ? [b.text] : []));
-  if (!thoughts.length) return blocks;
-  const cleaned = clean(thoughts.join(sep)).split(sep);
-  let next = 0;
-  if (cleaned.length === thoughts.length) return blocks.map<ChatActivityBlock>((b) => (b.type === "thinking" ? { type: "thinking", text: cleaned[next++]! } : b));
-  return blocks.flatMap<ChatActivityBlock>((b) => (b.type !== "thinking" ? [b] : next++ ? [] : [{ type: "thinking", text: cleaned.join("\n\n") }]));
+function scrubActivity(blocks: ChatActivityBlock[], clean: (parts: string[]) => string[]): ChatActivityBlock[] {
+  const cleaned = clean(blocks.flatMap((b) => (b.type === "thinking" ? [b.text] : []))); let next = 0;
+  return blocks.flatMap<ChatActivityBlock>((b) => {
+    if (b.type !== "thinking") return [b];
+    const text = cleaned[next++]!;
+    return text.trim() ? [{ type: "thinking", text }] : [];
+  });
 }
 
 export function generationSnapshot(view: ConversationView) {
@@ -47,7 +47,7 @@ export class ChatTurnStream {
   private lastEntry: number;
   private partial: ChatActivityBlock[] = [];
   private stickyPartialText = "";
-  constructor(initial: ConversationView, private readonly clean: (text: string) => string) { this.lastEntry = initial.entries.at(-1)?.id ?? 0; }
+  constructor(initial: ConversationView, private readonly clean: (parts: string[]) => string[]) { this.lastEntry = initial.entries.at(-1)?.id ?? 0; }
   private record(entry: EntryRecord) {
     const msg = entry.model?.[0];
     if (AssistantEntry.is(entry) && msg?.role === "assistant") {
@@ -229,10 +229,12 @@ function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): C
     return [{ ...base, role: "assistant", text: "", tools: [{ patch, exitCode, durationMs: msg.durationMs, id: msg.toolCallId, name: clean(msg.toolName), summary: clean(msg.toolName), input: "", output: clean(text), status: msg.isError ? "error" : "done", startedAt: msg.timestamp, actions: cleanActions(fleetActions) }, ...fleetTools.map((t) => ({ ...t, summary: clean(t.summary), input: clean(t.input), output: clean(t.output), actions: cleanActions(t.actions) }))] }];
   }
   if (msg.role === "user") return [{ ...base, ...(entry.kind === "fleet.card-chat" && typeof entry.data === "string" ? { id: entry.data } : {}), role: "user", text: clean(text) }];
+  const thoughts = scrubber.scrubParts(msg.content.flatMap((b) => (b.type === "thinking" ? [b.thinking] : [])));
+  let thought = 0;
   return msg.content.flatMap<ChatMessage>((b, i) => {
     const part = { ...base, id: `${base.id}:${i}`, role: "assistant" as const, text: "" };
     if (b.type === "text") return [{ ...part, text: clean(b.text) }];
-    if (b.type === "thinking") return [{ ...part, thinking: clean(b.thinking), durationMs: msg.durationMs }];
+    if (b.type === "thinking") return [{ ...part, thinking: thoughts[thought++], durationMs: msg.durationMs }];
     if (b.type !== "toolCall") return [];
     const shell = b.name === "bash" && typeof b.arguments.command === "string" ? clean(b.arguments.command) : undefined;
     const input = shell ?? traceJson(b.arguments, clean);
@@ -281,7 +283,7 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
     publish({
       ...owner, reset, earlier: view.before ?? null, serverTime: Date.now(), messages,
       stream: {
-        mateId: `card:${owner.cardId}`, busy, partialText: clean(snap.partialText), activity: scrubActivity(activityFrom(snap.msg), clean), thinkingActive: snap.thinkingActive, startedAt,
+        mateId: `card:${owner.cardId}`, busy, partialText: clean(snap.partialText), activity: scrubActivity(activityFrom(snap.msg), (parts) => scrubber.scrubParts(parts)), thinkingActive: snap.thinkingActive, startedAt,
         activeTools,
       },
     });
