@@ -54,7 +54,7 @@ try {
   page.setDefaultTimeout(5000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const composer = page.getByRole("textbox", { name: "Message First Mate" }), thinking = page.getByRole("button", { name: /^Thinking(?: ·|$)/u });
+  const composer = page.getByRole("textbox", { name: "Message First Mate" }), thinking = page.locator(`[data-activity-drawer="live"] > button`).filter({ hasText: /^Thinking(?: ·|$)/u });
   const bubble = (text: string) => page.locator(".fleet-user-message").filter({ hasText: text });
   await page.exposeFunction("holdChatSnapshot", async (index: number) => { if (index === 1) { initialSnapshot.resolve(); await releaseSnapshot.promise; } else { resyncSnapshot.resolve(); await releaseResync.promise; } });
   await page.addInitScript((marker) => {

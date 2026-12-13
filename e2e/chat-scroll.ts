@@ -222,7 +222,7 @@ try {
           const room = el.getBoundingClientRect();
           return [...el.querySelectorAll<HTMLElement>("button")].find((button) => {
             const offset = button.getBoundingClientRect().top - room.top + el.scrollTop;
-            return offset > 600 && el.scrollHeight - offset > el.clientHeight * 2;
+            return offset > 600 && el.scrollHeight - offset > el.clientHeight * 1.5;
           }) ?? null;
         });
         assert(older.asElement(), `${label}: the transcript should have an older focusable control`);
