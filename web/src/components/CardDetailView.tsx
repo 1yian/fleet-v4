@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
@@ -6,7 +6,7 @@ import { api } from "../api.ts";
 import { publishStream } from "../liveStream.ts";
 import { formEditValues, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
-import { ChatView } from "./ChatView.tsx";
+import { ChatSubmit, ChatView } from "./ChatView.tsx";
 import { DecisionCardSurface, decisionDraftKey } from "./DecisionCardSurface.tsx";
 import { GenerativeUI } from "./GenerativeUI.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
@@ -112,8 +112,8 @@ function entryMessages(card: Card, entries: readonly EntryRecord[]): ChatMessage
   const out: ChatMessage[] = [];
   for (const e of entries) {
     if (e.internal || !e.text.trim()) continue;
-    const delivery = e.meta?.cardChatDelivery;
-    if (e.by === "captain" && (e.kind === "reply" || e.kind === "decision" || e.kind === "answer")) out.push({ id: e.id, mateId: card.mate, role: "user", text: e.text, ts: e.createdAt, attachments: e.meta?.attachments as Attachment[] | undefined, delivery: delivery === "withdrawn" || delivery === "failed" ? delivery : undefined });
+    const delivery = e.meta?.cardChatDelivery, clientId = e.meta?.chatClientId;
+    if (e.by === "captain" && (e.kind === "reply" || e.kind === "decision" || e.kind === "answer")) out.push({ id: e.id, mateId: card.mate, role: "user", text: e.text, ts: e.createdAt, clientId: typeof clientId === "string" ? clientId : undefined, attachments: e.meta?.attachments as Attachment[] | undefined, delivery: delivery === "withdrawn" || delivery === "failed" ? delivery : undefined });
     else if (e.kind === "reply" || e.kind === "report") {
       const report = e.kind === "report" && e.meta && typeof e.meta.report === "object" && e.meta.report !== null ? e.meta.report as { pr?: unknown } : null;
       const pr = typeof report?.pr === "string" ? report.pr : null;
@@ -143,6 +143,25 @@ function mergeCardMessages(card: Card, entries: readonly EntryRecord[], rows: re
   const messages = [...chat.map((row) => byId.get(row.id) ?? row), ...board.filter((row) => !traceIds.has(row.id) && (row.delivery || !mirrored.delete(`${row.role}:${normalize(row.text)}`)))];
   if (brief && !inTrace) messages.push({ id: `${card.id}-brief`, mateId: card.mate, role: "user", text: card.body, ts: card.createdAt });
   return messages.sort((a, b) => a.ts - b.ts);
+}
+
+function CardVisual({ card, isOpen, onUiStateChange }: { card: Card; isOpen: boolean; onUiStateChange: Props["onUiStateChange"] }) {
+  const submit = useContext(ChatSubmit);
+  return (
+    <GenerativeUI
+      openui={card.cardUi?.openui}
+      canvas={card.cardUi?.canvas}
+      uiState={card.cardUi?.uiState}
+      onStateChange={(p) => void onUiStateChange(card.id, p).catch(() => {})}
+      annotatable={isOpen}
+      targetMateLabel={card.id}
+      title={card.title}
+      onIterate={isOpen && submit ? async ({ annotations, reply, uiState }) => {
+        const lines = [reply?.trim(), ...annotations.map((a, i) => `${i + 1}. [${a.targetLabel}]${a.quote ? ` ("${a.quote}")` : ""}: ${a.comment}`), Object.keys(uiState).length ? `Interactive state: ${JSON.stringify(uiState)}` : ""].filter(Boolean);
+        if (lines.length) await submit(lines.join("\n"));
+      } : undefined}
+    />
+  );
 }
 
 function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => void }) {
@@ -225,11 +244,11 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
 
   const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
   const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), { pins, edits, version } = decisionDraft.draft, clearDecisionDraft = decisionDraft.patch, latestVersion = card?.cardUi?.canvas?.version;
-  const handleSend = useCallback(async (text: string, attachments?: string[]) => {
+  const handleSend = useCallback(async (text: string, attachments?: string[], clientId?: string): Promise<void> => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
     if (promptId && version !== undefined && latestVersion !== undefined && version !== latestVersion) throw new Error("Return to the latest revision to send the decision.");
-    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, formEditValues(edits)) : await api.sendCardMessage(cardId, text, attachments);
+    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, formEditValues(edits), clientId) : await api.sendCardMessage(cardId, text, attachments, clientId);
     if (promptId) clearDecisionDraft(() => ({ pins: undefined, edits: undefined }));
     if (res) setCard(res.card);
     await onRefresh();
@@ -298,20 +317,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     inlineItems.push({
       ts: Number.MAX_SAFE_INTEGER,
       element: (
-        <GenerativeUI
-          key={`${card.id}-ui`}
-          openui={card.cardUi.openui}
-          canvas={card.cardUi.canvas}
-          uiState={card.cardUi.uiState}
-          onStateChange={(p) => void onUiStateChange(card.id, p).catch(() => {})}
-          annotatable={isOpen}
-          targetMateLabel={card.id}
-          title={card.title}
-          onIterate={isOpen ? async ({ annotations, reply, uiState }) => {
-            const lines = [reply?.trim(), ...annotations.map((a, i) => `${i + 1}. [${a.targetLabel}]${a.quote ? ` ("${a.quote}")` : ""}: ${a.comment}`), Object.keys(uiState).length ? `Interactive state: ${JSON.stringify(uiState)}` : ""].filter(Boolean);
-            if (lines.length) await handleSend(lines.join("\n"));
-          } : undefined}
-        />
+        <CardVisual key={`${card.id}-ui`} card={card} isOpen={isOpen} onUiStateChange={onUiStateChange} />
       ),
     });
   }

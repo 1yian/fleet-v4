@@ -21,6 +21,7 @@ export async function waitForMateInput(submission: Submission) {
 }
 
 export class CaptainInbox {
+  reported = false;
   private readonly ready = Promise.withResolvers<Conversation>();
   private readonly pending = new Map<string, Promise<Submission>>();
   private readonly arrivals: Array<{ id: string; handle: Promise<Submission> }> = [];

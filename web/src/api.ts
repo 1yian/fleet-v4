@@ -20,8 +20,9 @@ const enc = encodeURIComponent;
 const send = <T>(method: string, path: string, body?: unknown) =>
   req<T>(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 
-async function sendChatMessage<T>(path: string, body: object, receiptPath = path): Promise<T | undefined> {
-  const clientId = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("");
+export const newChatClientId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("");
+
+async function sendChatMessage<T>(path: string, body: object, clientId = newChatClientId(), receiptPath = path): Promise<T | undefined> {
   try {
     return await send<T>("POST", path, { ...body, clientId });
   } catch (err) {
@@ -47,17 +48,17 @@ export const api = {
   saveRoute: (tier: string, route: { chain?: string[] | null; useTypeSafe?: boolean }) => send("PUT", `/api/models/${enc(tier)}`, route),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
-  getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; captainDecisions: CaptainDecision[]; previousReplyTs?: number; hasEarlier: boolean; reset?: boolean; serverTime: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),
+  getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; captainDecisions: CaptainDecision[]; previousReplyTs?: number; hasEarlier: boolean; reset?: boolean; serverTime: number; seq: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),
   stopChat: (mateId: string) => send("POST", `/api/chats/${enc(mateId)}/stop`),
   withdrawChat: (mateId: string, id: string) => send("DELETE", `/api/chats/${enc(mateId)}/messages/${enc(id)}`),
-  sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[]) => sendChatMessage<{ message: ChatMessage }>(`/api/chats/${enc(mateId)}/messages`, { text, whenBusy, attachments }),
+  sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[], clientId?: string) => sendChatMessage<{ message: ChatMessage }>(`/api/chats/${enc(mateId)}/messages`, { text, whenBusy, attachments }, clientId),
   patchChatUiState: (mateId: string, messageId: string, patch: Record<string, unknown>) => send<{ message: ChatMessage }>("PATCH", `/api/chats/${enc(mateId)}/messages/${enc(messageId)}/ui-state`, { patch }),
   getCardDetail: (cardId: string) => req<{ card: Card; entries: EntryRecord[]; initiative: Initiative | null; needsCards: Card[]; unblocksCards: Card[] }>(`/api/cards/${enc(cardId)}/summary`),
   getWorkerLogs: (cardId: string) => req<{ workerLogs: ChatMessage[] }>(`/api/cards/${enc(cardId)}/worker-logs`),
   getCardDiff: (cardId: string) => req<{ diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null }>(`/api/cards/${enc(cardId)}/diff`),
   getWorkerTrace: (cardId: string, through: number) => req<{ cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null }>(`/api/cards/${enc(cardId)}/trace?through=${through}`),
-  sendCardMessage: (cardId: string, text: string, attachments?: string[]) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/messages`, { text, attachments }),
-  sendCardDecision: (cardId: string, promptId: string, reply: string, attachments?: string[], annotations?: CanvasAnnotation[], uiState?: Record<string, unknown>) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/resolve`, { promptId, reply, attachments, ...(annotations?.length ? { annotations } : {}), ...(uiState && Object.keys(uiState).length ? { uiState } : {}) }, `/api/cards/${enc(cardId)}/messages`),
+  sendCardMessage: (cardId: string, text: string, attachments?: string[], clientId?: string) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/messages`, { text, attachments }, clientId),
+  sendCardDecision: (cardId: string, promptId: string, reply: string, attachments?: string[], annotations?: CanvasAnnotation[], uiState?: Record<string, unknown>, clientId?: string) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/resolve`, { promptId, reply, attachments, ...(annotations?.length ? { annotations } : {}), ...(uiState && Object.keys(uiState).length ? { uiState } : {}) }, clientId, `/api/cards/${enc(cardId)}/messages`),
   stopCard: (cardId: string) => send<{ ok: boolean }>("POST", `/api/cards/${enc(cardId)}/stop`),
   replyCard: (cardId: string, text: string, attachments?: string[]) => send<{ entry: EntryRecord; card: Card }>("POST", `/api/cards/${enc(cardId)}/reply`, { text, attachments }),
   assignCardInitiative: (cardId: string, initiativeId: string | null) => send<{ card: Card }>("PATCH", `/api/cards/${enc(cardId)}/initiative`, { initiativeId }),

@@ -27,3 +27,7 @@ export function useMateStream<T>(mate: string, select: (s?: LiveStreamState) => 
   }, [mate]);
   return useSyncExternalStore(subscribe, () => select(streams.get(mate)));
 }
+export function retireStream(mate: string, input: string) {
+  const current = pending.get(mate) ?? streams.get(mate);
+  if (current?.busy && current.input === input) publishStream({ mateId: mate, busy: false, partialText: "", activeTools: [] }, serverNow());
+}

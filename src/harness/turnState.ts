@@ -228,7 +228,13 @@ function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): C
     const exitCode = msg.toolName !== "bash" ? undefined : !msg.isError ? 0 : failedCode ? Number(failedCode) : undefined;
     return [{ ...base, role: "assistant", text: "", tools: [{ patch, exitCode, durationMs: msg.durationMs, id: msg.toolCallId, name: clean(msg.toolName), summary: clean(msg.toolName), input: "", output: clean(text), status: msg.isError ? "error" : "done", startedAt: msg.timestamp, actions: cleanActions(fleetActions) }, ...fleetTools.map((t) => ({ ...t, summary: clean(t.summary), input: clean(t.input), output: clean(t.output), actions: cleanActions(t.actions) }))] }];
   }
-  if (msg.role === "user") return [{ ...base, ...(entry.kind === "fleet.card-chat" && typeof entry.data === "string" ? { id: entry.data } : {}), role: "user", text: clean(text) }];
+  if (msg.role === "user") {
+    const data = entry.data;
+    if (entry.kind === "fleet.card-input" && data && typeof data === "object" && "clientId" in data && typeof data.clientId === "string") {
+      return [{ ...base, role: "user", clientId: data.clientId, text: clean(text) }];
+    }
+    return [{ ...base, ...(entry.kind === "fleet.card-chat" && typeof data === "string" ? { id: data } : {}), role: "user", text: clean(text) }];
+  }
   const thoughts = scrubber.scrubParts(msg.content.flatMap((b) => (b.type === "thinking" && b.thinking ? [b.thinking] : [])));
   let thought = 0;
   return msg.content.flatMap<ChatMessage>((b, i) => {

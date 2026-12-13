@@ -3,8 +3,9 @@ import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
-import { api, UnconfirmedChatSend } from "../api.ts";
-import { displayText } from "../../../src/attachments.ts";
+import { api, newChatClientId, UnconfirmedChatSend } from "../api.ts";
+import { attachedText, displayText, type Attachment } from "../../../src/attachments.ts";
+import { useChatScroll } from "../useChatScroll.ts";
 import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
 import { VoiceMic, type VoiceMicHandle, type VoicePhase } from "./VoiceMic.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
@@ -20,7 +21,7 @@ interface ChatProps {
   streamKey?: string; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
-  onSend: (text: string, attachments?: string[]) => Promise<void>;
+  onSend: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onResolveCard?: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnoozeCard?: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
@@ -30,6 +31,8 @@ interface ChatProps {
   onOpenSettings?: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
   onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
 }
+type SubmitChat = (text: string, files?: Attachment[]) => Promise<void>;
+export const ChatSubmit = createContext<SubmitChat | undefined>(undefined);
 type FleetNav = Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">;
 type DecisionHandlers = Pick<ChatProps, "onResolveCard" | "onSnoozeCard" | "onUnsnoozeCard" | "onCardUiState" | "onOpenCard">;
 type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
@@ -89,7 +92,7 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
 const ActivityChoices = createContext<Set<string | number> | null>(null);
 function ActivityTranscript({ children }: { children: ReactNode }) { const [choices] = useState(() => new Set<string | number>()); return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>; }
 
-type Trace = Pick<ChatMessage, "activity" | "thinking" | "tools" | "startedAt">;
+type Trace = Pick<ChatMessage, "activity" | "thinking" | "tools" | "startedAt"> & { choiceId?: number };
 
 function orderedSteps({ activity, thinking, tools = [] }: Trace): (string | ChatToolTrace)[] {
   if (!activity?.length) return thinking?.trim() ? [thinking, ...tools] : tools;
@@ -112,20 +115,24 @@ function orderedSteps({ activity, thinking, tools = [] }: Trace): (string | Chat
   return steps;
 }
 
-function ActivityDrawer({ background = [], trace, mateName, live, thinkingActive, ...nav }: {
-  background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; thinkingActive?: boolean;
+function ActivityDrawer({ background = [], trace, mateName, live, localClock, thinkingActive, ...nav }: {
+  background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; localClock?: boolean; thinkingActive?: boolean;
 } & FleetNav) {
   const choices = useContext(ActivityChoices), startedAt = trace?.startedAt, first = background[0];
-  const id = first?.fleetWake ? first.id : first?.startedAt ?? first?.id ?? startedAt;
+  const owned = background.find((m) => !m.fleetWake && m.startedAt !== undefined);
+  const backgroundId = owned?.startedAt ?? (first?.fleetWake ? first.id : first?.startedAt ?? first?.id);
+  const id = !trace ? backgroundId : live && trace.choiceId === undefined && startedAt !== undefined ? `local:${startedAt}` : trace.choiceId ?? startedAt ?? backgroundId;
   const [state, setState] = useState(() => id !== undefined && choices?.has(id) ? "open" : "initial");
-  const open = state === "open", [elapsed, setElapsed] = useState(0), boxRef = useRef<HTMLDivElement>(null);
+  const open = state === "open";
+  useEffect(() => { if (open && id !== undefined) choices?.add(id); }, [open, id, choices]);
+  const [elapsed, setElapsed] = useState(0), boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!live || !startedAt) return;
-    const tick = () => setElapsed(Math.max(0, serverNow() - startedAt));
+    const tick = () => setElapsed(Math.max(0, (localClock ? performance.now() : serverNow()) - startedAt));
     tick();
     const timer = window.setInterval(tick, 250);
     return () => window.clearInterval(timer);
-  }, [live, startedAt]);
+  }, [live, startedAt, localClock]);
   const lastBlock = trace?.activity?.at(-1);
   useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = Number.MAX_SAFE_INTEGER; }, [live, open, lastBlock?.type === "thinking" ? lastBlock.text : undefined]);
   const wakes = background.filter((m) => m.fleetWake);
@@ -195,7 +202,7 @@ function formatChatAnnotations(annotations: CanvasAnnotation[], reply?: string, 
   return lines.join("\n");
 }
 
-function chatVisual({ openui, canvas, uiState }: NonNullable<ChatMessage["ui"]>, mateName?: string, onSend?: ChatProps["onSend"], onStateChange?: (p: Record<string, unknown>) => void, partId?: string) {
+function chatVisual({ openui, canvas, uiState }: NonNullable<ChatMessage["ui"]>, mateName?: string, onSend?: SubmitChat, onStateChange?: (p: Record<string, unknown>) => void, partId?: string) {
   const prefix = partId === undefined ? "" : partId + "/";
   return <GenerativeUI
     key={partId}
@@ -209,7 +216,7 @@ function chatVisual({ openui, canvas, uiState }: NonNullable<ChatMessage["ui"]>,
   />;
 }
 
-function TurnContent({ blocks = [], text, live, state, patch, mateName, onSend, inlineDecisions, decisionHandlers }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; text?: string; live?: boolean; mateName?: string; onSend?: ChatProps["onSend"]; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers }) {
+function TurnContent({ blocks = [], text, live, state, patch, mateName, onSend, inlineDecisions, decisionHandlers }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; text?: string; live?: boolean; mateName?: string; onSend?: SubmitChat; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers }) {
   const renderedDecisions = new Set<number>();
   const renderProse = (rawText: string, key: string | number, streaming = false) => {
     const placement = inlineDecisions?.size && !streaming ? placeDecisions(rawText, (id) => {
@@ -249,7 +256,9 @@ const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
   ? (m.id.endsWith("-card") && !!m.cardId && m.text.startsWith(`Dispatched ${m.cardId}: `)) || m.text.startsWith("Background board update for ")
   : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.activity?.length && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
 const isPendingDelivery = (m: ChatMessage) => m.delivery === "steer" || m.delivery === "followUp";
-const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, inlineDecisions, decisionHandlers }: { msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers } & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
+const messageKey = (m: ChatMessage) => m.clientId ?? m.id;
+type OptimisticSend = { message: ChatMessage & { clientId: string }; thinkingSince: number };
+const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, sentFiles, inlineDecisions, decisionHandlers }: { sentFiles?: ReadonlyMap<string, Attachment[]>; msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers } & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
   const enter = animate ? "fleet-msg-enter" : "";
   const drawer = <ActivityDrawer background={background} trace={msg} mateName={mateName} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} />;
   if (msg.role === "system") {
@@ -257,14 +266,16 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
   }
   if (msg.role === "user") {
     const reply = msg.cardReply;
-    const body = displayText(msg.text, msg.attachments ?? []);
+    const sent = msg.attachments?.length ? undefined : sentFiles?.get(msg.clientId ?? ""), files = msg.attachments?.length ? msg.attachments : sent;
+    const lines = msg.text.split("\n"), footer = sent ? lines.length - sent.length - 1 : -1;
+    const body = footer >= 0 && lines[footer] === "Attached files:" && lines.slice(footer + 1).every((line) => line.startsWith("- ")) ? lines.slice(0, footer).join("\n").trimEnd() : displayText(msg.text, files ?? []);
     return <div className={`group flex flex-col items-end ${enter}`}>
       <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">
         {reply && !reply.kind && <div className="mb-1 text-[11.5px] font-medium leading-snug text-[var(--text-secondary)]">From card {reply.id} · {reply.title}</div>}
         {reply?.kind
           ? <div><span className="font-medium text-[var(--text-secondary)]">{reply.kind === "picked" ? "You picked:" : "You decided:"}</span>{body ? ` ${body}` : ""}</div>
           : body}
-        <AttachmentChips files={msg.attachments} />
+        <AttachmentChips files={files} />
         {reply?.kind && <div className="mt-1 whitespace-normal text-[11.5px] leading-snug text-[var(--text-muted)] [overflow-wrap:anywhere]">
           <span className="font-mono">{reply.id}</span> · {reply.title}
         </div>}
@@ -283,12 +294,20 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
 });
 
 type DecisionRow = { ts: number; element: ReactElement };
-const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, streamKey, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string; streamKey: string } & Pick<ChatProps, "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
+const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, streamKey, pending, thinkingSince, sendId, sentFiles, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string; streamKey: string; pending: ChatMessage[]; thinkingSince?: number; sendId?: string; sentFiles?: ReadonlyMap<string, Attachment[]> } & Pick<ChatProps, "mateName"> & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
+  const streamBusy = useMateStream(streamKey, (s) => !!s?.busy), liveInput = useMateStream(streamKey, (s) => (s?.busy ? s.input : undefined));
   const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
   const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
-  const output: ReactElement[] = [];
+  const output: ReactElement[] = [], placed = new Set<string>();
+  const pendingRow = (msg: ChatMessage) => <MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />;
   let background: ChatMessage[] = [];
   for (const row of rows) {
+    const owner = "msg" in row && row.msg.role !== "user" && row.msg.replyTo ? pending.find((p) => p.clientId === row.msg.replyTo && !placed.has(p.id)) : undefined;
+    if (owner) {
+      if (background.length) { output.push(<ActivityDrawer key={background[0]!.id} background={background} {...rest} />); background = []; }
+      placed.add(owner.id);
+      output.push(pendingRow(owner));
+    }
     if ("msg" in row && isBackgroundMessage(row.msg)) {
       background.push(row.msg);
       continue;
@@ -299,48 +318,61 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
     }
     if ("msg" in row) {
       const { msg } = row;
-      output.push(<MessageRow key={msg.id} msg={msg} background={background.length ? background : undefined} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} inlineDecisions={inlineByMessage.get(msg.id)} decisionHandlers={decisionHandlers} {...rest} />);
+      output.push(<MessageRow key={messageKey(msg)} msg={msg} background={background.length ? background : undefined} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} inlineDecisions={inlineByMessage.get(msg.id)} decisionHandlers={decisionHandlers} sentFiles={sentFiles} {...rest} />);
     } else output.push(row.element);
     background = [];
   }
-  output.push(<MateReply key="tail" streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />);
-  return output;
+  const reply = <MateReply key="tail" thinkingSince={thinkingSince} sendId={sendId} streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />;
+  const waiting = pending.filter((msg) => !placed.has(msg.id)), queued = waiting.map(pendingRow);
+  if (!streamBusy) return [...output, ...queued, reply];
+  const ownerAt = liveInput === undefined ? -1 : waiting.findIndex((msg) => msg.clientId === liveInput);
+  return ownerAt < 0 ? [...output, reply, ...queued] : [...output, queued[ownerAt]!, reply, ...queued.filter((_, i) => i !== ownerAt)];
 });
 
-function MateReply({ streamKey, background, ...nav }: { streamKey: string; background: ChatMessage[]; mateName: string } & FleetNav) {
-  const s = useMateStream(streamKey, (state) => state);
-  if (!s?.busy) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} {...nav} /> : null;
+function MateReply({ streamKey, background, thinkingSince, sendId, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; sendId?: string; mateName: string } & FleetNav) {
+  const stream = useMateStream(streamKey, (state) => state), s = stream?.busy ? stream : undefined, owned = useRef<number | undefined>(undefined), ownedInput = useRef<string | undefined>(undefined), anchor = useRef<number | undefined>(undefined);
+  if (!s) { owned.current = thinkingSince; ownedInput.current = undefined; }
+  else if (sendId !== undefined && s.input === sendId) {
+    if (ownedInput.current !== sendId) { owned.current = thinkingSince; ownedInput.current = sendId; anchor.current = undefined; }
+  } else if (ownedInput.current === undefined || s.input !== ownedInput.current) { owned.current = undefined; ownedInput.current = undefined; }
+  const own = owned.current;
+  if (!s || own === undefined) anchor.current = undefined;
+  else if (anchor.current === undefined) anchor.current = s.startedAt;
+  if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} {...nav} /> : null;
+  const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length), local = !s || (own !== undefined && (s.startedAt === undefined || s.startedAt === anchor.current));
   return <div className="space-y-2.5 fleet-msg-enter">
-    <ActivityDrawer key={s.startedAt} background={background} trace={{ activity: s.activity, tools: s.activeTools, startedAt: s.startedAt }} thinkingActive={s.thinkingActive} live {...nav} />
-    <TurnContent blocks={s.turnContent} text={s.partialText} live />
+    <ActivityDrawer key={local ? `local:${own ?? thinkingSince}` : `live:${s.startedAt ?? "pending"}`} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt, choiceId: s?.startedAt }} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live {...nav} />
+    <TurnContent blocks={s?.turnContent} text={s?.partialText} live />
   </div>;
 }
 
-function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: ChatProps["onSend"]; busy: boolean }; stopChat: () => void; onSubmit: () => void }) {
+const sendFailureMessage = (err: unknown, rejected: string) => err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : rejected;
+
+function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: SubmitChat; busy: boolean; onInput: () => void; notice?: string }; stopChat: () => void }) {
   const { draft, setDraft, restoreCursor, restoreFailedSend } = composer, [sendError, setSendError] = useState<string>(), textarea = useRef<HTMLTextAreaElement>(null);
   const [voice, setVoice] = useState<VoicePhase>("idle"), voiceMic = useRef<VoiceMicHandle>(null);
   const dictating = voice !== "idle", voiceSend = voice === "recording", input = draft.text;
   const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => { textarea.current = el; restoreCursor(el); }, [restoreCursor]);
-  useEffect(() => { const el = textarea.current; if (!el || CSS.supports("field-sizing", "content")) return; el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; }, [input]);
+  useEffect(() => { const el = textarea.current; if (!el || CSS.supports("field-sizing", "content")) return; const probe = el.cloneNode() as HTMLTextAreaElement; probe.value = el.value; probe.removeAttribute("id"); probe.tabIndex = -1; probe.setAttribute("aria-hidden", "true"); Object.assign(probe.style, { position: "fixed", visibility: "hidden", pointerEvents: "none", height: "auto", width: `${el.offsetWidth}px` }); document.body.append(probe); const fit = Math.min(probe.scrollHeight, 220); probe.remove(); el.style.height = `${fit}px`; }, [input]);
   const trimmed = input.trim();
   const canSend = voiceSend || (!dictating && (!!trimmed || !!draft.files?.length));
   const stopping = chat.busy && !canSend;
-  const submit = async (text: string, files: string[] | undefined, restore: () => void) => {
-    setSendError(undefined); onSubmit();
+  const submit = async (text: string, files: Attachment[] | undefined, restore: () => void) => {
+    setSendError(undefined);
     try { await chat.onSend(text, files); } catch (err) {
       restore();
-      setSendError(err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : "Message not sent. Your draft is ready to resend.");
+      setSendError(sendFailureMessage(err, "Message not sent. Your draft is ready to resend."));
     }
   };
   return <form onSubmit={(e) => {
     e.preventDefault();
     if (voiceSend) { voiceMic.current?.send(); return; }
     if (!canSend || draft.uploading || !setDraft("", draft, { files: [], error: undefined })) return;
-    void submit(trimmed, draft.files?.map(f => f.id), () => restoreFailedSend(draft));
+    void submit(trimmed, draft.files, () => restoreFailedSend(draft));
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
-    {sendError && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError}</p>}
+    {(sendError ?? chat.notice) && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError ?? chat.notice}</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
-    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
+    <textarea ref={attachTextarea} value={input} readOnly={dictating} onInput={chat.onInput} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
       <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={text => void submit(text, undefined, () => composer.appendTranscript(text))} /></div>
@@ -360,18 +392,34 @@ class PreservePageAnchor extends Component<AnchorProps> {
   render() { return this.props.children; }
 }
 
-const SCROLL_END_TOLERANCE = 2;
-
 export function ChatView(p: ChatProps) {
   const streamKey = p.streamKey ?? p.mateId, composerKey = p.composerKey ?? `chat:${p.mateId}`;
-  const busy = useMateStream(streamKey, (s) => !!s?.busy), streamStartedAt = useMateStream(streamKey, (s) => (s?.busy ? s.startedAt : undefined)), loadingEarlier = useRef(false), [scrolled, setScrolled] = useState(false), [showScrollBottom, setShowScrollBottom] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null), contentRef = useRef<HTMLDivElement>(null), chatRef = useRef<HTMLDivElement>(null), pinned = useRef(true), lastScrollTop = useRef(0), initialTail = useRef<string | undefined>(undefined);
+  const busy = useMateStream(streamKey, (s) => !!s?.busy), streamStartedAt = useMateStream(streamKey, (s) => (s?.busy ? s.startedAt : undefined)), liveInput = useMateStream(streamKey, (s) => (s?.busy ? s.input : undefined)), loadingEarlier = useRef(false);
+  const chatRef = useRef<HTMLDivElement>(null), initialTail = useRef<string | undefined>(undefined);
+  const [optimistic, setOptimistic] = useState<OptimisticSend[]>([]), sentFiles = useRef(new Map<string, Attachment[]>());
   const { messages, mateId, cards, captainDecisions, previousReplyTs, inlineItems, onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
-  const { delivered, pending } = useMemo(() => {
-    const delivered: ChatMessage[] = [], pending: ChatMessage[] = [];
-    for (const msg of messages) (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
-    return { delivered, pending };
-  }, [messages, streamStartedAt]);
+  const { delivered, pending, confirmed, replied } = useMemo(() => {
+    const delivered: ChatMessage[] = [], pending: ChatMessage[] = [], confirmed = new Map<string, ChatMessage>(), replied = new Set<string>();
+    for (const msg of messages) {
+      if (msg.clientId) confirmed.set(msg.clientId, msg);
+      if (msg.replyTo) replied.add(msg.replyTo);
+      (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
+    }
+    for (const { message } of optimistic) {
+      if (!confirmed.has(message.clientId)) pending.push(message);
+    }
+    return { delivered, pending, confirmed, replied };
+  }, [messages, streamStartedAt, optimistic]);
+  const storedDone = useCallback(({ message }: OptimisticSend) => {
+    const saved = confirmed.get(message.clientId);
+    return !!saved && !(saved.role === "user" && saved.awaitingReply);
+  }, [confirmed]);
+  const waitsForTurn = useCallback((send: OptimisticSend) => !storedDone(send) && !(replied.has(send.message.clientId) && liveInput !== send.message.clientId), [storedDone, replied, liveInput]);
+  const waiting = optimistic.find((send) => waitsForTurn(send) && send.message.clientId === liveInput) ?? optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, sendId = waiting?.message.clientId;
+  useLayoutEffect(() => {
+    if (!optimistic.some(storedDone)) return;
+    setOptimistic((prev) => prev.filter((send) => !storedDone(send)));
+  }, [optimistic, storedDone]);
   const decisionHandlers = useMemo<DecisionHandlers>(() => ({ onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard }), [onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
   const firstMessage = delivered[0] ?? messages[0];
   const { inlineByMessage, decisions } = useMemo(() => {
@@ -382,18 +430,8 @@ export function ChatView(p: ChatProps) {
     ];
     return { inlineByMessage, decisions };
   }, [mateId, delivered, firstMessage, previousReplyTs, cards, captainDecisions, decisionHandlers, inlineItems]);
-  const isEmpty = p.messages.length === 0 && !busy && !p.hasEarlier && decisions.length === 0;
-  initialTail.current ??= delivered.at(-1)?.id;
-  const scrollToBottom = useCallback(() => { pinned.current = true; setShowScrollBottom(false); const vp = scrollRef.current; if (vp) { vp.scrollTop = vp.scrollHeight; lastScrollTop.current = vp.scrollTop; } }, []);
-  useLayoutEffect(() => {
-    pinned.current = true; setShowScrollBottom(false);
-    const vp = scrollRef.current, content = contentRef.current;
-    if (!vp || !content) { setScrolled(false); return; }
-    const follow = () => {
-      if (pinned.current && vp.scrollHeight - vp.clientHeight - vp.scrollTop > SCROLL_END_TOLERANCE) scrollToBottom();
-    };
-    scrollToBottom(); const ro = new ResizeObserver(follow); ro.observe(vp); ro.observe(content); return () => ro.disconnect();
-  }, [isEmpty, scrollToBottom]);
+  const isEmpty = delivered.length === 0 && pending.length === 0 && !busy && thinkingSince === undefined && !p.hasEarlier && decisions.length === 0;
+  initialTail.current ??= messages.findLast((msg) => !isPendingDelivery(msg))?.id;
   const { hasEarlier, onEarlier, historyHead } = p;
   const [failedPage, setFailedPage] = useState<{ load: ChatProps["onEarlier"]; head?: string }>();
   const earlierFailed = hasEarlier && failedPage?.load === onEarlier && failedPage?.head === historyHead && failedPage !== undefined;
@@ -402,6 +440,7 @@ export function ChatView(p: ChatProps) {
     loadingEarlier.current = true;
     void onEarlier(mateId).then(() => setFailedPage(undefined), () => setFailedPage({ load: onEarlier, head: historyHead })).finally(() => { loadingEarlier.current = false; });
   }, [hasEarlier, onEarlier, mateId, historyHead, earlierFailed]);
+  const { scrollRef, contentRef, scrollToBottom, settle, interrupt, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
   useEffect(() => {
     const vp = scrollRef.current, content = contentRef.current;
     if (!hasEarlier || !vp || !content) return;
@@ -422,8 +461,22 @@ export function ChatView(p: ChatProps) {
   const projectCount = p.projectCount ?? 0, machineCount = p.machineCount ?? 0;
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
-  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: p.onSend, busy }} stopChat={stopChat} onSubmit={scrollToBottom} />;
-  return <div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  const [starterError, setStarterError] = useState<string>();
+  const submit = useCallback<SubmitChat>(async (text, attachments) => {
+    const clientId = newChatClientId(), started = performance.now();
+    const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts: Date.now() } as const;
+    if (attachments?.length && p.streamKey) sentFiles.current.set(clientId, attachments);
+    setOptimistic((prev) => [...prev, { message, thinkingSince: started }]);
+    try {
+      await p.onSend(text, attachments?.map((file) => file.id), clientId);
+    } catch (error) {
+      sentFiles.current.delete(clientId);
+      setOptimistic((prev) => prev.filter((send) => send.message.clientId !== clientId));
+      throw error;
+    }
+  }, [mateId, p.onSend, p.streamKey]);
+  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { setStarterError(undefined); scrollToBottom(); return submit(text, files); }, busy, onInput: settle, notice: starterError }} stopChat={stopChat} />;
+  return <ChatSubmit.Provider value={submit}><div {...attachmentEvents(draftComposer.upload)} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
@@ -452,21 +505,11 @@ export function ChatView(p: ChatProps) {
             )}
           </div>
         )
-      ) : <div ref={scrollRef} onScroll={() => {
-        const el = scrollRef.current; if (!el) return;
-        const maxScroll = el.scrollHeight - el.clientHeight, top = Math.max(0, Math.min(el.scrollTop, maxScroll)), dist = maxScroll - top;
-        setScrolled(top > 4);
-        if (dist <= SCROLL_END_TOLERANCE) pinned.current = true;
-        else if (top < lastScrollTop.current) pinned.current = false;
-        lastScrollTop.current = top;
-        if (top < 240 && (dist > 96 || !pinned.current)) loadEarlier();
-        setShowScrollBottom(!pinned.current);
-      }} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
+      ) : <div ref={scrollRef} {...events} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
-            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages streamKey={streamKey} mateName={p.mateName} messages={delivered} decisions={decisions} inlineByMessage={inlineByMessage} decisionHandlers={decisionHandlers} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
-            {pending.map((msg) => <MessageRow key={msg.id} msg={msg} mateName={p.mateName} animate last={false} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />)}
+            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages streamKey={streamKey} thinkingSince={thinkingSince} sendId={sendId} pending={pending} sentFiles={sentFiles.current} mateName={p.mateName} messages={delivered} decisions={decisions} inlineByMessage={inlineByMessage} decisionHandlers={decisionHandlers} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={submit} /></PreservePageAnchor>
           </ActivityTranscript>
           <div className="h-1" />
         </div>
@@ -477,7 +520,7 @@ export function ChatView(p: ChatProps) {
       <div className="relative w-full shrink-0">
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>
-      {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => void p.onSend(prompt)} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
+      {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setStarterError(undefined); void submit(prompt).catch((err) => setStarterError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
-  </div>;
+  </div></ChatSubmit.Provider>;
 }
