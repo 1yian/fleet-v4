@@ -302,6 +302,12 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
   const pendingRow = (msg: ChatMessage) => <MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />;
   let background: ChatMessage[] = [];
   for (const row of rows) {
+    const owner = "msg" in row && row.msg.role !== "user" && row.msg.replyTo ? pending.find((p) => p.clientId === row.msg.replyTo && !placed.has(p.id)) : undefined;
+    if (owner) {
+      if (background.length) { output.push(<ActivityDrawer key={background[0]!.id} background={background} {...rest} />); background = []; }
+      placed.add(owner.id);
+      output.push(pendingRow(owner));
+    }
     if ("msg" in row && isBackgroundMessage(row.msg)) {
       background.push(row.msg);
       continue;
@@ -311,8 +317,7 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
       background = [];
     }
     if ("msg" in row) {
-      const { msg } = row, owner = msg.role === "assistant" && msg.replyTo ? pending.find((p) => p.clientId === msg.replyTo && !placed.has(p.id)) : undefined;
-      if (owner) { placed.add(owner.id); output.push(pendingRow(owner)); }
+      const { msg } = row;
       output.push(<MessageRow key={messageKey(msg)} msg={msg} background={background.length ? background : undefined} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} inlineDecisions={inlineByMessage.get(msg.id)} decisionHandlers={decisionHandlers} sentFiles={sentFiles} {...rest} />);
     } else output.push(row.element);
     background = [];
@@ -391,26 +396,28 @@ export function ChatView(p: ChatProps) {
   const chatRef = useRef<HTMLDivElement>(null), initialTail = useRef<string | undefined>(undefined);
   const [optimistic, setOptimistic] = useState<OptimisticSend[]>([]), sentFiles = useRef(new Map<string, Attachment[]>());
   const { messages, mateId, cards, captainDecisions, previousReplyTs, inlineItems, onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
-  const { delivered, pending, confirmed } = useMemo(() => {
-    const delivered: ChatMessage[] = [], pending: ChatMessage[] = [], confirmed = new Map<string, ChatMessage>();
+  const { delivered, pending, confirmed, replied } = useMemo(() => {
+    const delivered: ChatMessage[] = [], pending: ChatMessage[] = [], confirmed = new Map<string, ChatMessage>(), replied = new Set<string>();
     for (const msg of messages) {
       if (msg.clientId) confirmed.set(msg.clientId, msg);
+      if (msg.replyTo) replied.add(msg.replyTo);
       (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
     }
     for (const { message } of optimistic) {
       if (!confirmed.has(message.clientId)) pending.push(message);
     }
-    return { delivered, pending, confirmed };
+    return { delivered, pending, confirmed, replied };
   }, [messages, streamStartedAt, optimistic]);
-  const waitsForTurn = useCallback(({ message }: OptimisticSend) => {
+  const storedDone = useCallback(({ message }: OptimisticSend) => {
     const saved = confirmed.get(message.clientId);
-    return !saved || (saved.role === "user" && !!saved.awaitingReply);
+    return !!saved && !(saved.role === "user" && saved.awaitingReply);
   }, [confirmed]);
+  const waitsForTurn = useCallback((send: OptimisticSend) => !storedDone(send) && !(replied.has(send.message.clientId) && liveInput !== send.message.clientId), [storedDone, replied, liveInput]);
   const waiting = optimistic.find((send) => waitsForTurn(send) && send.message.clientId === liveInput) ?? optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, sendId = waiting?.message.clientId;
   useLayoutEffect(() => {
-    if (!optimistic.some((send) => !waitsForTurn(send))) return;
-    setOptimistic((prev) => prev.filter(waitsForTurn));
-  }, [confirmed, optimistic, waitsForTurn]);
+    if (!optimistic.some(storedDone)) return;
+    setOptimistic((prev) => prev.filter((send) => !storedDone(send)));
+  }, [optimistic, storedDone]);
   const decisionHandlers = useMemo<DecisionHandlers>(() => ({ onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard }), [onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
   const firstMessage = delivered[0] ?? messages[0];
   const { inlineByMessage, decisions } = useMemo(() => {

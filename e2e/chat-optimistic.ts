@@ -395,9 +395,17 @@ try {
     return !!prompt && !!live && !!(prompt.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING);
   }, seg2), "the live segment belongs to the steer that started it, so that prompt sits above it");
   seg2ToolRelease.resolve();
+  await page.getByText(seg2Answer, { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await page.locator('[data-activity-drawer="live"]').count(), 0, "an answered send stops showing Thinking even before its stored row arrives");
+  assert(await page.evaluate(([first, second, answer]) => {
+    const chat = document.querySelector(".fleet-chat")!, bubble = (text: string) => [...chat.querySelectorAll(".fleet-user-message")].find((node) => node.textContent?.includes(text));
+    const reply = [...chat.querySelectorAll<HTMLElement>("*")].find((node) => node.childElementCount === 0 && node.textContent === answer && node.checkVisibility({ visibilityProperty: true }));
+    const before = (a?: Node | null, b?: Node | null) => !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return before(bubble(first!), bubble(second!)) && before(bubble(second!), reply);
+  }, [seg1, seg2, seg2Answer]), "each unconfirmed prompt stays above the output of its own segment");
   await page.unroute(isHistory, offlineHistory);
   await page.evaluate(() => (window as typeof window & { releaseRows: () => void }).releaseRows());
-  await page.getByText(seg2Answer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
 
   const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();

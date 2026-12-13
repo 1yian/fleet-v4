@@ -918,7 +918,7 @@ export class FleetRuntime {
       if (this.stopped && msg.role === "user") return this.getChatHistory(mateId).find((m) => m.id === `${msg.id}-resume`) ?? msg;
       const saved = msg.role === "user" && !msg.cardReply && resumeNote === undefined ? this.getChatHistory(mateId).find((m) => m.id === msg.id) : undefined;
       if (saved?.awaitingReply) {
-        if (!inbox.reported) this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: "system", text: `Mate reply not delivered: ${this.scrub(String(error))}`, ts: this.nextChatTs(mateId) });
+        if (!inbox.reported) this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: "system", text: `Mate reply not delivered: ${this.scrub(String(error))}`, ts: this.nextChatTs(mateId), replyTo: this.liveInputs.get(mateId) });
         this.appendChatMessage(mateId, { ...saved, awaitingReply: undefined, delivery: undefined });
       }
       throw error;
@@ -1002,7 +1002,7 @@ export class FleetRuntime {
                   const row = this.getChatHistory(mateId).find((m) => m.id === requestId);
                   if (row) this.appendChatMessage(mateId, { ...row, ...preTrace, fleetWake: { status: "delivered" } });
                 } else {
-                  this.appendChatMessage(mateId, { id: `m-${convKey}-steer-${e.id}-a`, mateId, role: "assistant", text: turnContent ? turnTranscript(turnContent) : "", turnContent, ts: preTs, model: selectionLabel, ...preTrace });
+                  this.appendChatMessage(mateId, { id: `m-${convKey}-steer-${e.id}-a`, mateId, role: "assistant", text: turnContent ? turnTranscript(turnContent) : "", turnContent, ts: preTs, model: selectionLabel, replyTo: this.liveInputs.get(mateId), ...preTrace });
                 }
               }
               hideStream = false;
@@ -1206,7 +1206,7 @@ export class FleetRuntime {
       if (this.stopped) throw error;
       const tools = [...liveTools.values()].map((t) => (t.status === "running" ? { ...t, status: "error" as const } : t));
       const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, turnContent = activity.blocks(tools, { text: diagnostic }), hasVisual = turnContent?.some((b) => b.type === "visual");
-      this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: hasVisual ? "assistant" : "system", text: hasVisual ? turnTranscript(turnContent) : diagnostic, ts: Date.now(), turnContent, tools });
+      this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: hasVisual ? "assistant" : "system", text: hasVisual ? turnTranscript(turnContent) : diagnostic, ts: Date.now(), turnContent, tools, replyTo: this.liveInputs.get(mateId) });
       inbox.reported = true;
       throw error;
     } finally {
