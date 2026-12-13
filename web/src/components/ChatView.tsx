@@ -318,7 +318,7 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
   const reply = <MateReply key="tail" thinkingSince={thinkingSince} sendId={sendId} streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />;
   const queued = pending.map((msg) => <MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />);
   if (!streamBusy) return [...output, ...queued, reply];
-  const ownerAt = sendId === undefined || liveInput !== sendId ? -1 : pending.findIndex((msg) => msg.clientId === sendId);
+  const ownerAt = liveInput === undefined ? -1 : pending.findIndex((msg) => msg.clientId === liveInput);
   return ownerAt < 0 ? [...output, reply, ...queued] : [...output, queued[ownerAt]!, reply, ...queued.filter((_, i) => i !== ownerAt)];
 });
 

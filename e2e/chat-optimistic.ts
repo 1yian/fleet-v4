@@ -13,12 +13,13 @@ import { installFauxE2eProviders } from "./fauxModels.ts";
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-optimistic-")), shots = process.argv[2];
 const first = "Check the release checklist", steer = "Include the mobile release", failure = "Keep this unsuccessful draft", unrouted = "Send while no model is routable";
 const answer = "The mobile release is ready.", cardNote = "Add these details to the card";
-const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", heldSteer = "Also check the docs", heldSteerAnswer = "The docs are checked.", afterBusyAnswer = "The desktop release is added.", busyReply = "The rollout notes are audited.", idleSecond = "And the mobile release too", idleSecondAnswer = "The mobile release is added.";
-const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>(), heldToolStarted = Promise.withResolvers<void>(), heldToolRelease = Promise.withResolvers<void>();
+const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", heldSteer = "Also check the docs", heldSteerAnswer = "The docs are checked.", afterBusyAnswer = "The desktop release is added.", busyReply = "The rollout notes are audited.", idleSecond = "And the mobile release too", rapidFirst = "Check the changelog", rapidFirstAnswer = "The changelog is checked.", rapidSecond = "Check the license", rapidSecondAnswer = "The license is checked.", idleSecondAnswer = "The mobile release is added.";
+const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>(), heldToolStarted = Promise.withResolvers<void>(), rapidToolStarted = Promise.withResolvers<void>(), rapidToolRelease = Promise.withResolvers<void>(), heldToolRelease = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { toolStarted.resolve(); await toolRelease.promise; return new Response("OK"); } });
 const lateGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { lateToolStarted.resolve(); await lateToolRelease.promise; return new Response("OK"); } });
 const otherGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { otherToolStarted.resolve(); await otherToolRelease.promise; return new Response("OK"); } });
 const heldGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { heldToolStarted.resolve(); await heldToolRelease.promise; return new Response("OK"); } });
+const rapidGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { rapidToolStarted.resolve(); await rapidToolRelease.promise; return new Response("OK"); } });
 const busyGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { busyToolStarted.resolve(); await busyToolRelease.promise; return new Response("OK"); } });
 new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
 const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
@@ -30,6 +31,8 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
     if (text.startsWith(heldSteer)) return fauxAssistantMessage(heldSteerAnswer);
     if (text.startsWith(heldPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${heldGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(heldAnswer);
     if (text.startsWith(busyStart)) return fauxAssistantMessage(busyReply);
+    if (text.startsWith(rapidFirst)) return fauxAssistantMessage(rapidFirstAnswer);
+    if (text.startsWith(rapidSecond)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${rapidGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(rapidSecondAnswer);
     if (text.startsWith(idleSecond)) return fauxAssistantMessage(idleSecondAnswer);
     if (text.startsWith(afterBusy)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${lateGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(afterBusyAnswer);
   },
@@ -321,6 +324,29 @@ try {
   assert.equal(await wakeOnly.locator(":scope > button").getAttribute("aria-expanded"), "false", "a background-only wake drawer never inherits a send's open choice");
   await single(bubble(afterBusy));
 
+  const rapidGates = await delayPosts(page, matePath, 2), rapidA = rapidGates[0]!, rapidB = rapidGates[1]!;
+  await page.evaluate(() => { (window as typeof window & { holdRows?: boolean }).holdRows = true; });
+  await composer.fill(rapidFirst);
+  await composer.press("Enter");
+  await reached(rapidA.intercepted, "the first rapid send request");
+  await composer.fill(rapidSecond);
+  await composer.press("Enter");
+  await reached(rapidB.intercepted, "the second rapid send request");
+  rapidB.release();
+  await reached(rapidToolStarted.promise, "the second rapid send's tool gate");
+  await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${rapidGate.port}`, "u")).first().waitFor();
+  assert(await page.evaluate(([earlier, later]) => {
+    const chat = document.querySelector(".fleet-chat")!, bubble = (text: string) => [...chat.querySelectorAll(".fleet-user-message")].find((node) => node.textContent?.includes(text)), live = chat.querySelector('[data-activity-drawer="live"]');
+    const before = (a?: Node | null, b?: Node | null) => !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return before(bubble(later!), live) && before(live, bubble(earlier!));
+  }, [rapidFirst, rapidSecond]), "a later send that the server started first stays above its live reply, with the still-unsent earlier send below");
+  rapidToolRelease.resolve();
+  await page.evaluate(() => (window as typeof window & { releaseRows: () => void }).releaseRows());
+  rapidA.release();
+  await page.getByText(rapidSecondAnswer, { exact: true }).waitFor();
+  await page.getByText(rapidFirstAnswer, { exact: true }).waitFor();
+  await thinking.waitFor({ state: "hidden" });
+
   const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();
   await openCard();
   const cardComposer = page.getByRole("textbox", { name: `Message ${card.id}` });
@@ -350,6 +376,7 @@ try {
   busyToolRelease.resolve();
   lateToolRelease.resolve();
   otherToolRelease.resolve();
+  rapidToolRelease.resolve();
   heldToolRelease.resolve();
   releaseSnapshot.resolve();
   releaseResync.resolve();
@@ -359,6 +386,7 @@ try {
   lateGate.stop(true);
   otherGate.stop(true);
   heldGate.stop(true);
+  rapidGate.stop(true);
   server.stop(true);
   await runtime.stop();
   runtime.cards.close();
