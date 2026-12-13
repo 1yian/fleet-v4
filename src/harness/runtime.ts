@@ -1165,7 +1165,7 @@ export class FleetRuntime {
       if (this.stopped) throw error;
       const tools = [...liveTools.values()].map((t) => (t.status === "running" ? { ...t, status: "error" as const } : t));
       const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, turnContent = activity.blocks(tools, { text: diagnostic }), hasVisual = turnContent?.some((b) => b.type === "visual");
-      this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: hasVisual ? "assistant" : "system", text: hasVisual ? turnTranscript(turnContent) : diagnostic, ts: Date.now(), turnContent, activity: stream.finish(), tools });
+      this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: hasVisual ? "assistant" : "system", text: hasVisual ? turnTranscript(turnContent) : diagnostic, ts: Date.now(), turnContent, tools });
       throw error;
     } finally {
       this.captainInboxes.delete(mateId); this.visualSink.delete(convKey); detachActivity?.(); this.activeTurnTools.delete(convKey);

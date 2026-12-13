@@ -82,7 +82,7 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
       <div className="flex items-center gap-2 min-w-0">{tool.status === "running" ? <StatusDot tone="brand" pulse /> : tool.name === "bash" ? <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" /> : <Wrench className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />}<ShimmerText active={tool.status === "running"} className="font-mono text-[12.5px] text-[var(--text-primary)] truncate">{tool.summary || tool.name}</ShimmerText></div>
       <div className="flex items-center gap-2 shrink-0">{tool.durationMs !== undefined && <span className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums">{fmtDur(tool.durationMs)}</span>}{tool.status !== "running" && <StatusDot tone={tool.status === "error" ? "danger" : "ok"} />}{hasDetails && <Chevron open={expanded} className="text-[var(--text-muted)]" />}</div>
     </button>
-    {hasDetails && <Collapsible open={expanded}>{expanded && <ToolDetails tool={tool} />}</Collapsible>}
+    {hasDetails && <Collapsible open={expanded}><div className={expanded ? undefined : "invisible"}><ToolDetails tool={tool} /></div></Collapsible>}
   </div>;
 }
 
@@ -180,7 +180,7 @@ function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTo
       })}
       {hasDetails && <button type="button" className="fleet-press shrink-0 rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer" aria-expanded={open} aria-label="Fleet command details" title="Fleet command details" onClick={() => setOpen(!open)}><Chevron open={open} /></button>}
     </div>
-    <Collapsible open={open}>{hasDetails && open && <div className="mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)]"><ToolDetails tool={tool} /></div>}</Collapsible>
+    {hasDetails && <Collapsible open={open}><div className={`mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)] ${open ? "" : "invisible"}`}><ToolDetails tool={tool} /></div></Collapsible>}
   </div>;
 }
 

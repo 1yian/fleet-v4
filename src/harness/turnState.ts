@@ -20,12 +20,21 @@ export type ChatActivityBlock =
   | { readonly type: "thinking"; readonly text: string }
   | { readonly type: "tool"; readonly callId: string };
 
-function activityFrom(msg: AssistantMessage | undefined, clean: (text: string) => string): ChatActivityBlock[] {
+function activityFrom(msg: AssistantMessage | undefined): ChatActivityBlock[] {
   return msg?.content.flatMap<ChatActivityBlock>((b) => {
-    if (b.type === "thinking" && b.thinking.trim()) return [{ type: "thinking", text: clean(b.thinking) }];
+    if (b.type === "thinking" && b.thinking.trim()) return [{ type: "thinking", text: b.thinking }];
     if (b.type === "toolCall") return [{ type: "tool", callId: b.id }];
     return [];
   }) ?? [];
+}
+
+function scrubActivity(blocks: ChatActivityBlock[], clean: (text: string) => string): ChatActivityBlock[] {
+  const sep = "\u0000", thoughts = blocks.flatMap((b) => (b.type === "thinking" ? [b.text] : []));
+  if (!thoughts.length) return blocks;
+  const cleaned = clean(thoughts.join(sep)).split(sep);
+  let next = 0;
+  if (cleaned.length === thoughts.length) return blocks.map<ChatActivityBlock>((b) => (b.type === "thinking" ? { type: "thinking", text: cleaned[next++]! } : b));
+  return blocks.flatMap<ChatActivityBlock>((b) => (b.type !== "thinking" ? [b] : next++ ? [] : [{ type: "thinking", text: cleaned.join("\n\n") }]));
 }
 
 export function generationSnapshot(view: ConversationView) {
@@ -42,7 +51,7 @@ export class ChatTurnStream {
   private record(entry: EntryRecord) {
     const msg = entry.model?.[0];
     if (AssistantEntry.is(entry) && msg?.role === "assistant") {
-      this.rounds.set(entry.id, activityFrom(msg, this.clean));
+      this.rounds.set(entry.id, activityFrom(msg));
       this.partial = [];
       this.stickyPartialText = msg.content.some((b) => b.type === "toolCall") ? "" : textFrom(msg);
     }
@@ -50,13 +59,13 @@ export class ChatTurnStream {
   update(view: ConversationView) {
     for (const entry of view.entries) if (entry.id > this.lastEntry) { this.record(entry); this.lastEntry = entry.id; }
     const snap = generationSnapshot(view);
-    if (snap.hasGeneration) this.partial = activityFrom(snap.msg, this.clean);
+    if (snap.hasGeneration) this.partial = activityFrom(snap.msg);
     if (snap.partialText) this.stickyPartialText = snap.partialText; else if (snap.hasGeneration && snap.thinkingActive) this.stickyPartialText = "";
     return { partialText: snap.partialText || (!snap.hasGeneration ? this.stickyPartialText : ""), activity: this.finish(), thinkingActive: snap.thinkingActive };
   }
   finish(answer?: EntryRecord) {
     if (answer) this.record(answer);
-    return [...this.rounds.values(), this.partial].flat();
+    return scrubActivity([...this.rounds.values(), this.partial].flat(), this.clean);
   }
 }
 
@@ -272,7 +281,7 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
     publish({
       ...owner, reset, earlier: view.before ?? null, serverTime: Date.now(), messages,
       stream: {
-        mateId: `card:${owner.cardId}`, busy, partialText: clean(snap.partialText), activity: activityFrom(snap.msg, clean), thinkingActive: snap.thinkingActive, startedAt,
+        mateId: `card:${owner.cardId}`, busy, partialText: clean(snap.partialText), activity: scrubActivity(activityFrom(snap.msg), clean), thinkingActive: snap.thinkingActive, startedAt,
         activeTools,
       },
     });
