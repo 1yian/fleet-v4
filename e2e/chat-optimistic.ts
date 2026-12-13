@@ -402,8 +402,9 @@ try {
     const chat = document.querySelector(".fleet-chat")!, bubble = (text: string) => [...chat.querySelectorAll(".fleet-user-message")].find((node) => node.textContent?.includes(text));
     const reply = [...chat.querySelectorAll<HTMLElement>("*")].find((node) => node.childElementCount === 0 && node.textContent === answer && node.checkVisibility({ visibilityProperty: true }));
     const before = (a?: Node | null, b?: Node | null) => !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-    return before(bubble(first!), bubble(second!)) && before(bubble(second!), reply);
-  }, [seg1, seg2, seg2Answer]), "each unconfirmed prompt stays above the output of its own segment");
+    const firstTrace = [...chat.querySelectorAll<HTMLElement>('[data-activity-drawer="history"]')].some((drawer) => before(bubble(first!), drawer) && before(drawer, bubble(second!)));
+    return firstTrace && before(bubble(first!), bubble(second!)) && before(bubble(second!), reply);
+  }, [seg1, seg2, seg2Answer]), "each unconfirmed prompt stays above the output of its own segment, including the first segment's tool trace");
   await page.unroute(isHistory, offlineHistory);
   await page.evaluate(() => (window as typeof window & { releaseRows: () => void }).releaseRows());
   await thinking.waitFor({ state: "hidden" });
