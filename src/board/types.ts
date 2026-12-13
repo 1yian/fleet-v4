@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { SECRET_NAME_RE } from "../security/secretStore.ts";
 
-export interface LiveBusEvent { readonly type: string; readonly ts: number; readonly data: Record<string, unknown>; }
+export interface LiveBusEvent { readonly type: string; readonly seq: number; readonly ts: number; readonly data: Record<string, unknown>; }
 type BusListener = (event: LiveBusEvent) => void;
 export class EventBus {
-  private readonly listeners = new Set<BusListener>(); private readonly ring: LiveBusEvent[] = [];
+  private readonly listeners = new Set<BusListener>(); private readonly ring: LiveBusEvent[] = []; private counter = 0;
+  get seq() { return this.counter; }
   publish(type: string, data: Record<string, unknown>): LiveBusEvent {
-    const event: LiveBusEvent = { type, ts: Date.now(), data }; this.ring.push(event);
+    const event: LiveBusEvent = { type, seq: ++this.counter, ts: Date.now(), data }; this.ring.push(event);
     if (this.ring.length > 150) this.ring.splice(0, this.ring.length - 150);
     for (const listener of this.listeners) try { listener(event); } catch {}
     return event;

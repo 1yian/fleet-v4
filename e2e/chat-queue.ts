@@ -131,6 +131,7 @@ try {
       assert.deepEqual(inputs.map((m) => m.text), [first, ...queuedNotes]);
       assert(inputs.every((m) => !m.delivery), `${busyName}: every input placed`);
       if (outcome === "stop") {
+        assert(inputs.every((m) => !m.awaitingReply), `${busyName}: Stop settles every placed input's reply obligation`);
         assert.deepEqual(failures, mode === "steer" ? ["Mate reply not delivered (aborted)."] : [], `${busyName}: Stop adds no diagnostic for queued inputs`);
         assert.equal(turns() - before, 1, `${busyName}: only the initial turn is counted`);
       } else {

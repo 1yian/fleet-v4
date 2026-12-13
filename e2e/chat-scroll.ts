@@ -50,14 +50,21 @@ try {
   for (const engine of engines) {
     const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1" } : {});
     try {
-      for (const viewport of [{ width: 1280, height: 768 }, { width: 390, height: 844 }]) {
-        const label = `${engine.name()}-${viewport.width}`;
+      for (const { viewport, fallback } of [{ viewport: { width: 1280, height: 768 }, fallback: false }, { viewport: { width: 1280, height: 768 }, fallback: true }, { viewport: { width: 390, height: 844 }, fallback: false }]) {
+        const label = `${engine.name()}-${viewport.width}${fallback ? "-script-sizing" : ""}`;
         const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: "dark" });
+        if (fallback) {
+          await page.addInitScript(() => {
+            const supports = CSS.supports.bind(CSS);
+            CSS.supports = ((...args: [string, string?]) => args[0] === "field-sizing" ? false : supports(...(args as [string, string]))) as typeof CSS.supports;
+          });
+        }
         page.setDefaultTimeout(5000);
         const errors: string[] = [];
         page.on("pageerror", (err) => errors.push(err.message));
         const initial = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/chats/${mate}` && r.ok());
         await page.goto(url);
+        if (fallback) await page.addStyleTag({ content: "textarea { field-sizing: fixed !important; }" });
         assert.equal((await (await initial).json()).hasEarlier, true);
         const inlineDecision = page.locator(".fleet-inline-decision").getByRole("article", { name: title });
         await inlineDecision.getByText("Roll out once the checks pass.").waitFor();
@@ -92,7 +99,10 @@ try {
         await page.mouse.wheel(0, -430);
         await jump.waitFor();
         await assertStableTranscript();
-        assert((await position()).gap >= 400, `${label}: upward scroll should leave the bottom`);
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          return el.scrollHeight - el.clientHeight - el.scrollTop >= 400;
+        }, selector).catch(async () => assert.fail(`${label}: upward wheel should leave the bottom by at least 400px; reached ${(await position()).gap}px`));
         await page.mouse.wheel(0, 1000);
         await atBottom();
         await assertStableTranscript();
@@ -116,13 +126,88 @@ try {
         await Promise.all(watched.map((handle) => handle.dispose()));
         if (shots) await page.screenshot({ path: join(shots, `${label}-bottom.png`) });
 
+        const atBoundary = async () => {
+          await page.waitForFunction((selector) => {
+            const el = document.querySelector(selector)!;
+            return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2;
+          }, selector);
+          assert.equal(await jump.count(), 0, `${label}: jump to latest should stay hidden while following`);
+        };
         const growingReply = Array.from({ length: 12 }, (_, i) => `Streaming release detail ${i + 1}`).join("\n");
+        const largeReply = Array.from({ length: 40 }, (_, i) => `Live release update ${i + 1}`).join("\n");
+        stream(largeReply);
+        await page.getByText("Live release update 40").waitFor();
+        await atBoundary();
+        const oldBottom = await position();
+        stream("Shortened live reply");
+        await page.getByText("Shortened live reply", { exact: true }).waitFor();
+        await atBoundary();
+        assert(oldBottom.top - (await position()).top > 400, `${label}: shrink must clamp the former scroll position`);
+        stream(largeReply);
+        await page.getByText("Live release update 40").waitFor();
+        await atBoundary();
+        const composer = page.getByRole("textbox", { name: "Message First Mate" });
+        const singleLineHeight = (await composer.boundingBox())!.height;
+        await composer.fill(Array.from({ length: 7 }, (_, i) => `Draft line ${i + 1}`).join("\n"));
+        await page.waitForFunction((height) => document.querySelector(".fleet-composer textarea")!.getBoundingClientRect().height > height + 100, singleLineHeight);
+        await atBoundary();
+        await composer.fill(Array.from({ length: 7 }, (_, i) => `Edited draft line ${i + 1}`).join("\n"));
+        await atBoundary();
+        await composer.fill("");
+        await atBoundary();
+        await scroller.evaluate((el) => {
+          document.querySelector(".fleet-composer textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true }));
+          el.scrollTop -= 300;
+        });
+        await jump.waitFor();
+        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+        assert((await position()).gap >= 250, `${label}: a real upward scroll in the same frame as composer input must release follow`);
+        await jump.press("Enter");
+        await atBoundary();
+        const settled = { id: "settled-scroll", mateId: mate, role: "assistant" as const, text: "Settled reply after the larger live stream.", ts: ts + 12 };
+        runtime.bus.publish("chat.message", { message: settled });
+        runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: false, partialText: "", partialThinking: "", activeTools: [] } });
+        await page.getByText(settled.text, { exact: true }).waitFor();
+        await page.getByText("Live release update 40").waitFor({ state: "detached" });
+        await atBoundary();
+        if (shots) await page.screenshot({ path: join(shots, `${label}-settled.png`) });
+        stream(largeReply);
+        await page.getByText("Live release update 40").waitFor();
+        await atBoundary();
+        await pointAtTranscript();
+        await page.mouse.wheel(0, -300);
+        await jump.waitFor();
+        stream("Shortened below the reading position");
+        await page.getByText("Shortened below the reading position", { exact: true }).waitFor();
+        await atBoundary();
+        stream(largeReply);
+        await page.getByText("Live release update 40").waitFor();
+        await atBoundary();
+        const resizeContent = (action: "add" | "remove") => scroller.evaluate(async (el, step) => {
+          const content = el.firstElementChild!;
+          const holder = window as typeof window & { spacer?: HTMLElement };
+          if (step === "add") {
+            holder.spacer = document.createElement("div");
+            holder.spacer.style.height = "1200px";
+            content.append(holder.spacer);
+            return;
+          }
+          holder.spacer!.remove();
+          await new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+          holder.spacer = document.createElement("div");
+          holder.spacer.style.height = "1200px";
+          content.append(holder.spacer);
+        }, action);
+        await resizeContent("add");
+        await atBoundary();
+        await resizeContent("remove");
+        await atBoundary();
+        await page.evaluate(() => (window as typeof window & { spacer?: HTMLElement }).spacer?.remove());
+        await atBoundary();
         stream(growingReply);
         await page.getByText("Streaming release detail 12").waitFor();
-        await page.waitForFunction((selector) => {
-          const el = document.querySelector(selector)!;
-          return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2;
-        }, selector);
+        await atBoundary();
         await pointAtTranscript();
         await page.mouse.wheel(0, -420);
         await jump.waitFor();
@@ -131,7 +216,25 @@ try {
         await page.getByText("New detail below the reading position").waitFor();
         assert(Math.abs((await position()).top - reading) <= 2, `${label}: streaming should not pull the reader away from older content`);
         await jump.press("Enter");
-        await atBottom();
+        await atBoundary();
+
+        const older = await scroller.evaluateHandle((el) => {
+          const room = el.getBoundingClientRect();
+          return [...el.querySelectorAll<HTMLElement>("button")].find((button) => {
+            const offset = button.getBoundingClientRect().top - room.top + el.scrollTop;
+            return offset > 600 && el.scrollHeight - offset > el.clientHeight * 2;
+          }) ?? null;
+        });
+        assert(older.asElement(), `${label}: the transcript should have an older focusable control`);
+        await older.evaluate((button) => (button as HTMLElement).focus());
+        await jump.waitFor();
+        const focusedAt = (await position()).top;
+        stream(`${growingReply}\nDetail after keyboard focus moved up`);
+        await page.getByText("Detail after keyboard focus moved up").waitFor();
+        assert(Math.abs((await position()).top - focusedAt) <= 2, `${label}: focusing an older control must release bottom follow`);
+        await older.dispose();
+        await jump.press("Enter");
+        await atBoundary();
 
         const isEarlier = (u: URL) => u.pathname === `/api/chats/${mate}` && u.searchParams.has("before");
         const releasePage = Promise.withResolvers<void>();
@@ -145,7 +248,7 @@ try {
         await page.getByText("Release note 1", { exact: true }).waitFor();
         assert(Math.abs((await anchor.boundingBox())!.y - anchorY) <= 2, `${label}: pagination should preserve the visible note position`);
         assert.deepEqual(errors, []);
-        console.log(`PASS ${label}: scroll past the table and focused jump without rerenders, reach latest, follow streaming, and preserve pagination position`);
+        console.log(`PASS ${label}: scroll past the table and jump, follow live resize and completion, respect upward scroll, and preserve pagination position`);
         await page.close();
       }
     } finally {

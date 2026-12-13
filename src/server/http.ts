@@ -189,7 +189,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       if (from) { const idx = history.findIndex((msg) => msg.id === from); if (idx >= 0) start = Math.min(start, idx); }
       const messages = history.slice(start, end);
       const { previousReplyTs, captainDecisions } = chatDecisions(runtime, history, start, end, id);
-      return json({ mateId: id, messages, captainDecisions, previousReplyTs, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
+      return json({ mateId: id, messages, captainDecisions, previousReplyTs, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), seq: runtime.bus.seq, stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
     }],
     ["GET", /^\/api\/chats\/([^/]+)\/messages\/receipt\/([0-9a-f]{32})$/u, ({ m }) => {
       const stored = runtime.getChatHistory(dec(m)).some((message) => message.clientId === m[2] && message.delivery !== "failed");

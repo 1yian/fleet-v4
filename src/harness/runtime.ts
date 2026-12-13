@@ -906,7 +906,16 @@ export class FleetRuntime {
   private async runMateTurn(mateId: string, msg: ChatMessage, resumeNote?: string): Promise<ChatMessage> {
     const inbox = new CaptainInbox(); this.captainInboxes.set(mateId, inbox);
     try { return await this.driveMateTurn(mateId, msg, inbox, resumeNote); }
-    catch (error) { inbox.fail(error); if (this.stopped && msg.role === "user") return this.getChatHistory(mateId).find((m) => m.id === `${msg.id}-resume`) ?? msg; throw error; }
+    catch (error) {
+      inbox.fail(error);
+      if (this.stopped && msg.role === "user") return this.getChatHistory(mateId).find((m) => m.id === `${msg.id}-resume`) ?? msg;
+      const saved = msg.role === "user" && !msg.cardReply ? this.getChatHistory(mateId).find((m) => m.id === msg.id) : undefined;
+      if (saved?.awaitingReply) {
+        if (!inbox.reported) this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: "system", text: `Mate reply not delivered: ${this.scrub(String(error))}`, ts: this.nextChatTs(mateId) });
+        this.appendChatMessage(mateId, { ...saved, awaitingReply: undefined, delivery: undefined });
+      }
+      throw error;
+    }
     finally { this.captainInboxes.delete(mateId); }
   }
 
@@ -1176,7 +1185,7 @@ export class FleetRuntime {
         const sub = await next.handle.catch(() => undefined); if (!sub) continue;
         const settled = await waitForMateInput(sub);
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
-        if (settled.status === "unanswered" && settled.reason === "aborted") { this.updateDelivery(mateId, next.id, "withdrawn"); continue; }
+        if (settled.status === "unanswered" && settled.reason === "aborted") { this.updateDelivery(mateId, next.id, "withdrawn"); ack(next.id); continue; }
         this.updateDelivery(mateId, next.id);
         if (!seen.has(completionKey(settled))) await finish(settled);
         ack(next.id);
@@ -1189,6 +1198,7 @@ export class FleetRuntime {
       const tools = [...liveTools.values()].map((t) => (t.status === "running" ? { ...t, status: "error" as const } : t));
       const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, turnContent = activity.blocks(tools, { text: diagnostic }), hasVisual = turnContent?.some((b) => b.type === "visual");
       this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: hasVisual ? "assistant" : "system", text: hasVisual ? turnTranscript(turnContent) : diagnostic, ts: Date.now(), turnContent, tools });
+      inbox.reported = true;
       throw error;
     } finally {
       this.captainInboxes.delete(mateId); this.visualSink.delete(convKey); detachActivity?.(); this.activeTurnTools.delete(convKey);
@@ -1995,7 +2005,7 @@ export class FleetRuntime {
   }
 
   private cardChatReceipt(cardId: string, clientId: string) {
-    return this.cards.listEntries(cardId).find((entry) => (entry.kind === "reply" || entry.kind === "decision") && entry.by === "captain" && entry.meta?.chatClientId === clientId);
+    return this.cards.listEntries(cardId).find((entry) => (entry.kind === "reply" || entry.kind === "decision") && entry.by === "captain" && entry.meta?.chatClientId === clientId && !entry.meta?.cardChatDelivery);
   }
 
   async hasCardChatReceipt(cardId: string, clientId: string): Promise<boolean> {
@@ -2007,15 +2017,16 @@ export class FleetRuntime {
   }
 
   private submitCardInput(conv: Conversation, content: string, whenIdle?: "reject", clientId?: string) {
-    return conv.submit({ type: "input", content, requestId: `captain-${clientId ?? crypto.randomUUID()}`, whenBusy: "steer", whenIdle }, BACKGROUND_CONTEXT);
+    const entry = clientId ? { kind: "fleet.card-input", data: { clientId } } : undefined;
+    return conv.submit({ type: "input", content, requestId: `captain-${clientId ?? crypto.randomUUID()}`, whenBusy: "steer", whenIdle, entry }, BACKGROUND_CONTEXT);
   }
 
-  private async trackCardInput(cardId: string, text: string, submission: Promise<Submission>, attachments?: Attachment[]) {
+  private async trackCardInput(cardId: string, text: string, submission: Promise<Submission>, attachments?: Attachment[], clientId?: string) {
     const admitted = await submission;
     const outcome = await waitForMateInput(admitted);
     if (outcome.type === "input" && outcome.status === "unanswered" && outcome.entry === undefined) {
       const delivery = outcome.reason === "aborted" ? "withdrawn" : "failed";
-      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: { cardChatDelivery: delivery, attachments } }, null);
+      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: { cardChatDelivery: delivery, attachments, chatClientId: clientId } }, null);
     }
   }
 
@@ -2040,7 +2051,7 @@ export class FleetRuntime {
       if (this.stopped || owner.stopping) throw new InvalidCardAction("The conversation is stopping. Retry in a moment.");
       return this.submitCardInput(conv, text, undefined, clientId);
     });
-    const settled = this.trackCardInput(cardId, text, submission, attachments).catch(() => {}).finally(() => {
+    const settled = this.trackCardInput(cardId, text, submission, attachments, clientId).catch(() => {}).finally(() => {
       this.backgroundTicks.delete(settled);
       if (--owner.pending === 0 && !owner.stopping) this.cardChatTurns.delete(convId);
     });
@@ -2060,7 +2071,7 @@ export class FleetRuntime {
     }
   }
 
-  async sendCardMessage(cardId: string, rawText: string, attachments: Attachment[], clientId?: string): Promise<{ readonly card: Card }> {
+  async sendCardMessage(cardId: string, rawText: string, attachments: Attachment[], clientId?: string): Promise<{ readonly card: Card; readonly turn: boolean }> {
     if (this.stopped || this.draining) throw new InvalidCardAction("Fleet is restarting. Retry after reconnecting.");
     const card = this.cards.get(cardId);
     if (!card) throw new InvalidCardAction("Card not found");
@@ -2068,6 +2079,7 @@ export class FleetRuntime {
     const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
     const isWorkerCard = Boolean(card.project && (card.state === "queued" || card.state === "running" || card.state === "watching" || card.attempts > 0 || card.conversationId !== null || card.kindSource !== "mate:emit")), closed = card.state === "done" || card.state === "canceled";
+    let turn = true;
     if (this.activeWorkers.has(cardId) || card.state === "running") {
       const submit = this.activeWorkerInputs.get(cardId);
       if (!submit) throw new InvalidCardAction("The worker is transitioning. Retry in a moment.");
@@ -2075,6 +2087,7 @@ export class FleetRuntime {
     } else if (card.conversationId && (closed || !isWorkerCard)) {
       await this.sendCardFollowUp(cardId, card.conversationId, text, attachments, clientId);
     } else {
+      turn = false;
       const forWorker = isWorkerCard && !closed;
       this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: forWorker || attachments?.length || clientId ? { attachments, chatClientId: clientId, ...(forWorker ? { cardChat: true } : {}) } : null }, forWorker ? null : undefined);
       if (forWorker && !this.cards.unmetNeeds(card.needs).length) {
@@ -2083,11 +2096,11 @@ export class FleetRuntime {
         if (stopped) this.cards.queue(cardId, { resetAttempts: true, holder: "worker" });
         if (stopped || card.state === "queued") {
           const claimed = this.cards.claimCard(cardId);
-          if (claimed) void this.runWorkerCard(claimed);
+          if (claimed) { turn = true; void this.runWorkerCard(claimed); }
         }
       }
     }
-    return { card: this.cards.get(cardId) ?? card };
+    return { card: this.cards.get(cardId) ?? card, turn };
   }
 
   async stopCardWorker(cardId: string): Promise<void> {
@@ -2440,7 +2453,7 @@ export class FleetRuntime {
           if (!stillRunning() || this.activeWorkerInputs.get(card.id) !== submit) throw new InvalidCardAction("The worker is transitioning. Retry in a moment.");
           renew(WORKER_ACTIVE_LEASE_MS, true);
           const submission = this.submitCardInput(conv, input, "reject", clientId);
-          const finished = this.trackCardInput(card.id, text, submission, attachments).catch(() => {}).finally(() => steering.delete(finished));
+          const finished = this.trackCardInput(card.id, text, submission, attachments, clientId).catch(() => {}).finally(() => steering.delete(finished));
           steering.add(finished);
           await submission;
         };

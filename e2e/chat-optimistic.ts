@@ -1,0 +1,216 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { chromium, type Locator, type Page } from "playwright";
+import { createFleetInstance } from "../src/cli.ts";
+import { ConfigStore } from "../src/config/store.ts";
+import { startFleetHttpServer } from "../src/server/http.ts";
+import { findChromeBinary } from "./cdp.ts";
+import { installFauxE2eProviders } from "./fauxModels.ts";
+
+const home = mkdtempSync(join(tmpdir(), "fleet-chat-optimistic-")), shots = process.argv[2];
+const first = "Check the release checklist", steer = "Include the mobile release", failure = "Keep this unsuccessful draft", unrouted = "Send while no model is routable";
+const answer = "The mobile release is ready.", cardNote = "Add these details to the card";
+const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", afterBusyAnswer = "The desktop release is added.";
+const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>();
+const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { toolStarted.resolve(); await toolRelease.promise; return new Response("OK"); } });
+const busyGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { busyToolStarted.resolve(); await busyToolRelease.promise; return new Response("OK"); } });
+new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
+const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
+  scenario(text, round) {
+    if (text.startsWith(first) && round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
+    if (text.startsWith(steer)) return fauxAssistantMessage(answer);
+    if (text.startsWith(busyStart) && round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${busyGate.url.href}` })], { stopReason: "toolUse" });
+    if (text.startsWith(afterBusy)) return fauxAssistantMessage(afterBusyAnswer);
+  },
+}) });
+const card = runtime.cards.create({ mate: "firstmate", title: "Track the release", body: "Audit the rollout", state: "held", holder: "firstmate" });
+const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: resolve("web/dist") });
+const url = `http://127.0.0.1:${server.port}`;
+const matePath = "/api/chats/firstmate/messages", cardPath = `/api/cards/${card.id}/messages`;
+const browser = await chromium.launch({ executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1" });
+const reached = <T>(gate: Promise<T>, label: string) => Promise.race([gate, new Promise<never>((_, reject) => AbortSignal.timeout(5000).addEventListener("abort", () => reject(new Error(`Timed out waiting for ${label}`))))]);
+const frames = (page: Page) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+const single = async (bubble: Locator) => { await bubble.waitFor(); assert.equal(await bubble.count(), 1); };
+const delayPost = async (page: Page, path: string, reject = false) => {
+  const intercepted = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  await page.route((u) => u.pathname === path, async (route) => {
+    intercepted.resolve();
+    await release.promise;
+    if (reject) await route.fulfill({ status: 422, json: { error: "Rejected by test server" } });
+    else await route.continue();
+  }, { times: 1 });
+  return { intercepted: intercepted.promise, release: release.resolve };
+};
+const attach = async (page: Page, name: string) => {
+  await page.locator('.fleet-composer input[type="file"]').setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("Release notes") });
+  await page.getByRole("button", { name: `Remove ${name}` }).waitFor();
+};
+try {
+  if (shots) mkdirSync(shots, { recursive: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const composer = page.getByRole("textbox", { name: "Message First Mate" }), thinking = page.getByRole("button", { name: /^Thinking(?: ·|$)/u });
+  const bubble = (text: string) => page.locator(".fleet-user-message").filter({ hasText: text });
+  await page.exposeFunction("holdChatSnapshot", async (index: number) => { if (index === 1) { initialSnapshot.resolve(); await releaseSnapshot.promise; } else { resyncSnapshot.resolve(); await releaseResync.promise; } });
+  await page.addInitScript((marker) => {
+    const fetchFromServer = window.fetch;
+    let chatFetches = 0;
+    window.fetch = (async (url: Parameters<typeof fetch>[0], options?: RequestInit) => {
+      const index = typeof url === "string" && url.startsWith("/api/chats/firstmate?") ? ++chatFetches : 0;
+      const response = await fetchFromServer(url, options);
+      if (index >= 1 && index <= 2) {
+        await (window as typeof window & { holdChatSnapshot: (index: number) => Promise<void> }).holdChatSnapshot(index);
+        if (index !== 1) return response;
+        const body = await response.json() as { messages: unknown[] };
+        body.messages = [{ id: "archived-note", mateId: "firstmate", role: "assistant", text: marker, ts: Date.now() - 60_000 }, ...body.messages];
+        return new Response(JSON.stringify(body), { status: response.status, headers: { "Content-Type": "application/json" } });
+      }
+      return response;
+    }) as typeof fetch;
+  }, archived);
+  await page.goto(url);
+  await reached(initialSnapshot.promise, "the initial history request");
+  await reached(resyncSnapshot.promise, "the connection history resync");
+  await attach(page, "release.txt");
+  const firstPost = await delayPost(page, matePath);
+  await composer.fill(first);
+  await composer.press("Enter");
+  await reached(firstPost.intercepted, "the first send request");
+  await single(bubble(first));
+  await thinking.waitFor();
+  assert.equal(await composer.inputValue(), "");
+  const firstNode = await bubble(first).elementHandle();
+  await bubble(first).getByRole("link", { name: /release\.txt/u }).waitFor();
+  if (shots) await page.screenshot({ path: join(shots, "optimistic-thinking.png") });
+
+  firstPost.release();
+  await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+  await reached(toolStarted.promise, "the live tool gate");
+  const liveNote = { id: "live-note", mateId: "firstmate", role: "assistant" as const, text: liveText, ts: Date.now() };
+  runtime.getChatHistory("firstmate").push(liveNote);
+  runtime.bus.publish("chat.message", { mateId: "firstmate", message: liveNote });
+  await page.getByText(liveText, { exact: true }).waitFor();
+  assert.equal(await page.getByText(archived, { exact: true }).count(), 0, "the archived marker exists only in the held history response");
+  releaseSnapshot.resolve();
+  await page.getByText(archived, { exact: true }).waitFor();
+  assert.equal(await page.getByText(liveText, { exact: true }).count(), 1, "consuming an older history response must keep newer live messages");
+  await frames(page);
+  assert.equal(await firstNode?.evaluate((node) => node.isConnected), true, "an older history response must not remove the confirmed bubble");
+  assert.equal(await page.getByRole("button", { name: "Stop", exact: true }).count(), 1, "older history must not replace the active turn");
+  await single(bubble(first));
+
+  const steerPost = await delayPost(page, matePath);
+  await composer.fill(steer);
+  await composer.press("Enter");
+  await reached(steerPost.intercepted, "the steer request");
+  await single(bubble(steer));
+  assert.equal(await page.getByText("Steering · delivered at next step").count(), 0, "an unconfirmed send must not claim a delivery state");
+  const steerNode = await bubble(steer).elementHandle();
+  assert.equal(await page.getByRole("button", { name: "Remove", exact: true }).count(), 0);
+  const steerResponse = page.waitForResponse((r) => new URL(r.url()).pathname === matePath && r.ok());
+  steerPost.release();
+  await steerResponse;
+  await page.getByText("Steering · delivered at next step").waitFor();
+  await page.getByRole("button", { name: "Remove", exact: true }).waitFor();
+  assert.equal(await steerNode?.evaluate((node) => node.isConnected), true, "confirmed queued steer must reuse the original bubble");
+  await single(bubble(steer));
+  if (shots) {
+    await page.screenshot({ path: join(shots, "optimistic-steer.png") });
+  }
+  toolRelease.resolve();
+  await page.getByText(answer, { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+  await thinking.waitFor({ state: "hidden" });
+  await single(bubble(steer));
+  await single(bubble(first));
+
+  const failedPost = await delayPost(page, matePath, true);
+  await attach(page, "draft.txt");
+  await composer.fill(failure);
+  await composer.press("Enter");
+  await reached(failedPost.intercepted, "the rejected send request");
+  await single(bubble(failure));
+  await thinking.waitFor();
+  failedPost.release();
+  await page.getByRole("alert").filter({ hasText: "Message not sent. Your draft is ready to resend." }).waitFor();
+  await bubble(failure).waitFor({ state: "detached" });
+  await thinking.waitFor({ state: "hidden" });
+  assert.equal(await composer.inputValue(), failure);
+  await page.getByRole("button", { name: "Remove draft.txt" }).waitFor();
+  if (shots) await page.screenshot({ path: join(shots, "send-failed-draft-restored.png") });
+
+  const resolveModel = runtime.router.resolve.bind(runtime.router);
+  runtime.router.resolve = async () => null;
+  try {
+    await composer.fill(unrouted);
+    await composer.press("Enter");
+    await single(bubble(unrouted));
+    await thinking.waitFor({ state: "hidden" });
+    await frames(page);
+    await single(bubble(unrouted));
+    await page.getByText(/Mate reply not delivered: .*No authenticated LLM model available/u).waitFor();
+    assert.equal(await page.getByRole("alert").count(), 0, "a stored send whose model selection failed is not an unsent draft");
+  } finally {
+    runtime.router.resolve = resolveModel;
+  }
+
+  await composer.fill(busyStart);
+  await composer.press("Enter");
+  await reached(busyToolStarted.promise, "the second live tool gate");
+  await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+  const lateSteer = await delayPost(page, matePath);
+  await composer.fill(afterBusy);
+  await composer.press("Enter");
+  await reached(lateSteer.intercepted, "the late steer request");
+  await single(bubble(afterBusy));
+  busyToolRelease.resolve();
+  await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+  await thinking.waitFor();
+  await single(bubble(afterBusy));
+  lateSteer.release();
+  await page.getByText(afterBusyAnswer, { exact: true }).waitFor();
+  await thinking.waitFor({ state: "hidden" });
+  await single(bubble(afterBusy));
+
+  const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();
+  await openCard();
+  const cardComposer = page.getByRole("textbox", { name: `Message ${card.id}` });
+  await cardComposer.waitFor();
+  const cardPost = await delayPost(page, cardPath);
+  const cardToken = "ghp_0123456789abcdefghijABCDEFGHIJ";
+  await cardComposer.fill(`${cardNote} ${cardToken}`);
+  await cardComposer.press("Enter");
+  await reached(cardPost.intercepted, "the card send request");
+  await single(bubble(cardNote));
+  assert.equal(await bubble(cardNote).getByText(cardToken, { exact: false }).count(), 1, "the optimistic bubble shows the submitted text");
+  await thinking.waitFor();
+  const cardNode = await bubble(cardNote).elementHandle();
+  cardPost.release();
+  await thinking.waitFor({ state: "hidden" });
+  await bubble(cardNote).getByText("[REDACTED:GITHUB_TOKEN]", { exact: false }).waitFor();
+  assert.equal(await bubble(cardNote).getByText(cardToken, { exact: false }).count(), 0, "the confirmed bubble shows the server-scrubbed text");
+  await single(bubble(cardNote));
+  assert.equal(await cardNode?.evaluate((node) => node.isConnected), true, "confirmed card message must reuse the original bubble");
+  await page.reload();
+  await openCard();
+  await single(bubble(cardNote));
+  assert.deepEqual(errors, []);
+  console.log("PASS delayed idle send and Thinking, attachment reconciliation, delayed steer, failed send draft restore, and card send reconciliation");
+} finally {
+  toolRelease.resolve();
+  busyToolRelease.resolve();
+  releaseSnapshot.resolve();
+  releaseResync.resolve();
+  await browser.close();
+  gate.stop(true);
+  busyGate.stop(true);
+  server.stop(true);
+  await runtime.stop();
+  runtime.cards.close();
+  rmSync(home, { recursive: true, force: true });
+}
