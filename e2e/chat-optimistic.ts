@@ -259,9 +259,18 @@ try {
   heldToolRelease.resolve();
   await page.getByText(heldSteerAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
-  const wakeDrawer = page.locator('[data-activity-drawer="history"]').filter({ hasText: /^Thinking · 1 step\d/u });
-  await wakeDrawer.waitFor();
-  assert.equal(await wakeDrawer.locator(":scope > button").getAttribute("aria-expanded"), "false", "the history drawer holding the wake and the held turn stays closed after the turn settles");
+  const ownedDrawer = page.locator('[data-activity-drawer="history"]').filter({ hasText: /^Thinking · 1 step\d/u });
+  await ownedDrawer.waitFor();
+  assert.equal(await ownedDrawer.locator(":scope > button").getAttribute("aria-expanded"), "true", "the send's own tool trace stays open after the turn settles, even with a wake grouped beside it");
+  const quietWake = { id: "quiet-wake", mateId: "firstmate", role: "system" as const, text: "- Quiet housekeeping after the held turn", ts: Date.now() + 5, fleetWake: { status: "delivered" as const } };
+  const afterWake = { id: "after-wake", mateId: "firstmate", role: "user" as const, text: "Message after the quiet wake", ts: quietWake.ts + 1 };
+  for (const message of [quietWake, afterWake]) {
+    runtime.getChatHistory("firstmate").push(message);
+    runtime.bus.publish("chat.message", { mateId: "firstmate", message });
+  }
+  const wakeOnly = page.locator('[data-activity-drawer="history"]').filter({ hasText: /^Thinking\d/u });
+  await wakeOnly.waitFor();
+  assert.equal(await wakeOnly.locator(":scope > button").getAttribute("aria-expanded"), "false", "a background-only wake drawer never inherits a send's open choice");
   await single(bubble(afterBusy));
 
   const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();

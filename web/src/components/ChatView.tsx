@@ -119,7 +119,8 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
   background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; localClock?: boolean; thinkingActive?: boolean;
 } & FleetNav) {
   const choices = useContext(ActivityChoices), startedAt = trace?.startedAt, first = background[0];
-  const backgroundId = first?.fleetWake ? first.id : first?.startedAt ?? first?.id;
+  const owned = background.find((m) => !m.fleetWake && m.startedAt !== undefined);
+  const backgroundId = owned?.startedAt ?? (first?.fleetWake ? first.id : first?.startedAt ?? first?.id);
   const id = !trace ? backgroundId : live && trace.choiceId === undefined && startedAt !== undefined ? `local:${startedAt}` : trace.choiceId ?? startedAt ?? backgroundId;
   const [state, setState] = useState(() => id !== undefined && choices?.has(id) ? "open" : "initial");
   const open = state === "open";
@@ -424,7 +425,7 @@ export function ChatView(p: ChatProps) {
     loadingEarlier.current = true;
     void onEarlier(mateId).then(() => setFailedPage(undefined), () => setFailedPage({ load: onEarlier, head: historyHead })).finally(() => { loadingEarlier.current = false; });
   }, [hasEarlier, onEarlier, mateId, historyHead, earlierFailed]);
-  const { scrollRef, contentRef, scrollToBottom, settle, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
+  const { scrollRef, contentRef, scrollToBottom, settle, interrupt, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
   useEffect(() => {
     const vp = scrollRef.current, content = contentRef.current;
     if (!hasEarlier || !vp || !content) return;
@@ -460,7 +461,7 @@ export function ChatView(p: ChatProps) {
     }
   }, [busy, mateId, messages, optimistic, p.onSend, p.streamKey]);
   const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { scrollToBottom(); return submit(text, files); }, busy }} stopChat={stopChat} />;
-  return <ChatSubmit.Provider value={submit}><div {...attachmentEvents(draftComposer.upload)} onInputCapture={settle} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  return <ChatSubmit.Provider value={submit}><div {...attachmentEvents(draftComposer.upload)} onInputCapture={settle} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">

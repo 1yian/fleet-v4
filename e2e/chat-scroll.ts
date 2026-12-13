@@ -236,6 +236,28 @@ try {
         await jump.press("Enter");
         await atBoundary();
 
+        const reachable = await scroller.evaluateHandle((el) => {
+          const room = el.getBoundingClientRect();
+          return [...el.querySelectorAll<HTMLElement>("button")].find((button) => {
+            const offset = button.getBoundingClientRect().top - room.top + el.scrollTop;
+            return offset > 600 && el.scrollHeight - offset > el.clientHeight * 1.5;
+          }) ?? null;
+        });
+        assert(reachable.asElement(), `${label}: the transcript should still have an older focusable control`);
+        await reachable.evaluate((button) => {
+          document.querySelector(".fleet-composer textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
+          document.querySelector(".fleet-composer textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+          (button as HTMLElement).focus();
+        });
+        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+        assert(await reachable.evaluate((button, el) => {
+          const room = el.getBoundingClientRect(), box = button!.getBoundingClientRect();
+          return box.bottom > room.top && box.top < room.bottom;
+        }, (await scroller.elementHandle())!), `${label}: shift-tabbing into an older control in the frame after typing keeps it on screen`);
+        await reachable.dispose();
+        await jump.press("Enter");
+        await atBoundary();
+
         const isEarlier = (u: URL) => u.pathname === `/api/chats/${mate}` && u.searchParams.has("before");
         const releasePage = Promise.withResolvers<void>();
         await page.route(isEarlier, async (route) => { await releasePage.promise; await route.continue(); });

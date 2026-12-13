@@ -59,5 +59,6 @@ export function useChatScroll(empty: boolean, loadEarlier: () => void) {
     settling.current = true;
     requestAnimationFrame(() => { settling.current = false; });
   }, []);
-  return { scrollRef, contentRef, scrollToBottom, settle, scrolled, showScrollBottom, events };
+  const interrupt = useCallback(() => { settling.current = false; }, []);
+  return { scrollRef, contentRef, scrollToBottom, settle, interrupt, scrolled, showScrollBottom, events };
 }
