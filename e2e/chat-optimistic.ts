@@ -13,7 +13,7 @@ import { installFauxE2eProviders } from "./fauxModels.ts";
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-optimistic-")), shots = process.argv[2];
 const first = "Check the release checklist", steer = "Include the mobile release", failure = "Keep this unsuccessful draft", unrouted = "Send while no model is routable";
 const answer = "The mobile release is ready.", cardNote = "Add these details to the card";
-const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", heldSteer = "Also check the docs", heldSteerAnswer = "The docs are checked.", afterBusyAnswer = "The desktop release is added.";
+const liveText = "Live note published while history was stale", archived = "Archived release note from the older history snapshot", busyStart = "Audit the rollout notes", afterBusy = "Add the desktop release too", otherPrompt = "Prompt from another tab", otherAnswer = "Answered the other tab.", heldPrompt = "Held composer prompt", heldAnswer = "Answered the held prompt.", heldSteer = "Also check the docs", heldSteerAnswer = "The docs are checked.", afterBusyAnswer = "The desktop release is added.", idleSecond = "And the mobile release too", idleSecondAnswer = "The mobile release is added.";
 const initialSnapshot = Promise.withResolvers<void>(), releaseSnapshot = Promise.withResolvers<void>(), resyncSnapshot = Promise.withResolvers<void>(), releaseResync = Promise.withResolvers<void>(), toolStarted = Promise.withResolvers<void>(), toolRelease = Promise.withResolvers<void>(), busyToolStarted = Promise.withResolvers<void>(), busyToolRelease = Promise.withResolvers<void>(), lateToolStarted = Promise.withResolvers<void>(), lateToolRelease = Promise.withResolvers<void>(), otherToolStarted = Promise.withResolvers<void>(), otherToolRelease = Promise.withResolvers<void>(), heldToolStarted = Promise.withResolvers<void>(), heldToolRelease = Promise.withResolvers<void>();
 const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { toolStarted.resolve(); await toolRelease.promise; return new Response("OK"); } });
 const lateGate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { lateToolStarted.resolve(); await lateToolRelease.promise; return new Response("OK"); } });
@@ -29,6 +29,7 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
     if (text.startsWith(otherPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${otherGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(otherAnswer);
     if (text.startsWith(heldSteer)) return fauxAssistantMessage(heldSteerAnswer);
     if (text.startsWith(heldPrompt)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${heldGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(heldAnswer);
+    if (text.startsWith(idleSecond)) return fauxAssistantMessage(idleSecondAnswer);
     if (text.startsWith(afterBusy)) return round === 0 ? fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${lateGate.url.href}` })], { stopReason: "toolUse" }) : fauxAssistantMessage(afterBusyAnswer);
   },
 }) });
@@ -40,6 +41,18 @@ const browser = await chromium.launch({ executablePath: findChromeBinary(), chro
 const reached = <T>(gate: Promise<T>, label: string) => Promise.race([gate, new Promise<never>((_, reject) => AbortSignal.timeout(5000).addEventListener("abort", () => reject(new Error(`Timed out waiting for ${label}`))))]);
 const frames = (page: Page) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 const single = async (bubble: Locator) => { await bubble.waitFor(); assert.equal(await bubble.count(), 1); };
+const delayPosts = async (page: Page, path: string, count: number) => {
+  const gates = Array.from({ length: count }, () => ({ intercepted: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }));
+  let next = 0;
+  await page.route((u) => u.pathname === path, async (route) => {
+    const gate = gates[next++];
+    if (!gate) { await route.continue(); return; }
+    gate.intercepted.resolve();
+    await gate.release.promise;
+    await route.continue();
+  });
+  return gates.map((gate) => ({ intercepted: gate.intercepted.promise, release: gate.release.resolve }));
+};
 const delayPost = async (page: Page, path: string, reject = false) => {
   const intercepted = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   await page.route((u) => u.pathname === path, async (route) => {
@@ -118,6 +131,16 @@ try {
   await page.locator('[data-activity-drawer="live"]').getByText(new RegExp(`:${gate.port}`, "u")).first().waitFor();
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).waitFor();
   assert((await seconds()) >= firstElapsed, "the live frame keeps the optimistic Thinking timer");
+  const ackedDrawer = await drawerButton.elementHandle();
+  const firstHistory = runtime.getChatHistory("firstmate"), firstRow = firstHistory.findIndex((row) => row.role === "user" && row.text.startsWith(first));
+  const acknowledged = { ...firstHistory[firstRow]!, awaitingReply: undefined };
+  firstHistory[firstRow] = acknowledged;
+  runtime.bus.publish("chat.message", { mateId: "firstmate", message: acknowledged });
+  await frames(page);
+  await frames(page);
+  assert.equal(await ackedDrawer?.evaluate((node) => node.isConnected), true, "acknowledging the send while its stream is still busy keeps the same live drawer");
+  assert((await seconds()) >= firstElapsed, "acknowledging the send while its stream is still busy keeps the Thinking clock");
+  assert.equal(await page.getByRole("button", { name: "Stop", exact: true }).count(), 1, "the turn is still running after the acknowledgement");
   const liveNote = { id: "live-note", mateId: "firstmate", role: "assistant" as const, text: liveText, ts: Date.now() };
   runtime.getChatHistory("firstmate").push(liveNote);
   runtime.bus.publish("chat.message", { mateId: "firstmate", message: liveNote });
@@ -190,7 +213,7 @@ try {
   await composer.press("Enter");
   await reached(busyToolStarted.promise, "the second live tool gate");
   await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
-  const lateSteer = await delayPost(page, matePath);
+  const lateGates = await delayPosts(page, matePath, 2), lateSteer = lateGates[0]!, secondPost = lateGates[1]!;
   await composer.fill(afterBusy);
   await composer.press("Enter");
   await reached(lateSteer.intercepted, "the late steer request");
@@ -200,6 +223,17 @@ try {
   await thinking.waitFor();
   await single(bubble(afterBusy));
   assert((await bubble(afterBusy).boundingBox())!.y < (await thinking.boundingBox())!.y, "Thinking for a send appears after that send");
+  await composer.fill(idleSecond);
+  await composer.press("Enter");
+  await reached(secondPost.intercepted, "the second idle send request");
+  await single(bubble(idleSecond));
+  const inOrder = await page.evaluate(([first, second]) => {
+    const nodes = [...document.querySelectorAll<HTMLElement>(".fleet-user-message, [data-activity-drawer=\"live\"]")];
+    const at = (text: string) => nodes.findIndex((node) => node.classList.contains("fleet-user-message") && node.textContent?.includes(text));
+    const live = nodes.findIndex((node) => node.dataset.activityDrawer === "live");
+    return at(first!) >= 0 && at(first!) < at(second!) && at(second!) < live;
+  }, [afterBusy, idleSecond]);
+  assert(inOrder, "unconfirmed sends keep their send order above Thinking once the stream is idle");
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /· [1-9]/u }).click();
   const lateElapsed = await seconds();
   lateSteer.release();
@@ -209,6 +243,8 @@ try {
   assert((await seconds()) >= lateElapsed, "the late handoff keeps the optimistic Thinking timer");
   lateToolRelease.resolve();
   await page.getByText(afterBusyAnswer, { exact: true }).waitFor();
+  secondPost.release();
+  await page.getByText(idleSecondAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
   await single(bubble(afterBusy));
 

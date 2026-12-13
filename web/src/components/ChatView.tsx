@@ -257,7 +257,7 @@ const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
   : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.activity?.length && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
 const isPendingDelivery = (m: ChatMessage) => m.delivery === "steer" || m.delivery === "followUp";
 const messageKey = (m: ChatMessage) => m.clientId ?? m.id;
-type OptimisticSend = { message: ChatMessage & { clientId: string }; queued: boolean; thinkingSince: number };
+type OptimisticSend = { message: ChatMessage & { clientId: string }; thinkingSince: number };
 const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, sentFiles, inlineDecisions, decisionHandlers }: { sentFiles?: ReadonlyMap<string, Attachment[]>; msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers } & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
   const enter = animate ? "fleet-msg-enter" : "";
   const drawer = <ActivityDrawer background={background} trace={msg} mateName={mateName} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} />;
@@ -321,9 +321,12 @@ const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByM
 });
 
 function MateReply({ streamKey, background, thinkingSince, sendId, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; sendId?: string; mateName: string } & FleetNav) {
-  const stream = useMateStream(streamKey, (state) => state), s = stream?.busy ? stream : undefined, owned = useRef<number | undefined>(undefined), anchor = useRef<number | undefined>(undefined);
-  if (!s) owned.current = thinkingSince;
-  else if (owned.current !== thinkingSince || sendId === undefined || s.input !== sendId) owned.current = undefined;
+  const stream = useMateStream(streamKey, (state) => state), s = stream?.busy ? stream : undefined, owned = useRef<number | undefined>(undefined), ownedInput = useRef<string | undefined>(undefined), anchor = useRef<number | undefined>(undefined);
+  if (!s) { owned.current = thinkingSince; ownedInput.current = undefined; }
+  else if (ownedInput.current === undefined || s.input !== ownedInput.current) {
+    if (owned.current !== thinkingSince || sendId === undefined || s.input !== sendId) { owned.current = undefined; ownedInput.current = undefined; }
+    else ownedInput.current = sendId;
+  }
   const own = owned.current;
   if (!s || own === undefined) anchor.current = undefined;
   else if (anchor.current === undefined) anchor.current = s.startedAt;
@@ -391,11 +394,11 @@ export function ChatView(p: ChatProps) {
       if (msg.clientId) confirmed.set(msg.clientId, msg);
       (isPendingDelivery(msg) || (streamStartedAt !== undefined && (msg.delivery === "withdrawn" || msg.delivery === "failed") && msg.ts >= streamStartedAt) ? pending : delivered).push(msg);
     }
-    for (const { message, queued } of optimistic) {
-      if (!confirmed.has(message.clientId)) (queued ? pending : delivered).push(message);
+    for (const { message } of optimistic) {
+      if (!confirmed.has(message.clientId)) (busy ? pending : delivered).push(message);
     }
     return { delivered, pending, confirmed };
-  }, [messages, streamStartedAt, optimistic]);
+  }, [messages, streamStartedAt, optimistic, busy]);
   const waitsForTurn = useCallback(({ message }: OptimisticSend) => {
     const saved = confirmed.get(message.clientId);
     return !saved || (saved.role === "user" && !!saved.awaitingReply);
@@ -451,7 +454,7 @@ export function ChatView(p: ChatProps) {
     const ts = Math.max(Date.now(), serverNow(), messages.at(-1)?.ts ?? 0, optimistic.at(-1)?.message.ts ?? 0) + 1;
     const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts } as const;
     if (attachments?.length && p.streamKey) sentFiles.current.set(clientId, attachments);
-    setOptimistic((prev) => [...prev, { message, queued: busy, thinkingSince: started }]);
+    setOptimistic((prev) => [...prev, { message, thinkingSince: started }]);
     try {
       await p.onSend(text, attachments?.map((file) => file.id), clientId);
     } catch (error) {
@@ -459,7 +462,7 @@ export function ChatView(p: ChatProps) {
       setOptimistic((prev) => prev.filter((send) => send.message.clientId !== clientId));
       throw error;
     }
-  }, [busy, mateId, messages, optimistic, p.onSend, p.streamKey]);
+  }, [mateId, messages, optimistic, p.onSend, p.streamKey]);
   const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { scrollToBottom(); return submit(text, files); }, busy }} stopChat={stopChat} />;
   return <ChatSubmit.Provider value={submit}><div {...attachmentEvents(draftComposer.upload)} onInputCapture={settle} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
