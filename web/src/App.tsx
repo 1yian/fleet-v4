@@ -11,7 +11,7 @@ import { InboxView } from "./components/InboxView.tsx";
 import { RoutinesView } from "./components/RoutinesView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
 import { BoardCardStatus, boardCardStatus } from "./cardStatus.ts";
-import { publishStream } from "./liveStream.ts";
+import { publishStream, retireStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { errorMessage, FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/ui.tsx";
 
@@ -186,10 +186,13 @@ export function App() {
   const handleSendChat = async (mateId: string, text: string, attachments?: string[], clientId?: string): Promise<void> => {
     try {
       const sent = (await api.sendChat(mateId, text, "steer", attachments, clientId))?.message;
-      if (sent?.role === "assistant") setChatHistory((prev) => {
-        const t = prev[mateId];
-        return t?.messages.some((row) => row.id === sent.id) ? prev : { ...prev, [mateId]: { ...t, captainDecisions: t?.captainDecisions ?? [], messages: applyChatMessage(t?.messages ?? [], sent) } };
-      });
+      if (sent) {
+        setChatHistory((prev) => {
+          const t = prev[mateId];
+          return t?.messages.some((row) => row.id === sent.id) ? prev : { ...prev, [mateId]: { ...t, captainDecisions: t?.captainDecisions ?? [], messages: applyChatMessage(t?.messages ?? [], sent) } };
+        });
+        if (sent.role !== "user" && clientId) retireStream(mateId, clientId);
+      }
     } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
