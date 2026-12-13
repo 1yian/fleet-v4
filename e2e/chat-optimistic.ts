@@ -200,7 +200,11 @@ try {
   await composer.fill(heldPrompt);
   await composer.press("Enter");
   await reached(heldSend.intercepted, "the held composer request");
+  const trailingWake = { id: "trailing-wake", mateId: "firstmate", role: "system" as const, text: "- Routine housekeeping after the held send", ts: Date.now() + 5, fleetWake: { status: "delivered" as const } };
+  runtime.getChatHistory("firstmate").push(trailingWake);
+  runtime.bus.publish("chat.message", { mateId: "firstmate", message: trailingWake });
   await page.locator('[data-activity-drawer="live"] > button').filter({ hasText: /· [1-9]/u }).click();
+  await page.locator("[data-fleet-wake]").waitFor({ state: "attached" });
   await page.evaluate(() => {
     const tracked = window as typeof window & { inheritedDrawer?: boolean };
     tracked.inheritedDrawer = false;
@@ -217,6 +221,7 @@ try {
   heldSend.release();
   await page.getByText(heldAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
+  assert.equal(await page.locator('[data-activity-drawer="history"]').filter({ has: page.locator("[data-fleet-wake]") }).locator(':scope > button[aria-expanded="true"]').count(), 0, "opening a pending send's drawer does not open the wake drawer that arrived after it");
   await single(bubble(afterBusy));
 
   const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();

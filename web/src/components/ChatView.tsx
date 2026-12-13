@@ -119,7 +119,7 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
   background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; localClock?: boolean; thinkingActive?: boolean;
 } & FleetNav) {
   const choices = useContext(ActivityChoices), startedAt = trace?.startedAt, first = background[0];
-  const id = first?.fleetWake ? first.id : first?.startedAt ?? first?.id ?? trace?.choiceId ?? startedAt;
+  const id = live && trace?.choiceId === undefined && startedAt !== undefined ? `local:${startedAt}` : first?.fleetWake ? first.id : first?.startedAt ?? first?.id ?? trace?.choiceId ?? startedAt;
   const [state, setState] = useState(() => id !== undefined && choices?.has(id) ? "open" : "initial");
   const open = state === "open";
   useEffect(() => { if (open && id !== undefined) choices?.add(id); }, [open, id, choices]);
@@ -255,7 +255,7 @@ const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
   : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.activity?.length && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
 const isPendingDelivery = (m: ChatMessage) => m.delivery === "steer" || m.delivery === "followUp";
 const messageKey = (m: ChatMessage) => m.clientId ?? m.id;
-type OptimisticSend = { message: ChatMessage & { clientId: string }; queued: boolean; thinkingSince?: number };
+type OptimisticSend = { message: ChatMessage & { clientId: string }; queued: boolean; thinkingSince: number };
 const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, sentFiles, inlineDecisions, decisionHandlers }: { sentFiles?: ReadonlyMap<string, Attachment[]>; msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers } & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
   const enter = animate ? "fleet-msg-enter" : "";
   const drawer = <ActivityDrawer background={background} trace={msg} mateName={mateName} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} />;
@@ -394,19 +394,14 @@ export function ChatView(p: ChatProps) {
     }
     return { delivered, pending, confirmed };
   }, [messages, streamStartedAt, optimistic]);
-  const waitsForTurn = useCallback(({ message, thinkingSince }: OptimisticSend) => {
-    if (thinkingSince === undefined) return false;
+  const waitsForTurn = useCallback(({ message }: OptimisticSend) => {
     const saved = confirmed.get(message.clientId);
     return !saved || (saved.role === "user" && !!saved.awaitingReply);
   }, [confirmed]);
   const waiting = optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, saved = waiting ? confirmed.get(waiting.message.clientId) : undefined, sendId = saved?.id;
   useLayoutEffect(() => {
-    if (!optimistic.some((send) => !waitsForTurn(send) && (send.thinkingSince !== undefined || confirmed.has(send.message.clientId)))) return;
-    setOptimistic((prev) => prev.flatMap((send) => {
-      if (waitsForTurn(send)) return [send];
-      if (confirmed.has(send.message.clientId)) return [];
-      return [send.thinkingSince === undefined ? send : { ...send, thinkingSince: undefined }];
-    }));
+    if (!optimistic.some((send) => !waitsForTurn(send))) return;
+    setOptimistic((prev) => prev.filter(waitsForTurn));
   }, [confirmed, optimistic, waitsForTurn]);
   const decisionHandlers = useMemo<DecisionHandlers>(() => ({ onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard }), [onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
   const firstMessage = delivered[0] ?? messages[0];
