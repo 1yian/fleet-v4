@@ -51,7 +51,8 @@ try {
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
       scenario(text, round) {
         if (text.includes("Audit the release pipeline")) {
-          if (round === 0) {
+          if (round === 0) return fauxAssistantMessage([fauxThinking("Reading the release version."), fauxToolCall("bash", { command: "printf 'v4'" })], { stopReason: "toolUse" });
+          if (round === 1) {
             return fauxAssistantMessage([
               fauxThinking("Checking configured models and running pre-release checks."),
               fauxToolCall("codemode", {
@@ -126,20 +127,25 @@ try {
 
     await page!.waitFor(`(() => {
       const prompt = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.firstPrompt)}));
-      const chip = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === 'Checked models').at(-1);
-      const btn = [...document.querySelectorAll('main button[aria-expanded]:not([aria-label="Fleet command details"])')].at(-1);
-      return Boolean(prompt && chip && btn && chip.getBoundingClientRect().top > prompt.getBoundingClientRect().bottom && btn.getBoundingClientRect().top > prompt.getBoundingClientRect().bottom);
-    })()`, `${opts.prefix}: live turn chip and drawer below prompt`);
+      const btn = [...document.querySelectorAll('[data-activity-drawer] > button')].at(-1);
+      return Boolean(prompt && btn && btn.getBoundingClientRect().top > prompt.getBoundingClientRect().bottom && btn.getAttribute("aria-expanded") === "false");
+    })()`, `${opts.prefix}: collapsed live drawer below prompt`);
+    assert(!await page!.eval("document.querySelector('main').innerText.includes('Checked models')"), "Live action is hidden until expansion");
 
     const openLiveDrawer = async () => {
       await page!.eval(`(() => {
-        const btn = [...document.querySelectorAll('main button[aria-expanded]:not([aria-label="Fleet command details"])')].at(-1);
+        const btn = [...document.querySelectorAll('[data-activity-drawer] > button')].at(-1);
         if (btn && btn.getAttribute('aria-expanded') === 'false') btn.click();
       })()`);
       await Bun.sleep(350);
     };
     await openLiveDrawer();
     await page!.waitForText(opts.gate1);
+    await page!.waitForText("Checked models");
+    if (opts.prefix === "desktop") {
+      const content = await page!.eval<string>("document.querySelector('[data-activity-drawer]').innerText");
+      assert.match(content, /Reading the release version\.[\s\S]+\$ printf 'v4'[\s\S]+Checking configured models[\s\S]+Run codemode script[\s\S]+Checked models/u);
+    }
 
     await page!.fill(composer, opts.steerPrompt);
     await page!.clickSelector('button[aria-label="Send message"]:not(:disabled)');
@@ -209,7 +215,7 @@ try {
         done: { chevronRight: number; rowH: number };
         running: { textOverflow: string; overflowX: string; whiteSpace: string; children: number; scrollW: number; clientW: number; chevronRight: number; rowH: number };
       }>(`(() => {
-        const btns = [...document.querySelectorAll('main .space-y-2 > div > button')];
+        const btns = [...document.querySelectorAll('[data-activity-drawer] button:not([aria-expanded])')];
         const find = (needle) => btns.findLast((b) => b.textContent?.includes(needle));
         const measure = (btn) => {
           const span = btn.querySelector('span.fleet-shimmer') ?? btn.querySelector('span.truncate');

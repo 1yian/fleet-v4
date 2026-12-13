@@ -1,4 +1,4 @@
-import { Component, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Component, Fragment, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
@@ -82,45 +82,95 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
       <div className="flex items-center gap-2 min-w-0">{tool.status === "running" ? <StatusDot tone="brand" pulse /> : tool.name === "bash" ? <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" /> : <Wrench className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />}<ShimmerText active={tool.status === "running"} className="font-mono text-[12.5px] text-[var(--text-primary)] truncate">{tool.summary || tool.name}</ShimmerText></div>
       <div className="flex items-center gap-2 shrink-0">{tool.durationMs !== undefined && <span className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums">{fmtDur(tool.durationMs)}</span>}{tool.status !== "running" && <StatusDot tone={tool.status === "error" ? "danger" : "ok"} />}{hasDetails && <Chevron open={expanded} className="text-[var(--text-muted)]" />}</div>
     </button>
-    {hasDetails && <Collapsible open={expanded}><ToolDetails tool={tool} /></Collapsible>}
+    {hasDetails && <Collapsible open={expanded}>{expanded && <ToolDetails tool={tool} />}</Collapsible>}
   </div>;
 }
 
-const ActivityChoices = createContext<Set<number> | null>(null);
-function ActivityTranscript({ children }: { children: React.ReactNode }) { const [choices] = useState(() => new Set<number>()); return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>; }
+const ActivityChoices = createContext<Set<string | number> | null>(null);
+function ActivityTranscript({ children }: { children: ReactNode }) { const [choices] = useState(() => new Set<string | number>()); return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>; }
 
-function ActivityDrawer({ thinking, thinkingActive, tools = [], hiddenSummaries, durationMs, startedAt, live, now = Date.now }: { thinking?: string; thinkingActive?: boolean; tools?: ChatToolTrace[]; hiddenSummaries?: ReadonlySet<string>; durationMs?: number; startedAt?: number; live?: boolean; now?: () => number }) {
-  const choices = useContext(ActivityChoices), [open, setOpen] = useState(() => startedAt !== undefined && !!choices?.has(startedAt)), [elapsed, setElapsed] = useState(0), boxRef = useRef<HTMLDivElement>(null);
-  const hasThinking = Boolean(thinking?.trim()), hasTools = tools.length > 0;
-  useEffect(() => { if (!live || !startedAt) return; const tick = () => setElapsed(Math.max(0, now() - startedAt)); tick(); const t = window.setInterval(tick, 250); return () => window.clearInterval(t); }, [live, startedAt, now]);
-  useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = Number.MAX_SAFE_INTEGER; }, [live, open, thinking]);
-  if (!hasThinking && !hasTools && !live) return null;
-  const active = tools.find((t) => t.status === "running"), activeLabel = active && (hiddenSummaries?.has(active.id) ? "Working" : active.summary || active.name);
-  const toolLabel = tools.length === 1 && !hiddenSummaries?.has(tools[0]!.id) ? tools[0]!.summary : undefined;
-  const parts = live ? [activeLabel || (thinkingActive || hasThinking ? "Thinking" : "Working"), ...(elapsed >= 1000 ? [fmtDur(elapsed)] : [])] : [...(hasThinking ? [durationMs ? `Thought for ${fmtDur(durationMs)}` : "Thinking"] : []), ...(hasTools ? [toolLabel || `${tools.length} ${tools.length === 1 ? "step" : "steps"}`] : [])];
-  if (hasThinking && !hasTools) parts.push(thinking!.trim().split(/(?<=[.!?])\s|\n/)[0] || "");
-  const label = parts.join(" · ") || "Details";
-  return <div className="mb-2.5">
-    <button type="button" onClick={() => { if (startedAt !== undefined && choices) { if (open) choices.delete(startedAt); else choices.add(startedAt); } setOpen(!open); }} aria-expanded={open} className="fleet-press inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-[13.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer">{live ? <StatusDot tone="brand" pulse /> : <Chevron open={open} />}<ShimmerText active={Boolean(live)} className="truncate max-w-full">{label}</ShimmerText>{live && <Chevron open={open} />}</button>
-    <Collapsible open={open}><div className="pt-2 pb-1 ml-1 pl-3.5 border-l border-[var(--border-subtle)] space-y-2.5">
-      {hasThinking && (!live || open) && <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-3"><div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1.5">Thinking</div><div ref={boxRef} className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap max-h-64 overflow-y-auto">{thinking}</div></div>}
-      {hasTools && (!live || open) && <div className="space-y-2">{tools.map((tool) => <ToolStepItem key={tool.id} tool={tool} />)}</div>}
-    </div></Collapsible>
-  </div>;
-}
+type Trace = Pick<ChatMessage, "activity" | "thinking" | "tools" | "startedAt" | "durationMs">;
 
-function splitTools(tools: ChatToolTrace[] = []) {
-  const fleet: FleetTool[] = [], other: ChatToolTrace[] = [], hiddenSummaries = new Set<string>();
+function orderedSteps({ activity, thinking, tools = [] }: Trace): (string | ChatToolTrace)[] {
+  if (!activity?.length) return thinking?.trim() ? [thinking, ...tools] : tools;
+  const calls = new Map<string, ChatToolTrace[]>();
   for (const tool of tools) {
-    if (tool.actions?.length) { fleet.push({ tool, actions: tool.actions }); hiddenSummaries.add(tool.id); }
-    else other.push(tool);
+    const id = tool.parentCallId ?? tool.id;
+    const group = calls.get(id) ?? [];
+    group.push(tool);
+    calls.set(id, group);
   }
-  return { fleet, other, hiddenSummaries };
+  const steps: (string | ChatToolTrace)[] = [];
+  for (const block of activity) {
+    if (block.type === "thinking") steps.push(block.text);
+    else {
+      steps.push(...calls.get(block.callId) ?? []);
+      calls.delete(block.callId);
+    }
+  }
+  for (const group of calls.values()) steps.push(...group);
+  return steps;
+}
+
+function ActivityDrawer({ background = [], trace, mateName, live, thinkingActive, ...nav }: {
+  background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; thinkingActive?: boolean;
+} & FleetNav) {
+  const choices = useContext(ActivityChoices), startedAt = trace?.startedAt, first = background[0];
+  const id = first?.fleetWake ? first.id : first?.startedAt ?? first?.id ?? startedAt;
+  const [state, setState] = useState(() => id !== undefined && choices?.has(id) ? "open" : "initial");
+  const open = state === "open", [elapsed, setElapsed] = useState(0), boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!live || !startedAt) return;
+    const tick = () => setElapsed(Math.max(0, serverNow() - startedAt));
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [live, startedAt]);
+  const lastBlock = trace?.activity?.at(-1);
+  useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = Number.MAX_SAFE_INTEGER; }, [live, open, lastBlock?.type === "thinking" ? lastBlock.text : undefined]);
+  const wakes = background.filter((m) => m.fleetWake);
+  const count = background.reduce((n, m) => n + (m.tools?.length ?? 0), trace?.tools?.length ?? 0);
+  const hasThinking = (t: Trace) => t.thinking?.trim() || t.activity?.some((b) => b.type === "thinking");
+  const thought = (trace && hasThinking(trace)) || background.some(hasThinking);
+  if (!live && !thought && !count && !wakes.length) return null;
+  const active = trace?.tools?.find((t) => t.status === "running");
+  const status = active ? (active.actions?.length ? "Working" : active.summary || active.name) : thinkingActive || thought ? "Thinking" : "Working";
+  const label = live ? status + (elapsed >= 1000 ? ` · ${fmtDur(elapsed)}` : "")
+    : (thought && !wakes.length && trace?.durationMs ? `Thought for ${fmtDur(trace.durationMs)}` : "Thinking") + (count ? ` · ${count} ${count === 1 ? "step" : "steps"}` : "");
+  const time = wakes.length ? chatTime.formatRange(wakes[0]!.ts, wakes.at(-1)!.ts).replace(/\s*\u2013\s*/gu, "-") : "";
+  const toggle = () => {
+    if (id !== undefined) { if (open) choices?.delete(id); else choices?.add(id); }
+    setState(open ? "closed" : "open");
+  };
+  const steps = (source: Trace, prefix: string) => orderedSteps(source).map((step, index, all) => {
+    if (typeof step !== "string") return step.actions?.length
+      ? <FleetToolChips key={prefix + step.id} tool={step} actions={step.actions} {...nav} />
+      : <ToolStepItem key={prefix + step.id} tool={step} />;
+    return <div key={`${prefix}:thought:${index}`} className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-3">
+      <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1.5">Thinking</div>
+      <div ref={live && source === trace && index === all.length - 1 ? boxRef : undefined} className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] max-h-64 overflow-y-auto">{step}</div>
+    </div>;
+  });
+  return <div data-activity-drawer={live ? "live" : "history"} className={trace ? "mb-2.5" : undefined}>
+    <button type="button" onClick={toggle} aria-expanded={open} className={`fleet-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-left text-[13.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer ${time ? "w-[calc(100%+1.25rem)]" : "max-w-full"}`}>
+      {live ? <StatusDot tone="brand" pulse /> : <Chevron open={open} />}
+      <ShimmerText active={Boolean(live)} className="truncate">{label}</ShimmerText>
+      {live && <Chevron open={open} />}
+      {time && <span className="ml-auto max-w-[52%] shrink-0 truncate pl-1.5 text-[11.5px] font-normal tabular-nums">{time}</span>}
+    </button>
+    <Collapsible open={open}>{state !== "initial" && <div className={`pt-2 pb-1 ml-1 pl-3.5 border-l border-[var(--border-subtle)] space-y-2.5 ${open ? "" : "invisible"}`}>
+      {background.map((msg) => <Fragment key={msg.id}>
+        {msg.fleetWake && <FleetWakeRow msg={msg} wake={msg.fleetWake} mateName={mateName} />}
+        {steps(msg, msg.id)}
+      </Fragment>)}
+      {trace && steps(trace, "turn")}
+    </div>}</Collapsible>
+  </div>;
 }
 
 function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTool & FleetNav) {
   const [open, setOpen] = useState(false);
-  return <div className="my-2.5">
+  return <div>
     <div className="flex flex-wrap items-center gap-1.5">
       {actions.map((a, i) => {
         const navigate = a.cardId && onOpenCard ? () => onOpenCard(a.cardId!) : a.settings && onOpenFleetSetup ? () => onOpenFleetSetup(a.settings!, a.targetId) : undefined;
@@ -130,7 +180,7 @@ function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTo
       })}
       <button type="button" className="fleet-press shrink-0 rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer" aria-expanded={open} aria-label="Fleet command details" title="Fleet command details" onClick={() => setOpen(!open)}><Chevron open={open} /></button>
     </div>
-    <Collapsible open={open}><div className="mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)]"><ToolDetails tool={tool} /></div></Collapsible>
+    <Collapsible open={open}>{open && <div className="mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)]"><ToolDetails tool={tool} /></div>}</Collapsible>
   </div>;
 }
 
@@ -159,8 +209,7 @@ function chatVisual({ openui, canvas, uiState }: NonNullable<ChatMessage["ui"]>,
   />;
 }
 
-function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateName, onSend, inlineDecisions, decisionHandlers }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; fleet: FleetTool[]; nav: FleetNav; text?: string; live?: boolean; mateName?: string; onSend?: ChatProps["onSend"]; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers }) {
-  const refs = new Set(blocks.flatMap((b) => (b.type === "tools" ? [b.callId] : []))), anchor = (t: ChatToolTrace) => t.parentCallId ?? t.id, chips = (tools: FleetTool[]) => tools.map((f) => <FleetToolChips key={f.tool.id} {...f} {...nav} />);
+function TurnContent({ blocks = [], text, live, state, patch, mateName, onSend, inlineDecisions, decisionHandlers }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; text?: string; live?: boolean; mateName?: string; onSend?: ChatProps["onSend"]; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers }) {
   const renderedDecisions = new Set<number>();
   const renderProse = (rawText: string, key: string | number, streaming = false) => {
     const placement = inlineDecisions?.size && !streaming ? placeDecisions(rawText, (id) => {
@@ -172,46 +221,39 @@ function TurnContent({ blocks = [], fleet, nav, text, live, state, patch, mateNa
     return <MarkdownProse key={key} text={rawText} streaming={streaming} placement={placement} decisionHandlers={decisionHandlers} />;
   };
   return <div className="space-y-3">
-    {chips(fleet.filter(({ tool }) => !refs.has(anchor(tool))))}
-    {blocks.map((b, i) => b.type === "tools" ? (() => { const t = fleet.filter(({ tool }) => anchor(tool) === b.callId); return t.length ? <div key={b.callId}>{chips(t)}</div> : null; })()
-      : b.type === "visual" ? chatVisual({ ...b.payload, uiState: state }, mateName, onSend, patch, b.partId)
+    {blocks.map((b, i) => b.type === "visual" ? chatVisual({ ...b.payload, uiState: state }, mateName, onSend, patch, b.partId)
       : b.type === "text" ? renderProse(b.text, b.partId ?? i) : null)}
     {text ? renderProse(text, "tail", live) : null}
   </div>;
 }
 
-const summaryStyle = "-mx-1.5 flex min-w-0 cursor-pointer list-none flex-nowrap items-center gap-x-1 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-muted)] sm:py-0.5 [&::-webkit-details-marker]:hidden";
-
-function FleetWakeRow({ msg, wake, mateName, enter }: { msg: ChatMessage; wake: NonNullable<ChatMessage["fleetWake"]>; mateName: string; enter: string }) {
+function FleetWakeRow({ msg, wake, mateName }: { msg: ChatMessage; wake: NonNullable<ChatMessage["fleetWake"]>; mateName: string }) {
   const status = wake.status === "screening" ? "Screening" : wake.status === "pending" ? "Delivering" : wake.status === "skipped" ? "Skipped" : `Delivered to ${mateName}`;
   const firstNote = msg.text.split("\n", 1)[0]?.replace(/^- /u, "");
-  return <div className={`space-y-1 ${enter}`}>
-    <details data-fleet-wake className="group/wake text-[11.5px] leading-5 text-[var(--text-muted)]/80">
-      <summary className={`${summaryStyle} group-open/wake:text-[var(--text-muted)]`}>
-        <ChevronRight aria-hidden="true" className="mr-0.5 size-3 shrink-0 opacity-65 transition-transform duration-150 group-open/wake:rotate-90" />
-        <span className="shrink-0">Fleet wake</span>
-        <span className="shrink-0 before:mr-1 before:content-['·'] before:opacity-60">{status}</span>
-        <time className="order-last ml-auto shrink-0 pl-1.5 text-[11px] tabular-nums opacity-85" dateTime={new Date(msg.ts).toISOString()}>{fmtTime(msg.ts)}</time>
-        <span className={`min-w-0 flex-1 truncate opacity-85 group-open/wake:hidden ${firstNote ? "before:mr-1 before:content-['·'] before:opacity-60" : ""}`}>{firstNote}</span>
-      </summary>
-      <div className="mt-1.5 ml-1.5 space-y-1.5 border-l border-[var(--border-hairline)] py-0.5 pl-3 text-[12px] leading-relaxed text-[var(--text-muted)] [overflow-wrap:anywhere]">
-        {wake.status === "skipped" && <p><strong className="font-medium text-[var(--text-secondary)]">Skip reason:</strong> {wake.reason}</p>}
-        <p className="whitespace-pre-wrap text-[var(--text-secondary)]">{msg.text}</p>
-      </div>
-    </details>
-    {(msg.thinking?.trim() || !!msg.tools?.length) && <div className="ml-1.5 border-l border-[var(--border-hairline)] pl-3"><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={msg.tools} durationMs={msg.durationMs} /></div>}
-  </div>;
+  return <details data-fleet-wake className="group/wake text-[12px] leading-5 text-[var(--text-muted)]">
+    <summary className="-mx-1.5 flex min-w-0 cursor-pointer list-none flex-wrap items-center gap-x-1 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)] @min-[32rem]:flex-nowrap [&::-webkit-details-marker]:hidden">
+      <ChevronRight aria-hidden="true" className="mr-0.5 size-3 shrink-0 opacity-65 transition-transform duration-150 group-open/wake:rotate-90" />
+      <span className="shrink-0">Fleet wake</span>
+      <span className="min-w-0 truncate before:mr-1 before:content-['·'] before:opacity-60">{status}</span>
+      <time className="ml-auto shrink-0 pl-1.5 text-[11.5px] tabular-nums @min-[32rem]:order-last" dateTime={new Date(msg.ts).toISOString()}>{fmtTime(msg.ts)}</time>
+      {firstNote && <span className="min-w-0 basis-full truncate pl-[18px] text-[var(--text-secondary)] group-open/wake:hidden @min-[32rem]:flex-1 @min-[32rem]:pl-0 @min-[32rem]:before:mr-1 @min-[32rem]:before:content-['·'] @min-[32rem]:before:opacity-60">{firstNote}</span>}
+    </summary>
+    <div className="mt-1.5 ml-1.5 space-y-1.5 border-l border-[var(--border-hairline)] py-0.5 pl-3 leading-relaxed [overflow-wrap:anywhere]">
+      {wake.status === "skipped" && <p><strong className="font-medium text-[var(--text-secondary)]">Skip reason:</strong> {wake.reason}</p>}
+      <p className="whitespace-pre-wrap text-[var(--text-secondary)]">{msg.text}</p>
+    </div>
+  </details>;
 }
 
 const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
   ? (m.id.endsWith("-card") && !!m.cardId && m.text.startsWith(`Dispatched ${m.cardId}: `)) || m.text.startsWith("Background board update for ")
-  : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
+  : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.activity?.length && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
 const isPendingDelivery = (m: ChatMessage) => m.delivery === "steer" || m.delivery === "followUp";
-const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, inlineDecisions, decisionHandlers }: { msg: ChatMessage; mateName: string; animate: boolean; last: boolean; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers } & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
+const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, inlineDecisions, decisionHandlers }: { msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; inlineDecisions?: ReadonlyMap<string, ResolvedDecision>; decisionHandlers?: DecisionHandlers } & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
   const enter = animate ? "fleet-msg-enter" : "";
-  if (msg.fleetWake) return <FleetWakeRow msg={msg} wake={msg.fleetWake} mateName={mateName} enter={enter} />;
+  const drawer = <ActivityDrawer background={background} trace={msg} mateName={mateName} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} />;
   if (msg.role === "system") {
-    return <div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div>;
+    return <>{drawer}<div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div></>;
   }
   if (msg.role === "user") {
     const reply = msg.cardReply;
@@ -233,59 +275,45 @@ const MessageRow = memo(function MessageRow({ msg, mateName, animate, last, onOp
   }
   const copy = msgCopyText(msg), time = fmtTime(msg.ts);
   const patch = (p: Record<string, unknown>) => void onChatUiState?.(msg.id, p);
-  const { fleet, other, hiddenSummaries } = splitTools(msg.tools);
   return <div className={`group space-y-3 ${enter}`}>
-    <div><ActivityDrawer startedAt={msg.startedAt} thinking={msg.thinking} tools={other} hiddenSummaries={hiddenSummaries} durationMs={msg.durationMs} /><TurnContent fleet={fleet} blocks={msg.turnContent} state={msg.ui?.uiState} patch={patch} nav={{ onOpenCard, onOpenFleetSetup }} text={msg.turnContent ? undefined : msg.text} mateName={mateName} onSend={onSend} inlineDecisions={inlineDecisions} decisionHandlers={decisionHandlers} /></div>
+    <div>{drawer}<TurnContent blocks={msg.turnContent} state={msg.ui?.uiState} patch={patch} text={msg.turnContent ? undefined : msg.text} mateName={mateName} onSend={onSend} inlineDecisions={inlineDecisions} decisionHandlers={decisionHandlers} /></div>
     {(msg.ui?.openui || msg.ui?.canvas) && chatVisual(msg.ui, mateName, onSend, patch)}
     {copy && <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}><CopyButton text={copy} label="Copy response" compact />{time && <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">{time}</span>}</div>}
   </div>;
 });
 
-function FleetActivityGroup({ messages, children }: { messages: ChatMessage[]; children: React.ReactNode }) {
-  const wakes = messages.filter((m) => m.fleetWake), skipped = wakes.filter((m) => m.fleetWake?.status === "skipped").length;
-  const label = wakes.length ? `${wakes.length} Fleet ${wakes.length === 1 ? "wake" : "wakes"} · ${skipped} skipped` : "Background activity";
-  const time = chatTime.formatRange(messages[0]!.ts, messages.at(-1)!.ts).replace(/\s*\u2013\s*/gu, "-");
-  return <details data-fleet-activity className="group/activity text-[11.5px] leading-5 text-[var(--text-muted)]/80">
-    <summary className={`${summaryStyle} group-open/activity:text-[var(--text-muted)]`}>
-      <ChevronRight aria-hidden="true" className="mr-0.5 size-3 shrink-0 opacity-65 transition-transform duration-150 group-open/activity:rotate-90" />
-      <span className="min-w-0 truncate">{label}</span>
-      <span className="ml-auto shrink-0 pl-1.5 text-[11px] tabular-nums opacity-85">{time}</span>
-    </summary>
-    <div className="mt-1.5 ml-1.5 space-y-1.5 border-l border-[var(--border-hairline)] py-0.5 pl-3">{children}</div>
-  </details>;
-}
-
 type DecisionRow = { ts: number; element: ReactElement };
-const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, mateId, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string } & Pick<ChatProps, "mateId" | "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
+const ChatMessages = memo(function ChatMessages({ messages, decisions, inlineByMessage, decisionHandlers, animateAfterId, streamKey, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; inlineByMessage: ReadonlyMap<string, ReadonlyMap<string, ResolvedDecision>>; decisionHandlers: DecisionHandlers; animateAfterId?: string; streamKey: string } & Pick<ChatProps, "mateName"> & FleetNav & Partial<Pick<ChatProps, "onChatUiState" | "onSend">>) {
   const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
-  const render = (msg: ChatMessage) => <MessageRow key={msg.id} msg={msg} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} inlineDecisions={inlineByMessage.get(msg.id)} decisionHandlers={decisionHandlers} {...rest} />;
   const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
-  const output: React.ReactElement[] = [];
+  const output: ReactElement[] = [];
   let background: ChatMessage[] = [];
-  const flush = () => {
-    const first = background[0];
-    if (!first) return;
-    output.push(background.length === 1 ? render(first) : <FleetActivityGroup key={first.id} messages={background}>{background.map(render)}</FleetActivityGroup>);
-    background = [];
-  };
   for (const row of rows) {
-    if ("msg" in row && mateId === "firstmate" && isBackgroundMessage(row.msg)) {
+    if ("msg" in row && isBackgroundMessage(row.msg)) {
       background.push(row.msg);
-      if (row.msg.fleetWake?.status === "delivered") flush();
-    } else {
-      flush();
-      output.push("msg" in row ? render(row.msg) : row.element);
+      continue;
     }
+    if (background.length && (!("msg" in row) || row.msg.role !== "assistant")) {
+      output.push(<ActivityDrawer key={background[0]!.id} background={background} {...rest} />);
+      background = [];
+    }
+    if ("msg" in row) {
+      const { msg } = row;
+      output.push(<MessageRow key={msg.id} msg={msg} background={background.length ? background : undefined} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} inlineDecisions={inlineByMessage.get(msg.id)} decisionHandlers={decisionHandlers} {...rest} />);
+    } else output.push(row.element);
+    background = [];
   }
-  flush();
+  output.push(<MateReply key="tail" streamKey={streamKey} background={background} mateName={rest.mateName} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} />);
   return output;
 });
 
-function MateReply({ streamKey, ...nav }: { streamKey: string } & FleetNav) {
+function MateReply({ streamKey, background, ...nav }: { streamKey: string; background: ChatMessage[]; mateName: string } & FleetNav) {
   const s = useMateStream(streamKey, (state) => state);
-  if (!s?.busy) return null;
-  const { fleet, other, hiddenSummaries } = splitTools(s.activeTools);
-  return <div className="space-y-2.5 fleet-msg-enter"><ActivityDrawer thinking={s.partialThinking} thinkingActive={s.thinkingActive} tools={other} hiddenSummaries={hiddenSummaries} startedAt={s.startedAt} key={s.startedAt} now={serverNow} live /><TurnContent fleet={fleet} blocks={s.turnContent} nav={nav} text={s.partialText} live /></div>;
+  if (!s?.busy) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} {...nav} /> : null;
+  return <div className="space-y-2.5 fleet-msg-enter">
+    <ActivityDrawer key={s.startedAt} background={background} trace={{ activity: s.activity, tools: s.activeTools, startedAt: s.startedAt }} thinkingActive={s.thinkingActive} live {...nav} />
+    <TurnContent blocks={s.turnContent} text={s.partialText} live />
+  </div>;
 }
 
 function ChatComposer({ chat, stopChat, onSubmit, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: ChatProps["onSend"]; busy: boolean }; stopChat: () => void; onSubmit: () => void }) {
@@ -437,8 +465,7 @@ export function ChatView(p: ChatProps) {
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
-            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages mateId={p.mateId} mateName={p.mateName} messages={delivered} decisions={decisions} inlineByMessage={inlineByMessage} decisionHandlers={decisionHandlers} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
-            <MateReply streamKey={streamKey} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} />
+            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages streamKey={streamKey} mateName={p.mateName} messages={delivered} decisions={decisions} inlineByMessage={inlineByMessage} decisionHandlers={decisionHandlers} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={p.onSend} /></PreservePageAnchor>
             {pending.map((msg) => <MessageRow key={msg.id} msg={msg} mateName={p.mateName} animate last={false} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} />)}
           </ActivityTranscript>
           <div className="h-1" />

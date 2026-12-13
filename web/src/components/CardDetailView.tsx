@@ -40,7 +40,7 @@ function joinToolResults(rows: readonly ChatMessage[], activeTools: readonly Cha
       for (const child of children) paired.add(child.id);
       if (!res) {
         const live = activeTools.find((t) => t.id === call.id);
-        return [{ ...call, output: live?.output || call.output }, ...children];
+        return [{ ...call, output: live?.output || call.output, actions: live?.actions ?? call.actions }, ...children];
       }
       paired.add(call.id);
       return [{ ...call, status: res.status, output: res.output, patch: res.patch, exitCode: res.exitCode, actions: res.actions ?? call.actions, durationMs: res.durationMs ?? Math.max(0, res.startedAt - call.startedAt) }, ...children];
@@ -55,24 +55,19 @@ function groupAssistantTurns(rows: readonly ChatMessage[]): ChatMessage[] {
   const flush = () => {
     if (!batch.length) return;
     const first = batch[0]!, last = batch.at(-1)!;
-    const thoughts: string[] = [], tools: ChatToolTrace[] = [], blocks: ChatTurnBlock[] = [], texts: string[] = [];
-    const seenChipCalls = new Set<string>();
+    const activity: NonNullable<ChatMessage["activity"]> = [], tools: ChatToolTrace[] = [], blocks: ChatTurnBlock[] = [], texts: string[] = [];
     let thinkingMs = 0;
     for (const row of batch) {
-      if (row.thinking?.trim()) { thoughts.push(row.thinking.trim()); if (row.durationMs) thinkingMs += row.durationMs; }
+      if (row.thinking?.trim()) { activity.push({ type: "thinking", text: row.thinking }); thinkingMs += row.durationMs ?? 0; }
       for (const t of row.tools ?? []) {
         tools.push(t);
-        if (t.actions?.length) {
-          const anchor = t.parentCallId ?? t.id;
-          if (!seenChipCalls.has(anchor)) { seenChipCalls.add(anchor); blocks.push({ type: "tools", callId: anchor }); }
-        }
+        activity.push({ type: "tool", callId: t.id });
       }
       if (row.text.trim()) { texts.push(row.text.trim()); blocks.push({ type: "text", partId: row.id, text: row.text }); }
     }
-    const thinking = thoughts.join("\n\n") || undefined;
     out.push({
       id: first.id, mateId: first.mateId, role: "assistant", text: texts.join("\n\n"),
-      ts: last.ts, startedAt: first.ts, thinking, durationMs: thinkingMs || undefined,
+      ts: last.ts, startedAt: first.ts, activity, durationMs: thinkingMs || undefined,
       tools: tools.length ? tools : undefined, turnContent: blocks.length ? blocks : undefined,
     });
     batch = [];
@@ -89,7 +84,7 @@ function buildWorkerChat(rows: readonly ChatMessage[], rawStream: LiveStreamStat
   const joined = joinToolResults(rows, rawStream?.activeTools ?? []);
   const grouped = groupAssistantTurns(joined);
   if (!rawStream?.busy) {
-    return { messages: grouped, liveStream: { mateId: streamKey, busy: false, partialText: "", partialThinking: "", activeTools: [] } };
+    return { messages: grouped, liveStream: { mateId: streamKey, busy: false, partialText: "", activeTools: [] } };
   }
   const tail = grouped.at(-1);
   if (tail?.role !== "assistant") {
@@ -101,13 +96,12 @@ function buildWorkerChat(rows: readonly ChatMessage[], rawStream: LiveStreamStat
     const prev = byId.get(t.id);
     byId.set(t.id, prev ? { ...prev, status: t.status, output: t.output || prev.output } : t);
   }
-  const partialThinking = [tail.thinking, rawStream.partialThinking].filter((s) => s?.trim()).join("\n\n");
   return {
     messages: grouped.slice(0, -1),
     liveStream: {
       ...rawStream,
       mateId: streamKey,
-      partialThinking,
+      activity: [...tail.activity ?? [], ...rawStream.activity ?? []],
       activeTools: [...byId.values()],
       turnContent: tail.turnContent,
       startedAt: tail.startedAt ?? rawStream.startedAt,
@@ -212,10 +206,10 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   useEffect(() => {
     if (workerChat) { publishStream(workerChat.liveStream, streamTime ?? Date.now()); return; }
     if (!card) return;
-    publishStream({ mateId: streamKey, busy: card.state === "running", partialText: "", partialThinking: "", activeTools: [], startedAt: card.runningSince ?? card.updatedAt }, Date.now());
+    publishStream({ mateId: streamKey, busy: card.state === "running", partialText: "", activeTools: [], startedAt: card.runningSince ?? card.updatedAt }, Date.now());
   }, [workerChat, streamTime, card, streamKey]);
 
-  useEffect(() => () => { publishStream({ mateId: streamKey, busy: false, partialText: "", partialThinking: "", activeTools: [] }, Date.now()); }, [streamKey]);
+  useEffect(() => () => { publishStream({ mateId: streamKey, busy: false, partialText: "", activeTools: [] }, Date.now()); }, [streamKey]);
 
   const loadEarlier = useCallback(async () => {
     if (earlier === null || !conversationId) return;
