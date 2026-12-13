@@ -136,15 +136,13 @@ try {
   const acknowledged = { ...firstHistory[firstRow]!, awaitingReply: undefined };
   firstHistory[firstRow] = acknowledged;
   runtime.bus.publish("chat.message", { mateId: "firstmate", message: acknowledged });
-  await frames(page);
-  await frames(page);
-  assert.equal(await ackedDrawer?.evaluate((node) => node.isConnected), true, "acknowledging the send while its stream is still busy keeps the same live drawer");
-  assert((await seconds()) >= firstElapsed, "acknowledging the send while its stream is still busy keeps the Thinking clock");
-  assert.equal(await page.getByRole("button", { name: "Stop", exact: true }).count(), 1, "the turn is still running after the acknowledgement");
   const liveNote = { id: "live-note", mateId: "firstmate", role: "assistant" as const, text: liveText, ts: Date.now() };
   runtime.getChatHistory("firstmate").push(liveNote);
   runtime.bus.publish("chat.message", { mateId: "firstmate", message: liveNote });
   await page.getByText(liveText, { exact: true }).waitFor();
+  assert.equal(await ackedDrawer?.evaluate((node) => node.isConnected), true, "acknowledging the send while its stream is still busy keeps the same live drawer");
+  assert((await seconds()) >= firstElapsed, "acknowledging the send while its stream is still busy keeps the Thinking clock");
+  assert.equal(await page.getByRole("button", { name: "Stop", exact: true }).count(), 1, "the turn is still running after the acknowledgement");
   assert.equal(await page.getByText(archived, { exact: true }).count(), 0, "the archived marker exists only in the held history response");
   releaseSnapshot.resolve();
   await page.getByText(archived, { exact: true }).waitFor();
