@@ -193,12 +193,9 @@ try {
     if (opts.withdrawnPrompt) {
       await page!.fill(composer, opts.withdrawnPrompt);
       await page!.clickSelector('button[aria-label="Send message"]:not(:disabled)');
-      await page!.waitFor(`document.querySelector('main').innerText.includes(${JSON.stringify(opts.withdrawnPrompt)})`, "second pending steer");
-      await page!.eval(`(() => {
-        const bubble = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.withdrawnPrompt)}));
-        const removeBtn = bubble?.parentElement?.querySelector('small button');
-        removeBtn?.click();
-      })()`);
+      const removeNote = `([...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.withdrawnPrompt)}))?.parentElement?.querySelector('small button'))`;
+      await page!.waitFor(`Boolean(${removeNote})`, "Remove control on the confirmed second steer");
+      await page!.eval(`${removeNote}.click()`);
       await page!.waitForText("Withdrawn");
       await assertPendingBelowWorking(opts.gate2);
       const withdrawnTop = await page!.eval<number>(`(() => {
