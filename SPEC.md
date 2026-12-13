@@ -49,4 +49,5 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 
 ### 6. Structured Action Chips & Web UI
 - Fleet AXI commands emit typed `StructuredAction` metadata directly onto the active `ChatToolTrace.actions` - no shell-command scraping.
+- Chat shows all activity (thinking blocks, tool calls, Fleet action chips, wakes) in chronological order inside one collapsed **Thinking · N steps** row per turn.
 - Real-time SSE updates, paginated chat with inline and timestamp-ordered captain decisions, live worker traces, multi-machine SSH management, write-only secrets, memory/dreaming controls, and model routing/account management.
