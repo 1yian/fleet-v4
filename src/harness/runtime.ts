@@ -107,6 +107,9 @@ const routedLegacyDecision = (entry: Entry) => entry.kind === "decision" && (typ
 
 interface ExecutionTarget { readonly host: HostConfig; readonly home: HostConfig; readonly repoId: string; readonly key: string; }
 
+const activeSecretInput = (ui: CardUiPayload | null | undefined) => !ui?.secretSaved && openUiSecrets(ui?.openui, "SecretInput").length > 0;
+const manualSecretCard = (ui: CardUiPayload | null | undefined) => activeSecretInput(ui) || openUiSecrets(ui?.openui, "SecretLink").length > 0;
+
 export class FleetRuntime {
   readonly configStore: ConfigStore; readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
   readonly bus: EventBus; readonly cards: CardStore; readonly router: ModelRouter;
@@ -850,10 +853,12 @@ export class FleetRuntime {
       this.cards.markCaptainDecisionProjected(entry.id);
       return;
     }
-    const title = entry.meta!.questionTitle as string;
+    const iterate = entry.meta?.mode === "iterate";
+    const title = iterate ? this.scrub(this.cards.get(entry.cardId)?.title ?? entry.cardId) : entry.meta!.questionTitle as string;
     const row: ChatMessage = {
-      id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id, archived: false,
-      cardReply: { id: entry.cardId, title, kind: cardDecisionKind(entry) },
+      id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id,
+      ...(iterate ? {} : { archived: false }),
+      cardReply: iterate ? { id: entry.cardId, title } : { id: entry.cardId, title, kind: cardDecisionKind(entry) },
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
     if (!this.trySaveCardReply(row)) return;
@@ -1349,7 +1354,7 @@ export class FleetRuntime {
     const bodyText = rawBody ?? explicitSummary ?? (suppliedOpenUi ? openUiText(suppliedOpenUi) || titled.title : titled.title);
     const cardUi: CardUiPayload = { summary: explicitSummary, openui: suppliedOpenUi, uiState: {} };
 
-    if (args.ask && !args.forceAsk && blocked.blockedTargets?.[0] && !openUiSecrets(cardUi.openui, "SecretInput").length) {
+    if (args.ask && !args.forceAsk && blocked.blockedTargets?.[0] && !manualSecretCard(cardUi)) {
       const reviewTarget = blocked.blockedTargets[0];
       const question = this.repeatQuestion(reviewTarget, titled.title, bodyText, cardUi, blocked.blockedTargets);
       const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget, blocked.blockedTargets));
@@ -1502,10 +1507,11 @@ export class FleetRuntime {
     const proposedUi = (card: Card): CardUiPayload => ({
       summary: explicitSummary ?? card.cardUi?.summary,
       openui: suppliedOpenUi ?? card.cardUi?.openui,
+      secretSaved: suppliedOpenUi === undefined ? card.cardUi?.secretSaved : undefined,
       uiState: {},
     });
     const reviewTarget = this.repeatTarget(existing);
-    if (!args.forceAsk && !openUiSecrets(proposedUi(existing).openui, "SecretInput").length) {
+    if (!args.forceAsk && !manualSecretCard(proposedUi(existing))) {
       const question = this.repeatQuestion(reviewTarget, title, existing.body, proposedUi(existing));
       const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget));
       const live = readTarget();
@@ -1561,7 +1567,7 @@ export class FleetRuntime {
 
   cardDeclaresSecret(cardId: string, promptId: string | undefined, type: "SecretInput" | "SecretLink", scope: string, name: string): boolean {
     const card = this.cards.get(cardId);
-    return Boolean(card && isCaptainHeld(card) && promptId && card.cardUi?.promptId === promptId && openUiSecrets(card.cardUi.openui, type).some((s) => s.scope === scope && s.name === name));
+    return Boolean(card && isCaptainHeld(card) && promptId && card.cardUi?.promptId === promptId && (type === "SecretLink" || !card.cardUi.secretSaved) && openUiSecrets(card.cardUi.openui, type).some((s) => s.scope === scope && s.name === name));
   }
 
   completeCardSecret(cardId: string, promptId: string, scope: string, name: string, value: string): SecretMeta {
@@ -1575,8 +1581,17 @@ export class FleetRuntime {
     const card = this.cards.get(cardId);
     if (!card) return card;
     const cardUi = this.requireDecisionPrompt(card, input.promptId);
-    if (input.clientId && this.cardChatReceipt(cardId, input.clientId)) return card;
-    const mode = !secretSaved && openUiSecrets(cardUi.openui, "SecretInput").length ? "iterate" : input.mode;
+    const receipt = input.clientId ? this.cardChatReceipt(cardId, input.clientId) : undefined;
+    if (receipt) {
+      if (!this.draining && !this.stopped && this.harness && this.cards.pendingCaptainDecisions().some((entry) => entry.id === receipt.id)) {
+        const row = this.projectCaptainDecision(receipt);
+        if (!row) throw new InvalidCardAction("Could not hand your feedback to First Mate. Send it again.");
+        this.queueCardReply(row);
+      }
+      return card;
+    }
+    const mode = !secretSaved && activeSecretInput(cardUi) ? "iterate" : input.mode;
+    const manual = manualSecretCard(cardUi);
     const attachments = resolveAttachments(input.attachments);
     const annotations = (input.annotations ?? []).map((a) => VisualAnnotationSchema.parse(a));
     const reply = attachedText(input.reply ?? "", attachments);
@@ -1588,17 +1603,18 @@ export class FleetRuntime {
       if (input.uiState && Object.keys(input.uiState).length) this.cards.updateUiState(cardId, input.uiState);
       const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summary}`);
       const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId } }, null);
+      this.cards.markCaptainEntryPending(entry.id);
       if (!this.draining && !this.stopped && this.harness) {
-        const id = `captain-${entry.id}`;
-        const row: ChatMessage = { id, mateId: "firstmate", role: "user", text: summary, cardReply: { id: card.id, title: this.scrub(card.title) }, ts: entry.createdAt, awaitingReply: id, attachments };
-        if (this.trySaveCardReply(row)) this.queueCardReply(row);
+        const row = this.projectCaptainDecision(entry);
+        if (!row) throw new InvalidCardAction("Could not hand your feedback to First Mate. Send it again.");
+        this.queueCardReply(row);
       }
       return this.cards.get(cardId);
     }
-    const repeatQuestion = secretSaved ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, { ...cardUi, uiState }, this.cards.repeatTargets(card.id));
+    const repeatQuestion = manual ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, { ...cardUi, uiState }, this.cards.repeatTargets(card.id));
     const entry = this.cards.recordCaptainDecision(card, {
       text: summary,
-      meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), context: input.context, annotations, decisionKind: "decided", chatClientId: input.clientId, ...(secretSaved ? { todo: true } : {}) },
+      meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), context: input.context, annotations, decisionKind: "decided", chatClientId: input.clientId, ...(manual ? { todo: true } : {}) },
       repeatQuestion,
     }, uiState, this.scrub((cardUi.openui && openUiText(cardUi.openui, uiState)) || cardUi.summary || card.body), secretSaved);
     if (!this.draining && !this.stopped && this.harness) {

@@ -354,7 +354,7 @@ export class CardStore {
     if (!card) return null;
     const changesVisual = (patch.openui !== undefined && patch.openui !== card.cardUi?.openui) || (patch.summary !== undefined && !card.cardUi?.openui && patch.summary !== card.cardUi?.summary);
     const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
-    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: patch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
+    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...patch, ...(patch.openui !== undefined ? { secretSaved: patch.secretSaved } : {}), ...(rotatesPrompt ? { promptId: randomUUID(), uiState: patch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
     const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
     this.emit("card.updated", id, { card: updated });
     return updated;
@@ -374,7 +374,7 @@ export class CardStore {
         const uiPatch = patch.cardUi;
         const changesVisual = (uiPatch.openui !== undefined && uiPatch.openui !== card.cardUi?.openui) || (uiPatch.summary !== undefined && !card.cardUi?.openui && uiPatch.summary !== card.cardUi?.summary);
         const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
-        const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...uiPatch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: uiPatch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
+        const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...uiPatch, ...(uiPatch.openui !== undefined ? { secretSaved: uiPatch.secretSaved } : {}), ...(rotatesPrompt ? { promptId: randomUUID(), uiState: uiPatch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
         cols.card_ui_json = JSON.stringify(merged);
       }
       if (!Object.keys(cols).length) return card;
@@ -505,9 +505,9 @@ export class CardStore {
     this.db.query("UPDATE entries SET meta_json = json_set(COALESCE(meta_json, '{}'), '$.answerAnchor', ?) WHERE id = ? OR json_extract(meta_json, '$.answerSourceEntryId') = ?").run(answerAnchor, entryId, entryId);
   }
 
-  recordCaptainDecision(card: Card, input: { readonly text: string; readonly meta: Record<string, unknown>; readonly repeatQuestion?: RepeatQuestion }, uiState: Record<string, unknown>, question: string, consumesProgram = false): Entry {
+  recordCaptainDecision(card: Card, input: { readonly text: string; readonly meta: Record<string, unknown>; readonly repeatQuestion?: RepeatQuestion }, uiState: Record<string, unknown>, question: string, secretSaved = false): Entry {
     return this.db.transaction(() => {
-      this.updateCardUi(card.id, { uiState: {}, ...(consumesProgram ? { openui: undefined } : {}) });
+      this.updateCardUi(card.id, { uiState: {}, ...(secretSaved ? { secretSaved: true } : {}) });
       this.hold(card.id, "firstmate", { by: "captain", initiatedBy: "firstmate" });
       const entry = this.addEntry(card.id, { by: "captain", kind: "decision", ...input }, null);
       this.db.query("UPDATE entries SET pending_decision_delivery = 1, decision_state_json = ?, decision_question = ? WHERE id = ?").run(Object.keys(uiState).length ? JSON.stringify(uiState) : null, question || null, entry.id);
@@ -521,6 +521,10 @@ export class CardStore {
   }
 
   pendingCaptainDecisions = (): Entry[] => (this.db.query("SELECT * FROM entries WHERE pending_decision_delivery = 1 ORDER BY created_at ASC, rowid ASC").all() as Row[]).map(rowToEntry);
+
+  markCaptainEntryPending(entryId: string) {
+    this.db.query("UPDATE entries SET pending_decision_delivery = 1 WHERE id = ?").run(entryId);
+  }
 
   markCaptainDecisionProjected(entryId: string) {
     this.db.query("UPDATE entries SET pending_decision_delivery = NULL WHERE id = ?").run(entryId);

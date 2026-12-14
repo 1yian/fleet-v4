@@ -82,6 +82,7 @@ try {
   await counter.getByText("2 reviewers", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Stop", exact: true }).count(), 1, "OpenUI should paint while the mate is still streaming");
   assert.equal(await counter.getByRole("button", { name: "Copy count" }).count(), 0);
+  assert.equal(await counter.evaluate((el) => (el as HTMLElement).inert), true, "A streaming reply is not interactive before it settles");
   gate.resolve();
   await counter.getByRole("button", { name: "Add reviewer" }).click();
   const [notes] = await Promise.all([context.waitForEvent("page"), counter.getByRole("button", { name: "Open notes" }).click()]);
@@ -218,11 +219,35 @@ try {
   await waitFor(() => runtime.cards.get(secretCard.id)?.holder === "firstmate", "Saving the secret completes the request");
   assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
   assert.deepEqual(runtime.cards.listPriorCaptainDecisions({ cardId: secretCard.id, prUrl: null, branch: null }), [], "Saving a secret never becomes a repeatable decision");
-  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.openui, undefined, "A saved secret request is consumed with its program");
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.openui, secretProgram, "Saving a secret keeps the authored program");
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.secretSaved, true);
   const reasked = await runtime.executeAxi(token, ["card", "ask", secretCard.id, "--summary", "Anything else before the deploy?", "--force-ask"]);
   assert.equal(reasked.exitCode, 0, reasked.stdout);
-  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.openui, undefined, "Asking again does not revive the consumed secret request");
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.openui, secretProgram, "Asking again keeps the authored program");
   assert.equal(runtime.cards.get(secretCard.id)?.holder, "captain");
+  assert.equal((await postSecret(secretCard.id, runtime.cards.get(secretCard.id)?.cardUi?.promptId, "global", "DEMO_INPUT", "overwritten")).status, 400, "Asking again does not revive a consumed secret request");
+  assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
+
+  const pairProgram = 'root = Col([Markdown("Paste the token, then use the link."), SecretInput("global", "PAIR_KEY", "Pair token"), SecretLink("global", "DEMO_LINK", "Open the portal")])';
+  const pairEmitted = await runtime.executeAxi(token, ["card", "create", "--title", "Token and portal", "--ask", "--openui", pairProgram]);
+  assert.equal(pairEmitted.exitCode, 0, pairEmitted.stdout);
+  const pair = runtime.cards.listInbox("active").find((c) => c.title === "Token and portal");
+  assert(pair, pairEmitted.stdout);
+  assert.equal((await postSecret(pair.id, pair.cardUi?.promptId, "global", "PAIR_KEY", "pair-value")).status, 201);
+  assert.equal(runtime.cards.get(pair.id)?.cardUi?.openui, pairProgram, "Consuming the secret request keeps the rest of the card");
+  assert.equal((await runtime.executeAxi(token, ["card", "ask", pair.id, "--summary", "Use the portal again.", "--force-ask"])).exitCode, 0);
+  const reheld = runtime.cards.get(pair.id);
+  assert.equal(reheld?.holder, "captain");
+  assert.equal((await fetch(`${url}/api/cards/${pair.id}/secrets/global/DEMO_LINK/open-link?prompt=${reheld?.cardUi?.promptId}`, { method: "POST", headers: { Origin: url }, redirect: "manual" })).status, 303, "The portal link on the same card keeps working");
+  assert.equal((await postSecret(pair.id, reheld?.cardUi?.promptId, "global", "PAIR_KEY", "again")).status, 400);
+
+  const linkEmitted = await runtime.executeAxi(token, ["card", "create", "--title", "Open the portal", "--ask", "--openui", 'root = Col([Markdown("Open the portal and confirm."), SecretLink("global", "DEMO_LINK", "Open")])']);
+  assert.equal(linkEmitted.exitCode, 0, linkEmitted.stdout);
+  const linkCard = runtime.cards.listInbox("active").find((c) => c.title === "Open the portal");
+  assert(linkCard, linkEmitted.stdout);
+  const confirmed = await fetch(`${url}/api/cards/${linkCard.id}/resolve`, { method: "POST", headers: sameOrigin, body: JSON.stringify({ promptId: linkCard.cardUi?.promptId, reply: "Opened and confirmed" }) });
+  assert.equal(confirmed.status, 200);
+  assert.deepEqual(runtime.cards.listPriorCaptainDecisions({ cardId: linkCard.id, prUrl: null, branch: null }), [], "A manual link task never becomes a repeatable decision");
   assert(!JSON.stringify(runtime.getChatHistory("firstmate")).includes("fixture-value-never-in-chat"));
   await page.goto(url);
   await send("Show the conditional");

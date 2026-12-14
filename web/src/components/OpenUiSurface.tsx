@@ -93,7 +93,7 @@ export function OpenUiSurface({ response, isStreaming, uiState = noState, onStat
   };
   const toggle = canAnnotate && <AnnotateToggle enabled={annotateMode} onChange={(next) => { if (!next) cancelPin(); setAnnotateMode(next); }} />;
   const content = <>
-    <div {...annotator.bindings} data-fleet-openui className="relative min-w-0">
+    <div {...annotator.bindings} data-fleet-openui inert={isStreaming || undefined} className="relative min-w-0">
       <div data-theme={theme} ref={mediaSurface}>
         <ThemeProvider mode={theme}>
           <Renderer response={response} library={fleetOpenUiLibrary} isStreaming={isStreaming} initialState={state} onStateUpdate={update} onAction={action} />
