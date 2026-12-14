@@ -401,7 +401,7 @@ export class FleetRuntime {
     await this.resumeWorkers();
     this.harness.resume();
     this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
-    for (const entry of this.cards.pendingCaptainDecisions()) this.projectCaptainDecision(entry);
+    for (const entry of this.cards.pendingCaptainDecisions()) if (this.projectCaptainDecision(entry) === false) break;
     for (const file of readdirSync(this.chatLogDir).filter((f) => f.endsWith(".json"))) {
       const history = this.getChatHistory(file.slice(0, -5));
       for (const saved of history.filter((m) => m.awaitingReply || (m.cardReply?.kind && m.archived === false))) {
@@ -838,6 +838,10 @@ export class FleetRuntime {
   }
 
   private receiveCaptainCardReply(card: Card, entry: Entry, deliver: boolean) {
+    if (deliver) {
+      this.deliverPendingCardReplies();
+      if (this.harness && !this.stopped && !this.draining && this.cards.pendingCaptainDecisions().length) throw new Error("Earlier captain replies are still waiting to reach First Mate. Try again shortly.");
+    }
     const mateId = "firstmate", id = `captain-${entry.id}`;
     const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title) };
     const text = this.scrub(entry.text);
@@ -863,7 +867,7 @@ export class FleetRuntime {
       return;
     }
     const iterate = entry.meta?.mode === "iterate";
-    const title = iterate ? this.scrub(this.cards.get(entry.cardId)?.title ?? entry.cardId) : entry.meta!.questionTitle as string;
+    const title = entry.meta!.questionTitle as string;
     const row: ChatMessage = {
       id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id,
       ...(iterate ? {} : { archived: false }),
@@ -1606,7 +1610,7 @@ export class FleetRuntime {
     if (mode === "iterate") {
       if (input.uiState && Object.keys(input.uiState).length) this.cards.updateUiState(cardId, input.uiState);
       const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summary}`);
-      this.cards.recordCaptainFeedback(cardId, { text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId } });
+      this.cards.recordCaptainFeedback(cardId, { text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId, questionTitle: this.scrub(card.title) } });
       this.deliverPendingCardReplies();
       return this.cards.get(cardId);
     }

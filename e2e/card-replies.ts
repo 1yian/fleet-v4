@@ -732,6 +732,19 @@ try {
   assert(fetchLog.some((entry) => entry.method === "GET" && entry.target.endsWith(`/api/cards/${lostCard.id}/messages/receipt/${lostClient}`)), "The receipt check uses the exact submitted client ID");
   assert.equal(fixture.runtime.cards.listEntries(lostCard.id).filter((e) => e.by === "captain" && e.kind === "reply" && e.meta?.chatClientId === lostClient).length, 1, "The lost response leaves exactly one recorded reply");
   assert.equal(fixture.runtime.cards.get(lostCard.id)?.holder, "captain", "Secret help feedback keeps the card open");
+  const draftTitle = "Paste the in-flight token", firstNote = "First note while the send is pending", laterNote = "Second note typed while the first is in flight";
+  const draftCard = fixture.runtime.cards.create({ mate: "firstmate", title: draftTitle, body: "Paste the token.", state: "held", holder: "captain", cardUi: { uiState: {}, openui: 'root = Col([Markdown("Paste the token."), SecretInput("global", "DRAFT_KEY", "Token")])' } });
+  await page.clickText(nav, "Inbox");
+  await page.clickText("main article h3", draftTitle);
+  await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; window.holdResolve = new Promise((release) => { window.releaseResolve = release; }); window.fetch = async (url, init) => { const res = await send(url, init); if (String(url).endsWith("/resolve") && init?.method === "POST") await window.holdResolve; return res; }; })()`);
+  await page.fill('[aria-label="Decision reply"]', firstNote);
+  await page.clickText("main article button[type=submit]", "Send");
+  await waitUntil(() => fixture!.runtime.cards.listEntries(draftCard.id).some((e) => e.by === "captain" && e.kind === "reply"), "The first note is recorded while the browser still waits");
+  await page.fill('[aria-label="Decision reply"]', laterNote);
+  await page.eval("window.releaseResolve()");
+  await Bun.sleep(500);
+  await page.eval("window.fetch = window.nativeFetch");
+  assert.equal(await page.eval<string>(`document.querySelector('[aria-label="Decision reply"]')?.value ?? ""`), laterNote, "A note typed while a send is pending survives its confirmation");
   const failTitle = "Confirm the failover target", failLabel = "Confirm failover";
   const failCard = fixture.runtime.cards.create({ mate: "firstmate", title: failTitle, body: "Confirm the failover target.", state: "held", holder: "captain", cardUi: targetUi(failLabel) });
   await openDetail(failTitle, failLabel);
@@ -1297,6 +1310,28 @@ try {
   await waitUntil(() => reachedFirstMate(orderFirst.id, orderFeedback) && reachedFirstMate(orderSecond.id, orderDecision), "Both card replies reach First Mate");
   const orderIndex = (cardId: string) => modelRequests.findIndex((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardId} `));
   assert(orderIndex(orderFirst.id) < orderIndex(orderSecond.id), "Older committed feedback reaches First Mate before a newer decision");
+
+  const renameCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Original legend title", body: "Tighten the legend.", cardUi: { uiState: {} } });
+  const renameText = "Tighten the legend before the rename";
+  mkdirSync(chatTempPath);
+  try {
+    assert.equal((await resolveCard(renameCard.id, { mode: "iterate", reply: renameText })).status, 200);
+  } finally { rmdirSync(chatTempPath); }
+  fixture.runtime.cards.updateCard(renameCard.id, { title: "Replacement legend title" });
+  await waitUntil(() => reachedFirstMate(renameCard.id, renameText), "Delayed feedback reaches First Mate");
+  assert(modelRequests.find((r) => r.firstMate && r.text.startsWith(`Captain message from card ${renameCard.id} `))!.text.startsWith(`Captain message from card ${renameCard.id} (Original legend title)`), "Delayed feedback keeps the title the captain saw");
+
+  const backlogCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Backlog legend", body: "Tighten the legend.", cardUi: { uiState: {} } });
+  const mateHeldCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Mate held legend", body: "Waiting on First Mate." });
+  const backlogText = "Backlog feedback goes first", ordinaryText = "Ordinary reply goes second";
+  mkdirSync(chatTempPath);
+  try {
+    assert.equal((await resolveCard(backlogCard.id, { mode: "iterate", reply: backlogText })).status, 200);
+  } finally { rmdirSync(chatTempPath); }
+  const ordinary = await fetch(`${fixture.url}/api/cards/${mateHeldCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: ordinaryText }) });
+  assert.equal(ordinary.status, 200);
+  await waitUntil(() => reachedFirstMate(backlogCard.id, backlogText) && reachedFirstMate(mateHeldCard.id, ordinaryText), "Backlog feedback and the ordinary reply reach First Mate");
+  assert(orderIndex(backlogCard.id) < orderIndex(mateHeldCard.id), "An ordinary card reply never overtakes committed feedback");
 
   const restartCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend after restart", body: "Tighten the legend.", cardUi: { uiState: { legend: "small" } } });
   const restartText = "Tighten the legend after the restart", restartState = { legend: "large" };

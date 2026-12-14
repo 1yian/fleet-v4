@@ -3,7 +3,7 @@ import { ArrowUpRight, Clock, CornerDownLeft, Paperclip } from "lucide-react";
 import { FleetOpenUiHost, markdownOpenUi, openUiDeclaredState } from "../../../src/ui/openIntelligentUi.tsx";
 import { api, newChatClientId, UnconfirmedChatSend } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
-import { formEditValues, nextFormEditId, retireSupersededDrafts, useComposerDraft } from "../composerDrafts.ts";
+import { formEditValues, nextFormEditId, retireSupersededDrafts, unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { CaptainAnswer, Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
@@ -74,7 +74,8 @@ function CardPrompt({ card, embedded, onResolve, onSnooze, onUnsnooze, onUiState
         throw error;
       }
       unconfirmed.current = undefined;
-      composer.patch(() => ({ text: "", files: [], pins: undefined }));
+      const submittedFiles = new Set(current.files?.map((file) => file.id));
+      composer.patch((d) => ({ text: d.text === current.text ? "" : d.text, files: d.files?.filter((file) => !submittedFiles.has(file.id)), ...unsubmittedPinsAndEdits(d, current) }));
     } finally { setBusy(false); }
   };
   const response = card.cardUi?.openui ?? markdownOpenUi(card.cardUi?.summary || card.body);

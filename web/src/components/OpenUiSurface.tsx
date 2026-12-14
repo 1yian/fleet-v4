@@ -66,7 +66,7 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
   const [error, setError] = useState<string>();
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
-  const clear = () => { setPins([]); cancelPin(); };
+  const clear = () => { if (!controlledPins) setPins([]); cancelPin(); };
   useEffect(() => {
     if (!expanded || hidden || composer) return;
     const close = (event: KeyboardEvent) => { if (event.key === "Escape") setExpanded(false); };

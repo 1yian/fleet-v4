@@ -2,9 +2,9 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactEle
 import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
-import { api } from "../api.ts";
+import { api, UnconfirmedChatSend } from "../api.ts";
 import { publishStream } from "../liveStream.ts";
-import { useComposerDraft } from "../composerDrafts.ts";
+import { unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { ChatView } from "./ChatView.tsx";
 import { DecisionCardSurface, decisionDraftKey, submittedCardState } from "./DecisionCardSurface.tsx";
@@ -224,15 +224,29 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   }, [cardId, conversationId, earlier]);
 
   const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
-  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), { pins } = decisionDraft.draft, clearDecisionDraft = decisionDraft.patch;
+  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), clearDecisionDraft = decisionDraft.patch;
+  const unconfirmed = useRef<{ key: string; clientId: string }>(undefined);
+  const submissionKey = (text: string, attachments?: string[]) => promptId && card ? JSON.stringify([card.id, promptId, decisionDraft.getSnapshot().pins?.length ? "iterate" : "resolve", text, attachments ?? [], decisionDraft.getSnapshot().pins ?? [], submittedCardState(card, decisionDraft.getSnapshot())]) : undefined;
   const handleSend = useCallback(async (text: string, attachments?: string[], clientId?: string): Promise<void> => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
-    const res = promptId && card ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, submittedCardState(card, decisionDraft.getSnapshot()), clientId, pins?.length ? "iterate" : undefined) : await api.sendCardMessage(cardId, text, attachments, clientId);
-    if (promptId) clearDecisionDraft(() => ({ pins: undefined, edits: undefined }));
+    const sent = decisionDraft.getSnapshot(), key = submissionKey(text, attachments);
+    let res;
+    try {
+      res = promptId && card ? await api.sendCardDecision(cardId, promptId, text, attachments, sent.pins, submittedCardState(card, sent), clientId, sent.pins?.length ? "iterate" : undefined) : await api.sendCardMessage(cardId, text, attachments, clientId);
+    } catch (error) {
+      unconfirmed.current = key && clientId && error instanceof UnconfirmedChatSend ? { key, clientId } : undefined;
+      throw error;
+    }
+    unconfirmed.current = undefined;
+    if (promptId) clearDecisionDraft((current) => unsubmittedPinsAndEdits(current, sent));
     if (res) setCard(res.card);
     await onRefresh();
-  }, [cardId, card, onRefresh, isCaptainHeld, promptId, pins, decisionDraft.getSnapshot, clearDecisionDraft]);
+  }, [cardId, card, onRefresh, isCaptainHeld, promptId, decisionDraft.getSnapshot, clearDecisionDraft]);
+  const retryClientId = (text: string, attachments?: string[]) => {
+    const key = submissionKey(text, attachments);
+    return key && unconfirmed.current?.key === key ? unconfirmed.current.clientId : undefined;
+  };
 
   const handleStop = useCallback(() => {
     void api.stopCard(cardId).then(() => onRefresh()).catch(() => {});
@@ -300,6 +314,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       onEarlier={loadEarlier}
       historyHead={rows[0]?.id}
       onSend={handleSend}
+      retryClientId={retryClientId}
       onStop={handleStop}
       onOpenCard={onOpenCard}
       onOpenFleetSetup={onOpenFleetSetup}

@@ -4,6 +4,11 @@ import type { VisualAnnotation } from "./types.ts";
 
 let formEditId = 0;
 export const nextFormEditId = () => ++formEditId;
+export const unsubmittedPinsAndEdits = (current: Draft, sent: Draft): Pick<Draft, "pins" | "edits"> => {
+  const pins = current.pins?.filter((pin) => !sent.pins?.some((submitted) => submitted.id === pin.id));
+  const edits = Object.fromEntries(Object.entries(current.edits ?? {}).filter(([key, edit]) => sent.edits?.[key]?.id !== edit.id));
+  return { pins: pins?.length ? pins : undefined, edits: Object.keys(edits).length ? edits : undefined };
+};
 export const formEditValues = (edits: Draft["edits"]): Record<string, unknown> => Object.fromEntries(Object.entries(edits ?? {}).map(([key, edit]) => [key, edit.value]));
 const saveChains = new Map<string, Promise<unknown>>();
 export type DraftKey = `${"chat" | "card"}:${string}`;
