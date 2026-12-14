@@ -1344,14 +1344,31 @@ try {
   const soloText = "Reply during an outage with nothing queued", soloClient = "0123456789abcdef0123456789abcdef";
   mkdirSync(chatTempPath);
   try {
-    const soloResponse = await fetch(`${fixture.url}/api/cards/${solo.id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: soloText, clientId: soloClient }) });
-    assert.equal(soloResponse.status, 200, "A reply with an empty backlog is accepted during a chat outage");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const soloResponse: Response = await fetch(`${fixture.url}/api/cards/${solo.id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: soloText, clientId: soloClient }) });
+      assert.equal(soloResponse.status, 200, "A reply with an empty backlog is accepted during a chat outage, and so is the identical retry");
+    }
+    assert.equal(strandedReplies(solo.id).length, 1, "The same client ID is recorded once");
     const receipt = await (await fetch(`${fixture.url}/api/cards/${solo.id}/messages/receipt/${soloClient}`)).json() as { stored: boolean };
     assert.equal(receipt.stored, true, "The receipt confirms only a reply that will be delivered");
     assert(!reachedFirstMate(solo.id, soloText));
   } finally { rmdirSync(chatTempPath); }
   await waitUntil(() => reachedFirstMate(solo.id, soloText), "The accepted reply reaches First Mate once chat is writable");
   assert.equal(strandedReplies(solo.id).length, 1);
+  await Bun.sleep(300);
+  assert.equal(modelRequests.filter((r) => r.firstMate && r.text.startsWith(`Captain message from card ${solo.id} `)).length, 1, "The retried reply is delivered once");
+
+  const scrubValue = "scrub-me-value-4f9c2a71";
+  fixture.runtime.secretStore.set("global", "SCRUB_E2E", scrubValue);
+  const scrubCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Scrub legend", body: "Waiting on First Mate." });
+  mkdirSync(chatTempPath);
+  try {
+    const legacy = await fetch(`${fixture.url}/api/cards/${scrubCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: `The token is ${scrubValue}` }) });
+    assert.equal(legacy.status, 200);
+  } finally { rmdirSync(chatTempPath); }
+  await waitUntil(() => modelRequests.some((r) => r.firstMate && r.text.startsWith(`Captain message from card ${scrubCard.id} `)), "The recovered reply reaches First Mate");
+  assert(!modelRequests.some((r) => r.text.includes(scrubValue)), "A recovered ordinary reply never sends a known secret to the model");
+  assert(!readFileSync(chatFile, "utf8").includes(scrubValue), "A recovered ordinary reply never writes a known secret to the chat log");
 
   const restartCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend after restart", body: "Tighten the legend.", cardUi: { uiState: { legend: "small" } } });
   const restartText = "Tighten the legend after the restart", restartState = { legend: "large" };

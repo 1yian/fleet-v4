@@ -862,7 +862,7 @@ export class FleetRuntime {
     const decision = entry.kind === "decision";
     const title = this.scrub(String(entry.meta?.questionTitle ?? entry.cardId));
     const row: ChatMessage = {
-      id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id,
+      id, mateId, role: "user", text: this.scrub(entry.text), ts: entry.createdAt, awaitingReply: id,
       ...(decision ? { archived: false } : {}),
       cardReply: decision ? { id: entry.cardId, title, kind: cardDecisionKind(entry) } : { id: entry.cardId, title },
       attachments: entry.meta?.attachments as Attachment[] | undefined,
@@ -1168,8 +1168,7 @@ export class FleetRuntime {
       if (this.stopped) throw error;
       const tools = [...liveTools.values()].map((t) => (t.status === "running" ? { ...t, status: "error" as const } : t));
       const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, retained = activity.retained > 0, turnContent = activity.blocks(tools, { text: retained ? markdownOpenUi(diagnostic) : diagnostic });
-      const failed = this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: retained ? "assistant" : "system", text: diagnostic, ts: this.nextChatTs(mateId), turnContent, tools, replyTo: this.liveInputs.get(mateId) });
-      if (retained) this.archiveChat(mateId, "assistant", chatCopyText(failed, false));
+      this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: retained ? "assistant" : "system", text: diagnostic, ts: this.nextChatTs(mateId), turnContent, tools, replyTo: this.liveInputs.get(mateId) });
       inbox.reported = true;
       throw error;
     } finally {
@@ -1934,6 +1933,10 @@ export class FleetRuntime {
     } else if (card.conversationId && (closed || !isWorkerCard)) {
       await this.sendCardFollowUp(cardId, card.conversationId, text, attachments, clientId);
     } else {
+      if (clientId && this.cardChatReceipt(cardId, clientId)) {
+        this.deliverPendingCardReplies();
+        return { card };
+      }
       const forWorker = isWorkerCard && !closed;
       this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: forWorker || attachments?.length || clientId ? { attachments, chatClientId: clientId, ...(forWorker ? { cardChat: true } : {}) } : null }, forWorker ? null : undefined);
       if (forWorker && !this.cards.unmetNeeds(card.needs).length) {
