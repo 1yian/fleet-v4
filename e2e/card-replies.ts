@@ -1191,15 +1191,17 @@ try {
     renameSync(`${optchatLog}.bak`, optchatLog);
   }
   const strandedCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend again", body: "Tighten the legend.", cardUi: { uiState: {} } });
-  const strandedText = "Tighten the legend once more", strandedClient = "0123456789abcdef0123456789abcdee";
+  const strandedText = "Tighten the legend once more";
+  const strandedReplies = () => fixture!.runtime.cards.listEntries(strandedCard.id).filter((e) => e.by === "captain" && e.kind === "reply");
   mkdirSync(chatTempPath);
   try {
-    assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText, clientId: strandedClient })).status, 400, "Feedback that cannot be handed to First Mate is refused");
+    assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText })).status, 400, "Feedback that cannot be handed to First Mate is refused");
   } finally { rmdirSync(chatTempPath); }
+  assert.equal(strandedReplies().length, 0, "Refused feedback leaves nothing pending behind");
   assert(!modelRequests.some(({ text }) => text.includes(strandedText)), "Refused feedback has not reached First Mate");
-  assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText, clientId: strandedClient })).status, 200, "Sending the same feedback again hands it off");
+  assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText })).status, 200, "Sending the feedback again hands it off");
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${strandedCard.id} `) && text.includes(strandedText)), "Retried feedback reaches First Mate");
-  assert.equal(fixture.runtime.cards.listEntries(strandedCard.id).filter((e) => e.meta?.chatClientId === strandedClient).length, 1, "The retried feedback is recorded once");
+  assert.equal(strandedReplies().length, 1, "The retried feedback is recorded once");
   assert.equal(fixture.runtime.cards.get(strandedCard.id)?.holder, "captain");
   await fixture.close();
   fixture = undefined;

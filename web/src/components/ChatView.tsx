@@ -201,7 +201,7 @@ function TurnContent({ blocks = [], text, live, state, patch, onSend, worker }: 
     if (worker || (!streaming && !visual && !isOpenUiProgram(raw))) return <MarkdownProse key={key} text={raw} streaming={streaming} />;
     const prefix = key === "tail" ? "" : `${key}/`;
     const scoped = prefix ? Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), v])) : state;
-    return <OpenUiSurface key={key} toolbar="visual" response={raw} isStreaming={streaming} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
+    return <OpenUiSurface key={key} toolbar="visual" response={raw} isStreaming={streaming} inert={live} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
   };
   return <div className="space-y-3">
     {blocks.map((b, i) => b.type === "visual" ? b.payload.openui ? render(b.payload.openui, b.partId, false, true) : <MarkdownProse key={b.partId} text={b.fallbackText} />
@@ -260,7 +260,7 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
       <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
     </div>;
   }
-  const copy = msgCopyText(msg), time = fmtTime(msg.ts);
+  const copy = worker ? msg.text : msgCopyText(msg), time = fmtTime(msg.ts);
   const patch = (p: Record<string, unknown>) => void onChatUiState?.(msg.id, p);
   return <div className={`group space-y-3 ${enter}`}>
     <div>{drawer}<TurnContent blocks={msg.turnContent} state={msg.ui?.uiState} patch={patch} text={msg.turnContent ? undefined : msg.text} onSend={onSend} worker={worker || msg.role !== "assistant"} /></div>

@@ -75,7 +75,6 @@ try {
   runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
   runtime.getChatHistory("firstmate").push({ id: "legacy-plain", mateId: "firstmate", role: "assistant", ts: Date.now() - 1000, text: "Historical **Markdown** message." });
   await page.goto(url);
-  await page.locator("[data-ready]").waitFor();
   await page.locator(".fleet-prose strong").getByText("Markdown", { exact: true }).waitFor();
   await send("Build a reviewer counter");
   const counter = page.locator("[data-fleet-openui]").filter({ hasText: "Interactive reply ready." });
@@ -121,8 +120,6 @@ try {
   await review.getByText("+region: production").waitFor();
   if (shots) {
     mkdirSync(shots, { recursive: true });
-    const readyShot = Bun.spawn([process.execPath, "e2e/screenshot.ts", url, join(shots, "openui-ready.png"), "[data-ready]"], { stdout: "inherit", stderr: "inherit" });
-    assert.equal(await readyShot.exited, 0);
     for (const width of [1440, 390]) for (const theme of ["dark", "light"]) {
       await page.setViewportSize({ width, height: 980 });
       await page.evaluate((theme) => localStorage.setItem("fleet-theme", theme), theme);
@@ -227,6 +224,11 @@ try {
   assert.equal(runtime.cards.get(secretCard.id)?.holder, "captain");
   assert.equal((await postSecret(secretCard.id, runtime.cards.get(secretCard.id)?.cardUi?.promptId, "global", "DEMO_INPUT", "overwritten")).status, 400, "Asking again does not revive a consumed secret request");
   assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
+
+  assert.equal((await runtime.executeAxi(token, ["card", "update", secretCard.id, "--openui", secretProgram])).exitCode, 0);
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.secretSaved, true, "Reapplying the same program keeps the secret request consumed");
+  assert.equal((await runtime.executeAxi(token, ["card", "ask", secretCard.id, "--openui", secretProgram, "--force-ask"])).exitCode, 0);
+  assert.equal((await postSecret(secretCard.id, runtime.cards.get(secretCard.id)?.cardUi?.promptId, "global", "DEMO_INPUT", "overwritten")).status, 400, "Re-asking with the same program does not revive the request");
 
   const pairProgram = 'root = Col([Markdown("Paste the token, then use the link."), SecretInput("global", "PAIR_KEY", "Pair token"), SecretLink("global", "DEMO_LINK", "Open the portal")])';
   const pairEmitted = await runtime.executeAxi(token, ["card", "create", "--title", "Token and portal", "--ask", "--openui", pairProgram]);

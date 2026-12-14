@@ -16,8 +16,8 @@ const noState: UiState = {};
 const themeMode = () => document.documentElement.classList.contains("dark") ? "dark" as const : "light" as const;
 const iconButton = "fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]";
 
-export function OpenUiSurface({ response, isStreaming, uiState = noState, onStateChange, onReply, title, toolbar = false, hidden, footer, managedState, pins: controlledPins }: {
-  response: string; isStreaming?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
+export function OpenUiSurface({ response, isStreaming, inert, uiState = noState, onStateChange, onReply, title, toolbar = false, hidden, footer, managedState, pins: controlledPins }: {
+  response: string; isStreaming?: boolean; inert?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
   onReply?: (reply: OpenUiReply) => Promise<void>; title?: string; toolbar?: boolean | "visual"; hidden?: boolean;
   footer?: (pins: VisualAnnotation[], clear: () => void, snapshot: () => UiState) => ReactNode;
   managedState?: boolean;
@@ -93,7 +93,7 @@ export function OpenUiSurface({ response, isStreaming, uiState = noState, onStat
   };
   const toggle = canAnnotate && <AnnotateToggle enabled={annotateMode} onChange={(next) => { if (!next) cancelPin(); setAnnotateMode(next); }} />;
   const content = <>
-    <div {...annotator.bindings} data-fleet-openui inert={isStreaming || undefined} className="relative min-w-0">
+    <div {...annotator.bindings} data-fleet-openui inert={isStreaming || inert || undefined} className="relative min-w-0">
       <div data-theme={theme} ref={mediaSurface}>
         <ThemeProvider mode={theme}>
           <Renderer response={response} library={fleetOpenUiLibrary} isStreaming={isStreaming} initialState={state} onStateUpdate={update} onAction={action} />

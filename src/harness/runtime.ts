@@ -853,12 +853,10 @@ export class FleetRuntime {
       this.cards.markCaptainDecisionProjected(entry.id);
       return;
     }
-    const iterate = entry.meta?.mode === "iterate";
-    const title = iterate ? this.scrub(this.cards.get(entry.cardId)?.title ?? entry.cardId) : entry.meta!.questionTitle as string;
+    const title = entry.meta!.questionTitle as string;
     const row: ChatMessage = {
-      id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id,
-      ...(iterate ? {} : { archived: false }),
-      cardReply: iterate ? { id: entry.cardId, title } : { id: entry.cardId, title, kind: cardDecisionKind(entry) },
+      id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id, archived: false,
+      cardReply: { id: entry.cardId, title, kind: cardDecisionKind(entry) },
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
     if (!this.trySaveCardReply(row)) return;
@@ -1507,7 +1505,7 @@ export class FleetRuntime {
     const proposedUi = (card: Card): CardUiPayload => ({
       summary: explicitSummary ?? card.cardUi?.summary,
       openui: suppliedOpenUi ?? card.cardUi?.openui,
-      secretSaved: suppliedOpenUi === undefined ? card.cardUi?.secretSaved : undefined,
+      secretSaved: suppliedOpenUi === undefined || suppliedOpenUi === card.cardUi?.openui ? card.cardUi?.secretSaved : undefined,
       uiState: {},
     });
     const reviewTarget = this.repeatTarget(existing);
@@ -1581,15 +1579,7 @@ export class FleetRuntime {
     const card = this.cards.get(cardId);
     if (!card) return card;
     const cardUi = this.requireDecisionPrompt(card, input.promptId);
-    const receipt = input.clientId ? this.cardChatReceipt(cardId, input.clientId) : undefined;
-    if (receipt) {
-      if (!this.draining && !this.stopped && this.harness && this.cards.pendingCaptainDecisions().some((entry) => entry.id === receipt.id)) {
-        const row = this.projectCaptainDecision(receipt);
-        if (!row) throw new InvalidCardAction("Could not hand your feedback to First Mate. Send it again.");
-        this.queueCardReply(row);
-      }
-      return card;
-    }
+    if (input.clientId && this.cardChatReceipt(cardId, input.clientId)) return card;
     const mode = !secretSaved && activeSecretInput(cardUi) ? "iterate" : input.mode;
     const manual = manualSecretCard(cardUi);
     const attachments = resolveAttachments(input.attachments);
@@ -1600,15 +1590,14 @@ export class FleetRuntime {
     const feedback = this.formatFeedbackBody(card, { reply, annotations });
     const summary = this.scrub([annotations.length ? `Annotations (${annotations.length})` : undefined, feedback].filter(Boolean).join(": ") || "Submitted decision form");
     if (mode === "iterate") {
+      if (this.draining || this.stopped || !this.harness) throw new InvalidCardAction("Fleet is restarting. Send your feedback again in a moment.");
+      const entryId = this.cards.newEntryId(), id = `captain-${entryId}`;
+      const row: ChatMessage = { id, mateId: "firstmate", role: "user", text: summary, cardReply: { id: card.id, title: this.scrub(card.title) }, ts: Date.now(), awaitingReply: id, attachments };
+      if (!this.trySaveCardReply(row)) throw new InvalidCardAction("Could not hand your feedback to First Mate. Send it again.");
       if (input.uiState && Object.keys(input.uiState).length) this.cards.updateUiState(cardId, input.uiState);
       const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summary}`);
-      const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId } }, null);
-      this.cards.markCaptainEntryPending(entry.id);
-      if (!this.draining && !this.stopped && this.harness) {
-        const row = this.projectCaptainDecision(entry);
-        if (!row) throw new InvalidCardAction("Could not hand your feedback to First Mate. Send it again.");
-        this.queueCardReply(row);
-      }
+      this.cards.addEntry(cardId, { id: entryId, by: "captain", kind: "reply", text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId } }, null);
+      this.queueCardReply(row);
       return this.cards.get(cardId);
     }
     const repeatQuestion = manual ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, { ...cardUi, uiState }, this.cards.repeatTargets(card.id));
