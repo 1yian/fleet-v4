@@ -75,7 +75,8 @@ export const fleetOpenUiLibrary = library.extend({
 
 const parser = createParser(fleetOpenUiLibrary.toJSONSchema());
 export const parseOpenUi = (code: string) => parser.parse(code.trim());
-export const isOpenUiProgram = (code: string) => !!parseOpenUi(code).root;
+const hasRoot = ({ root, rootExpression }: ReturnType<typeof parseOpenUi>) => !!(root ?? rootExpression);
+export const isOpenUiProgram = (code: string) => hasRoot(parseOpenUi(code));
 export const openUiDeclaredState = (code: string): Record<string, unknown> => parseOpenUi(code).stateDeclarations ?? {};
 export const markdownOpenUi = (text: string) => `root = Col([Markdown(${JSON.stringify(text)})])`;
 
@@ -97,10 +98,10 @@ export const openUiSecrets = (code: string | undefined, typeName: "SecretInput" 
   secretElements(code, typeName).flatMap(({ scope, name }) => typeof scope === "string" && typeof name === "string" ? [{ scope, name }] : []);
 
 export function validateOpenUi(code: string): string | null {
-  const { root, meta } = parseOpenUi(code);
-  const error = meta.errors[0]?.message;
+  const parsed = parseOpenUi(code);
+  const error = parsed.meta.errors[0]?.message;
   if (error) return `Invalid OpenUI program: ${error}`;
-  if (!root) return "OpenUI program must define a root component (e.g. root = Col([...])).";
+  if (!hasRoot(parsed)) return "OpenUI program must define a root component (e.g. root = Col([...])).";
   const inputs = secretElements(code, "SecretInput");
   if (inputs.length > 1) return "A card may contain one SecretInput. Create one card per secret.";
   return inputs.length && openUiSecrets(code, "SecretInput").length !== 1 ? "SecretInput scope and name must be literal strings." : null;

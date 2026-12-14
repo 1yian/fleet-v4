@@ -352,7 +352,7 @@ export class CardStore {
   updateCardUi(id: string, patch: Partial<CardUiPayload>): Card | null {
     const card = this.get(id);
     if (!card) return null;
-    const changesVisual = (patch.openui !== undefined && patch.openui !== card.cardUi?.openui) || (patch.summary !== undefined && patch.summary !== card.cardUi?.summary);
+    const changesVisual = (patch.openui !== undefined && patch.openui !== card.cardUi?.openui) || (patch.summary !== undefined && !card.cardUi?.openui && patch.summary !== card.cardUi?.summary);
     const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
     const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: patch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
     const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
@@ -372,7 +372,7 @@ export class CardStore {
       if (patch.plan !== undefined) cols.plan_json = patch.plan ? JSON.stringify(CardPlanSnapshotSchema.parse(patch.plan)) : null;
       if (patch.cardUi) {
         const uiPatch = patch.cardUi;
-        const changesVisual = (uiPatch.openui !== undefined && uiPatch.openui !== card.cardUi?.openui) || (uiPatch.summary !== undefined && uiPatch.summary !== card.cardUi?.summary);
+        const changesVisual = (uiPatch.openui !== undefined && uiPatch.openui !== card.cardUi?.openui) || (uiPatch.summary !== undefined && !card.cardUi?.openui && uiPatch.summary !== card.cardUi?.summary);
         const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
         const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...uiPatch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: uiPatch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
         cols.card_ui_json = JSON.stringify(merged);

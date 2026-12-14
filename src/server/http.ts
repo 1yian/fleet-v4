@@ -331,7 +331,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (!trusted && !(await isFleetPageOrigin(origin, url, listener.port, "voice"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (url.pathname === "/api/voice" && req.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
       }
-      const openLinkRoute = /^\/api\/cards\/[^/]+\/secrets\/[^/]+\/[^/]+\/open-link$/u.test(url.pathname);
+      const openLinkRoute = /^\/api\/cards\/[^/]+\/secrets\/[^/]+\/[^/]+(?:\/open-link)?$/u.test(url.pathname);
       if (openLinkRoute) {
         if (req.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST", "Cache-Control": "no-store" } });
         const fetchSite = req.headers.get("sec-fetch-site");

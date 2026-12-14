@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, Paperclip } from "lucide-react";
-import { FleetOpenUiHost, markdownOpenUi, openUiDeclaredState } from "../../../src/ui/openIntelligentUi.tsx";
+import { FleetOpenUiHost, markdownOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { formEditValues, nextFormEditId, retireSupersededDrafts, useComposerDraft } from "../composerDrafts.ts";
@@ -54,14 +54,13 @@ function CardPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze,
       return { edits: Object.keys(remaining).length ? remaining : undefined, ...(saved?.cardUi && saved.cardUi.promptId === promptId && saved.updatedAt >= (d.saved?.at ?? 0) ? { saved: { state: saved.cardUi.uiState, at: saved.updatedAt } } : {}) };
     }), () => {});
   };
-  const known: Record<string, unknown> = { ...(card.cardUi?.openui ? openUiDeclaredState(card.cardUi.openui) : {}), ...uiState };
   const send = async ({ message, context, annotations, uiState: submitted = {} }: Pick<OpenUiReply, "message" | "annotations"> & Partial<Pick<OpenUiReply, "context" | "uiState">>, iterate = false) => {
     const current = composer.getSnapshot();
     if (!held) throw new Error("This decision prompt is no longer active. Reload the card.");
     if (busy || current.uploading) throw new Error("Wait for the current send or upload to finish.");
     setBusy(true); setError(undefined);
     try {
-      await onResolve(card.id, { promptId, mode: iterate ? "iterate" : "resolve", reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: { ...Object.fromEntries(Object.entries(submitted).filter(([key, value]) => JSON.stringify(known[key]) !== JSON.stringify(value))), ...formEditValues(current.edits) }, annotations, attachments: current.files?.map((file) => file.id) });
+      await onResolve(card.id, { promptId, mode: iterate ? "iterate" : "resolve", reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: { ...formEditValues(current.edits), ...submitted }, annotations, attachments: current.files?.map((file) => file.id) });
       composer.patch(() => ({ text: "", files: [], pins: undefined }));
     } finally { setBusy(false); }
   };

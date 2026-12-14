@@ -172,11 +172,16 @@ try {
   assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.openui, secretProgram, "A metadata edit keeps the authored program");
   assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.summary, "Paste the deployment token again.");
   const secretPrompt = runtime.cards.get(secretCard.id)?.cardUi?.promptId;
+  assert.equal(secretPrompt, secretCard.cardUi?.promptId, "A summary edit on an authored card keeps the prompt and the captain's draft");
+  const runtimeChoice = await runtime.executeAxi(token, ["card", "create", "--title", "Runtime choice", "--ask", "--openui", '$show = true\nroot = $show ? Title("Ready") : Title("Waiting")']);
+  assert.equal(runtimeChoice.exitCode, 0, "A runtime root choice is a valid program");
   const sameOrigin = { "Content-Type": "application/json", Origin: url };
   const postSecret = (id: string, promptId: string | undefined, scope: string, name: string, value: string) => fetch(`${url}/api/cards/${id}/secrets/${scope}/${name}`, { method: "POST", headers: sameOrigin, body: JSON.stringify({ promptId, value }) });
   assert.equal((await postSecret(secretCard.id, "stale-prompt", "global", "DEMO_INPUT", "x")).status, 400, "A stale prompt cannot write the vault");
   assert.equal((await postSecret(secretCard.id, secretPrompt, "global", "OTHER_NAME", "x")).status, 400, "A card can write only the secret it declares");
   assert.equal((await postSecret(cardId, runtime.cards.get(cardId)?.cardUi?.promptId, "global", "DEMO_INPUT", "x")).status, 400, "A card that declares no SecretInput cannot write the vault");
+  assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), undefined);
+  assert.equal((await fetch(`${url}/api/cards/${secretCard.id}/secrets/global/DEMO_INPUT`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: secretPrompt, value: "x" }) })).status, 403, "A caller outside the Fleet page cannot write the vault");
   assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), undefined);
   assert.equal((await fetch(`${url}/api/cards/${secretCard.id}/secrets/global/DEMO_LINK/open-link?prompt=${secretPrompt}`, { method: "POST", headers: { Origin: url } })).status, 404, "A card cannot open a link secret it does not declare");
   const clientId = "0123456789abcdef0123456789abcdef";

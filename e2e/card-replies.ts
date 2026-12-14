@@ -686,7 +686,7 @@ try {
   await Bun.sleep(300);
   assert.equal((await patchForm(targetCard.id, { $target: "staging" }, targetCard.cardUi?.promptId)).status, 200);
   await page.clickText("main article button", targetLabel);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${targetCard.id} `) && text.includes('Interactive state: {"$target":"staging"}')), "A saved edit is not replayed over the other tab's newer saved value");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${targetCard.id} `) && text.includes('Interactive state: {"$target":"production"}')), "The state the captain confirmed is recorded even when another tab saved a newer value");
   const targetUi = (label: string) => ({
     uiState: { $target: "staging" }, openui: choices([label], '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], true)])'),
   });

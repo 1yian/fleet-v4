@@ -524,7 +524,7 @@ export class FleetRuntime {
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
         const text = this.scrub(summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.cardUi?.summary?.trim() || card.title);
-        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { uiState: {} }), summary: text, openui: undefined, uiState: {}, rowIcon: undefined }, reason: text, by: mate })!;
+        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { uiState: {} }), summary: text, uiState: {}, rowIcon: undefined }, reason: text, by: mate })!;
         await this.attachRowIcon(held);
         return held;
       },
@@ -1349,7 +1349,7 @@ export class FleetRuntime {
     const bodyText = rawBody ?? explicitSummary ?? (suppliedOpenUi ? openUiText(suppliedOpenUi) || titled.title : titled.title);
     const cardUi: CardUiPayload = { summary: explicitSummary, openui: suppliedOpenUi, uiState: {} };
 
-    if (args.ask && !args.forceAsk && blocked.blockedTargets?.[0]) {
+    if (args.ask && !args.forceAsk && blocked.blockedTargets?.[0] && !openUiSecrets(cardUi.openui, "SecretInput").length) {
       const reviewTarget = blocked.blockedTargets[0];
       const question = this.repeatQuestion(reviewTarget, titled.title, bodyText, cardUi, blocked.blockedTargets);
       const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget, blocked.blockedTargets));
@@ -1505,7 +1505,7 @@ export class FleetRuntime {
       uiState: {},
     });
     const reviewTarget = this.repeatTarget(existing);
-    if (!args.forceAsk) {
+    if (!args.forceAsk && !openUiSecrets(proposedUi(existing).openui, "SecretInput").length) {
       const question = this.repeatQuestion(reviewTarget, title, existing.body, proposedUi(existing));
       const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget));
       const live = readTarget();

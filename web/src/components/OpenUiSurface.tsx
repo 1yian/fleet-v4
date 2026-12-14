@@ -29,10 +29,10 @@ export function OpenUiSurface({ response, isStreaming, uiState = noState, onStat
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => observer.disconnect();
   }, []);
-  const { root, stateDeclarations: declared } = useMemo(() => parseOpenUi(response), [response]);
+  const { root, rootExpression, stateDeclarations: declared } = useMemo(() => parseOpenUi(response), [response]);
   const children = root?.props.children;
   const plain = root?.typeName === "Markdown" || (Array.isArray(children) && children.length === 1 && children[0]?.typeName === "Markdown");
-  const showTools = toolbar === true || (toolbar === "visual" && !!root && !plain && !isStreaming);
+  const showTools = toolbar === true || (toolbar === "visual" && !!(root ?? rootExpression) && !plain && !isStreaming);
   const [edits, setEdits] = useState<UiState>(noState);
   const state = { ...uiState, ...edits };
   const latest = useRef<UiState>(state);
