@@ -217,12 +217,12 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
   }
   if (cmd === "report" || cmd === "handoff") {
     const alias = cmd === "handoff";
-    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"] });
+    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], recommendation: ["string", "Optional concise recommendation (alias for --needs)"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"] });
     if (!p.ok) return p.res;
     if (p.pos.length) return usageErr("Unexpected positional arguments.", p.help);
-    const status = (p.f.status as string | undefined) ?? (p.f.needs ? "needs-decision" : "done");
+    const status = (p.f.status as string | undefined) ?? (p.f.recommendation || p.f.needs ? "needs-decision" : "done");
     if (alias && status !== "ready-to-merge" && status !== "done" && status !== "merged" && status !== "needs-decision") return usageErr("handoff accepts only ready-to-merge, done, merged, or needs-decision.", p.help);
-    const parsed = WorkerReportSchema.safeParse({ status, summary: p.f.summary, evidence: p.f.evidence, commit: p.f.commit, needs: p.f.needs, pr: p.f.pr, replyTo: p.f["reply-to"] });
+    const parsed = WorkerReportSchema.safeParse({ status, summary: p.f.summary, evidence: p.f.evidence, commit: p.f.commit, needs: p.f.needs ?? p.f.recommendation, pr: p.f.pr, replyTo: p.f["reply-to"] });
     if (!parsed.success) return usageErr(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), p.help);
     const res = await backend.workerReport(principal, parsed.data);
     const action: StructuredAction = { kind: "report", text: `Reported ${parsed.data.status}`, cardId: principal.cardId, tone: res.status === "failed" ? "error" : "neutral" };
@@ -287,6 +287,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!title && !body?.trim()) return usageErr("Provide --title or --body.", p.help);
     if (p.f.dispatch && !body?.trim()) return usageErr("--body is required when using --dispatch.", p.help);
     if (p.f.ask && !title) return usageErr("--title is required when using --ask.", p.help);
+    if (p.f.ask && !visualParsed.value && !rawSummary && !body?.trim()) return usageErr("--ask needs --openui, --file, --summary, or --body alongside --title.", p.help);
     const summary = rawSummary || undefined;
     const reply = await backend.createCard(principal, {
       title: title || undefined,

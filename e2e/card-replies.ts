@@ -715,6 +715,11 @@ try {
   await page.clickText('main button[aria-label="Send message"]', "");
   await waitUntil(() => deliveredState(frozenCard.id, "staging"), "The detail composer records the state the captain saw, not a newer value from another tab");
   await page.eval("window.fetch = window.nativeFetch");
+  const quotedTitle = "Held worker card with a quoted program", quotedProgram = 'root = Col([Title("Quoted worker program")])';
+  const quotedCard = fixture.runtime.cards.create({ mate: "firstmate", title: quotedTitle, body: "A worker quoted a program.", state: "held", holder: "captain", cardUi: { uiState: {} } });
+  fixture.runtime.cards.addEntry(quotedCard.id, { by: "worker", kind: "reply", text: quotedProgram });
+  await openDetail(quotedTitle, 'Title("Quoted worker program")');
+  assert.equal(await page.eval<boolean>(`document.querySelector('main').innerText.includes(${JSON.stringify(quotedProgram)}) && !document.querySelector('main [data-fleet-openui]')?.innerText.includes('Quoted worker program')`), true, "A crewmate's quoted OpenUI stays literal text even while the card is held by the captain");
   const lostTitle = "Paste the lost-response token", lostText = "The link expired, can you resend?";
   const lostCard = fixture.runtime.cards.create({ mate: "firstmate", title: lostTitle, body: "Paste the token.", state: "held", holder: "captain", cardUi: { uiState: {}, openui: 'root = Col([Markdown("Paste the token."), SecretInput("global", "LOST_KEY", "Token")])' } });
   await page.clickText(nav, "Inbox");
@@ -1357,6 +1362,14 @@ try {
   assert.equal(strandedReplies(solo.id).length, 1);
   await Bun.sleep(300);
   assert.equal(modelRequests.filter((r) => r.firstMate && r.text.startsWith(`Captain message from card ${solo.id} `)).length, 1, "The retried reply is delivered once");
+
+  const transition = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Transition legend", body: "Waiting on First Mate." });
+  const transitionClient = "0123456789abcdef0123456789abcddd";
+  const sendTransition = () => fetch(`${fixture!.url}/api/cards/${transition.id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Reply before the card moves", clientId: transitionClient }) });
+  assert.equal((await sendTransition()).status, 200);
+  fixture.runtime.cards.hold(transition.id, "captain", { by: "firstmate", cardUi: { uiState: {} } });
+  assert.equal((await sendTransition()).status, 200, "A retried reply is recognized after the card moves to the captain");
+  assert.equal(strandedReplies(transition.id).length, 1, "The retry after a state change adds no second entry");
 
   const scrubValue = "scrub-me-value-4f9c2a71";
   fixture.runtime.secretStore.set("global", "SCRUB_E2E", scrubValue);

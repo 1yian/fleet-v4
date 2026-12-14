@@ -31,6 +31,7 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
         assert(!systemText.includes("SearchImage"));
         return fauxAssistantMessage(prefix + rest);
       }
+      if (text.includes("Wake with a visual")) return fauxAssistantMessage([fauxText('root = Col([Title("Wake visual card"), Markdown("Finished while you were away.")])'), fauxToolCall("yield", {})], { stopReason: "toolUse" });
       if (text === "Report then fail") {
         if (round === 0) return fauxAssistantMessage([fauxText('root = Col([Title("Round two card"), Markdown("Checking before the failure.")])'), fauxToolCall("bash", { command: "printf checked" })], { stopReason: "toolUse" });
         return fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" });
@@ -74,13 +75,13 @@ try {
   const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
   const sourcePath = join(home, "release.oui");
   writeFileSync(sourcePath, cardProgram);
+  runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
   const emitted = await runtime.executeAxi(token, ["card", "create", "--title", "Release decision", "--ask", "--file", sourcePath]);
   assert.equal(emitted.exitCode, 0, emitted.stdout);
   const card = runtime.cards.listInbox("active").find((c) => c.title === "Release decision");
   assert(card, emitted.stdout); cardId = card.id;
   mkdirSync(join(runtime.configStore.attachmentsDir, "review"), { recursive: true });
   await Bun.write(join(runtime.configStore.attachmentsDir, "review", "sample.webm"), Bun.file(join(import.meta.dirname, "fixtures", "sample-clip.webm")));
-  runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
   runtime.getChatHistory("firstmate").push({ id: "legacy-plain", mateId: "firstmate", role: "assistant", ts: Date.now() - 1000, text: "Historical **Markdown** message." });
   await page.goto(url);
   await page.locator("[data-ready]").waitFor();
@@ -284,12 +285,28 @@ try {
   const statusReply = runtime.getChatHistory("firstmate").findLast((message) => message.role === "assistant" && message.text.includes("Status follow-up"));
   assert(statusReply, "The status reply is stored");
   assert(chatCopyText(statusReply).includes("Round one card") && chatCopyText(statusReply).includes("Status follow-up"), "An OpenUI block that precedes a plain tool call stays in the reply");
+  runtime.cards.enqueueSystemWake("firstmate", "openui.e2e.visual", "Wake with a visual: summarize the overnight run", {}, { terminal: true });
+  await waitFor(() => runtime.getChatHistory("firstmate").some((message) => message.role === "assistant" && chatCopyText(message).includes("Wake visual card")), "A wake that yields after showing a visual keeps the visual");
+  assert(runtime.getChatHistory("firstmate").some((message) => message.fleetWake?.status === "delivered"), "That wake is delivered, not quiet");
   await send("Report then fail");
   await page.getByText("Round two card", { exact: true }).waitFor();
   await page.getByText(/Mate reply not delivered/u).first().waitFor();
   const failedReply = runtime.getChatHistory("firstmate").findLast((message) => message.text.includes("Mate reply not delivered") && message.turnContent?.length);
   assert(failedReply, "The failed turn keeps its earlier OpenUI block in the stored row");
   assert(chatCopyText(failedReply).includes("Round two card") && chatCopyText(failedReply).includes("Mate reply not delivered"), "Copy returns the retained block with the failure notice");
+  runtime.secretStore.set("global", "NOT_A_URL", "just text");
+  for (const [label, program] of [
+    ["a missing secret", 'root = Col([SecretLink("global", "MISSING_PORTAL", "Open")])'],
+    ["a secret that is not an http(s) URL", 'root = Col([SecretLink("global", "NOT_A_URL", "Open")])'],
+  ] as const) {
+    const refused = await runtime.executeAxi(token, ["card", "create", "--title", "Dead link", "--ask", "--openui", program]);
+    assert(refused.exitCode !== 0 || /status: ?failed/u.test(refused.stdout), `A card cannot link to ${label}: ${refused.stdout}`);
+    assert(!runtime.cards.list().some((c) => c.title === "Dead link"), `No card is surfaced for ${label}`);
+    assert(!refused.stdout.includes("just text"), "The refusal never echoes the secret value");
+  }
+  assert.equal((await runtime.executeAxi(token, ["card", "create", "--title", "Title only", "--ask"])).exitCode, 2, "An ask needs a program, summary, or body");
+  const recommendation = await runtime.executeAxi(runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId, epoch: runtime.cards.get(cardId)!.epoch, convId: "openui-e2e-worker-2" }), ["handoff", "--summary", "Needs a call", "--recommendation", "Pick staging"]);
+  assert.notEqual(recommendation.exitCode, 2, "A plain-text --recommendation is still accepted by worker handoff");
   const bare = join(home, "extensionless-program");
   writeFileSync(bare, 'root = Col([Markdown("An extensionless program file.")])');
   const fromBare = await runtime.executeAxi(token, ["card", "create", "--title", "Extensionless program", "--ask", "--file", bare]);

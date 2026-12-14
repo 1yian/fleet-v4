@@ -307,6 +307,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       mateName={card.id}
       streamKey={streamKey}
       composerKey={isCaptainHeld ? decisionDraftKey(card.id, promptId) : `card:${card.id}`}
+      worker
       composerLabel={isCaptainHeld ? "Send decision to First Mate" : undefined}
       messages={messages}
       inlineItems={inlineItems}

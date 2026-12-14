@@ -18,7 +18,7 @@ import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/h
 
 interface ChatProps {
   mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
-  streamKey?: string; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; onStop?: () => void;
+  streamKey?: string; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; worker?: boolean; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
   onSend: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
@@ -398,7 +398,7 @@ export function ChatView(p: ChatProps) {
     setOptimistic((prev) => prev.filter((send) => !storedDone(send)));
   }, [optimistic, storedDone]);
   const decisions = inlineItems ?? [];
-  const worker = composerKey.startsWith("card:");
+  const worker = p.worker === true;
   const openUiHost = useMemo(() => ({
     card: (id: string) => {
       const card = cards?.find((candidate) => candidate.id === id);

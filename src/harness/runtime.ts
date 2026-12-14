@@ -37,7 +37,7 @@ import { applyRename, branchInventory, branchRule, checkRename, conflicts, Renam
 import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
-import { type SecretMeta, type SecretStore } from "../security/secretStore.ts";
+import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
@@ -1106,13 +1106,13 @@ export class FleetRuntime {
           : this.asOpenUi(modelText);
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
         const failure = `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`, retained = activity.retained > 0;
-        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText.trim() ? cleanText : retained ? markdownOpenUi(failure) : "" });
         const yielded = toolsList.some((tool) => tool.name === "yield" && tool.status === "done");
-        const silentWake = Boolean(wakeRequest && yielded);
-        const transcript = cleanText.trim() ? cleanText : failure;
+        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText.trim() ? cleanText : retained && !yielded ? markdownOpenUi(failure) : "" });
+        const silentWake = Boolean(wakeRequest && yielded && !retained && !cleanText.trim());
+        const transcript = cleanText.trim() ? cleanText : yielded && retained ? turnTranscript(turnContent) : failure;
         const role = cleanText.trim() || retained ? "assistant" : "system";
         const id = fixedId ?? `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
-        const wakeStatus = silentWake ? "quiet" : settled.status !== "done" ? "incomplete" : cleanText.trim() ? "delivered" : "incomplete";
+        const wakeStatus = silentWake ? "quiet" : settled.status !== "done" ? "incomplete" : cleanText.trim() || (yielded && retained) ? "delivered" : "incomplete";
         const recordWake = (trace?: Pick<ChatMessage, "startedAt" | "durationMs" | "activity" | "tools">) => {
           const row = wakeRequest && this.getChatHistory(mateId).find((m) => m.id === wakeRequest);
           if (row) this.appendChatMessage(mateId, { ...row, ...trace, fleetWake: { status: wakeStatus } });
@@ -1337,7 +1337,7 @@ export class FleetRuntime {
       return fail(`Initiative ${args.initiativeId} not found for ${mateId}.`);
     }
     const suppliedOpenUi = args.openui === undefined ? undefined : this.scrub(args.openui);
-    if (suppliedOpenUi !== undefined) { const err = validateOpenUi(suppliedOpenUi); if (err) return fail(err); }
+    if (suppliedOpenUi !== undefined) { const err = validateOpenUi(suppliedOpenUi) ?? this.secretLinkError(suppliedOpenUi); if (err) return fail(err); }
     const readBlocked = () => {
       const blockedCards: Card[] = [];
       for (const id of blockIds) {
@@ -1428,6 +1428,14 @@ export class FleetRuntime {
     };
   }
 
+  private secretLinkError(openui: string | undefined): string | null {
+    for (const { scope, name } of openUiSecrets(openui, "SecretLink")) {
+      const value = this.secretStore.get(scope, name);
+      if (value === undefined || !parseSecretHttpUrl(value)) return `SecretLink ${scope}/${name} needs an existing secret that holds an http(s) URL.`;
+    }
+    return null;
+  }
+
   private async handleToolUpdateCard(convId: string, args: UpdateCardAxiArgs, fallbackMateId: string): Promise<ActionReply> {
     const mateId = this.conversationMeta.get(convId)?.mateId ?? fallbackMateId;
     const existing = this.cards.get(args.cardId);
@@ -1439,7 +1447,7 @@ export class FleetRuntime {
       if (existing.project && existing.project !== args.project) return fail(`Card ${existing.id} already belongs to project '${existing.project}'.`);
     }
     const cleanOpenUi = args.openui === undefined ? undefined : this.scrub(args.openui);
-    if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) return fail(err); }
+    { const err = (cleanOpenUi !== undefined ? validateOpenUi(cleanOpenUi) : null) ?? this.secretLinkError(cleanOpenUi ?? (isCaptainHeld(existing) ? existing.cardUi?.openui : undefined)); if (err) return fail(err); }
     const text = args.summary ?? args.body;
     const uiPatch = cleanOpenUi !== undefined || text !== undefined ? { ...(text === undefined ? {} : { summary: this.scrub(text.trim()) }), ...(cleanOpenUi === undefined ? {} : { openui: cleanOpenUi }), rowIcon: undefined } : undefined;
     const updated = this.cards.updateCard(existing.id, {
@@ -1504,7 +1512,7 @@ export class FleetRuntime {
     let existing = readTarget();
     if (typeof existing === "string") return fail(existing);
     const suppliedOpenUi = args.openui === undefined ? undefined : this.scrub(args.openui);
-    if (suppliedOpenUi !== undefined) { const err = validateOpenUi(suppliedOpenUi); if (err) return fail(err); }
+    { const err = (suppliedOpenUi !== undefined ? validateOpenUi(suppliedOpenUi) : null) ?? this.secretLinkError(suppliedOpenUi ?? existing.cardUi?.openui); if (err) return fail(err); }
     const title = this.scrub((args.title ?? existing.title).trim());
     const explicitSummary = args.summary?.trim() ? this.scrub(args.summary.trim()) : undefined;
     const bodyText = explicitSummary ?? existing.cardUi?.summary ?? existing.body;
@@ -1922,6 +1930,10 @@ export class FleetRuntime {
     if (this.stopped || this.draining) throw new InvalidCardAction("Fleet is restarting. Retry after reconnecting.");
     const card = this.cards.get(cardId);
     if (!card) throw new InvalidCardAction("Card not found");
+    if (clientId && this.cardChatReceipt(cardId, clientId)) {
+      this.deliverPendingCardReplies();
+      return { card };
+    }
     if (isCaptainHeld(card)) throw new InvalidCardAction("This card is waiting on your decision. Reload it and send the decision to First Mate.");
     const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
@@ -1933,10 +1945,6 @@ export class FleetRuntime {
     } else if (card.conversationId && (closed || !isWorkerCard)) {
       await this.sendCardFollowUp(cardId, card.conversationId, text, attachments, clientId);
     } else {
-      if (clientId && this.cardChatReceipt(cardId, clientId)) {
-        this.deliverPendingCardReplies();
-        return { card };
-      }
       const forWorker = isWorkerCard && !closed;
       this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: forWorker || attachments?.length || clientId ? { attachments, chatClientId: clientId, ...(forWorker ? { cardChat: true } : {}) } : null }, forWorker ? null : undefined);
       if (forWorker && !this.cards.unmetNeeds(card.needs).length) {
