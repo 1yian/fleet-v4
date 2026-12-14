@@ -230,7 +230,7 @@ export function App() {
     <BoardCardStatus.Provider value={boardCardStatus(new Set(data.config.lanes.map((l) => l.id)))}>
       <DeferringCards.Provider value={deferring}>
       <SidebarToggleContext.Provider value={sidebarToggle.context}>
-        <div className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
+        <div data-ready className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
           <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <button ref={mobileNavTrigger} type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>

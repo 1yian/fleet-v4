@@ -32,7 +32,8 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
   const { root, rootExpression, stateDeclarations: declared } = useMemo(() => parseOpenUi(response), [response]);
   const children = root?.props.children;
   const plain = root?.typeName === "Markdown" || (Array.isArray(children) && children.length === 1 && children[0]?.typeName === "Markdown");
-  const showTools = toolbar === true || (toolbar === "visual" && !!(root ?? rootExpression) && !plain && !isStreaming);
+  const frozen = isStreaming || inert;
+  const showTools = !frozen && (toolbar === true || (toolbar === "visual" && !!(root ?? rootExpression) && !plain));
   const [edits, setEdits] = useState<UiState>(noState);
   const state = { ...uiState, ...edits };
   const latest = useRef<UiState>(state);
@@ -93,7 +94,7 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
   };
   const toggle = canAnnotate && <AnnotateToggle enabled={annotateMode} onChange={(next) => { if (!next) cancelPin(); setAnnotateMode(next); }} />;
   const content = <>
-    <div {...annotator.bindings} data-fleet-openui inert={isStreaming || inert || undefined} className="relative min-w-0">
+    <div {...annotator.bindings} data-fleet-openui inert={frozen || undefined} className="relative min-w-0">
       <div data-theme={theme} ref={mediaSurface}>
         <ThemeProvider mode={theme}>
           <Renderer response={response} library={fleetOpenUiLibrary} isStreaming={isStreaming} initialState={state} onStateUpdate={update} onAction={action} />
@@ -106,7 +107,7 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     {error && <p role="alert" className="text-sm text-[var(--danger)]">{error}</p>}
     {footer ? footer(pins, clear, () => ({ ...declared, ...latest.current })) : canAnnotate && pins.length > 0 && <button type="button" disabled={busy} className={iconButton} onClick={() => send("")}>Send annotations</button>}
   </>;
-  if (expanded && !hidden) return createPortal(
+  if (expanded && !hidden && !frozen) return createPortal(
     <div role="dialog" aria-modal="true" aria-label={title ?? "Expanded OpenUI"} className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-canvas)]">
       <header className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3">
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title ?? "Expanded view"}</h2>{toggle}

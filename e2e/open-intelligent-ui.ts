@@ -75,6 +75,7 @@ try {
   runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
   runtime.getChatHistory("firstmate").push({ id: "legacy-plain", mateId: "firstmate", role: "assistant", ts: Date.now() - 1000, text: "Historical **Markdown** message." });
   await page.goto(url);
+  await page.locator("[data-ready]").waitFor();
   await page.locator(".fleet-prose strong").getByText("Markdown", { exact: true }).waitFor();
   await send("Build a reviewer counter");
   const counter = page.locator("[data-fleet-openui]").filter({ hasText: "Interactive reply ready." });
@@ -82,6 +83,7 @@ try {
   assert.equal(await page.getByRole("button", { name: "Stop", exact: true }).count(), 1, "OpenUI should paint while the mate is still streaming");
   assert.equal(await counter.getByRole("button", { name: "Copy count" }).count(), 0);
   assert.equal(await counter.evaluate((el) => (el as HTMLElement).inert), true, "A streaming reply is not interactive before it settles");
+  assert.equal(await page.getByRole("button", { name: "Expand", exact: true }).count(), 0, "A streaming reply offers no Expand or Annotate until it settles");
   gate.resolve();
   await counter.getByRole("button", { name: "Add reviewer" }).click();
   const [notes] = await Promise.all([context.waitForEvent("page"), counter.getByRole("button", { name: "Open notes" }).click()]);
@@ -229,6 +231,15 @@ try {
   assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.secretSaved, true, "Reapplying the same program keeps the secret request consumed");
   assert.equal((await runtime.executeAxi(token, ["card", "ask", secretCard.id, "--openui", secretProgram, "--force-ask"])).exitCode, 0);
   assert.equal((await postSecret(secretCard.id, runtime.cards.get(secretCard.id)?.cardUi?.promptId, "global", "DEMO_INPUT", "overwritten")).status, 400, "Re-asking with the same program does not revive the request");
+
+  const reworded = 'root = Col([Markdown("The link expired. Paste a fresh deployment token only if the old one fails."), SecretLink("global", "DEMO_LINK", "Open the new link"), SecretInput("global", "DEMO_INPUT", "Deployment token (renamed label)")])';
+  assert.equal((await runtime.executeAxi(token, ["card", "update", secretCard.id, "--openui", reworded])).exitCode, 0);
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.secretSaved, true, "Editing the instructions, link or label keeps a saved secret request consumed");
+  assert.equal((await postSecret(secretCard.id, runtime.cards.get(secretCard.id)?.cardUi?.promptId, "global", "DEMO_INPUT", "overwritten")).status, 400);
+  assert.equal((await runtime.executeAxi(token, ["card", "update", secretCard.id, "--openui", 'root = Col([SecretInput("global", "SECOND_KEY", "Second token")])'])).exitCode, 0);
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.secretSaved, undefined, "A different secret target is a new request");
+  assert.equal((await postSecret(secretCard.id, runtime.cards.get(secretCard.id)?.cardUi?.promptId, "global", "SECOND_KEY", "second-value")).status, 201);
+  assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
 
   const pairProgram = 'root = Col([Markdown("Paste the token, then use the link."), SecretInput("global", "PAIR_KEY", "Pair token"), SecretLink("global", "DEMO_LINK", "Open the portal")])';
   const pairEmitted = await runtime.executeAxi(token, ["card", "create", "--title", "Token and portal", "--ask", "--openui", pairProgram]);

@@ -121,6 +121,9 @@ export const openUiSecrets = (code: string | undefined, type: SecretType): { sco
     return target ? [target] : [];
   });
 
+export const sameSecretRequest = (before: string | undefined, after: string | undefined) =>
+  JSON.stringify(openUiSecrets(before, "SecretInput")) === JSON.stringify(openUiSecrets(after, "SecretInput"));
+
 export function validateOpenUi(code: string): string | null {
   const parsed = parseOpenUi(code);
   const error = programError(parsed);

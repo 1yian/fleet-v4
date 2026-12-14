@@ -1,4 +1,5 @@
 import type { RepeatQuestion, RepeatTarget } from "../decisions/repeat.ts";
+import { sameSecretRequest } from "../ui/openIntelligentUi.tsx";
 import { TriggerStore } from "./triggers.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -354,7 +355,7 @@ export class CardStore {
     if (!card) return null;
     const changesVisual = (patch.openui !== undefined && patch.openui !== card.cardUi?.openui) || (patch.summary !== undefined && !card.cardUi?.openui && patch.summary !== card.cardUi?.summary);
     const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
-    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...patch, ...(patch.openui !== undefined && patch.openui !== card.cardUi?.openui ? { secretSaved: patch.secretSaved } : {}), ...(rotatesPrompt ? { promptId: randomUUID(), uiState: patch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
+    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...patch, ...(patch.openui !== undefined && patch.openui !== card.cardUi?.openui ? { secretSaved: sameSecretRequest(card.cardUi?.openui, patch.openui) ? card.cardUi?.secretSaved : undefined } : {}), ...(rotatesPrompt ? { promptId: randomUUID(), uiState: patch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
     const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
     this.emit("card.updated", id, { card: updated });
     return updated;
@@ -374,7 +375,7 @@ export class CardStore {
         const uiPatch = patch.cardUi;
         const changesVisual = (uiPatch.openui !== undefined && uiPatch.openui !== card.cardUi?.openui) || (uiPatch.summary !== undefined && !card.cardUi?.openui && uiPatch.summary !== card.cardUi?.summary);
         const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
-        const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...uiPatch, ...(uiPatch.openui !== undefined && uiPatch.openui !== card.cardUi?.openui ? { secretSaved: uiPatch.secretSaved } : {}), ...(rotatesPrompt ? { promptId: randomUUID(), uiState: uiPatch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
+        const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...uiPatch, ...(uiPatch.openui !== undefined && uiPatch.openui !== card.cardUi?.openui ? { secretSaved: sameSecretRequest(card.cardUi?.openui, uiPatch.openui) ? card.cardUi?.secretSaved : undefined } : {}), ...(rotatesPrompt ? { promptId: randomUUID(), uiState: uiPatch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
         cols.card_ui_json = JSON.stringify(merged);
       }
       if (!Object.keys(cols).length) return card;
@@ -465,10 +466,8 @@ export class CardStore {
     return updated;
   }
 
-  newEntryId = () => `e-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
-
-  addEntry(cardId: string, input: { readonly id?: string; readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null; readonly repeatQuestion?: RepeatQuestion }, wake?: { readonly mate: string; readonly note: string; readonly quiet?: boolean; readonly terminal?: boolean } | null): Entry {
-    const now = Date.now(), id = input.id ?? this.newEntryId();
+  addEntry(cardId: string, input: { readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null; readonly repeatQuestion?: RepeatQuestion }, wake?: { readonly mate: string; readonly note: string; readonly quiet?: boolean; readonly terminal?: boolean } | null): Entry {
+    const now = Date.now(), id = `e-${now.toString(36)}-${randomUUID().slice(0, 6)}`;
     this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, repeat_question_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, input.meta ? JSON.stringify(input.meta) : null, input.repeatQuestion ? JSON.stringify(input.repeatQuestion) : null, now);
     this.db.query("UPDATE cards SET updated_at = MAX(?, updated_at + 1) WHERE id = ?").run(now, cardId);
     let entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
@@ -523,6 +522,14 @@ export class CardStore {
   }
 
   pendingCaptainDecisions = (): Entry[] => (this.db.query("SELECT * FROM entries WHERE pending_decision_delivery = 1 ORDER BY created_at ASC, rowid ASC").all() as Row[]).map(rowToEntry);
+
+  recordCaptainFeedback(cardId: string, input: { readonly text: string; readonly meta: Record<string, unknown> }): Entry {
+    return this.db.transaction(() => {
+      const entry = this.addEntry(cardId, { by: "captain", kind: "reply", ...input }, null);
+      this.db.query("UPDATE entries SET pending_decision_delivery = 1 WHERE id = ?").run(entry.id);
+      return entry;
+    })();
+  }
 
   markCaptainDecisionProjected(entryId: string) {
     this.db.query("UPDATE entries SET pending_decision_delivery = NULL WHERE id = ?").run(entryId);

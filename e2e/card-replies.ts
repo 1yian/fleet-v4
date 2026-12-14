@@ -1190,19 +1190,6 @@ try {
     rmdirSync(optchatLog);
     renameSync(`${optchatLog}.bak`, optchatLog);
   }
-  const strandedCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend again", body: "Tighten the legend.", cardUi: { uiState: {} } });
-  const strandedText = "Tighten the legend once more";
-  const strandedReplies = () => fixture!.runtime.cards.listEntries(strandedCard.id).filter((e) => e.by === "captain" && e.kind === "reply");
-  mkdirSync(chatTempPath);
-  try {
-    assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText })).status, 400, "Feedback that cannot be handed to First Mate is refused");
-  } finally { rmdirSync(chatTempPath); }
-  assert.equal(strandedReplies().length, 0, "Refused feedback leaves nothing pending behind");
-  assert(!modelRequests.some(({ text }) => text.includes(strandedText)), "Refused feedback has not reached First Mate");
-  assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText })).status, 200, "Sending the feedback again hands it off");
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${strandedCard.id} `) && text.includes(strandedText)), "Retried feedback reaches First Mate");
-  assert.equal(strandedReplies().length, 1, "The retried feedback is recorded once");
-  assert.equal(fixture.runtime.cards.get(strandedCard.id)?.holder, "captain");
   await fixture.close();
   fixture = undefined;
 
@@ -1268,6 +1255,35 @@ try {
   const savedIds = new Set(afterChurn.map((m) => m.id));
   assert.deepEqual(afterFollowUp.messages.filter((m) => m.role === "assistant" && !savedIds.has(m.id)).map(chatCopyText), ["Kept the decision on file.", retentionFollowUpReply], "Only the new decision and follow-up add assistant rows");
   assert(!fixture.runtime.bus.recent().some((event) => event.type === "chat.message" && (event.data["message"] as ChatMessage | undefined)?.id === exportAckId), "Recovery does not republish the original acknowledgement");
+  const strandedCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend again", body: "Tighten the legend.", cardUi: { uiState: {} } });
+  const strandedText = "Tighten the legend once more", strandedClient = "0123456789abcdef0123456789abcdee";
+  const strandedReplies = (cardId: string) => fixture!.runtime.cards.listEntries(cardId).filter((e) => e.by === "captain" && e.kind === "reply");
+  const reachedFirstMate = (cardId: string, text: string) => modelRequests.some((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardId} `) && r.text.includes(text));
+  mkdirSync(chatTempPath);
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText, clientId: strandedClient })).status, 200, "Feedback is accepted once its record is committed");
+    assert.equal(strandedReplies(strandedCard.id).length, 1, "A repeated client ID records the feedback once");
+    assert(!reachedFirstMate(strandedCard.id, strandedText), "Feedback waits while chat cannot be written");
+  } finally { rmdirSync(chatTempPath); }
+  assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText, clientId: strandedClient })).status, 200);
+  await waitUntil(() => reachedFirstMate(strandedCard.id, strandedText), "Committed feedback is handed to First Mate once chat is writable");
+  assert.equal(strandedReplies(strandedCard.id).length, 1, "The retried feedback is still recorded once");
+  assert.equal(fixture.runtime.cards.get(strandedCard.id)?.holder, "captain");
+
+  const restartCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend after restart", body: "Tighten the legend.", cardUi: { uiState: { legend: "small" } } });
+  const restartText = "Tighten the legend after the restart", restartState = { legend: "large" };
+  mkdirSync(chatTempPath);
+  try {
+    assert.equal((await resolveCard(restartCard.id, { mode: "iterate", reply: restartText, context: { choice: "tighten" }, uiState: restartState })).status, 200);
+  } finally { rmdirSync(chatTempPath); }
+  assert(!reachedFirstMate(restartCard.id, restartText));
+  await fixture.close();
+  fixture = await start();
+  await waitUntil(() => reachedFirstMate(restartCard.id, restartText), "Committed feedback is replayed after a restart");
+  const replayed = modelRequests.find((r) => r.firstMate && r.text.startsWith(`Captain message from card ${restartCard.id} `))!.text;
+  assert.match(replayed, /Action context: \{"choice":"tighten"\}/u, "Replayed feedback keeps its action context");
+  assert.match(replayed, /Interactive state: \{"legend":"large"\}/u, "Replayed feedback keeps its form snapshot");
+  assert.equal(strandedReplies(restartCard.id).length, 1);
   console.log("PASS: Card captions, explicit First Mate routing, visual feedback, archive recovery, and restart acknowledgements.");
 } finally {
   gate.stop(true);
