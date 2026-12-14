@@ -715,6 +715,15 @@ try {
   await page.clickText('main button[aria-label="Send message"]', "");
   await waitUntil(() => deliveredState(frozenCard.id, "staging"), "The detail composer records the state the captain saw, not a newer value from another tab");
   await page.eval("window.fetch = window.nativeFetch");
+  const lostTitle = "Confirm the lost response target", lostLabel = "Confirm lost response";
+  const lostCard = fixture.runtime.cards.create({ mate: "firstmate", title: lostTitle, body: "Confirm the lost response target.", state: "held", holder: "captain", cardUi: { uiState: {}, openui: choices([lostLabel]) } });
+  await page.clickText(nav, "Inbox");
+  await page.clickText("main article h3", lostTitle);
+  await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; let lost = false; window.fetch = async (url, init) => { const res = await send(url, init); if (!lost && String(url).endsWith("/resolve") && init?.method === "POST") { lost = true; throw new TypeError("response lost"); } return res; }; })()`);
+  await page.clickText("main article button", lostLabel);
+  await page.waitFor(`!Array.from(document.querySelectorAll('main article h3')).some((h) => h.textContent === ${JSON.stringify(lostTitle)})`, "the card leaves the Inbox after the receipt confirms the lost response");
+  await page.eval("window.fetch = window.nativeFetch");
+  assert.equal(fixture.runtime.cards.listEntries(lostCard.id).filter((e) => e.kind === "decision").length, 1, "A lost response is confirmed by receipt instead of submitting the decision twice");
   const failTitle = "Confirm the failover target", failLabel = "Confirm failover";
   const failCard = fixture.runtime.cards.create({ mate: "firstmate", title: failTitle, body: "Confirm the failover target.", state: "held", holder: "captain", cardUi: targetUi(failLabel) });
   await openDetail(failTitle, failLabel);
@@ -1253,7 +1262,7 @@ try {
   } finally { await storage.close(BACKGROUND_CONTEXT); }
   const afterFollowUp = await (await fetch(`${fixture.url}/api/chats/firstmate?limit=0`)).json() as { messages: ChatMessage[] };
   const savedIds = new Set(afterChurn.map((m) => m.id));
-  assert.deepEqual(afterFollowUp.messages.filter((m) => m.role === "assistant" && !savedIds.has(m.id)).map(chatCopyText), ["Kept the decision on file.", retentionFollowUpReply], "Only the new decision and follow-up add assistant rows");
+  assert.deepEqual(afterFollowUp.messages.filter((m) => m.role === "assistant" && !savedIds.has(m.id)).map((m) => chatCopyText(m)), ["Kept the decision on file.", retentionFollowUpReply], "Only the new decision and follow-up add assistant rows");
   assert(!fixture.runtime.bus.recent().some((event) => event.type === "chat.message" && (event.data["message"] as ChatMessage | undefined)?.id === exportAckId), "Recovery does not republish the original acknowledgement");
   const strandedCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend again", body: "Tighten the legend.", cardUi: { uiState: {} } });
   const strandedText = "Tighten the legend once more", strandedClient = "0123456789abcdef0123456789abcdee";
@@ -1265,8 +1274,7 @@ try {
     assert.equal(strandedReplies(strandedCard.id).length, 1, "A repeated client ID records the feedback once");
     assert(!reachedFirstMate(strandedCard.id, strandedText), "Feedback waits while chat cannot be written");
   } finally { rmdirSync(chatTempPath); }
-  assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText, clientId: strandedClient })).status, 200);
-  await waitUntil(() => reachedFirstMate(strandedCard.id, strandedText), "Committed feedback is handed to First Mate once chat is writable");
+  await waitUntil(() => reachedFirstMate(strandedCard.id, strandedText), "Committed feedback is handed to First Mate once chat is writable again, without another submit");
   assert.equal(strandedReplies(strandedCard.id).length, 1, "The retried feedback is still recorded once");
   assert.equal(fixture.runtime.cards.get(strandedCard.id)?.holder, "captain");
 

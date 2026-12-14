@@ -144,7 +144,7 @@ export class FleetRuntime {
   private readonly placementRetries = new Map<string, number>();
   private dreamingBusy = false; private lastStaleSweepAt = Date.now(); private lastAttachmentCleanup = 0;
   private backgroundTicks = new Set<Promise<void>>();
-  private pollTimer: ReturnType<typeof setInterval> | null = null; private stopped = false; private draining = false;
+  private nextPendingProjection = 0; private pollTimer: ReturnType<typeof setInterval> | null = null; private stopped = false; private draining = false;
   private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve(); private readonly shutdown = new AbortController(); private startupSweep: Promise<void> = Promise.resolve(); private readonly restoredReview = new Map<string, string>(); private readonly activeTargets = new Map<string, ExecutionTarget>();
   private readonly chatLogDir: string; private readonly convMapPath: string; private readonly hostId: string;
 
@@ -1248,7 +1248,7 @@ export class FleetRuntime {
     for (const { mateId, scope } of [{ mateId: "firstmate", scope: "global" }, ...this.configStore.get().lanes.map((l) => ({ mateId: l.id, scope: l.id }))]) {
       const history = this.conversationHistory(mateId);
       if ((history.at(-1)?.ts ?? 0) > this.dreaming.readScope(scope).updatedAt) {
-        await this.dreaming.synthesizeRollout(scope, history.slice(-40).map((m) => `${m.role}: ${chatCopyText(m)}`).join("\n"), dreamerCharter).catch((e) => this.reportDreamError(e));
+        await this.dreaming.synthesizeRollout(scope, history.slice(-40).map((m) => `${m.role}: ${chatCopyText(m, false)}`).join("\n"), dreamerCharter).catch((e) => this.reportDreamError(e));
         const convId = this.mateConversations.get(mateId); if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
       }
     }
@@ -1717,6 +1717,13 @@ export class FleetRuntime {
     }, this.scrub).catch((err) => { this.bus.publish("trigger.error", { reason: this.scrub(String(err)) }); });
     this.backgroundTicks.add(checks); void checks.finally(() => this.backgroundTicks.delete(checks));
     this.cards.resurfaceExpiredSnoozes();
+    if (!this.draining && this.harness && Date.now() >= this.nextPendingProjection) {
+      this.nextPendingProjection = Date.now() + 2_000;
+      for (const entry of this.cards.pendingCaptainDecisions()) {
+        const row = this.projectCaptainDecision(entry);
+        if (row) this.queueCardReply(row);
+      }
+    }
     if (!this.draining) {
       const mates = new Set(["firstmate", ...this.configStore.get().lanes.map((l) => l.id)]);
       this.mateTurns.poll(this.cards, mates, async (mate, batch) => {
