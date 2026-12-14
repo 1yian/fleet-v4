@@ -85,6 +85,20 @@ export function validateOpenUi(code: string): string | null {
   return error ? `Invalid OpenUI program: ${error}` : root ? null : "OpenUI program must define a root component (e.g. root = Col([...])).";
 }
 
+export function openUiSecrets(code: string | undefined, typeName: "SecretInput" | "SecretLink"): { scope: string; name: string }[] {
+  const found: { scope: string; name: string }[] = [];
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === "object" && (value as ElementNode).type === "element") {
+      const { props, typeName: type } = value as ElementNode;
+      if (type === typeName && typeof props.scope === "string" && typeof props.name === "string") found.push({ scope: props.scope, name: props.name });
+      Object.values(props).forEach(visit);
+    }
+  };
+  if (code) visit(parseOpenUi(code).root);
+  return found;
+}
+
 export function openUiText(code: string): string {
   const parts: string[] = [];
   const collect = (value: unknown) => {

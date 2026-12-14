@@ -61,7 +61,7 @@ try {
     try { await done.promise; } finally { clearTimeout(timeout); unsubscribe(); }
   };
   const token = runtime.getOperatorToken();
-  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretInput("global", "DEMO_INPUT", "Deployment token"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
+  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
   const sourcePath = join(home, "release.oui");
   writeFileSync(sourcePath, cardProgram);
   const emitted = await runtime.executeAxi(token, ["card", "create", "--title", "Release decision", "--ask", "--file", sourcePath]);
@@ -139,11 +139,6 @@ try {
   await popup.waitForURL(`${url}/?review=ready`, { timeout: 7000 });
   await popup.close();
   assert.deepEqual(runtime.cards.get(cardId)?.cardUi?.uiState, {}, "Declaring a variable does not write card state");
-  await review.getByLabel("Deployment token").fill("fixture-value-never-in-chat");
-  await review.getByRole("button", { name: "Save secret" }).click();
-  await review.getByText("Secret saved", { exact: true }).waitFor();
-  assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
-  assert(!JSON.stringify(runtime.getChatHistory("firstmate")).includes("fixture-value-never-in-chat"));
   await review.getByText("production", { exact: true }).click();
   await waitFor(() => runtime.cards.get(cardId)?.cardUi?.uiState["$region"] === "production", "Radio edit persisted without saving declared defaults first");
   await nav.getByRole("button", { name: /^Inbox\b/u }).click();
@@ -165,6 +160,30 @@ try {
   assert.equal(dispatch.exitCode, 0, dispatch.stdout);
   assert.equal(runtime.cards.get(cardId)?.plan?.openui, cardProgram);
   assert.equal(runtime.cards.get(cardId)?.plan?.uiState["$region"], "production");
+  const secretProgram = 'root = Col([Markdown("Paste the deployment token."), SecretInput("global", "DEMO_INPUT", "Deployment token")])';
+  const secretEmitted = await runtime.executeAxi(token, ["card", "create", "--title", "Deployment token", "--ask", "--openui", secretProgram]);
+  assert.equal(secretEmitted.exitCode, 0, secretEmitted.stdout);
+  const secretCard = runtime.cards.listInbox("active").find((c) => c.title === "Deployment token");
+  assert(secretCard, secretEmitted.stdout);
+  const secretPrompt = secretCard.cardUi?.promptId;
+  const sameOrigin = { "Content-Type": "application/json", Origin: url };
+  const postSecret = (id: string, promptId: string | undefined, scope: string, name: string, value: string) => fetch(`${url}/api/cards/${id}/secrets/${scope}/${name}`, { method: "POST", headers: sameOrigin, body: JSON.stringify({ promptId, value }) });
+  assert.equal((await postSecret(secretCard.id, "stale-prompt", "global", "DEMO_INPUT", "x")).status, 400, "A stale prompt cannot write the vault");
+  assert.equal((await postSecret(secretCard.id, secretPrompt, "global", "OTHER_NAME", "x")).status, 400, "A card can write only the secret it declares");
+  assert.equal((await postSecret(cardId, runtime.cards.get(cardId)?.cardUi?.promptId, "global", "DEMO_INPUT", "x")).status, 400, "A card that declares no SecretInput cannot write the vault");
+  assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), undefined);
+  assert.equal((await fetch(`${url}/api/cards/${secretCard.id}/secrets/global/DEMO_LINK/open-link?prompt=${secretPrompt}`, { method: "POST", headers: { Origin: url } })).status, 404, "A card cannot open a link secret it does not declare");
+  const reply = await fetch(`${url}/api/cards/${secretCard.id}/resolve`, { method: "POST", headers: sameOrigin, body: JSON.stringify({ promptId: secretPrompt, reply: "The link expired, can you resend?" }) });
+  assert.equal(reply.status, 200);
+  assert.equal(runtime.cards.get(secretCard.id)?.holder, "captain", "A reply without a saved secret leaves the request open");
+  await nav.getByRole("button", { name: /^Inbox\b/u }).click();
+  const request = page.getByRole("article", { name: "Deployment token" });
+  await request.first().getByRole("button", { name: "Open", exact: true }).click();
+  await request.getByRole("textbox", { name: "Deployment token" }).fill("fixture-value-never-in-chat");
+  await request.getByRole("button", { name: "Save secret" }).click();
+  await waitFor(() => runtime.cards.get(secretCard.id)?.holder === "firstmate", "Saving the secret completes the request");
+  assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
+  assert(!JSON.stringify(runtime.getChatHistory("firstmate")).includes("fixture-value-never-in-chat"));
   assert.deepEqual(errors, []);
   console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, video, diff, annotations and the same card across all three surfaces.");
 } catch (error) {

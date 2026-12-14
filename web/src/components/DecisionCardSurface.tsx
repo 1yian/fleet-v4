@@ -56,7 +56,8 @@ function CardPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze,
   };
   const send = async ({ message, context, annotations }: Pick<OpenUiReply, "message" | "context" | "annotations">, iterate = false) => {
     const current = composer.getSnapshot();
-    if (busy || !held || current.uploading) return;
+    if (!held) throw new Error("This decision prompt is no longer active. Reload the card.");
+    if (busy || current.uploading) throw new Error("Wait for the current send or upload to finish.");
     setBusy(true); setError(undefined);
     try {
       await onResolve(card.id, { promptId, mode: iterate ? "iterate" : "resolve", reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: formEditValues(current.edits), annotations, attachments: current.files?.map((file) => file.id) });
@@ -76,7 +77,7 @@ function CardPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze,
       {onOpenCard && <button type="button" className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--bg-hover)]" onClick={() => onOpenCard(card.id)}>Inspect <ArrowUpRight className="size-3" /></button>}
     </header>
     <div className={embedded ? "space-y-3" : "space-y-3 p-4"}>
-      <FleetOpenUiHost.Provider value={held ? { saveSecret: api.setSecret, secretLink: api.secretLink } : {}}>
+      <FleetOpenUiHost.Provider value={held && promptId ? { saveSecret: (scope, name, value) => api.saveCardSecret(card.id, promptId, scope, name, value), secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name) } : {}}>
         <OpenUiSurface response={response} uiState={uiState} onStateChange={edit} managedState pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }} toolbar hidden={hidden} title={card.title} onReply={held ? send : undefined} footer={held ? (pins, clear) => <>
           {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
           <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || pins.length) void send({ message: "", annotations: pins }, pins.length > 0).then(clear, (err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply.")); }} className="fleet-field-shell flex min-w-0 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">

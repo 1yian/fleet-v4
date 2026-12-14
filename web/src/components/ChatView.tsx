@@ -405,8 +405,6 @@ export function ChatView(p: ChatProps) {
       return card && onResolveCard && onSnoozeCard && onCardUiState
         ? <DecisionCardSurface key={id} card={card} onResolve={onResolveCard} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} /> : null;
     },
-    saveSecret: api.setSecret,
-    secretLink: api.secretLink,
   }), [cards, onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
   const isEmpty = delivered.length === 0 && pending.length === 0 && !busy && thinkingSince === undefined && !p.hasEarlier && decisions.length === 0;
   initialTail.current ??= messages.findLast((msg) => !isPendingDelivery(msg))?.id;

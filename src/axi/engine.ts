@@ -107,7 +107,7 @@ function parseOpenUiFlag(f: ParsedFlags, help: string): { readonly ok: true; rea
   if (typeof f.file === "string") {
     if (openui !== undefined) return { ok: false, res: usageErr("Provide --openui or --file, not both.", help) };
     const path = f.file;
-    if (![".oui", ".openui"].includes(extname(path).toLowerCase())) return { ok: false, res: usageErr("Use an .oui or .openui file.", help) };
+    if (extname(path).toLowerCase() !== ".oui") return { ok: false, res: usageErr("Use an .oui file.", help) };
     try { openui = readFileSync(path, "utf8"); }
     catch { return { ok: false, res: cmdErr(`Could not read OpenUI file: ${path}`) }; }
   }
@@ -251,7 +251,7 @@ const setupSettingsTab = (action: string): StructuredAction["settings"] =>
 const CARD_VISUAL_FLAGS: FlagMap = {
   summary: ["string", "Plain text summary, wrapped in OpenUI if no program is given"],
   openui: ["string", "OpenUI Lang program for the card body"],
-  file: ["string", "Path to an .oui or .openui program"],
+  file: ["string", "Path to an .oui program"],
 };
 
 async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, bin: string, rest: readonly string[]): Promise<AxiResult> {

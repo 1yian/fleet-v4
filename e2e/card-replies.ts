@@ -1101,7 +1101,19 @@ try {
   } finally { rmdirSync(chatTempPath); }
   fixture = await start(false);
   const unavailable = fixture.runtime.cards.create({ mate: "firstmate", title: "Choose a maintenance target", body: "Apply the choice when model access returns.", state: "held", holder: "captain",
-    cardUi: { uiState: { target: "staging", includeBackup: true }, openui: choices(["Continue", "Continue"]) } });
+    cardUi: { uiState: { target: "staging", includeBackup: true }, openui: choices(["Continue"]) } });
+  const twinTitle = "Choose between identical buttons";
+  const twin = fixture.runtime.cards.create({ mate: "firstmate", title: twinTitle, body: "Pick the production target.", state: "held", holder: "captain",
+    cardUi: { uiState: {}, openui: 'root = Col([Button("Continue", @ToAssistant("Continue", {choice: "choose-staging"})), Button("Continue", @ToAssistant("Continue", {choice: "choose-prod"}))])' } });
+  await page.goto(fixture.url);
+  await page.clickText(nav, "Inbox");
+  await page.clickText("main article h3", twinTitle);
+  await page.eval(`(() => {
+    const article = [...document.querySelectorAll('main article')].find((a) => a.querySelector('h3')?.textContent === ${JSON.stringify(twinTitle)});
+    [...article.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Continue')[1].click();
+  })()`);
+  await waitUntil(() => fixture!.runtime.cards.listEntries(twin.id).some((e) => e.kind === "decision"), "the second identical button records a decision");
+  assert.deepEqual((fixture.runtime.cards.listEntries(twin.id).find((e) => e.kind === "decision")?.meta as { context?: unknown } | undefined)?.context, { choice: "choose-prod" }, "Clicking the second of two identically labeled buttons submits that button's own action context");
   const form = new FormData();
   form.set("file", new File(["Release policy"], "release-policy.txt", { type: "text/plain" }));
   const uploaded = await fetch(`${fixture.url}/api/attachments`, { method: "POST", headers: { Origin: fixture.url }, body: form });
@@ -1111,7 +1123,7 @@ try {
   await waitUntil(() => fixture!.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === unavailable.id && String(e.data["reason"]).includes("No authenticated LLM")), "model unavailable after decision acceptance");
   const unavailableRow = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === unavailable.id);
   assert(unavailableRow?.awaitingReply, "A chat row is saved even though no input reached First Mate");
-  const recoveredAnswers = [blockedOrdinary.id, blockedSource.id, unavailable.id, stopCard.id, stopOrigCard.id].map((cardId) => {
+  const recoveredAnswers = [blockedOrdinary.id, blockedSource.id, unavailable.id, twin.id, stopCard.id, stopOrigCard.id].map((cardId) => {
     const decision = fixture!.runtime.cards.listEntries(cardId).find((e) => e.kind === "decision")!;
     return { cardId, id: `captain-${decision.id}` };
   });
@@ -1149,7 +1161,8 @@ try {
   assert.deepEqual(fixture.runtime.cards.listEntries(blockedOrdinary.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Pause at midnight"], "Retry after chat recovery does not accept the decision twice");
   const delivered = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${unavailable.id} `))?.text;
   assert.match(delivered ?? "", /release-policy\.txt/u, "A decision attachment reaches First Mate after recovery");
-  assert.match(delivered ?? "", /Action context: \{"choice":"choose-prod"\}/u, "The shared button label does not hide the selected action ID");
+  assert.match(delivered ?? "", /Action context: \{"choice":"choose-prod"\}/u, "The submitted action context reaches First Mate after recovery");
+  assert.match(modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${twin.id} `))?.text ?? "", /Action context: \{"choice":"choose-prod"\}/u, "The clicked identical button's action context reaches First Mate");
   assert.match(delivered ?? "", /Interactive state: \{"target":"production","includeBackup":true\}/u, "Effective form state merges the saved selection and the submitted patch");
 
   const visual = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Preview rollout chart", body: "Revise the chart.", cardUi: { uiState: {} } });

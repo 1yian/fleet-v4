@@ -21,7 +21,7 @@ import {
   type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type Entry, type EventBus, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
-import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiText, validateOpenUi } from "../ui/openIntelligentUi.tsx";
+import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiSecrets, openUiText, validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -37,7 +37,7 @@ import { applyRename, branchInventory, branchRule, checkRename, conflicts, Renam
 import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
-import { type SecretStore } from "../security/secretStore.ts";
+import { type SecretMeta, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
@@ -173,6 +173,8 @@ export class FleetRuntime {
 
   private scrub = (s: string) => this.scrubber.scrubText(s);
   private scrubParts = (parts: string[]) => this.scrubber.scrubParts(parts);
+  private asOpenUi = (text: string) => { const clean = this.scrub(text); return clean.trim() && !isOpenUiProgram(clean) ? markdownOpenUi(clean) : clean; };
+  private generatedUi = (card: Card) => !card.cardUi?.openui || card.cardUi.openui === markdownOpenUi(card.cardUi.summary ?? card.body);
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private deployHost(repo: RepoConfig): HostConfig | undefined {
     const id = repo.cloneHostId ?? repo.hostId;
@@ -912,7 +914,7 @@ export class FleetRuntime {
     this.activeTurnTools.set(convKey, liveTools);
     if (!hideStream) this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     const watch = await conv.watch(BACKGROUND_CONTEXT);
-    let stream = new ChatTurnStream(watch.value, this.scrubParts), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.scrub);
+    let stream = new ChatTurnStream(watch.value, this.scrubParts), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.asOpenUi);
     const entryStartedAt = (entries: readonly (typeof watch.value.entries)[number][], first?: EntryId) =>
       first === undefined ? undefined : entries.find((e) => e.id >= first && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
     watch.start(async (call) => {
@@ -962,7 +964,7 @@ export class FleetRuntime {
               this.ownLiveInput(mateId, e.data);
               liveTools.clear();
               stream = new ChatTurnStream({ ...c.value, entries: upToSteer }, this.scrubParts);
-              activity = new ChatTurnActivity(e.id, this.scrub);
+              activity = new ChatTurnActivity(e.id, this.asOpenUi);
               segmentFirstEntry = e.id;
               this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt: e.model?.[0]?.timestamp ?? Date.now() });
             } else if (prevRunFirst !== undefined) {
@@ -1091,15 +1093,15 @@ export class FleetRuntime {
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
         const { answerId, answer, modelMessage, text: modelText } = reply;
         const cleanText = acknowledgeCard && settled.status === "done" && !modelText.trim() ? markdownOpenUi("I received your card reply, but couldn't confirm what happened next.")
-          : modelText.trim() && !isOpenUiProgram(modelText) ? markdownOpenUi(modelText) : modelText;
+          : this.asOpenUi(modelText);
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
         const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText });
         const yielded = toolsList.some((tool) => tool.name === "yield" && tool.status === "done");
-        const silentWake = Boolean(wakeRequest && (yielded || !cleanText.trim()));
+        const silentWake = Boolean(wakeRequest && yielded);
         const transcript = cleanText.trim() ? cleanText : `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`;
         const role = cleanText.trim() ? "assistant" : "system";
         const id = fixedId ?? `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
-        const wakeStatus = yielded && silentWake ? "quiet" : settled.status !== "done" ? "incomplete" : silentWake ? "quiet" : role === "assistant" ? "delivered" : "incomplete";
+        const wakeStatus = silentWake ? "quiet" : settled.status !== "done" ? "incomplete" : role === "assistant" ? "delivered" : "incomplete";
         const recordWake = (trace?: Pick<ChatMessage, "startedAt" | "durationMs" | "activity" | "tools">) => {
           const row = wakeRequest && this.getChatHistory(mateId).find((m) => m.id === wakeRequest);
           if (row) this.appendChatMessage(mateId, { ...row, ...trace, fleetWake: { status: wakeStatus } });
@@ -1131,7 +1133,7 @@ export class FleetRuntime {
         try { if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId); } catch (e) { this.reportDreamError(e); }
         const nextBoundary = pendingRunFirst;
         stream = new ChatTurnStream(nextBoundary === undefined ? watch.value : { ...watch.value, entries: watch.value.entries.filter((x) => x.id <= nextBoundary) }, this.scrubParts);
-        activity = new ChatTurnActivity(nextBoundary ?? watch.value.entries.at(-1)?.id, this.scrub);
+        activity = new ChatTurnActivity(nextBoundary ?? watch.value.entries.at(-1)?.id, this.asOpenUi);
         liveTools.clear();
         deliverDeferred();
         return msg;
@@ -1430,7 +1432,8 @@ export class FleetRuntime {
     const cleanOpenUi = args.openui === undefined ? undefined : this.scrub(args.openui);
     if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) return fail(err); }
     const text = args.summary ?? args.body;
-    const uiPatch = cleanOpenUi !== undefined || text !== undefined ? { ...(text === undefined ? {} : { summary: this.scrub(text.trim()) }), openui: cleanOpenUi ?? markdownOpenUi(this.scrub(text ?? "")), rowIcon: undefined } : undefined;
+    const keepsProgram = cleanOpenUi === undefined && !this.generatedUi(existing);
+    const uiPatch = cleanOpenUi !== undefined || text !== undefined ? { ...(text === undefined ? {} : { summary: this.scrub(text.trim()) }), ...(keepsProgram ? {} : { openui: cleanOpenUi ?? markdownOpenUi(this.scrub(text ?? "")) }), rowIcon: undefined } : undefined;
     const updated = this.cards.updateCard(existing.id, {
       ...(args.title !== undefined ? { title: this.scrub(args.title.trim()) } : {}),
       ...(args.body !== undefined ? { body: this.scrub(args.body), searchDescription: this.scrub(args.body).replaceAll(/\s+/gu, " ").trim().slice(0, 100) } : {}),
@@ -1500,7 +1503,7 @@ export class FleetRuntime {
     const searchDescription = bodyText.slice(0, 100);
     const proposedUi = (card: Card): CardUiPayload => ({
       summary: explicitSummary ?? card.cardUi?.summary,
-      openui: suppliedOpenUi ?? (explicitSummary === undefined ? card.cardUi?.openui : undefined) ?? markdownOpenUi(bodyText),
+      openui: suppliedOpenUi ?? (explicitSummary === undefined || !this.generatedUi(card) ? card.cardUi?.openui : undefined) ?? markdownOpenUi(bodyText),
       uiState: {},
     });
     const reviewTarget = this.repeatTarget(existing);
@@ -1558,10 +1561,23 @@ export class FleetRuntime {
     return this.cards.updateUiState(cardId, patch);
   }
 
-  resolveCaptainCard(cardId: string, input: CardAnswerInput): Card | null {
+  cardDeclaresSecret(cardId: string, promptId: string | undefined, type: "SecretInput" | "SecretLink", scope: string, name: string): boolean {
+    const card = this.cards.get(cardId);
+    return Boolean(card && isCaptainHeld(card) && promptId && card.cardUi?.promptId === promptId && openUiSecrets(card.cardUi.openui, type).some((s) => s.scope === scope && s.name === name));
+  }
+
+  completeCardSecret(cardId: string, promptId: string, scope: string, name: string, value: string): SecretMeta {
+    if (!this.cardDeclaresSecret(cardId, promptId, "SecretInput", scope, name)) throw new InvalidCardAction("This secret request is no longer active. Reload the card.");
+    const secret = this.secretStore.set(scope, name, value);
+    this.resolveCaptainCard(cardId, { promptId, reply: `Saved secret ${scope}/${name}.`, context: { scope, name } }, true);
+    return secret;
+  }
+
+  resolveCaptainCard(cardId: string, input: CardAnswerInput, secretSaved = false): Card | null {
     const card = this.cards.get(cardId);
     if (!card) return card;
     const cardUi = this.requireDecisionPrompt(card, input.promptId);
+    const mode = !secretSaved && openUiSecrets(cardUi.openui, "SecretInput").length ? "iterate" : input.mode;
     const attachments = resolveAttachments(input.attachments);
     const annotations = (input.annotations ?? []).map((a) => VisualAnnotationSchema.parse(a));
     const reply = attachedText(input.reply ?? "", attachments);
@@ -1569,7 +1585,7 @@ export class FleetRuntime {
     const uiState = { ...(cardUi.openui ? openUiDeclaredState(cardUi.openui) : {}), ...cardUi.uiState, ...input.uiState };
     const feedback = this.formatFeedbackBody(card, { reply, annotations });
     const summary = this.scrub([annotations.length ? `Annotations (${annotations.length})` : undefined, feedback].filter(Boolean).join(": ") || "Submitted decision form");
-    if (input.mode === "iterate") {
+    if (mode === "iterate") {
       if (input.uiState && Object.keys(input.uiState).length) this.cards.updateUiState(cardId, input.uiState);
       const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summary}`);
       const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor } }, null);

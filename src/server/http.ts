@@ -227,8 +227,16 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const card = runtime.resolveCaptainCard(dec(m), input);
       return card ? json({ card }) : notFound("Card not found");
     }],
-    ["POST", /^\/api\/secrets\/([^/]+)\/([^/]+)\/open-link$/u, ({ m }) => {
-      const rawUrl = runtime.secretStore.get(dec(m, 1), dec(m, 2));
+    ["POST", /^\/api\/cards\/([^/]+)\/secrets\/([^/]+)\/([^/]+)$/u, async ({ req, m }) => {
+      const { promptId, value } = await readJson<{ promptId?: unknown; value?: unknown }>(req);
+      if (typeof promptId !== "string" || typeof value !== "string" || !value) return json({ error: "promptId and value are required" }, 400);
+      const secret = runtime.completeCardSecret(dec(m), promptId, dec(m, 2), dec(m, 3), value);
+      runtime.bus.publish("config.updated", { kind: "secret", scope: secret.scope });
+      return json({ secret }, 201);
+    }],
+    ["POST", /^\/api\/cards\/([^/]+)\/secrets\/([^/]+)\/([^/]+)\/open-link$/u, ({ m, url }) => {
+      if (!runtime.cardDeclaresSecret(dec(m), url.searchParams.get("prompt") ?? undefined, "SecretLink", dec(m, 2), dec(m, 3))) return new Response("Link unavailable for this card.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      const rawUrl = runtime.secretStore.get(dec(m, 2), dec(m, 3));
       if (rawUrl === undefined) return new Response("Link secret not found in Fleet secrets.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       const targetUrl = parseSecretHttpUrl(rawUrl);
       if (!targetUrl) return new Response("Link secret does not contain a valid http(s) URL.", { status: 422, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
@@ -323,7 +331,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (!trusted && !(await isFleetPageOrigin(origin, url, listener.port, "voice"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (url.pathname === "/api/voice" && req.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
       }
-      const openLinkRoute = /^\/api\/secrets\/[^/]+\/[^/]+\/open-link$/u.test(url.pathname);
+      const openLinkRoute = /^\/api\/cards\/[^/]+\/secrets\/[^/]+\/[^/]+\/open-link$/u.test(url.pathname);
       if (openLinkRoute) {
         if (req.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST", "Cache-Control": "no-store" } });
         const fetchSite = req.headers.get("sec-fetch-site");
