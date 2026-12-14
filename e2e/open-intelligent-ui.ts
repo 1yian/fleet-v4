@@ -1,0 +1,180 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright";
+import { createFleetInstance } from "../src/cli.ts";
+import { startFleetHttpServer } from "../src/server/http.ts";
+import { markdownOpenUi } from "../src/ui/openIntelligentUi.tsx";
+import { findChromeBinary } from "./cdp.ts";
+import { installFauxE2eProviders } from "./fauxModels.ts";
+
+const home = mkdtempSync(join(tmpdir(), "fleet-openui-"));
+const shots = process.env["FLEET_OPENUI_SHOTS"];
+const gate = Promise.withResolvers<void>();
+const prefix = 'root = Col([Markdown("Interactive reply ready."), count, controls])\n$count = 2\ncount = Title(@Plural($count, "reviewer"), "md")\n';
+const rest = 'controls = Row([Button("Add reviewer", @Set($count, $count + 1)), Button("Reset count", @Reset($count)), Button("Copy count", @CopyToClipboard(@Plural($count, "reviewer"))), Button("Use this count", @ToAssistant("Use this reviewer count", {view: "review"})), Button("Open notes", @OpenUrl("https://example.invalid/notes"))], 2, null, null, true)';
+const seen: string[] = [];
+let cardId = "";
+const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10,
+  beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
+    async *textChunks(text) {
+      if (text === prefix + rest) { yield prefix; await gate.promise; yield rest; }
+      else yield text;
+    },
+    scenario(text, _round, { systemText }) {
+      if (text === "Build a reviewer counter") {
+        assert(systemText.includes("Your ENTIRE response must be valid openui-lang code"));
+        assert(systemText.includes("@CopyToClipboard"));
+        assert(!systemText.includes("SearchImage"));
+        return fauxAssistantMessage(prefix + rest);
+      }
+      if (text === "Show the release review") return fauxAssistantMessage(`root = Col([Markdown("Here is the live release review."), CardEmbed(${JSON.stringify(cardId)})])`);
+      if (text.startsWith("Use this reviewer count") || text.startsWith("Captain message from card ")) {
+        seen.push(text);
+        return fauxAssistantMessage(markdownOpenUi("Received and recorded."));
+      }
+    },
+  }),
+});
+const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+const url = `http://127.0.0.1:${server.port}`;
+const browser = await chromium.launch({ executablePath: findChromeBinary(), headless: true, args: ["--no-sandbox"] });
+try {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 980 }, permissions: ["clipboard-read", "clipboard-write"] });
+  context.setDefaultTimeout(7000);
+  await context.route("https://example.invalid/notes", (route) => route.fulfill({ body: "Review notes" }));
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  const send = async (text: string) => {
+    await page.getByRole("textbox", { name: "Message First Mate" }).fill(text);
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+  };
+  const waitFor = async (condition: () => boolean, message: string) => {
+    if (condition()) return;
+    const done = Promise.withResolvers<void>();
+    const unsubscribe = runtime.bus.subscribe(() => { if (condition()) done.resolve(); });
+    const timeout = setTimeout(() => done.reject(new Error(message)), 12_000);
+    try { await done.promise; } finally { clearTimeout(timeout); unsubscribe(); }
+  };
+  const token = runtime.getOperatorToken();
+  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretInput("global", "DEMO_INPUT", "Deployment token"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
+  const sourcePath = join(home, "release.oui");
+  writeFileSync(sourcePath, cardProgram);
+  const emitted = await runtime.executeAxi(token, ["card", "create", "--title", "Release decision", "--ask", "--file", sourcePath]);
+  assert.equal(emitted.exitCode, 0, emitted.stdout);
+  const card = runtime.cards.listInbox("active").find((c) => c.title === "Release decision");
+  assert(card, emitted.stdout); cardId = card.id;
+  mkdirSync(join(runtime.configStore.attachmentsDir, "review"), { recursive: true });
+  await Bun.write(join(runtime.configStore.attachmentsDir, "review", "sample.webm"), Bun.file(join(import.meta.dirname, "fixtures", "sample-clip.webm")));
+  runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
+  runtime.getChatHistory("firstmate").push({ id: "legacy-plain", mateId: "firstmate", role: "assistant", ts: Date.now() - 1000, text: "Historical **Markdown** message." });
+  await page.goto(url);
+  await page.locator("[data-ready]").waitFor();
+  await page.locator(".fleet-prose strong").getByText("Markdown", { exact: true }).waitFor();
+  await send("Build a reviewer counter");
+  const counter = page.locator("[data-fleet-openui]").filter({ hasText: "Interactive reply ready." });
+  await counter.getByText("2 reviewers", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Stop", exact: true }).count(), 1, "OpenUI should paint while the mate is still streaming");
+  assert.equal(await counter.getByRole("button", { name: "Copy count" }).count(), 0);
+  gate.resolve();
+  await counter.getByRole("button", { name: "Add reviewer" }).click();
+  const [notes] = await Promise.all([context.waitForEvent("page"), counter.getByRole("button", { name: "Open notes" }).click()]);
+  await notes.getByText("Review notes", { exact: true }).waitFor();
+  assert.equal(await notes.evaluate(() => window.opener), null);
+  await notes.close();
+  await counter.getByText("3 reviewers", { exact: true }).waitFor();
+  await counter.getByRole("button", { name: "Copy count" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "3 reviewers");
+  await counter.getByRole("button", { name: "Reset count" }).click();
+  await counter.getByText("2 reviewers", { exact: true }).waitFor();
+  await counter.getByRole("button", { name: "Use this count" }).click();
+  await waitFor(() => seen.some((text) => text.includes('"$count":2') && text.includes('"view":"review"')), "Inline action delivered the form values and action context to the mate");
+  await page.getByText("Received and recorded.", { exact: true }).waitFor();
+
+  const replyCount = runtime.getChatHistory("firstmate").filter((message) => message.role === "assistant").length;
+  runtime.cards.enqueueSystemWake("firstmate", "openui.e2e", "Routine housekeeping: nothing new to report", {}, { terminal: true });
+  await waitFor(() => runtime.getChatHistory("firstmate").some((message) => message.fleetWake?.status === "quiet" && message.tools?.some((tool) => tool.name === "yield" && tool.input === "{}")), "A successful no-arg yield marks a wake quiet");
+  assert.equal(runtime.getChatHistory("firstmate").filter((message) => message.role === "assistant").length, replyCount, "Yield does not create an assistant chat row");
+  assert(!runtime.getRegisteredTools("worker").includes("yield"));
+  const worker = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId, epoch: card.epoch, convId: "openui-e2e-worker" });
+  for (const args of [["ui"], ["report", "--status", "note", "--summary", "No visual", "--openui", cardProgram], ["handoff", "--summary", "No visual", "--file", sourcePath]]) {
+    assert.equal((await runtime.executeAxi(worker, args)).exitCode, 2, `Worker should reject ${args[0]} visual authoring`);
+  }
+
+  await send("Show the release review");
+  const review = page.getByRole("article", { name: "Release decision" });
+  await review.getByText("Release preview", { exact: true }).waitFor();
+  const video = review.locator("video");
+  await video.evaluate(async (el: HTMLVideoElement) => { el.muted = true; await el.play(); });
+  await page.waitForFunction(() => ((document.querySelector("article video") as HTMLVideoElement | null)?.currentTime ?? 0) > 0);
+  await video.evaluate((el: HTMLVideoElement) => el.pause());
+  await review.getByText("+region: production").waitFor();
+  if (shots) {
+    mkdirSync(shots, { recursive: true });
+    const readyShot = Bun.spawn([process.execPath, "e2e/screenshot.ts", url, join(shots, "openui-ready.png"), "[data-ready]"], { stdout: "inherit", stderr: "inherit" });
+    assert.equal(await readyShot.exited, 0);
+    for (const width of [1440, 390]) for (const theme of ["dark", "light"]) {
+      await page.setViewportSize({ width, height: 980 });
+      await page.evaluate((theme) => localStorage.setItem("fleet-theme", theme), theme);
+      await page.reload();
+      await review.getByText("Release preview", { exact: true }).waitFor();
+      await review.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await page.waitForFunction(() => (document.querySelector("article video") as HTMLVideoElement | null)?.readyState === 4);
+      await page.screenshot({ path: join(shots, `openui-${theme}-${width}.png`), animations: "disabled" });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
+      if (width === 390) {
+        await review.getByRole("button", { name: "Confirm release" }).evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.screenshot({ path: join(shots, `openui-${theme}-${width}-form.png`), animations: "disabled" });
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 980 });
+  }
+  await review.getByText("Release preview", { exact: true }).click();
+  assert.equal(await page.getByRole("textbox", { name: "Annotation comment" }).count(), 0);
+  const [popup] = await Promise.all([context.waitForEvent("page"), review.getByRole("button", { name: "Open review link" }).click()]);
+  await popup.waitForURL(`${url}/?review=ready`, { timeout: 7000 });
+  await popup.close();
+  assert.deepEqual(runtime.cards.get(cardId)?.cardUi?.uiState, {}, "Declaring a variable does not write card state");
+  await review.getByLabel("Deployment token").fill("fixture-value-never-in-chat");
+  await review.getByRole("button", { name: "Save secret" }).click();
+  await review.getByText("Secret saved", { exact: true }).waitFor();
+  assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
+  assert(!JSON.stringify(runtime.getChatHistory("firstmate")).includes("fixture-value-never-in-chat"));
+  await review.getByText("production", { exact: true }).click();
+  await waitFor(() => runtime.cards.get(cardId)?.cardUi?.uiState["$region"] === "production", "Radio edit persisted without saving declared defaults first");
+  await nav.getByRole("button", { name: /^Inbox\b/u }).click();
+  await page.getByRole("heading", { name: "Inbox", level: 1 }).waitFor();
+  await review.first().getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByText("Release preview", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Inspect", exact: true }).last().click();
+  await page.getByRole("heading", { level: 1, name: "Release decision" }).waitFor();
+  await review.getByRole("button", { name: "Expand", exact: true }).click();
+  const expanded = page.getByRole("dialog", { name: "Release decision" });
+  await expanded.getByRole("switch", { name: "Annotate" }).click();
+  await expanded.getByText("Release preview", { exact: true }).click();
+  await page.getByRole("textbox", { name: "Annotation comment" }).fill("Match the release title to the deployment.");
+  await page.getByRole("button", { name: "Add pin" }).click();
+  await expanded.getByRole("button", { name: "Confirm release" }).click();
+  await waitFor(() => seen.some((text) => text.startsWith(`Captain message from card ${cardId} `) && text.includes('"$region":"production"') && text.includes('"source":"review"') && text.includes("Match the release title to the deployment.")), "First Mate received the answer, pin, action context and persisted selection");
+  assert.equal(runtime.cards.get(cardId)?.holder, "firstmate");
+  const dispatch = await runtime.executeAxi(token, ["card", "dispatch", cardId, "--body", "Use the approved release region."]);
+  assert.equal(dispatch.exitCode, 0, dispatch.stdout);
+  assert.equal(runtime.cards.get(cardId)?.plan?.openui, cardProgram);
+  assert.equal(runtime.cards.get(cardId)?.plan?.uiState["$region"], "production");
+  assert.deepEqual(errors, []);
+  console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, video, diff, annotations and the same card across all three surfaces.");
+} catch (error) {
+  console.error(error);
+  throw error;
+} finally {
+  gate.resolve();
+  await browser.close();
+  server.stop(true);
+  await runtime.stop();
+  runtime.cards.close();
+  rmSync(home, { recursive: true, force: true });
+}

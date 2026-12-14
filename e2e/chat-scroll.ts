@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, webkit, type Locator } from "playwright";
+import { markdownOpenUi } from "../src/ui/openIntelligentUi.tsx";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { findChromeBinary } from "./cdp.ts";
@@ -15,22 +16,21 @@ const floatingTitle = "Confirm release readiness";
 const createDecision = (title: string, openui: string) => {
   const card = runtime.cards.create({ mate, title, body: title, state: "held", holder: mate });
   runtime.cards.hold(card.id, "captain", {
-    by: mate, emitted: true,
+    by: mate,
     cardUi: {
       openui,
-      actions: [{ id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" }],
       uiState: {},
     },
   });
   return card;
 };
-const card = createDecision(title, 'root = Text("Roll out once the checks pass.")');
+const card = createDecision(title, markdownOpenUi("Roll out once the checks pass."));
 const rows = Array.from({ length: 32 }, (_, i) => [`Release checkpoint ${i + 1}`, "Ready"]);
-createDecision(floatingTitle, `root = Table(["Check", "Status"], ${JSON.stringify(rows)}, true, "Release checkpoints")`);
+const floating = createDecision(floatingTitle, `root = Col([Table(["Check", "Status"], ${JSON.stringify(rows)})])`);
 const ts = Date.now() + 100;
 runtime.getChatHistory(mate).push(
   ...Array.from({ length: 22 }, (_, i) => ({ id: `note-${i}`, mateId: mate, role: "assistant" as const, text: `Release note ${i + 1}`, ts: ts - 1000 + i })),
-  { id: "decision", mateId: mate, role: "assistant", text: `Please review this decision.\n\n[[card:${card.id}]]\n\nI will wait for your approval.`, ts },
+  { id: "decision", mateId: mate, role: "assistant", text: `root = Col([Markdown("Please review this decision."), CardEmbed("${card.id}"), CardEmbed("${floating.id}"), Markdown("I will wait for your approval.")])`, ts },
   ...Array.from({ length: 9 }, (_, i) => ({ id: `wake-${i}`, mateId: mate, role: "system" as const, text: `Fleet update ${i + 1}`, ts: ts + i + 1, fleetWake: { status: i === 8 ? "delivered" as const : "pending" as const } })),
 );
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: resolve("web/dist") });
@@ -38,7 +38,7 @@ const url = `http://127.0.0.1:${server.port}`;
 const args = process.argv.slice(2), shots = args.find((arg) => !arg.startsWith("--"));
 const engines = process.platform === "darwin" || args.includes("--webkit") ? [webkit, chromium] : [chromium];
 const selector = ".fleet-chat .overflow-y-auto";
-const stream = (text: string) => runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt: ts, partialText: text, activeTools: [] } });
+const stream = (text: string) => runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt: ts, partialText: markdownOpenUi(text.replaceAll("\n", "\n\n")), activeTools: [] } });
 const watchRenderedProps = (locator: Locator) => locator.evaluateHandle((node) => {
   const key = Object.keys(node).find((key) => key.startsWith("__reactProps$"));
   if (!key) throw new Error("Expected a React DOM host node");
@@ -66,7 +66,7 @@ try {
         await page.goto(url);
         if (fallback) await page.addStyleTag({ content: "textarea { field-sizing: fixed !important; }" });
         assert.equal((await (await initial).json()).hasEarlier, true);
-        const inlineDecision = page.locator(".fleet-inline-decision").getByRole("article", { name: title });
+        const inlineDecision = page.getByRole("article", { name: title });
         await inlineDecision.getByText("Roll out once the checks pass.").waitFor();
         const floatingDecision = page.getByRole("article", { name: floatingTitle });
         const table = floatingDecision.getByRole("table");
@@ -93,7 +93,7 @@ try {
         const watched = await Promise.all([inlineDecision, floatingDecision, table].map(watchRenderedProps));
         const assertStableTranscript = async () => {
           const stable = await Promise.all(watched.map((handle) => handle.evaluate(({ node, key, props }) => node.isConnected && Reflect.get(node, key) === props)));
-          assert.deepEqual(stable, [true, true, true], `${label}: scroll alone must not rerender or remount the inline card, floating card, or OpenUI table`);
+          assert.deepEqual(stable, [true, true, true], `${label}: scroll alone must not rerender or remount the inline card, second embedded card, or OpenUI table`);
         };
         await page.mouse.move(bounds.x + 12, bounds.y + bounds.height / 2);
         await page.mouse.wheel(0, -430);

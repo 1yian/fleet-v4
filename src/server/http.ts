@@ -5,7 +5,6 @@ import { z } from "zod";
 import type { Card } from "../board/types.ts";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
-import { chatReplyDecisionRefs, previousChatReplyTs } from "../harness/chatTranscript.ts";
 import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
 import { TIERS, type TierId } from "../router/modelRouter.ts";
@@ -13,40 +12,17 @@ import { PiTiersError } from "../router/piTiers.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 import { parseSecretHttpUrl } from "../security/secretStore.ts";
-import { ensureCanvasSdk } from "../ui/canvas.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
 import { voiceService } from "./voice.ts";
 
 const CHAT_PAGE_SIZE = 16;
 const validChatClientId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{32}$/u.test(id);
-function chatDecisions(runtime: FleetRuntime, history: ReturnType<FleetRuntime["getChatHistory"]>, start: number, end: number, mateId: string, includeOpen = false) {
-  const firstMate = mateId === "firstmate";
-  const previousReplyTs = firstMate ? previousChatReplyTs(history, start) : undefined;
-  const decisions = (start < end || includeOpen) ? runtime.cards.listCaptainDecisions({
-    since: history[start]?.ts ?? Number.MAX_SAFE_INTEGER,
-    before: history[end]?.ts,
-    mate: firstMate ? undefined : mateId,
-    includeOpen,
-  }) : [];
-  const bySeq = new Map(decisions.map((decision) => [decision.seq, decision]));
-  if (firstMate) for (const { msg, refs, after } of chatReplyDecisionRefs(history.slice(start, end), previousReplyTs)) {
-    for (const decision of runtime.cards.emittedDecisionsForReply(refs, after, msg.ts)) bySeq.set(decision.seq, decision);
-  }
-  return { previousReplyTs, captainDecisions: [...bySeq.values()].sort((a, b) => a.seq - b.seq) };
-}
-
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".pdf": "application/pdf", ".json": "application/json; charset=utf-8", ".webmanifest": "application/manifest+json; charset=utf-8", ".woff2": "font/woff2" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
 const notFound = (what = "Not found") => json({ error: what }, 404);
 const readJson = <T>(req: Request) => req.json() as Promise<T>;
 const dec = (m: RegExpExecArray, i = 1) => decodeURIComponent(m[i]!);
-
-function requestOrigin(req: Request, url: URL): string {
-  const proto = req.headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim().toLowerCase();
-  if (proto === "https" && url.protocol === "http:") return `https://${url.host}`;
-  return url.origin;
-}
 
 async function isFleetPageOrigin(origin: string | null, url: URL, port: number | undefined, route: "private" | "voice"): Promise<boolean> {
   const direct = origin === url.origin && url.protocol === "http:" && Number(url.port || 80) === port;
@@ -165,8 +141,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/service-check$/u, async () => json(await runtime.checkLocalService())],
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.current()]);
-      const inboxNow = Date.now(), cards = runtime.cards.list(), history = runtime.getChatHistory("firstmate"), { captainDecisions } = chatDecisions(runtime, history, Math.max(0, history.length - CHAT_PAGE_SIZE), history.length, "firstmate", true);
-      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), captainDecisions, accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
+      const inboxNow = Date.now(), cards = runtime.cards.list();
+      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
     }],
     ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
     ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
@@ -188,8 +164,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       let start = limit > 0 ? Math.max(0, end - Math.ceil(limit)) : 0;
       if (from) { const idx = history.findIndex((msg) => msg.id === from); if (idx >= 0) start = Math.min(start, idx); }
       const messages = history.slice(start, end);
-      const { previousReplyTs, captainDecisions } = chatDecisions(runtime, history, start, end, id);
-      return json({ mateId: id, messages, captainDecisions, previousReplyTs, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), seq: runtime.bus.seq, stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
+      return json({ mateId: id, messages, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), seq: runtime.bus.seq, stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
     }],
     ["GET", /^\/api\/chats\/([^/]+)\/messages\/receipt\/([0-9a-f]{32})$/u, ({ m }) => {
       const stored = runtime.getChatHistory(dec(m)).some((message) => message.clientId === m[2] && message.delivery !== "failed");
@@ -252,11 +227,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const card = runtime.resolveCaptainCard(dec(m), input);
       return card ? json({ card }) : notFound("Card not found");
     }],
-    ["POST", /^\/api\/cards\/([^/]+)\/open-link$/u, ({ m, url }) => {
-      const card = runtime.cards.get(dec(m));
-      const link = card?.state === "held" && card.holder === "captain" && url.searchParams.get("prompt") === card.cardUi?.promptId ? card.cardUi?.todo?.secretLink : undefined;
-      if (!link) return new Response("Link unavailable for this card.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
-      const rawUrl = runtime.secretStore.get(link.scope, link.name);
+    ["POST", /^\/api\/secrets\/([^/]+)\/([^/]+)\/open-link$/u, ({ m }) => {
+      const rawUrl = runtime.secretStore.get(dec(m, 1), dec(m, 2));
       if (rawUrl === undefined) return new Response("Link secret not found in Fleet secrets.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       const targetUrl = parseSecretHttpUrl(rawUrl);
       if (!targetUrl) return new Response("Link secret does not contain a valid http(s) URL.", { status: 422, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
@@ -290,22 +262,6 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return c ? json({ card: c }) : notFound("Card not found");
     }],
     ["GET", /^\/api\/attachments\/([^/]+)\/([^/]+)$/u, ({ m }) => { const full = resolve(runtime.configStore.attachmentsDir, dec(m, 1), dec(m, 2)); return !full.startsWith(runtime.configStore.attachmentsDir) || !existsSync(full) ? new Response("Not found", { status: 404 }) : new Response(Bun.file(full)); }],
-    ["GET", /^\/api\/canvas-sdk\/(.+)$/u, async ({ m }) => {
-      const { dir } = await ensureCanvasSdk();
-      const rel = decodeURIComponent(m[1]!);
-      const full = resolve(dir, rel);
-      if (!full.startsWith(dir) || !existsSync(full)) return new Response("Not found", { status: 404 });
-      return new Response(Bun.file(full), { headers: { "Content-Type": MIME[extname(full)] ?? "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=3600", ...CORS } });
-    }],
-    ["GET", /^\/api\/canvas\/([^/]+)\/(\d+)\/entry\.js$/u, ({ m }) => {
-      const js = runtime.canvas.renderEntryModule(dec(m, 1), Number(m[2]));
-      return js ? new Response(js, { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store", ...CORS } }) : new Response("Not found", { status: 404 });
-    }],
-    ["GET", /^\/api\/canvas\/([^/]+)(?:\/(\d+))?$/u, async ({ req, m, url }) => {
-      const o = requestOrigin(req, url);
-      const html = await runtime.canvas.renderDocument(dec(m, 1), m[2] ? Number(m[2]) : undefined, o);
-      return html ? new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src ${o} data: blob:; script-src ${o} 'unsafe-inline'; style-src ${o} 'unsafe-inline'; img-src ${o} data: blob: https:; font-src ${o} data:;`, ...CORS } }) : new Response("Not found", { status: 404 });
-    }],
     ["GET", /^\/api\/lanes$/u, () => json({ lanes: runtime.configStore.get().lanes.map((l) => ({ ...l, charter: runtime.configStore.getCharter(l.id) })), firstmateCharter: runtime.configStore.getCharter("firstmate") })],
     ["POST", /^\/api\/lanes$/u, async ({ req }) => { const b = await readJson<Record<string, unknown>>(req), lane = runtime.configStore.upsertLane(LaneConfigSchema.parse(b), typeof b["charter"] === "string" ? b["charter"] : undefined); await notifyCfg("lane", lane.id); return json({ lane, charter: runtime.configStore.getCharter(lane.id) }); }],
     ["DELETE", /^\/api\/lanes\/([^/]+)$/u, async ({ m }) => { const ok = runtime.configStore.deleteLane(dec(m)); await notifyCfg("lane"); return json({ ok }); }],
@@ -340,7 +296,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["DELETE", /^\/api\/repos\/([^/]+)$/u, async ({ m }) => { const ok = runtime.configStore.deleteRepo(dec(m)); await notifyCfg("repo"); return json({ ok }); }],
     ["GET", /^\/api\/secrets$/u, ({ url }) => json({ secrets: runtime.secretStore.listMeta(url.searchParams.get("scope") ?? undefined) })],
-    ["POST", /^\/api\/secrets$/u, async ({ req }) => { const { scope, name, value, cardId, promptId } = await readJson<Record<string, unknown>>(req); const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== ""; if (typeof value !== "string" || !value || (cardId === undefined ? !text(scope) || !text(name) : !text(cardId) || !text(promptId))) return json({ error: cardId === undefined ? "scope, name, and value are required" : "cardId, promptId, and value are required" }, 400); const secret = cardId === undefined ? runtime.secretStore.set(scope as string, name as string, value) : await runtime.completeCardSecret(cardId as string, promptId as string, value); runtime.bus.publish("config.updated", { kind: "secret", scope: secret.scope }); return json({ secret }, 201); }],
+    ["POST", /^\/api\/secrets$/u, async ({ req }) => {
+      const { scope, name, value } = await readJson<Record<string, unknown>>(req);
+      if (typeof scope !== "string" || !scope.trim() || typeof name !== "string" || !name.trim() || typeof value !== "string" || !value) return json({ error: "scope, name, and value are required" }, 400);
+      const secret = runtime.secretStore.set(scope, name, value);
+      runtime.bus.publish("config.updated", { kind: "secret", scope: secret.scope });
+      return json({ secret }, 201);
+    }],
     ["DELETE", /^\/api\/secrets\/([^/]+)\/([^/]+)$/u, ({ m }) => { const ok = runtime.secretStore.delete(dec(m, 1), dec(m, 2)); runtime.bus.publish("config.updated", { kind: "secret" }); return json({ ok }); }],
     ["GET", /^\/api\/memory$/u, () => json({ scopes: ["global", ...runtime.configStore.get().lanes.map((l) => l.id)].map((s) => runtime.dreaming.readScope(s)), checkpoints: runtime.dreaming.listCheckpoints(14) })],
     ["POST", /^\/api\/memory\/override$/u, async ({ req }) => { const b = await readJson<{ scope?: string; mode: "remember" | "forget"; text?: string }>(req); return json({ memory: runtime.dreaming.writeManualOverride(b.scope ?? "global", b.text ?? "", b.mode) }); }],
@@ -361,7 +323,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (!trusted && !(await isFleetPageOrigin(origin, url, listener.port, "voice"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (url.pathname === "/api/voice" && req.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
       }
-      const openLinkRoute = /^\/api\/cards\/[^/]+\/open-link$/u.test(url.pathname);
+      const openLinkRoute = /^\/api\/secrets\/[^/]+\/[^/]+\/open-link$/u.test(url.pathname);
       if (openLinkRoute) {
         if (req.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST", "Cache-Control": "no-store" } });
         const fetchSite = req.headers.get("sec-fetch-site");

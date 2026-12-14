@@ -28,7 +28,7 @@ const start = async () => {
           if (round === 1) return fauxAssistantMessage([fauxThinking("Verifying the build."), fauxToolCall("bash", { command: "printf 'Build verified'" })], { stopReason: "toolUse" });
           return fauxAssistantMessage([fauxThinking("All checks passed."), fauxText(reply)]);
         }
-        if (text.includes("Quiet model check")) return round ? fauxAssistantMessage("FLEET_SILENT") : fauxAssistantMessage([fauxToolCall("bash", { command: "fleet models" })], { stopReason: "toolUse" });
+        if (text.includes("Quiet model check")) return round ? fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" }) : fauxAssistantMessage([fauxToolCall("bash", { command: "fleet models" })], { stopReason: "toolUse" });
       },
     }),
   });
@@ -95,7 +95,7 @@ try {
       assert(next > last, `Expected ${line} in chronological order`);
       last = next;
     }
-    for (const hidden of ["Fleet wake", delivered, skipped, quiet, published, "Inspected", "Checked models", "$ printf", skipReason, "FLEET_SILENT"]) assert(!lines.includes(hidden), hidden);
+    for (const hidden of ["Fleet wake", delivered, skipped, quiet, published, "Inspected", "Checked models", "$ printf", skipReason]) assert(!lines.includes(hidden), hidden);
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded}, main [aria-label="Fleet command details"]').length`), 0);
   };
   const expandReply = async () => {

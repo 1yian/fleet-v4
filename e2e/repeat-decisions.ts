@@ -1,12 +1,14 @@
+import { markdownOpenUi } from "../src/ui/openIntelligentUi.tsx";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { chromium } from "playwright";
 import { findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 if (process.argv[2] !== "--fixture") {
-  const home = mkdtempSync(join(process.cwd(), ".fleet-repeat-decisions-"));
+  const home = mkdtempSync(join(tmpdir(), "fleet-repeat-decisions-"));
   try {
     const child = Bun.spawn([process.execPath, import.meta.filename, "--fixture", ...process.argv.slice(2)], {
       env: { ...process.env, HOME: home, FLEET_HOME: home, CHROME_PATH: findChromeBinary() }, stdout: "inherit", stderr: "inherit",
@@ -17,7 +19,7 @@ if (process.argv[2] !== "--fixture") {
 }
 
 const home = process.env.FLEET_HOME!;
-assert(home === process.env.HOME && home.startsWith(join(process.cwd(), ".fleet-repeat-decisions-")));
+assert(home === process.env.HOME && home.startsWith(join(tmpdir(), "fleet-repeat-decisions-")));
 const { createFleetInstance } = await import("../src/cli.ts");
 const { startFleetHttpServer } = await import("../src/server/http.ts");
 const requests: unknown[] = [];
@@ -44,21 +46,20 @@ try {
     const card = runtime.cards.create({ mate, title, body: title, holder: mate, state: "held", initiativeId: initiative.id, project });
     return runtime.cards.updateExecution(card.id, { branchName: `voice-${pr}`, prUrl: `https://github.com/example/fleet/pull/${pr}` })!;
   };
-  const actions = JSON.stringify([{ id: "approve", label: "Approve as is", effect: "approve" }, { id: "reject", label: "Reject" }]);
   const firstTitle = "Ready to land?", secondTitle = "Approve live voice dictation (PR #88)";
   const first = makeCard(firstTitle, 83, "fleet"), second = makeCard("Review live voice dictation", 88);
   const firstSummary = "Batch transcription starts after submitting a recording.", secondSummary = "Dictation inserts words in the editor live.";
-  const hiddenText = "private-canvas@example.com", hiddenProp = "private-openui@example.com";
-  const tsx = `export default function App() { return <p>{/* "${hiddenText}" */}Transcribes only after the recording ends.</p>; }`;
-  const openui = `root = Col([Badge("PR #88", "brand"), Text("Streams words during recording."), Tabs([TabItem("${hiddenProp}", "Details", [])])])`;
-  const firstEmit = ["card", "ask", first.id, "--title", firstTitle, "--summary", firstSummary, "--tsx", tsx, "--actions", actions];
-  const secondEmit = ["card", "ask", second.id, "--title", secondTitle, "--summary", secondSummary, "--openui", openui, "--actions", actions];
+  const program = (text: string, label = "Approve as is", message = label) => `root = Col([Markdown(${JSON.stringify(text)}), Button(${JSON.stringify(label)}, @ToAssistant(${JSON.stringify(message)})), Button("Reject", @ToAssistant("Reject"))])`;
+  const batch = program("Transcribes only after the recording ends.");
+  const openui = program("Streams words during recording.");
+  const firstEmit = ["card", "ask", first.id, "--title", firstTitle, "--summary", firstSummary, "--openui", batch];
+  const secondEmit = ["card", "ask", second.id, "--title", secondTitle, "--summary", secondSummary, "--openui", openui];
   runtime.cards.addEntry(first.id, { by: "captain", kind: "decision", text: "Approve as is" });
   const replacementPr = "https://github.com/example/fleet/pull/84";
   runtime.cards.updateExecution(first.id, { prUrl: replacementPr });
   assert.match(await cli(...firstEmit), /status: surfaced/u, "A pre-upgrade approval must not inherit a later PR");
   const approve = async (id: string, reply?: string, uiState?: Record<string, unknown>) => {
-    const response = await fetch(`${url}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: runtime.cards.get(id)?.cardUi?.promptId, actionId: "approve", reply, uiState }) });
+    const response = await fetch(`${url}/api/cards/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId: runtime.cards.get(id)?.cardUi?.promptId, reply: reply ?? "Approve as is", uiState }) });
     assert.equal(response.status, 200);
     const { card } = await response.json();
     assert.equal(card.state, "held");
@@ -88,16 +89,15 @@ try {
   assert.match(await cli("card", "close", second.id, "--result", "Captain approved live dictation."), /status: done/u);
   assert.match(await cli(...secondEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${second.id}`, "u"));
   type Target = { cardId: string; prUrl: string | null; branch: string | null };
-  type Details = { consequences: string | null; recommendation: string | null; actions: Array<{ label: string; effect: string }> };
   type Request = {
-    newCard: Target & Details & { visualText: string; visualHash: string | null; summaryHash: string; blockedTargets: Target[] };
-    previousDecisions: Array<Target & Details & { decision: string; state: string; summary: string | null; summaryHash: string | null; visualText: string | null; visualHash: string | null; contextKnown: boolean; blockedTargets: Target[] }>;
+    newCard: Target & { visualText: string; visualHash: string | null; summaryHash: string; blockedTargets: Target[] };
+    previousDecisions: Array<Target & { decision: string; state: string; summary: string | null; summaryHash: string | null; visualText: string | null; visualHash: string | null; contextKnown: boolean; blockedTargets: Target[] }>;
   };
-  const [canvasRequest, openuiRequest] = requests as Request[];
+  const [batchRequest, openuiRequest] = requests as Request[];
   assert.equal(requests.length, 2);
-  for (const [request, card, pr, state, summary, visible, hidden] of [
-    [canvasRequest!, first, replacementPr, "held", firstSummary, "Transcribes only after the recording ends.", hiddenText],
-    [openuiRequest!, second, second.prUrl, "done", secondSummary, "Streams words during recording.", hiddenProp],
+  for (const [request, card, pr, state, summary, visible] of [
+    [batchRequest!, first, replacementPr, "held", firstSummary, "Transcribes only after the recording ends."],
+    [openuiRequest!, second, second.prUrl, "done", secondSummary, "Streams words during recording."],
   ] as const) {
     assert.equal(request.newCard.cardId, card.id);
     assert.equal(request.newCard.prUrl, pr);
@@ -107,7 +107,6 @@ try {
     assert.equal(request.previousDecisions[0]?.visualHash, request.newCard.visualHash);
     assert.deepEqual(request.previousDecisions.map(({ cardId, state, summary }) => ({ cardId, state, summary })), [{ cardId: card.id, state, summary }]);
     assert(request.previousDecisions[0]!.visualText!.includes(visible));
-    assert(!JSON.stringify(request).includes(hidden));
   }
 
   runtime.cards.updateExecution(first.id, { prUrl: "https://github.com/example/fleet/pull/85" });
@@ -124,20 +123,15 @@ try {
   assert.deepEqual(linked.previousDecisions.map(({ cardId, summary }) => ({ cardId, summary })), [{ cardId: first.id, summary: firstSummary }]);
 
   const checklistPrefix = "Confirm that production remains healthy. ".repeat(120);
-  for (const [flag, checklist] of [
-    ["--openui", (last: string) => `root = Col([Text(${JSON.stringify(checklistPrefix)}), Text(${JSON.stringify(last)})])`],
-    ["--html", (last: string) => `<p>${checklistPrefix}</p><p hidden>Internal marker</p><p>${last}</p>`],
-    ["--tsx", (last: string) => `const migrationRisk = ${JSON.stringify(last)}; export default function App() { return <><p>Migration risk:</p><p>{migrationRisk}</p></>; }`],
-  ] as const) {
-    const emit = ["card", "ask", first.id, "--title", firstTitle, "--summary", firstSummary, "--actions", actions, flag];
-    assert.match(await cli(...emit, checklist("No migration"), "--force-ask"), /status: surfaced/u);
-    await approve(first.id);
-    assert.match(await cli(...emit, checklist("No migration")), /Bounced by repeat-decision gate/u);
-    assert.match(await cli(...emit, checklist("Destructive migration required")), /status: surfaced/u);
-  }
+  const emit = ["card", "ask", first.id, "--title", firstTitle, "--summary", firstSummary, "--openui"];
+  const checklist = (last: string) => program(checklistPrefix + last);
+  assert.match(await cli(...emit, checklist("No migration"), "--force-ask"), /status: surfaced/u);
+  await approve(first.id);
+  assert.match(await cli(...emit, checklist("No migration")), /Bounced by repeat-decision gate/u);
+  assert.match(await cli(...emit, checklist("Destructive migration required")), /status: surfaced/u);
 
   const summaryReview = makeCard("Review the release checklist", 91, "fleet");
-  const summaryEmit = ["card", "ask", summaryReview.id, "--title", "Review the release checklist", "--actions", actions, "--html", "<p>Confirm release readiness</p>", "--summary"];
+  const summaryEmit = ["card", "ask", summaryReview.id, "--title", "Review the release checklist", "--openui", program("Confirm release readiness"), "--summary"];
   assert.match(await cli(...summaryEmit, `${checklistPrefix}No migration`), /status: surfaced/u);
   await approve(summaryReview.id);
   assert.match(await cli(...summaryEmit, `${checklistPrefix}No migration`), /Bounced by repeat-decision gate/u);
@@ -150,38 +144,37 @@ try {
 
   const outageReview = makeCard("Schedule database maintenance", 95, "fleet");
   const maintenance = ["card", "ask", outageReview.id, "--title", "Schedule database maintenance", "--summary", "Apply the database update on Friday."];
-  const askMaintenance = (consequences: string, recommendation: string, choices: string) => cli(...maintenance, "--consequences", consequences, "--recommendation", recommendation, "--actions", choices);
-  assert.match(await askMaintenance("No downtime", "Deploy Friday", actions), /status: surfaced/u);
+  const askMaintenance = (consequences: string, recommendation: string, label = "Approve as is", message = label) => cli(...maintenance, "--openui", program(`${consequences}. ${recommendation}.`, label, message));
+  assert.match(await askMaintenance("No downtime", "Deploy Friday"), /status: surfaced/u);
   const approvalCondition = "Do not deploy until backups are verified.";
   const longApproval = `${"The deployment checklist and rollout owner are confirmed. ".repeat(6)}${approvalCondition}`;
   await approve(outageReview.id, longApproval);
-  for (const [consequences, recommendation, choices] of [
-    ["Requires a two-hour outage", "Deploy Friday", actions],
-    ["No downtime", "Wait until Monday", actions],
-    ["No downtime", "Deploy Friday", actions.replace("Approve as is", "Approve staging only")],
-    ["No downtime", "Deploy Friday", actions.replace('"effect":"approve"', '"effect":"decline"')],
+  for (const [consequences, recommendation, label, message] of [
+    ["Requires a two-hour outage", "Deploy Friday", undefined, undefined],
+    ["No downtime", "Wait until Monday", undefined, undefined],
+    ["No downtime", "Deploy Friday", "Approve staging only", undefined],
+    ["No downtime", "Deploy Friday", "Approve as is", "Decline the release"],
   ] as const) {
-    assert.match(await askMaintenance(consequences, recommendation, choices), /status: surfaced/u, "Changing a decision-relevant field must surface a new ask");
+    assert.match(await askMaintenance(consequences, recommendation, label, message), /status: surfaced/u, "Changing a decision-relevant field must surface a new ask");
   }
-  const maintenanceBounce = await askMaintenance("No downtime", "Deploy Friday", actions);
+  const maintenanceBounce = await askMaintenance("No downtime", "Deploy Friday");
   assert.match(maintenanceBounce, /Bounced by repeat-decision gate/u);
-  assert(maintenanceBounce.includes(`Approve as is: ${longApproval}`), "The bounce must preserve the full captain decision and its condition");
+  assert(maintenanceBounce.includes(longApproval), "The bounce must preserve the full captain decision and its condition");
   const maintenanceRequest = (requests as Request[]).at(-1)!;
   for (const question of [maintenanceRequest.newCard, maintenanceRequest.previousDecisions[0]!]) {
-    assert.equal(question.consequences, "No downtime");
-    assert.equal(question.recommendation, "Deploy Friday");
-    assert.deepEqual(question.actions.map(({ label, effect }) => ({ label, effect })), [{ label: "Approve as is", effect: "approve" }, { label: "Reject", effect: "reply" }]);
+    assert(question.visualText?.includes("No downtime. Deploy Friday."));
+    assert(question.visualText?.includes("Approve as is"));
   }
   assert(!maintenanceRequest.previousDecisions[0]!.decision.includes(approvalCondition), "The classifier receives only an excerpt of the decision");
 
   const dependent = runtime.cards.create({ mate, title: "Adopt the team approval workflow", body: "Adopt a policy", initiativeId: initiative.id });
-  const policy = ["--title", "Which approval workflow should all teams use?", "--summary", "Choose a shared process for all teams.", "--actions", actions];
+  const policy = ["--title", "Which approval workflow should all teams use?", "--summary", "Choose a shared process for all teams."];
   const plan = runtime.cards.create({ mate, title: "Adopt a workflow", body: "Settle a policy", initiativeId: initiative.id, project: "fleet", state: "held", holder: mate });
   runtime.cards.addEntry(plan.id, { by: "captain", kind: "answer", text: "All teams should use the shared workflow." });
   assert.match(await cli("card", "ask", plan.id, ...policy), /Bounced by repeat-decision gate/u, "A same-card legacy workflow answer remains eligible");
   const legacy = (requests as Request[]).at(-1)!;
   assert.deepEqual(legacy.previousDecisions.map(({ cardId, prUrl, branch, summary }) => ({ cardId, prUrl, branch, summary })), [{ cardId: plan.id, prUrl: null, branch: null, summary: null }]);
-  const legacyVisual = ["card", "ask", plan.id, ...policy, "--html", "<p>All teams should use the shared workflow.</p>"];
+  const legacyVisual = ["card", "ask", plan.id, ...policy, "--openui", markdownOpenUi("All teams should use the shared workflow.")];
   assert.match(await cli(...legacyVisual), /Bounced by repeat-decision gate/u, "A specific legacy answer can match a PR-less visual ask");
   const legacyVisualRequest = (requests as Request[]).at(-1)!;
   assert.equal(legacyVisualRequest.newCard.visualText, "All teams should use the shared workflow.");
@@ -190,7 +183,7 @@ try {
   assert.match(await cli(...legacyVisual), /status: surfaced/u, "Uncertain legacy visual matches must surface");
   repeatChoice = "prior_1";
   const firstBlocked = makeCard("Deploy API", 92), secondBlocked = makeCard("Deploy dashboard", 93);
-  const pairAsk = ["--title", "Approve the coordinated release?", "--summary", "Both deployments must ship together.", "--actions", actions, "--html", "<p>Deploy API and dashboard together.</p>"];
+  const pairAsk = ["--title", "Approve the coordinated release?", "--summary", "Both deployments must ship together.", "--openui", program("Deploy API and dashboard together.")];
   const pairSource = await cli("card", "create", "--ask", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk);
   assert.match(pairSource, /status: surfaced/u);
   const pairId = pairSource.match(/^card: (\S+)$/mu)?.[1];
@@ -200,10 +193,10 @@ try {
   assert.match(await cli("card", "close", pairId, "--result", "Captain approved the coordinated release."), /status: done/u);
   assert.match(await cli("card", "create", "--ask", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk), /status: surfaced/u, "Even a second target's replacement PR must surface, including if changed before approval");
   runtime.cards.updateExecution(secondBlocked.id, { prUrl: secondBlocked.prUrl });
-  assert.match(await cli("card", "create", "--ask", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk, "--consequences", "Requires a two-hour outage"), /status: surfaced/u, "A changed consequence must also surface for a linked ask");
+  assert.match(await cli("card", "create", "--ask", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk.slice(0, -1), program("Deploy API and dashboard together. Requires a two-hour outage.")), /status: surfaced/u, "A changed consequence must also surface for a linked ask");
   const pairBounce = await cli("card", "create", "--ask", "--blocks", secondBlocked.id, "--blocks", firstBlocked.id, ...pairAsk);
   assert.match(pairBounce, new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${pairId}`, "u"));
-  assert(pairBounce.includes(`Approve as is: ${longApproval}`), "A linked bounce must also preserve the full captain decision");
+  assert(pairBounce.includes(longApproval), "A linked bounce must also preserve the full captain decision");
   const pair = (requests as Request[]).at(-1)!;
   const expectedTargets = [firstBlocked, secondBlocked].map(({ id, prUrl, branchName }) => ({ cardId: id, prUrl, branch: branchName }));
   assert.deepEqual(pair.newCard.blockedTargets, expectedTargets);
@@ -238,7 +231,7 @@ try {
   assert.match(await cli("card", "ask", dependent.id, ...policy), /status: surfaced/u, "Forwarded decisions, including legacy copies, do not answer the dependent card’s own ask");
   assert.equal(requests.length, linkedRequestCount);
   const directRace = makeCard("Review the rollout", 96, "fleet");
-  const rolloutAsk = ["--title", "Approve the rollout?", "--summary", "Roll out the update to the first region.", "--actions", actions];
+  const rolloutAsk = ["--title", "Approve the rollout?", "--summary", "Roll out the update to the first region."];
   const directAsk = ["card", "ask", directRace.id, ...rolloutAsk];
   assert.match(await cli(...directAsk), /status: surfaced/u);
   await approve(directRace.id);
@@ -279,8 +272,8 @@ try {
   assert.match(await cli(...linkedRace), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${refreshedAsk}`, "u"));
 
   const interactive = makeCard("Review the deployment environment", 101, "fleet");
-  const deploymentForm = '$target = "staging"\nroot = Col([TextInput($target, "Deployment target")])';
-  const interactiveAsk = ["--title", "Approve the deployment environment?", "--summary", "Confirm the selected deployment environment.", "--openui", deploymentForm, "--actions", actions];
+  const deploymentForm = '$target = "staging"\nroot = Col([Input($target, "Deployment target")])';
+  const interactiveAsk = ["--title", "Approve the deployment environment?", "--summary", "Confirm the selected deployment environment.", "--openui", deploymentForm];
   assert.match(await cli("card", "ask", interactive.id, ...interactiveAsk), /status: surfaced/u);
   const staging = { target: "staging-west-private" }, production = { target: "production-east-private" };
   await approve(interactive.id, undefined, staging);

@@ -2,40 +2,24 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { createPortal } from "react-dom";
 import { Check, Pin, Trash2, X } from "lucide-react";
 import { readSourceTarget } from "@openuidev/react-lang";
-import type { CanvasAnnotation, CanvasMeta } from "../types.ts";
+import type { VisualAnnotation } from "../types.ts";
 
 type Point = { x: number; y: number };
-export type PendingPin = Omit<CanvasAnnotation, "id" | "comment"> & { anchor?: Point };
+export type PendingPin = Omit<VisualAnnotation, "id" | "comment"> & { anchor?: Point };
 type HoverBox = Pick<DOMRect, "left" | "top" | "width" | "height">;
 type SurfaceEvent = React.MouseEvent<HTMLDivElement>;
 
-export function useReview(canvas?: CanvasMeta, controlled?: { pins: CanvasAnnotation[]; onChange: (next: CanvasAnnotation[]) => void; version?: number; onVersionChange: (version: number) => void; viewer: { expanded: boolean; setExpanded: (expanded: boolean) => void } }) {
-  const [localPins, setLocalPins] = useState<CanvasAnnotation[]>([]);
+export function useReview(controlled?: { pins: VisualAnnotation[]; onChange: (pins: VisualAnnotation[]) => void }) {
+  const [localPins, setLocalPins] = useState<VisualAnnotation[]>([]);
   const pins = controlled?.pins ?? localPins;
-  const setPins = (next: CanvasAnnotation[] | ((prev: CanvasAnnotation[]) => CanvasAnnotation[])) => {
-    if (controlled) controlled.onChange(typeof next === "function" ? next(pins) : next); else setLocalPins(next);
+  const setPins = (next: VisualAnnotation[] | ((previous: VisualAnnotation[]) => VisualAnnotation[])) => {
+    if (controlled) controlled.onChange(typeof next === "function" ? next(pins) : next);
+    else setLocalPins(next);
   };
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
   const [annotateMode, setAnnotateMode] = useState(false);
-  const [localExpanded, setLocalExpanded] = useState(false);
-  const { expanded, setExpanded } = controlled?.viewer ?? { expanded: localExpanded, setExpanded: setLocalExpanded };
-  const [localVersion, setLocalVersion] = useState(canvas?.version);
-  const version = controlled ? controlled.version : localVersion, setVersion = controlled ? controlled.onVersionChange : setLocalVersion;
-  const inlineRevealPin = useRef<(selector: string) => void>(null);
-  const modalRevealPin = useRef<(selector: string) => void>(null);
-  useEffect(() => { if (canvas?.version) setLocalVersion(canvas.version); }, [canvas?.version]);
-
-  const activeVersion = version ?? canvas?.version ?? 1;
-  const selectPin = (pin: CanvasAnnotation) => {
-    setFocusedPinId(pin.id);
-    if (pin.source === "canvas" && pin.selector && (pin.version === undefined || pin.version === activeVersion)) {
-      (expanded ? modalRevealPin : inlineRevealPin).current?.(pin.selector);
-    }
-  };
-  return {
-    pins, setPins, focusedPinId, setFocusedPinId, selectPin, inlineRevealPin, modalRevealPin,
-    annotateMode, setAnnotateMode, expanded, setExpanded, activeVersion, setVersion, revisions: canvas?.revisions ?? [],
-  };
+  const [expanded, setExpanded] = useState(false);
+  return { pins, setPins, focusedPinId, setFocusedPinId, selectPin: (pin: VisualAnnotation) => setFocusedPinId(pin.id), annotateMode, setAnnotateMode, expanded, setExpanded };
 }
 
 export type Review = ReturnType<typeof useReview>;
@@ -50,7 +34,7 @@ const INLINE_TAGS = new Set(["span", "strong", "em", "code", "b", "i", "small", 
 
 function pickTarget({ target, currentTarget: root }: SurfaceEvent, allowControls = false) {
   if (!(target instanceof Element) || target === root || !root.contains(target)) return null;
-  if (target.closest("[data-fleet-pin-ui], [data-fleet-canvas-frame]") || (!allowControls && target.closest(INTERACTIVE))) return null;
+  if (target.closest("[data-fleet-pin-ui]") || (!allowControls && target.closest(INTERACTIVE))) return null;
   let el = SVG_INNER.has(target.tagName.toLowerCase()) ? target.closest("figure, svg") ?? target : target;
   while (el !== root && INLINE_TAGS.has(el.tagName.toLowerCase())) {
     const parent = el.parentElement;
@@ -251,7 +235,7 @@ export function usePinComposer(review: Review) {
     const comment = draft.trim();
     if (!pendingPin || !comment) return;
     const { source, version, targetLabel, selector, quote } = pendingPin;
-    const pin: CanvasAnnotation = {
+    const pin: VisualAnnotation = {
       id: `pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       source, ...(version ? { version } : {}), targetLabel,
       ...(selector ? { selector } : {}), ...(quote ? { quote } : {}), comment,

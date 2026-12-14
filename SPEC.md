@@ -29,15 +29,12 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
   - `watching` re-parks a watched worker after confirmed landing or verified recovery; `regressed` holds the card with a revert PR for mate review.
   - `done` closes a watched card with evidence at window end, or holds a non-watched card for the owning mate alongside `blocked`, `needs-decision`, `failed`, and `stopped`.
 
-### 3. Unified Cards, OpenUI & Interactive Canvas
-- Every idea, plan, prototype, to-do, decision, and worker task shares one unified `Card` lifecycle under `fleet card <create|update|dispatch|ask|escalate|return|close|cancel|list|get|needs|initiative>`:
-  - Suggestions become durable visual Plan Cards (`fleet card create ... --ask`) placed inline in chat via standalone `[[card:<id>]]` lines, revised in place via `fleet card update <id>` (`v1 -> v2`, preserving captain `uiState` selections), and promoted into execution on the **same card ID** via `fleet card dispatch <id> --project <id> --body "..."` (locking the approved visual and selections into `card.plan` so later worker `ready-to-merge` visuals do not overwrite them).
-  - Workers can also be dispatched first to build interactive prototypes (`fleet card create ... --dispatch`), pausing with `needs-decision` and a worker-authored visual surfaced via `fleet card ask <id>`.
-- When a visual surface is attached, it renders directly as the card body rather than an embedded widget under prose walls:
-  - **OpenUI (`--openui`)**: Declarative, reactive OpenUI Lang 1.0 components rendered natively in Fleet's React DOM with `$variables` and source provenance.
-  - **Interactive Canvas (`--tsx` / `--html` / `--file`)**: File-backed versioned (`v1`, `v2`, ...) sandboxed TSX/HTML artifacts transpiled by Bun with pre-bundled `react`, `lucide-react`, `@ui-sdk/core`, and `@ui-sdk/react`, synced Fleet light/dark CSS tokens, auto-height, and an opt-in click-element / text-highlight annotation bridge.
-- All UI syntax, catalog, `@ui-sdk` behaviors, and visual playbooks live behind the AXI (`fleet ui guide [topic]` / `fleet-worker ui guide [topic]`) rather than bloating base system prompts.
-- Visual cards provide an **Annotate** toggle (off by default). Sending batched annotations (`Send N annotations to First Mate` or `to worker`) runs in **iterate mode**: it keeps the card open, preserves `uiState`, and routes directly to the visual's author (First Mate for mate-authored plans; directly to the worker for worker-authored prototypes, returning `v2` straight back to the captain). Action button clicks (**Build this**, **Approve**, **Drop**) and plain decision replies always route to First Mate (`mode: "resolve"`).
+### 3. Unified Cards and Open Intelligent UI
+- Every idea, plan, prototype, to-do, decision, and worker task shares one `Card` lifecycle under `fleet card <create|update|dispatch|ask|escalate|return|close|cancel|list|get|needs|initiative>`.
+- First Mate and lane mates stream pure OpenUI Lang through Fleet's model router. Plain replies use `root = Col([Markdown("...")])`; historical Markdown still renders. Mates can quietly end a background wake with the no-arg `yield()` tool, but must visibly acknowledge captain card replies.
+- A card body is the same [Open Intelligent UI](docs/openui.md) program. Pass `--openui` or `--file <path.oui>` to `fleet card create`, `update`, or `ask`; plain body text is wrapped automatically. Place a live card inside a chat reply with `CardEmbed(id)`. Inbox, card detail, and chat embeds all render the same program.
+- Revise plans with `fleet card update <id>`, preserving captain selections, and dispatch the same card ID with `fleet card dispatch <id> --project <id> --body "..."`. The dispatch snapshots the approved program and selections in `card.plan`. Crewmates have plain-text chat and report findings or artifacts; mates author captain-facing visuals.
+- `@ToAssistant` sends choices, form state, context, and pins from a captain-held card straight to First Mate. Annotate is off by default. Sending annotations without a decision keeps the card open for revision. Write-only secret inputs save directly to Fleet's secret store.
 - Repeat-decision screening via Jev prevents asking the captain the same question twice unless `--force-ask` is passed.
 
 ### 4. Initiatives & Lanes

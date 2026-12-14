@@ -1,3 +1,4 @@
+import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ export async function verifyTriggers(root: string) {
       const proc = Bun.spawn([process.execPath, "src/cli.ts", "trigger", ...args], { env: { ...process.env, FLEET_HOME: home, FLEET_API_URL: server.url.href.replace(/\/$/u, ""), FLEET_AXI_TOKEN: runtime.getOperatorToken() }, stdout: "pipe", stderr: "inherit" });
       const output = await new Response(proc.stdout).text(); assert.equal(await proc.exited, 0, output); return output;
     };
-    const received = (note: string) => runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && m.text.startsWith("Received:") && m.text.includes(note));
+    const received = (note: string) => runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && chatCopyText(m).startsWith("Received:") && chatCopyText(m).includes(note));
     const expectWake = async (note: string) => {
       for (const end = Date.now() + 15000; Date.now() < end; ) { if (received(note)) return; await Bun.sleep(30); }
       assert.fail(`Mate did not acknowledge ${note}`);

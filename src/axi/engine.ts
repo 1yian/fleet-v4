@@ -1,20 +1,13 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { encode as encodeToon } from "@toon-format/toon";
 import {
-  CardTodoSchema, formatReportLine, readReport, REPORT_STATUSES, SecretRefSchema, WorkerReportSchema,
-  type Card, type CardAction, type CardTodo, type Entry, type FleetPulse, type SecretRef, type StructuredAction, type WorkerReport,
+  formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema,
+  type Card, type Entry, type FleetPulse, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
-import { validateCanvasSource } from "../ui/canvas.ts";
-import { getUiGuide, UI_GUIDE_TOPICS } from "../ui/guides.ts";
-import { validateOpenUi } from "../ui/openuiSpec.ts";
+import { validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 import { readSkill, skillsFor } from "./skills.ts";
-
-export interface VisualInput {
-  readonly openui?: string;
-  readonly canvas?: { readonly kind: "html" | "tsx"; readonly source: string; readonly title?: string; readonly summary?: string };
-}
 
 export type AxiPrincipal =
   | { readonly role: "mate"; readonly mateId: string; readonly convId?: string; readonly captain?: true }
@@ -32,23 +25,19 @@ export interface AxiResult { readonly exitCode: 0 | 1 | 2; readonly stdout: stri
 export interface CreateCardAxiArgs {
   readonly title?: string; readonly body?: string; readonly project?: string; readonly mate?: string;
   readonly branchFrom?: string; readonly needs?: readonly string[]; readonly blocks?: readonly string[]; readonly initiativeId?: string;
-  readonly summary?: string; readonly recommendation?: string; readonly consequences?: string;
-  readonly actions?: readonly CardAction[]; readonly todo?: CardTodo; readonly visual?: VisualInput;
+  readonly summary?: string; readonly openui?: string;
   readonly ask?: boolean; readonly dispatch?: boolean; readonly forceAsk?: boolean;
 }
 export interface UpdateCardAxiArgs {
   readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
-  readonly summary?: string; readonly recommendation?: string; readonly consequences?: string;
-  readonly actions?: readonly CardAction[]; readonly visual?: VisualInput;
+  readonly summary?: string; readonly openui?: string;
 }
 export interface DispatchCardAxiArgs {
   readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
   readonly mate?: string; readonly branchFrom?: string; readonly needs?: readonly string[];
 }
 export interface AskCardAxiArgs {
-  readonly cardId: string; readonly title?: string; readonly summary?: string; readonly recommendation?: string;
-  readonly consequences?: string; readonly actions?: readonly CardAction[]; readonly todo?: CardTodo;
-  readonly visual?: VisualInput; readonly forceAsk?: boolean;
+  readonly cardId: string; readonly title?: string; readonly summary?: string; readonly openui?: string; readonly forceAsk?: boolean;
 }
 export interface AxiBackend {
   readonly trigger: (owner: string, op: string, id: string, spec: Record<string, unknown>) => Record<string, unknown>;
@@ -68,9 +57,8 @@ export interface AxiBackend {
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
-  readonly attachUi: (principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, payload: VisualInput & { readonly cardId?: string }) => string;
   readonly renameBranch: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, name: string) => Promise<void>;
-  readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport, ui?: { readonly actions?: readonly CardAction[]; readonly visual?: VisualInput }) => Promise<ActionReply> | ActionReply;
+  readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport) => Promise<ActionReply> | ActionReply;
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
 }
 
@@ -114,37 +102,21 @@ function parseCmd(raw: readonly string[], usage: string, desc: string, spec: Fla
   return { ok: true, pos, f, help };
 }
 
-const parseJsonArg = <T>(raw: unknown, flag: string, help: string) => { if (raw === undefined) return { ok: true as const, value: undefined }; try { return { ok: true as const, value: JSON.parse(String(raw)) as T }; } catch { return { ok: false as const, res: usageErr(`--${flag} must be valid JSON`, help) }; } };
-function parseVisualInput(f: ParsedFlags, help: string): { readonly ok: true; readonly value?: VisualInput } | { readonly ok: false; readonly res: AxiResult } {
+function parseOpenUiFlag(f: ParsedFlags, help: string): { readonly ok: true; readonly value?: string } | { readonly ok: false; readonly res: AxiResult } {
   let openui = typeof f.openui === "string" ? f.openui : undefined;
-  let tsx = typeof f.tsx === "string" ? f.tsx : undefined;
-  let html = typeof f.html === "string" ? f.html : undefined;
-  const filePath = typeof f.file === "string" ? f.file.trim() : undefined;
-  if (filePath) {
-    if (!existsSync(filePath)) return { ok: false, res: cmdErr(`File not found on Fleet host: ${filePath}. Pass inline --tsx, --html, or --openui if authoring on a remote host.`) };
-    const text = readFileSync(filePath, "utf8");
-    const ext = extname(filePath).toLowerCase();
-    if (ext === ".tsx" || ext === ".jsx") tsx = text;
-    else if (ext === ".html" || ext === ".htm") html = text;
-    else if (ext === ".oui" || ext === ".openui") openui = text;
-    else return { ok: false, res: usageErr(`Unsupported visual file extension '${ext}' (expected .tsx, .jsx, .html, .htm, .oui, or .openui).`, help) };
+  if (typeof f.file === "string") {
+    if (openui !== undefined) return { ok: false, res: usageErr("Provide --openui or --file, not both.", help) };
+    const path = f.file;
+    if (![".oui", ".openui"].includes(extname(path).toLowerCase())) return { ok: false, res: usageErr("Use an .oui or .openui file.", help) };
+    try { openui = readFileSync(path, "utf8"); }
+    catch { return { ok: false, res: cmdErr(`Could not read OpenUI file: ${path}`) }; }
   }
-  if (tsx && html) return { ok: false, res: usageErr("Provide either --tsx or --html for a Canvas, not both.", help) };
   if (openui !== undefined) {
-    const err = validateOpenUi(openui);
-    if (err) return { ok: false, res: usageErr(`${err} Run \`fleet ui guide openui\` for syntax and components.`, help) };
+    const error = validateOpenUi(openui);
+    if (error) return { ok: false, res: usageErr(error, help) };
   }
-  let canvas: VisualInput["canvas"];
-  if (tsx !== undefined || html !== undefined) {
-    const kind = tsx !== undefined ? "tsx" : "html", source = (tsx ?? html)!;
-    const err = validateCanvasSource(kind, source);
-    if (err) return { ok: false, res: usageErr(`${err} Run \`fleet ui guide canvas\` for Canvas rules.`, help) };
-    canvas = { kind, source, title: (f["canvas-title"] ?? f.title) as string | undefined, summary: (f["canvas-summary"] ?? f.summary) as string | undefined };
-  }
-  return { ok: true, value: openui !== undefined || canvas ? { ...(openui !== undefined ? { openui } : {}), ...(canvas ? { canvas } : {}) } : undefined };
+  return { ok: true, value: openui };
 }
-const normalizeActions = (raw?: ReadonlyArray<{ id?: string; label?: string; style?: string; isDefault?: boolean; declines?: boolean; effect?: string }>): CardAction[] =>
-  Array.isArray(raw) ? raw.filter((a) => typeof a?.id === "string" && typeof a?.label === "string").map((a) => ({ id: a.id!, label: a.label!, style: a.style === "primary" || a.style === "danger" ? a.style : "secondary", isDefault: Boolean(a.isDefault), declines: Boolean(a.declines), effect: a.effect === "approve" || a.effect === "decline" || a.effect === "cancel" ? a.effect : "reply" })) : [];
 const truncate = (text: string, limit: number, full: boolean) => (full || text.length <= limit ? { text, truncated: false } : { text: `${text.slice(0, limit)} ... (truncated, ${text.length} chars total)`, truncated: true });
 const cardRow = (c: Card, fields: readonly string[]) => {
   const all: Record<string, unknown> = { id: c.id, state: c.state, ...(c.workerStatus ? { workerStatus: c.workerStatus } : {}), holder: c.holder, title: c.title, project: c.project ?? "", mate: c.mate, host: c.host ?? "", needs: c.needs.join(",") };
@@ -170,19 +142,9 @@ function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDeta
       ...(unblocks.length ? { unblocks: unblocks.map((u) => `${u.id} (${u.state})`).join(", ") } : {}),
       ...(initiative ? { initiative: initiative.title } : {}),
       ...(card.snoozeUntil ? { snooze_until: new Date(card.snoozeUntil).toISOString() } : {}),
-      ...(card.cardUi?.openui || card.cardUi?.canvas ? {
-        visual: [
-          card.cardUi.openui ? "openui" : "",
-          card.cardUi.canvas ? `canvas v${card.cardUi.canvas.version} (${card.cardUi.canvas.kind})` : "",
-        ].filter(Boolean).join(" + "),
-        ...(card.cardUi.visualAuthor ? { visual_author: card.cardUi.visualAuthor } : {}),
-      } : {}),
-      ...(card.cardUi?.actions?.length ? { visual_actions: card.cardUi.actions.map((a) => a.label) } : {}),
-      ...(card.plan && (card.plan.openui || card.plan.canvas || Object.keys(card.plan.uiState).length) ? {
-        approved_plan: [
-          card.plan.openui ? "openui" : "",
-          card.plan.canvas ? `canvas v${card.plan.canvas.version} (${card.plan.canvas.kind})` : "",
-        ].filter(Boolean).join(" + ") || "saved",
+      ...(card.cardUi?.openui ? { visual: "openui" } : {}),
+      ...(card.plan && (card.plan.openui || Object.keys(card.plan.uiState).length) ? {
+        approved_plan: "openui",
         ...(Object.keys(card.plan.uiState).length ? { approved_plan_state: card.plan.uiState } : {}),
       } : {}),
       ...(card.result ? { result: card.result } : {}),
@@ -224,39 +186,6 @@ const handleOverview = (backend: AxiBackend, bin: string, roleDir: string, descr
   return ok({ bin: `~/.fleet-v4/shims/${roleDir}/${bin}`, description, pulse: backend.getPulse(), count: `${Math.min(open.length, 20)} of ${open.length} open`, cards: open.length ? open.slice(0, 20).map((c) => cardRow(c, ["id", "state", "holder", "title"])) : "0 open cards", help });
 };
 
-function handleUi(principal: Extract<AxiPrincipal, { readonly role: "mate" | "worker" }>, backend: AxiBackend, bin: string, rest: readonly string[]): AxiResult {
-  const worker = principal.role === "worker";
-  if (rest[0] === "guide") {
-    const res = getUiGuide(rest[1]);
-    return res.ok ? ok(res.text) : usageErr(res.error, `usage: ${bin} ui guide [${UI_GUIDE_TOPICS.join("|")}]`);
-  }
-  const p = parseCmd(rest, `${bin} ui [guide [topic] | --openui '...' | --tsx '...' | --html '...' | --file <path>${worker ? "" : " [--card <id>]"}]`, worker ? "Attach OpenUI or Interactive Canvas to your card" : "Attach OpenUI or Interactive Canvas to this turn or a card", {
-    guide: ["boolean", `Print UI guide index (or use \`${bin} ui guide <topic>\`)`],
-    openui: ["string", "OpenUI Lang 1.0 declarative program"],
-    tsx: ["string", "Interactive TSX React Canvas source (imports react, lucide-react, @ui-sdk/core, @ui-sdk/react)"],
-    html: ["string", "Interactive HTML/SVG Canvas source"],
-    file: ["string", "Path to .tsx, .html, or .oui visual file on the Fleet host"],
-    title: ["string", "Optional Canvas revision title"],
-    summary: ["string", "Optional Canvas revision summary"],
-    ...(worker ? {} : { card: ["string", "Attach or update a card's visual / Canvas (creates v1, v2, ...)"] as const }),
-  });
-  if (!p.ok) return p.res;
-  if (p.f.guide) {
-    const res = getUiGuide(p.pos[0]);
-    return res.ok ? ok(res.text) : usageErr(res.error, p.help);
-  }
-  const visual = parseVisualInput(p.f, p.help);
-  if (!visual.ok) return visual.res;
-  if (!visual.value) return usageErr("Provide `guide [topic]`, --openui, --tsx, --html, or --file", p.help);
-  const cardId = worker ? principal.cardId : (p.f.card as string | undefined);
-  try {
-    const message = backend.attachUi(principal, { ...visual.value, cardId });
-    return ok({ status: "attached", ...(cardId ? { card: cardId } : {}), message }, cardId ? { kind: "ui", text: `Updated visual on ${cardId}`, cardId, tone: "quiet" } : undefined);
-  } catch (err) {
-    return cmdErr(err instanceof Error ? err.message : String(err));
-  }
-}
-
 const SETUP_SPECS: Record<string, readonly [string, FlagMap]> = {
   scan_machines: ["Discover SSH and Tailscale machines", {}],
   scan_repos: ["Scan a machine for git repositories", { "host-id": ["string", "Machine id"], "search-path": ["string", "Directory to scan"] }],
@@ -271,7 +200,7 @@ const SETUP_SPECS: Record<string, readonly [string, FlagMap]> = {
 };
 
 async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "worker" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet-worker", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Interact with your assigned task card\ncommands:\n  skill [name [file]] | card | rename-branch <name> | report | handoff | ui`;
+  const bin = "fleet-worker", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Interact with your assigned task card\ncommands:\n  skill [name [file]] | card | rename-branch <name> | report | handoff`;
   if (!cmd) {
     const detail = backend.getCardDetail(principal.cardId);
     if (!detail) return cmdErr(`Assigned card ${principal.cardId} not found.`);
@@ -281,7 +210,6 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
   if (cmd === "card" || cmd === "view") return handleCardView(backend, bin, rest, principal.cardId);
-  if (cmd === "ui") return handleUi(principal, backend, bin, rest);
   if (cmd === "rename-branch") {
     const p = parseCmd(rest, `${bin} rename-branch <name>`, "Rename the unpublished card branch once", {});
     if (!p.ok) return p.res;
@@ -291,23 +219,18 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
   }
   if (cmd === "report" || cmd === "handoff") {
     const alias = cmd === "handoff";
-    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"], recommendation: ["string", "Recommended path"], actions: ["string", "JSON decision choices"], openui: ["string", "OpenUI Lang 1.0 program"], tsx: ["string", "Interactive TSX Canvas source"], html: ["string", "Interactive HTML/SVG Canvas source"], file: ["string", "Path to .tsx/.html/.oui visual file"] });
+    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"] });
     if (!p.ok) return p.res;
     if (p.pos.length) return usageErr("Unexpected positional arguments.", p.help);
-    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help);
-    if (!actionsParsed.ok) return actionsParsed.res;
-    const visualParsed = parseVisualInput(p.f, p.help);
-    if (!visualParsed.ok) return visualParsed.res;
-    const status = (p.f.status as string | undefined) ?? (p.f.recommendation || p.f.needs || p.f.actions ? "needs-decision" : "done");
+    const status = (p.f.status as string | undefined) ?? (p.f.needs ? "needs-decision" : "done");
     if (alias && status !== "ready-to-merge" && status !== "done" && status !== "merged" && status !== "needs-decision") return usageErr("handoff accepts only ready-to-merge, done, merged, or needs-decision.", p.help);
-    const parsed = WorkerReportSchema.safeParse({ status, summary: p.f.summary, evidence: p.f.evidence, commit: p.f.commit, needs: p.f.needs ?? p.f.recommendation, pr: p.f.pr, replyTo: p.f["reply-to"] });
+    const parsed = WorkerReportSchema.safeParse({ status, summary: p.f.summary, evidence: p.f.evidence, commit: p.f.commit, needs: p.f.needs, pr: p.f.pr, replyTo: p.f["reply-to"] });
     if (!parsed.success) return usageErr(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), p.help);
-    const hasUi = Boolean(actionsParsed.value || visualParsed.value);
-    const res = await backend.workerReport(principal, parsed.data, alias || hasUi ? { actions: normalizeActions(actionsParsed.value as never), visual: visualParsed.value } : undefined);
+    const res = await backend.workerReport(principal, parsed.data);
     const action: StructuredAction = { kind: "report", text: `Reported ${parsed.data.status}`, cardId: principal.cardId, tone: res.status === "failed" ? "error" : "neutral" };
     return res.status === "failed" ? cmdErr(res.message, undefined, action) : ok(alias ? { ...res, status: "handed_off" } : res, action);
   }
-  return usageErr(`unknown command '${cmd}' (valid: card, rename-branch, report, handoff, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: card, rename-branch, report, handoff)`, topHelp);
 }
 
 async function runDreamerAxi(principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
@@ -325,48 +248,10 @@ async function runDreamerAxi(principal: Extract<AxiPrincipal, { readonly role: "
 const setupSettingsTab = (action: string): StructuredAction["settings"] =>
   action.includes("machine") ? "machines" : action.includes("repo") ? "projects" : action.includes("lane") ? "lanes" : "general";
 
-function parseTodoFlags(f: ParsedFlags, help: string): { readonly ok: true; readonly value?: CardTodo } | { readonly ok: false; readonly res: AxiResult } {
-  const rawSteps = ((f.step as string[] | undefined) ?? []).map((s) => s.trim()).filter(Boolean);
-  const rawSecretScope = typeof f["secret-scope"] === "string" ? f["secret-scope"].trim() : "";
-  const rawSecretName = typeof f["secret-name"] === "string" ? f["secret-name"].trim() : "";
-  const rawLinkSecret = typeof f["link-secret"] === "string" ? f["link-secret"].trim() : "";
-  if (Boolean(rawSecretScope) !== Boolean(rawSecretName)) return { ok: false, res: usageErr("--secret-scope and --secret-name must be provided together.", help) };
-  let secretRequest: SecretRef | undefined;
-  if (rawSecretName) {
-    const parsed = SecretRefSchema.safeParse({ scope: rawSecretScope, name: rawSecretName });
-    if (!parsed.success) return { ok: false, res: usageErr(parsed.error.issues.map((i) => i.message).join("; "), help) };
-    secretRequest = parsed.data;
-  }
-  let secretLink: SecretRef | undefined;
-  if (rawLinkSecret) {
-    const sep = rawLinkSecret.lastIndexOf(":");
-    if (sep <= 0 || sep === rawLinkSecret.length - 1) return { ok: false, res: usageErr("--link-secret must be formatted as scope:name (for example cleo:REVEAL_LINK).", help) };
-    const parsed = SecretRefSchema.safeParse({ scope: rawLinkSecret.slice(0, sep), name: rawLinkSecret.slice(sep + 1) });
-    if (!parsed.success) return { ok: false, res: usageErr(parsed.error.issues.map((i) => i.message).join("; "), help) };
-    secretLink = parsed.data;
-  }
-  if (!rawSteps.length && !secretRequest && !secretLink) return { ok: true, value: undefined };
-  return { ok: true, value: CardTodoSchema.parse({ steps: rawSteps, ...(secretRequest ? { secretRequest } : {}), ...(secretLink ? { secretLink } : {}) }) };
-}
-
 const CARD_VISUAL_FLAGS: FlagMap = {
-  summary: ["string", "Concise 1-line plain-text fallback"],
-  recommendation: ["string", "Optional concise recommendation (prefer putting inside visual)"],
-  consequences: ["string", "Optional concise impact/risk (prefer putting inside visual)"],
-  actions: ["string", "JSON array of choices"],
-  openui: ["string", "OpenUI Lang 1.0 declarative visual (renders as the card body)"],
-  tsx: ["string", "Interactive TSX React Canvas source (renders as the card body with @ui-sdk)"],
-  html: ["string", "Interactive HTML/SVG Canvas source (renders as the card body)"],
-  file: ["string", "Path to .tsx, .html, or .oui visual file"],
-  "canvas-title": ["string", "Canvas revision title"],
-  "canvas-summary": ["string", "Canvas revision summary"],
-};
-
-const CARD_TODO_FLAGS: FlagMap = {
-  step: ["repeat", "Numbered manual step for the captain (repeatable)"],
-  "secret-scope": ["string", "Target secret scope for a write-only password field (requires --secret-name)"],
-  "secret-name": ["string", "Target secret name for a write-only password field (requires --secret-scope)"],
-  "link-secret": ["string", "Stored secret holding an http(s) URL as scope:name for an Open link button"],
+  summary: ["string", "Plain text summary, wrapped in OpenUI if no program is given"],
+  openui: ["string", "OpenUI Lang program for the card body"],
+  file: ["string", "Path to an .oui or .openui program"],
 };
 
 async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, bin: string, rest: readonly string[]): Promise<AxiResult> {
@@ -378,7 +263,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   if (/^c-[a-z0-9]/u.test(sub)) return handleCardView(backend, bin, rest);
 
   if (sub === "create") {
-    const p = parseCmd(args, `${bin} card create [--title "..."] [--body "..."] [--project <id>] [--openui '...' | --tsx '...' | --file <path>] [--actions '[...]'] [--ask | --dispatch] [flags]`, "Create a Fleet card. Write [[card:<id>]] on its own line in your reply to show it inline in chat; run `fleet card dispatch <id>` to start a worker.", {
+    const p = parseCmd(args, `${bin} card create [--title "..."] [--body "..."] [--project <id>] [--openui '...' | --file <path>] [--ask | --dispatch] [flags]`, "Create a Fleet card. Use CardEmbed(id) in your OpenUI reply to show it inline in chat; run `fleet card dispatch <id>` to start a worker.", {
       title: ["string", "Short title (required unless --body is given)"],
       body: ["string", "Worker specification (## Spec / ## Out of scope) or background notes"],
       project: ["string", "Project id"],
@@ -391,28 +276,20 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       dispatch: ["boolean", "Immediately dispatch a worker on this card"],
       "force-ask": ["boolean", "Bypass repeat-decision gate when --ask is used"],
       ...CARD_VISUAL_FLAGS,
-      ...CARD_TODO_FLAGS,
     }, { repo: "project", lane: "mate", need: "needs" });
     if (!p.ok) return p.res;
     if (p.f.ask && p.f.dispatch) return usageErr("Use either --ask or --dispatch, not both.", p.help);
     const blocks = p.f.blocks as string[] | undefined;
     if (blocks?.length && p.f.dispatch) return usageErr("Cannot combine --blocks with --dispatch.", p.help);
-    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help);
-    if (!actionsParsed.ok) return actionsParsed.res;
-    const visualParsed = parseVisualInput(p.f, p.help);
+    const visualParsed = parseOpenUiFlag(p.f, p.help);
     if (!visualParsed.ok) return visualParsed.res;
-    const todoParsed = parseTodoFlags(p.f, p.help);
-    if (!todoParsed.ok) return todoParsed.res;
     const title = typeof p.f.title === "string" ? p.f.title.trim() : "";
     const body = typeof p.f.body === "string" ? p.f.body : undefined;
     const rawSummary = typeof p.f.summary === "string" ? p.f.summary.trim() : "";
     if (!title && !body?.trim()) return usageErr("Provide --title or --body.", p.help);
     if (p.f.dispatch && !body?.trim()) return usageErr("--body is required when using --dispatch.", p.help);
     if (p.f.ask && !title) return usageErr("--title is required when using --ask.", p.help);
-    if (p.f.ask && !rawSummary && !visualParsed.value && !todoParsed.value && !body?.trim()) {
-      return usageErr("Provide a visual (--openui, --tsx, --html, or --file), --step/--secret-name/--link-secret, --summary, or --body with --ask.", p.help);
-    }
-    const summary = rawSummary || visualParsed.value?.canvas?.summary || visualParsed.value?.canvas?.title || (!todoParsed.value && p.f.ask ? (body?.trim() || title) : undefined);
+    const summary = rawSummary || undefined;
     const reply = await backend.createCard(principal, {
       title: title || undefined,
       body,
@@ -423,11 +300,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       blocks,
       initiativeId: p.f.initiative as string | undefined,
       summary,
-      recommendation: p.f.recommendation as string | undefined,
-      consequences: p.f.consequences as string | undefined,
-      actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined,
-      todo: todoParsed.value,
-      visual: visualParsed.value,
+      openui: visualParsed.value,
       ask: Boolean(p.f.ask),
       dispatch: Boolean(p.f.dispatch),
       forceAsk: Boolean(p.f["force-ask"]),
@@ -440,14 +313,14 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       : p.f.dispatch
         ? `Dispatched ${cardId ?? "card"}${labelTitle ? ` · ${labelTitle}` : ""}`
         : p.f.ask
-          ? `Surfaced ${todoParsed.value ? "to-do" : "card"} ${cardId ?? ""}`.trim()
+          ? `Surfaced card ${cardId ?? ""}`.trim()
           : `Created ${cardId ?? "card"}${labelTitle ? ` · ${labelTitle}` : ""}`;
     const action: StructuredAction = { kind: actionKind, text: actionText, cardId, tone: reply.status === "failed" ? "error" : "neutral" };
     return reply.status === "failed" && !p.f.ask ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`, action) : ok(reply, action);
   }
 
   if (sub === "update") {
-    const p = parseCmd(args, `${bin} card update <card_id> [flags]`, "Update a card's visual (v1 -> v2), title, body, or actions in place while preserving captain UI selections.", {
+    const p = parseCmd(args, `${bin} card update <card_id> [flags]`, "Update a card's OpenUI program, title or body in place while preserving captain UI selections.", {
       title: ["string", "Updated title"],
       body: ["string", "Updated specification/body"],
       project: ["string", "Assign project id"],
@@ -455,22 +328,17 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     }, { repo: "project" });
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
-    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help);
-    if (!actionsParsed.ok) return actionsParsed.res;
-    const visualParsed = parseVisualInput(p.f, p.help);
+    const visualParsed = parseOpenUiFlag(p.f, p.help);
     if (!visualParsed.ok) return visualParsed.res;
-    const hasChanges = Boolean(p.f.title !== undefined || p.f.body !== undefined || p.f.project !== undefined || p.f.summary !== undefined || p.f.recommendation !== undefined || p.f.consequences !== undefined || actionsParsed.value !== undefined || visualParsed.value);
-    if (!hasChanges) return usageErr("Provide at least one field to update (--openui, --tsx, --html, --file, --title, --body, --summary, --actions, or --project).", p.help);
+    const hasChanges = p.f.title !== undefined || p.f.body !== undefined || p.f.project !== undefined || p.f.summary !== undefined || visualParsed.value !== undefined;
+    if (!hasChanges) return usageErr("Provide at least one field to update (--openui, --file, --title, --body, --summary, or --project).", p.help);
     const reply = await backend.updateCard(principal, {
       cardId: p.pos[0],
       title: p.f.title as string | undefined,
       body: p.f.body as string | undefined,
       project: p.f.project as string | undefined,
       summary: p.f.summary as string | undefined,
-      recommendation: p.f.recommendation as string | undefined,
-      consequences: p.f.consequences as string | undefined,
-      actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined,
-      visual: visualParsed.value,
+      openui: visualParsed.value,
     });
     const action: StructuredAction = { kind: "ui", text: reply.status === "failed" ? "Update failed" : `Updated ${p.pos[0]}`, cardId: p.pos[0], tone: reply.status === "failed" ? "error" : "quiet" };
     return reply.status === "failed" ? cmdErr(reply.message, undefined, action) : ok(reply, action);
@@ -502,31 +370,22 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   }
 
   if (sub === "ask") {
-    const p = parseCmd(args, `${bin} card ask <card_id> [flags]`, "Put an existing card in the captain's Inbox for review or decision. Write [[card:<id>]] on its own line in your reply to show it inline in chat.", {
+    const p = parseCmd(args, `${bin} card ask <card_id> [flags]`, "Put an existing card in the captain's Inbox for review or decision. Use CardEmbed(id) in your OpenUI reply to show it inline in chat.", {
       title: ["string", "Optional updated title"],
       "force-ask": ["boolean", "Bypass repeat-decision gate"],
       ...CARD_VISUAL_FLAGS,
-      ...CARD_TODO_FLAGS,
     });
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
-    const actionsParsed = parseJsonArg<ReadonlyArray<Record<string, unknown>>>(p.f.actions, "actions", p.help);
-    if (!actionsParsed.ok) return actionsParsed.res;
-    const visualParsed = parseVisualInput(p.f, p.help);
+    const visualParsed = parseOpenUiFlag(p.f, p.help);
     if (!visualParsed.ok) return visualParsed.res;
-    const todoParsed = parseTodoFlags(p.f, p.help);
-    if (!todoParsed.ok) return todoParsed.res;
     const rawSummary = typeof p.f.summary === "string" ? p.f.summary.trim() : "";
-    const summary = rawSummary || visualParsed.value?.canvas?.summary || visualParsed.value?.canvas?.title || undefined;
+    const summary = rawSummary || undefined;
     const reply = await backend.askCard(principal, {
       cardId: p.pos[0],
       title: typeof p.f.title === "string" && p.f.title.trim() ? p.f.title.trim() : undefined,
       summary,
-      recommendation: p.f.recommendation as string | undefined,
-      consequences: p.f.consequences as string | undefined,
-      actions: actionsParsed.value ? normalizeActions(actionsParsed.value as never) : undefined,
-      todo: todoParsed.value,
-      visual: visualParsed.value,
+      openui: visualParsed.value,
       forceAsk: Boolean(p.f["force-ask"]),
     });
     const action: StructuredAction = { kind: "ask", text: reply.status === "failed" ? "Decision bounced" : `Asked captain on ${p.pos[0]}`, cardId: p.pos[0], tone: reply.status === "failed" ? "error" : "neutral" };
@@ -570,13 +429,12 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
 }
 
 async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, projects, machines, and lanes\ncommands:\n  card <create|update|dispatch|ask|escalate|return|close|cancel|list|get|needs|initiative> | trigger | models | accounts | status | skill [name [file]] | setup <action> | ui`;
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, projects, machines, and lanes\ncommands:\n  card <create|update|dispatch|ask|escalate|return|close|cancel|list|get|needs|initiative> | trigger | models | accounts | status | skill [name [file]] | setup <action>`;
   if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects, machines, and lanes", [`Run \`${bin} card list\` or \`${bin} card <id>\` to inspect cards`, `Run \`${bin} card create --title "..." --ask\` to create a visual Plan Card`, `Run \`${bin} card dispatch <id> --project <id> --body "..."\` to start a worker`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
   if (cmd === "card") return runMateCardAxi(principal, backend, bin, rest);
   if (cmd === "status") return handleStatus(backend, bin, rest);
-  if (cmd === "ui") return handleUi(principal, backend, bin, rest);
   if (cmd === "trigger") {
     const p = parseCmd(rest, "fleet trigger add|ls|show|pause|resume|rm [id]", "Manage your watches and scheduled wakes", {
       when: ["string", "check:command, at:time, every:interval, cron:expression or event:type [filters]"], note: ["string", "Wake message"],

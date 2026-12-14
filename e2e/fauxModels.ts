@@ -21,16 +21,16 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
         ? fauxAssistantMessage([fauxToolCall("bash", { command: "fleet-dreamer status" })], { stopReason: "toolUse" })
         : fauxAssistantMessage("# Heartbeat Checkpoint\n\n## What I Checked and What Is Next\n- Checked Fleet board via fleet-dreamer status; no urgent escalations.");
     } else if (userText.includes("Check Fleet status by running")) {
-      const openui = `root = Col([Title("Fleet Overview", "md"), Metrics([Metric("Machines", "1 online", null, "good"), Metric("Projects", "1 ready", null, "info")])])`;
+      const openui = `root = Col([Title("Fleet Overview", "md"), Row([Badge("1 online"), Badge("1 ready")]), Markdown("Fleet is healthy with the demo machine online and Demo App cloned cleanly.")])`;
       msg = toolResults === 0
-        ? fauxAssistantMessage([fauxThinking("Checking live Fleet status and rendering overview metrics tiles."), fauxToolCall("bash", { command: "fleet status" }), fauxToolCall("bash", { command: `fleet ui --openui '${openui}'` })], { stopReason: "toolUse" })
-        : fauxAssistantMessage("Fleet is healthy with the demo machine online and Demo App cloned cleanly. Ready to dispatch work whenever you are.");
+        ? fauxAssistantMessage([fauxThinking("Checking live Fleet status and rendering overview metrics tiles."), fauxToolCall("bash", { command: "fleet status" })], { stopReason: "toolUse" })
+        : fauxAssistantMessage(openui);
     } else if (userText.includes("Call the codemode tool once")) {
       msg = toolResults === 0
         ? fauxAssistantMessage([fauxToolCall("codemode", { code: 'const r = await tools.bash({ command: "fleet card list" }); return { exitCode: r.exitCode, len: r.output.length };' })], { stopReason: "toolUse" })
         : fauxAssistantMessage("Executed codemode bash call for fleet card list with exit code 0.");
     } else if (userText.includes("Fleet inbox for firstmate") || userText.includes("Background board update for firstmate")) {
-      msg = fauxAssistantMessage(userText.includes("Routine housekeeping") ? "FLEET_SILENT" : "Acknowledged wake notification and reviewed open cards.");
+      msg = userText.includes("Routine housekeeping") ? fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" }) : fauxAssistantMessage("Acknowledged wake notification and reviewed open cards.");
     } else if (isMultiplyTask(userText)) {
       if (toolResults === 0) {
         msg = fauxAssistantMessage([
@@ -65,9 +65,9 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
   return { ...msg, api: model.api, provider: model.provider, model: model.id, timestamp: Date.now() };
 }
 
-function streamInstant(model: Model<Api>, context: TranscriptContext, workerCommit: string, scenario?: Scenario): AssistantMessageEventStream {
+function streamInstant(model: Model<Api>, context: TranscriptContext, workerCommit: string, scenario?: Scenario, textChunks?: (text: string) => AsyncIterable<string>): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
-  queueMicrotask(() => {
+  queueMicrotask(async () => {
     const message = decideAssistantMessage(context, model, workerCommit, scenario), partial: AssistantMessage = { ...message, content: [] };
     if (message.stopReason === "error") {
       stream.push({ type: "error", reason: message.stopReason, error: message });
@@ -86,8 +86,11 @@ function streamInstant(model: Model<Api>, context: TranscriptContext, workerComm
       } else if (block.type === "text") {
         partial.content = [...partial.content, { type: "text", text: "" }];
         stream.push({ type: "text_start", contentIndex: i, partial: { ...partial } });
-        (partial.content[i] as { type: "text"; text: string }).text = block.text;
-        stream.push({ type: "text_delta", contentIndex: i, delta: block.text, partial: { ...partial } });
+        const current = partial.content[i] as { type: "text"; text: string };
+        for await (const delta of textChunks?.(block.text) ?? [block.text]) {
+          current.text += delta;
+          stream.push({ type: "text_delta", contentIndex: i, delta, partial: { ...partial, content: [...partial.content.slice(0, i), { ...current }] } });
+        }
         stream.push({ type: "text_end", contentIndex: i, content: block.text, partial: { ...partial } });
       } else if (block.type === "toolCall") {
         partial.content = [...partial.content, { ...block }];
@@ -105,8 +108,8 @@ function streamInstant(model: Model<Api>, context: TranscriptContext, workerComm
 const makeChatModels = (provider: string, api: Api, ids: readonly string[]): Model<Api>[] =>
   ids.map((id) => ({ id, name: id, api, provider, baseUrl: "http://127.0.0.1:0", reasoning: true, input: ["text"], cost: ZERO_COST, contextWindow: 200_000, maxTokens: 16_384 }));
 
-export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", wakeChoice = "wake", staleChoice = "dropped", repeatChoice, iconChoice, scenario }: { workerCommit?: string; wakeChoice?: "wake" | "ignore" | "unclear"; staleChoice?: "dropped" | "waiting" | "unclear"; repeatChoice?: (state: unknown) => string; iconChoice?: (state: unknown) => string; scenario?: Scenario } = {}): void {
-  const stream = (model: Model<Api>, context: TranscriptContext) => streamInstant(model, context, workerCommit, scenario);
+export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", wakeChoice = "wake", staleChoice = "dropped", repeatChoice, iconChoice, scenario, textChunks }: { workerCommit?: string; wakeChoice?: "wake" | "ignore" | "unclear"; staleChoice?: "dropped" | "waiting" | "unclear"; repeatChoice?: (state: unknown) => string; iconChoice?: (state: unknown) => string; scenario?: Scenario; textChunks?: (text: string) => AsyncIterable<string> } = {}): void {
+  const stream = (model: Model<Api>, context: TranscriptContext) => streamInstant(model, context, workerCommit, scenario, textChunks);
   models.clearProviders();
   const auth = {
     apiKey: { name: "E2E Local", check: async () => ({ source: "E2E Local", type: "api_key" as const }), resolve: async () => ({ auth: { apiKey: "e2e-local" }, source: "E2E Local" }) },

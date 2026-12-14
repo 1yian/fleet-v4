@@ -10,6 +10,9 @@ import { skillPrompt, type Skill } from "../axi/skills.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { OptChatManager } from "./optchat.ts";
+import { generateFleetOpenUiPrompt } from "../ui/openIntelligentUi.tsx";
+
+const mateOpenUiPrompt = generateFleetOpenUiPrompt();
 
 export type BusyMode = "steer" | "followUp";
 
@@ -51,7 +54,7 @@ const PI_PREAMBLE = "You are an autonomous agent inside Fleet. Be direct, accura
 const FULL_RULES = "Use bash for git, tests, and Fleet CLI commands. Use read/edit/write for files. Prefer focused, verified changes.";
 const READONLY_RULES = "This session is read-only. Never modify files or state directly.";
 const ROLE_TOOLS: Record<"mate" | "worker" | "dreamer", string> = {
-  mate: "bash, read, write, edit, codemode, web_fetch, zoom, date (and captain_zoom/captain_date for lane mates). Use `fleet` CLI via bash for cards, dispatches, setup, and UI.",
+  mate: "bash, read, write, edit, codemode, web_fetch, zoom, date, yield (and captain_zoom/captain_date for lane mates). Use `fleet` CLI via bash for cards, dispatches and setup.",
   worker: "bash, read, write, edit, codemode, web_fetch, captain_zoom, captain_date. Use `fleet-worker` CLI via bash for status reports and handoffs.",
   dreamer: "bash (read-only), read, codemode, web_fetch, zoom, date, captain_zoom, captain_date. Use `fleet-dreamer` CLI via bash to inspect state and emit alerts.",
 };
@@ -109,6 +112,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
     name: "fleet-base",
     tasks: [DrainStopTask],
     sections: [
+      section("openui", (i) => metaOf(i)?.role === "mate" ? mateOpenUiPrompt : undefined, { tag: false }),
       section("preamble", () => PI_PREAMBLE, { tag: false }),
       section("tools", (i) => ROLE_TOOLS[metaOf(i)?.role ?? "mate"]),
       section("rules", (i) => (metaOf(i)?.role === "dreamer" ? READONLY_RULES : FULL_RULES)),
@@ -160,6 +164,19 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
     ],
   });
 }
+
+export const createMateYieldExtension = (terminate: (id: string) => void): Extension => defineExtension({
+  name: "fleet-mate-yield",
+  tools: [defineTool({
+    name: "yield",
+    description: "End a background Fleet wake quietly after handling all outstanding cards. Never use for a captain chat message or card reply.",
+    parameters: obj({}), replay: "safe",
+    execute: async (_args, api) => {
+      terminate(String(api.conversationId));
+      return { output: [] };
+    },
+  })],
+});
 
 export const createWebFetchExtension = (scrubber: SecretScrubber): Extension => defineExtension({
   name: "web",

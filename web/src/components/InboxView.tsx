@@ -14,11 +14,9 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { quickResolveAction } from "../../../src/board/quickResolve.ts";
-import { useComposerDraft } from "../composerDrafts.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import type { Card, InboxRowIcon } from "../types.ts";
-import { DecisionCardSurface, SNOOZE_PRESETS, decisionDraftKey } from "./DecisionCardSurface.tsx";
+import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
 
 const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
@@ -70,10 +68,10 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
   onTogglePopover: (kind: Popover | null) => void;
   actions: InboxActions;
 }) {
-  const { onResolve, onSnooze, onUnsnooze, onOpenCard } = actions;
+  const { onSnooze, onUnsnooze, onOpenCard } = actions;
   const headingId = useId();
   const deferring = useContext(DeferringCards).has(card.id);
-  const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null), [mounted, setMounted] = useState(false), [feedbackPending, setFeedbackPending] = useState(false);
+  const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null), [mounted, setMounted] = useState(false);
   const actionsRef = useRef<HTMLDivElement>(null), snoozeTriggerRef = useRef<HTMLButtonElement>(null), menuTriggerRef = useRef<HTMLButtonElement>(null);
   const snoozePresence = usePresence(openPopover === "snooze", 150);
   const menuPresence = usePresence(openPopover === "menu", 150);
@@ -100,15 +98,10 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
     if (isExpanded) setMounted(true);
   }, [isExpanded]);
 
-  const { draft } = useComposerDraft(decisionDraftKey(card.id, card.cardUi?.promptId));
-  const hasDraft = !!draft.text.trim() || !!draft.files?.length || !!draft.uploading || !!draft.pins?.length || Object.keys(draft.edits ?? {}).length > 0;
-  const eligibleAction = quickResolveAction(card.cardUi);
-  const quickAction = snoozedTab || hasDraft || feedbackPending ? null : eligibleAction;
-  const icon = snoozedTab || quickAction !== eligibleAction ? undefined : card.cardUi?.rowIcon;
+  const icon = snoozedTab ? undefined : card.cardUi?.rowIcon;
   const Glyph = icon && ROW_ICON_GLYPHS[icon];
-  const steps = card.cardUi?.todo?.steps;
-  const summary = card.cardUi?.summary?.trim() || (steps?.length ? steps.join(" ") : card.body.trim());
-  const chipCount = card.attachments.length + (card.prUrl ? 1 : 0) + (card.cardUi?.todo?.secretLink ? 1 : 0);
+  const summary = card.cardUi?.summary?.trim() || card.body.trim();
+  const chipCount = card.attachments.length + (card.prUrl ? 1 : 0);
 
   const run = async (action: () => Promise<void>, failure: string) => {
     if (busy) return;
@@ -122,9 +115,6 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
       setBusy(false);
     }
   };
-
-  const runQuickAction = (actionId: string) =>
-    run(() => onResolve(card.id, { promptId: card.cardUi?.promptId, actionId, mode: "resolve" }), "Could not complete that action. Try again.");
 
   const runSnooze = (durationMs: number | null, reason: string) => {
     onTogglePopover(null);
@@ -230,13 +220,12 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
                 disabled={busy}
                 onClick={() => {
                   onTogglePopover(null);
-                  if (quickAction) void runQuickAction(quickAction.id);
-                  else onToggleExpand();
+                  onToggleExpand();
                 }}
                 className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50 cursor-pointer"
               >
                 {Glyph && <Glyph aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />}
-                <span className="truncate">{quickAction ? quickAction.label : "Open"}</span>
+                <span className="truncate">Open</span>
               </button>
 
               <div className="inline-flex items-center gap-0.5">
@@ -278,7 +267,6 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
             key={card.id}
             embedded
             hidden={!isExpanded}
-            onFeedbackPendingChange={setFeedbackPending}
             card={card}
             {...actions}
             deferBusy={busy}

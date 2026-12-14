@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   CardPlanSnapshotSchema, CardUiPayloadSchema, EventBus, formatReportLine, latestWorkerReport, REPORT_EFFECTS, reportIsTerminal,
-  type BoardEvent, type CaptainDecision, type Card, type CardAttachment, type CardPlanSnapshot, type CardState, type CardUiPayload,
+  type BoardEvent, type Card, type CardAttachment, type CardPlanSnapshot, type CardState, type CardUiPayload,
   type DeployWatch, type Entry, type EntryKind, type FleetPulse, type InboxRowIcon, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
 } from "./types.ts";
 
@@ -25,9 +25,6 @@ const rowToEntry = (r: Row): Entry => ({ id: r.id as string, cardId: r.card_id a
 
 const normalizeAttachments = (raw: unknown): CardAttachment[] =>
   Array.isArray(raw) ? raw.map((a: Partial<CardAttachment>) => ({ id: a?.id ?? "", name: a?.name ?? "", mimeType: typeof a?.mimeType === "string" && a.mimeType ? a.mimeType : "application/octet-stream", url: a?.url ?? "", size: typeof a?.size === "number" ? a.size : 0, createdAt: typeof a?.createdAt === "number" ? a.createdAt : 0 })) : [];
-const isEmittedDecision = (type: string, payload: { readonly card?: Card; readonly emitted?: unknown }) =>
-  type === "card.created" ? (payload.card?.kindSource === "mate:emit" || payload.emitted === true || (payload.card?.state === "held" && payload.card?.holder === "captain")) : payload.emitted === true;
-const CAPTAIN_DECISION_EVENT = `type IN ('card.created', 'card.held') AND json_extract(payload_json, '$.card.holder') = 'captain' AND json_extract(payload_json, '$.card.state') = 'held' AND json_extract(payload_json, '$.sameDecision') IS NOT 1`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS initiatives (id TEXT PRIMARY KEY, mate TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_initiatives_mate ON initiatives(mate, updated_at DESC);
@@ -47,9 +44,7 @@ CREATE TABLE IF NOT EXISTS mate_inbox (seq INTEGER PRIMARY KEY, mate TEXT NOT NU
 CREATE INDEX IF NOT EXISTS idx_mate_inbox ON mate_inbox(mate, seq);
 CREATE TABLE IF NOT EXISTS wake_log (id INTEGER PRIMARY KEY AUTOINCREMENT, mate TEXT NOT NULL, batch_id INTEGER NOT NULL, notes_json TEXT NOT NULL, delivered_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_wake_log_delivered ON wake_log(delivered_at DESC);
-CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_captain_decisions_time ON events(created_at) WHERE ${CAPTAIN_DECISION_EVENT};
-CREATE INDEX IF NOT EXISTS idx_captain_decisions_card ON events(card_id, seq DESC) WHERE ${CAPTAIN_DECISION_EVENT};`;
+CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);`;
 
 const SYSTEM_ACTORS = new Set(["system:runner", "system:lease", "system:board", "board"]);
 const CARD_SELECT = "SELECT c.*, (SELECT COUNT(*) FROM entries e WHERE e.card_id = c.id) AS entry_count FROM cards c";
@@ -112,10 +107,11 @@ export class CardStore {
     this.db.transaction(() => {
       if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 1) { this.pruneUndersizedInitiatives(); this.db.run("PRAGMA user_version = 1"); }
       if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 2) {
-        const migrated = this.db.query(`UPDATE cards SET card_ui_json = json_set(COALESCE(card_ui_json, '{"actions":[],"uiState":{}}'), '$.promptId', lower(hex(randomblob(16)))) WHERE state = 'held' AND holder = 'captain' AND json_extract(card_ui_json, '$.promptId') IS NULL RETURNING id, card_ui_json`).all() as { id: string; card_ui_json: string }[];
-        const patchEvent = this.db.query(`UPDATE events SET payload_json = json_set(payload_json, '$.card.cardUi', json(?)) WHERE seq = (SELECT MAX(seq) FROM events WHERE card_id = ? AND ${CAPTAIN_DECISION_EVENT})`);
-        for (const card of migrated) patchEvent.run(card.card_ui_json, card.id);
+        this.db.run(`UPDATE cards SET card_ui_json = json_set(COALESCE(card_ui_json, '{"uiState":{}}'), '$.promptId', lower(hex(randomblob(16)))) WHERE state = 'held' AND holder = 'captain' AND json_extract(card_ui_json, '$.promptId') IS NULL`);
         this.db.run("PRAGMA user_version = 2");
+      }
+      if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 3) {
+        this.db.run("DROP INDEX IF EXISTS idx_captain_decisions_time; DROP INDEX IF EXISTS idx_captain_decisions_card; PRAGMA user_version = 3");
       }
     }).immediate();
     this.counter = (this.db.query("SELECT COUNT(*) as c FROM cards").get() as { c: number } | null)?.c ?? 0;
@@ -141,8 +137,7 @@ export class CardStore {
       this.db.query("INSERT INTO mate_inbox(seq, mate, note, quiet, terminal) VALUES (?, ?, ?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.replaceAll(/\s+/gu, " ").slice(0, 1200), wake.quiet ? 1 : 0, wake.terminal ? 1 : 0);
     }
     const card = payload.card as Card | undefined;
-    const decision = (type === "card.created" || type === "card.held") && payload.sameDecision !== true && card?.state === "held" && card.holder === "captain" ? { seq: Number(lastInsertRowid), ts, ...(isEmittedDecision(type, { ...payload, card }) ? { emitted: true } : {}) } : undefined;
-    this.bus.publish(type, { cardId, ...payload, ...(cardId && !card ? { card: this.get(cardId) } : {}), ...(decision ? { decision } : {}) });
+    this.bus.publish(type, { cardId, ...payload, ...(cardId && !card ? { card: this.get(cardId) } : {}) });
   }
 
   enqueueSystemWake(mate: string, type: string, note: string, payload: Record<string, unknown> = {}, opts?: { readonly coalesce?: boolean; readonly terminal?: boolean }) {
@@ -334,42 +329,6 @@ export class CardStore {
     const cmp = mode === "active" ? "(c.snooze_until IS NULL OR c.snooze_until <= ?)" : "(c.snooze_until IS NOT NULL AND c.snooze_until > ?)";
     return (this.db.query(`${CARD_SELECT} WHERE c.state = 'held' AND c.holder = 'captain' AND ${cmp} ORDER BY c.updated_at DESC, c.id DESC`).all(now) as Row[]).map((r) => this.mapCard(r));
   }
-  listCaptainDecisions(opts: { readonly since: number; readonly before?: number; readonly mate?: string; readonly includeOpen?: boolean }): CaptainDecision[] {
-    const conds = [CAPTAIN_DECISION_EVENT, "created_at >= ?"], params: (string | number)[] = [opts.since];
-    if (opts.before !== undefined) { conds.push("created_at < ?"); params.push(opts.before); }
-    if (opts.mate) { conds.push("json_extract(payload_json, '$.card.mate') = ?"); params.push(opts.mate); }
-    const rows = this.db.query(`SELECT seq, type, created_at, payload_json FROM events WHERE ${conds.join(" AND ")} ORDER BY seq ASC`).all(...params) as Row[];
-    if (opts.includeOpen) {
-      const openConds = [CAPTAIN_DECISION_EVENT, "card_id IN (SELECT id FROM cards WHERE state = 'held' AND holder = 'captain')"], openParams: string[] = [];
-      if (opts.mate) { openConds.push("json_extract(payload_json, '$.card.mate') = ?"); openParams.push(opts.mate); }
-      rows.push(...(this.db.query(`SELECT seq, type, created_at, payload_json FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE ${openConds.join(" AND ")} GROUP BY card_id) ORDER BY seq ASC`).all(...openParams) as Row[]));
-    }
-    return this.decodeCaptainDecisions(rows);
-  }
-
-  emittedDecisionsForReply(refs: ReadonlySet<string>, after: number | undefined, through: number): CaptainDecision[] {
-    const rows = this.db.query(`SELECT seq, type, created_at, payload_json FROM events WHERE seq IN (
-      SELECT (SELECT seq FROM events WHERE card_id = ref.value AND ${CAPTAIN_DECISION_EVENT} AND created_at > ? AND created_at <= ? ORDER BY seq DESC LIMIT 1)
-      FROM json_each(?) AS ref
-    )`).all(after ?? -1, through, JSON.stringify([...refs])) as Row[];
-    return this.decodeCaptainDecisions(rows).filter((decision) => decision.emitted);
-  }
-
-  withoutConsumedForm(card: Card): Card {
-    if (!card.cardUi || !Object.keys(card.cardUi.uiState).length) return card;
-    const live = this.get(card.id);
-    if (live?.state === "held" && live.holder === "captain" && live.cardUi?.promptId === card.cardUi.promptId) return card;
-    return { ...card, cardUi: { ...card.cardUi, uiState: {} } };
-  }
-
-  private decodeCaptainDecisions(rows: Row[]): CaptainDecision[] {
-    const bySeq = new Map<number, CaptainDecision>();
-    for (const r of rows) {
-      const seq = r.seq as number, payload = parseJson<{ card?: Card; emitted?: true }>(r.payload_json, {}), rawCard = payload.card;
-      if (rawCard && !bySeq.has(seq)) bySeq.set(seq, { seq, ts: r.created_at as number, card: this.withoutConsumedForm({ ...rawCard, attachments: normalizeAttachments(rawCard.attachments) }), ...(isEmittedDecision(r.type as string, payload) ? { emitted: true } : {}) });
-    }
-    return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
-  }
   getPulse(): FleetPulse {
     const now = Date.now(), r = this.db.query(`SELECT SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END) AS working, SUM(CASE WHEN state = 'held' AND holder = 'captain' AND (snooze_until IS NULL OR snooze_until <= ?) THEN 1 ELSE 0 END) AS needs_you, SUM(CASE WHEN state = 'held' AND holder = 'captain' AND snooze_until > ? THEN 1 ELSE 0 END) AS snoozed, SUM(CASE WHEN state = 'queued' THEN 1 ELSE 0 END) AS queued, SUM(CASE WHEN state = 'waiting' THEN 1 ELSE 0 END) AS waiting, SUM(CASE WHEN state = 'done' THEN 1 ELSE 0 END) AS done FROM cards`).get(now, now) as Record<string, number | null>;
     return { working: r.working ?? 0, needsYou: r.needs_you ?? 0, snoozed: r.snoozed ?? 0, queued: r.queued ?? 0, waiting: r.waiting ?? 0, done: r.done ?? 0 };
@@ -383,14 +342,21 @@ export class CardStore {
     return updated;
   }
 
+  withoutConsumedForm(card: Card): Card {
+    if (!card.cardUi || !Object.keys(card.cardUi.uiState).length) return card;
+    const live = this.get(card.id);
+    if (live?.state === "held" && live.holder === "captain" && live.cardUi?.promptId === card.cardUi.promptId) return card;
+    return { ...card, cardUi: { ...card.cardUi, uiState: {} } };
+  }
+
   updateCardUi(id: string, patch: Partial<CardUiPayload>): Card | null {
     const card = this.get(id);
     if (!card) return null;
-    const changesVisual = (patch.openui !== undefined && patch.openui !== card.cardUi?.openui) || (patch.canvas !== undefined && patch.canvas.version !== card.cardUi?.canvas?.version);
+    const changesVisual = (patch.openui !== undefined && patch.openui !== card.cardUi?.openui);
     const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
-    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: patch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
-    const { updated, decision } = this.db.transaction(() => ({ updated: this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!, decision: rotatesPrompt ? this.rebindDecision(id, merged) : undefined }))();
-    this.emit("card.updated", id, { card: updated, ...(decision ? { decision } : {}) });
+    const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...patch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: patch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
+    const updated = this.patchCard(id, { card_ui_json: JSON.stringify(merged) })!;
+    this.emit("card.updated", id, { card: updated });
     return updated;
   }
 
@@ -404,21 +370,16 @@ export class CardStore {
       if (patch.body !== undefined) cols.body = patch.body;
       if (patch.project !== undefined) cols.project = patch.project;
       if (patch.plan !== undefined) cols.plan_json = patch.plan ? JSON.stringify(CardPlanSnapshotSchema.parse(patch.plan)) : null;
-      let decision: { readonly seq: number; readonly ts: number; readonly emitted?: true } | undefined;
       if (patch.cardUi) {
         const uiPatch = patch.cardUi;
-        const changesVisual = (uiPatch.openui !== undefined && uiPatch.openui !== card.cardUi?.openui) || (uiPatch.canvas !== undefined && uiPatch.canvas.version !== card.cardUi?.canvas?.version);
+        const changesVisual = (uiPatch.openui !== undefined && uiPatch.openui !== card.cardUi?.openui);
         const rotatesPrompt = changesVisual && card.state === "held" && card.holder === "captain" && Boolean(card.cardUi?.promptId);
-        const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { actions: [], uiState: {} }), ...uiPatch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: uiPatch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
+        const merged = CardUiPayloadSchema.parse({ ...(card.cardUi ?? { uiState: {} }), ...uiPatch, ...(rotatesPrompt ? { promptId: randomUUID(), uiState: uiPatch.uiState ?? card.cardUi?.uiState ?? {} } : {}) });
         cols.card_ui_json = JSON.stringify(merged);
-        if (rotatesPrompt || (card.state === "held" && card.holder === "captain")) decision = this.rebindDecision(id, merged);
       }
       if (!Object.keys(cols).length) return card;
       const updated = this.patchCard(id, cols)!;
-      if (decision && (patch.title !== undefined || patch.body !== undefined || patch.project !== undefined)) {
-        this.db.query("UPDATE events SET payload_json = json_set(payload_json, '$.card', json(?)) WHERE seq = ?").run(JSON.stringify(updated), decision.seq);
-      }
-      this.emit("card.updated", id, { card: updated, ...(decision ? { decision } : {}) });
+      this.emit("card.updated", id, { card: updated });
       return updated;
     })();
   }
@@ -437,7 +398,7 @@ export class CardStore {
       const nextSearch = (opts.searchDescription ?? nextBody.slice(0, 140)).trim().slice(0, 140);
       const nextState: CardState = this.unmetNeeds(mergedNeeds).length ? "waiting" : nextProject ? "queued" : "held";
       const nextHolder = nextState === "waiting" || nextState === "queued" ? "worker" : nextMate;
-      const cleanedUi = card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, actions: [], todo: undefined, uiState: {}, rowIcon: undefined }) : null;
+      const cleanedUi = card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, uiState: {}, rowIcon: undefined }) : null;
       const cols: Record<string, string | number | null> = {
         mate: nextMate,
         title: nextTitle,
@@ -462,13 +423,6 @@ export class CardStore {
       this.emit(nextState === "queued" ? "card.queued" : "card.updated", id, { card: updated });
       return updated;
     })();
-  }
-
-  private rebindDecision(cardId: string, cardUi: CardUiPayload): { readonly seq: number; readonly ts: number; readonly emitted?: true } | undefined {
-    const row = this.db.query(`SELECT seq, type, payload_json, created_at FROM events WHERE card_id = ? AND ${CAPTAIN_DECISION_EVENT} ORDER BY seq DESC LIMIT 1`).get(cardId) as Row | null;
-    if (!row) return undefined;
-    this.db.query("UPDATE events SET payload_json = json_set(payload_json, '$.card.cardUi', json(?)) WHERE seq = ?").run(JSON.stringify(cardUi), row.seq as number);
-    return { seq: row.seq as number, ts: row.created_at as number, ...(isEmittedDecision(row.type as string, parseJson<{ card?: Card; emitted?: unknown }>(row.payload_json, {})) ? { emitted: true as const } : {}) };
   }
 
   setRowIcon(id: string, promptId: string, rowIcon: InboxRowIcon): Card | null {
@@ -553,7 +507,7 @@ export class CardStore {
 
   recordCaptainDecision(card: Card, input: { readonly text: string; readonly meta: Record<string, unknown>; readonly repeatQuestion?: RepeatQuestion }, uiState: Record<string, unknown>, question: string): Entry {
     return this.db.transaction(() => {
-      this.updateCardUi(card.id, { actions: [], todo: undefined, uiState: {} });
+      this.updateCardUi(card.id, { uiState: {} });
       this.hold(card.id, "firstmate", { by: "captain", initiatedBy: "firstmate" });
       const entry = this.addEntry(card.id, { by: "captain", kind: "decision", ...input }, null);
       this.db.query("UPDATE entries SET pending_decision_delivery = 1, decision_state_json = ?, decision_question = ? WHERE id = ?").run(Object.keys(uiState).length ? JSON.stringify(uiState) : null, question || null, entry.id);
@@ -653,7 +607,7 @@ export class CardStore {
     return (this.db.query("SELECT merge_approval FROM cards WHERE id = ?").get(id) as { merge_approval: number | null } | null)?.merge_approval ?? null;
   }
 
-  hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly title?: string; readonly searchDescription?: string; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string; readonly failed?: boolean; readonly wakeNote?: string; readonly emitted?: true }): Card | null {
+  hold(id: string, holder: string, opts?: { readonly cardUi?: CardUiPayload; readonly title?: string; readonly searchDescription?: string; readonly reason?: string; readonly by?: string; readonly initiatedBy?: string; readonly failed?: boolean; readonly wakeNote?: string }): Card | null {
     return this.db.transaction(() => {
       const existing = this.get(id);
       if (!existing) return null;
@@ -668,8 +622,7 @@ export class CardStore {
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;
       if (opts?.failed) this.emit("card.failed", id, { card });
-      const sameDecision = holder === "captain" && existing.state === "held" && existing.holder === holder && !opts?.cardUi;
-      this.emit("card.held", id, { card, holder, ...(sameDecision ? { sameDecision } : {}), ...(opts?.emitted ? { emitted: true } : {}) }, holder !== "captain" && by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}`, terminal: true } : undefined);
+      this.emit("card.held", id, { card, holder }, holder !== "captain" && by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}`, terminal: true } : undefined);
       return card;
     })();
   }
@@ -694,14 +647,12 @@ export class CardStore {
         }
         const watch: DeployWatch = { ...card.watch, live: null, endsAt: null, reason: "pending", timeoutAt: Date.now() + card.watch.config.timeoutMinutes * 60_000, evidence: "" };
         this.addEntry(id, { by, kind: "reply", text: summary }, null);
-        if (card.cardUi?.actions.length) this.updateCardUi(id, { actions: [] });
         const updated = this.patchCard(id, { state: "watching", holder: "worker", worker_status: null, claim_by: null, lease_until: null, snooze_until: null, attempts: 0, watch_json: JSON.stringify(watch) })!;
         this.emit("card.watching", id, { card: updated, result: summary });
         return updated;
       }
       this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary }, null);
       if (opts?.snapshotPlan) this.patchCard(id, { plan_json: JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan)) });
-      if (card.cardUi?.actions.length) this.updateCardUi(id, { actions: [] });
       return this.queue(id, { resetAttempts: true, holder: "worker" })!;
     })();
   }
@@ -726,7 +677,7 @@ export class CardStore {
     })();
   }
 
-  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { cardUi?: CardUiPayload; synthetic?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string }; quietWake?: boolean }): { readonly card: Card; readonly unlocked: readonly Card[]; readonly startedDeployWatch: boolean } | null {
+  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { synthetic?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string } }): { readonly card: Card; readonly unlocked: readonly Card[]; readonly startedDeployWatch: boolean } | null {
     return this.db.transaction(() => {
       const live = this.get(id);
       if (!live || live.state !== "running" || live.epoch !== epoch) return null;
@@ -776,12 +727,11 @@ export class CardStore {
       } else {
         Object.assign(patch, { state: "held", holder: live.mate, worker_status: input.status === "ready-to-merge" ? "ready-to-merge" : null, lease_until: null, claim_by: null, snooze_until: null });
         if (approval === 1) patch.merge_approval = -1;
-        if (opts?.cardUi) patch.card_ui_json = uiJson(opts.cardUi);
       }
       const card = Object.keys(patch).length ? this.patchCard(id, patch)! : live;
       const report: RecordedReport = { ...fields, epoch, stateAfter: card.state }, by = opts?.synthetic ? "system:runner" : `worker:${id}`;
-      const terminal = opts?.quietWake ? false : reportIsTerminal(report.status);
-      this.addEntry(id, { by, kind: "report", text: summary, meta: { report } }, { mate: card.mate, note: formatReportLine(card.id, summary, report), quiet: effect === "continue" || Boolean(opts?.quietWake), terminal });
+      const terminal = reportIsTerminal(report.status);
+      this.addEntry(id, { by, kind: "report", text: summary, meta: { report } }, { mate: card.mate, note: formatReportLine(card.id, summary, report), quiet: effect === "continue", terminal });
       const updated = this.get(id)!;
       if (input.status === "failed") this.emit("card.failed", id, { card: updated });
       if (effect === "done" || effect === "park") {
@@ -890,7 +840,9 @@ export class CardStore {
       body: (r.body as string) ?? "", state: r.state as CardState, holder: r.holder as string, project: (r.project as string | null) ?? null,
       host: (r.host as string | null) ?? null, needs: parseJson<string[]>(r.needs_json, []), conversationId: (r.conversation_id as string | null) ?? null,
       worktreePath: (r.worktree_path as string | null) ?? null, branchRenameAvailable: Boolean(r.branch_rename_available), branchName: (r.branch_name as string | null) ?? null, prUrl: (r.pr_url as string | null) ?? null,
-      cardUi: parseJson<CardUiPayload | null>(r.card_ui_json, null), plan: parseJson<CardPlanSnapshot | null>(r.plan_json, null), attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
+      cardUi: CardUiPayloadSchema.safeParse(parseJson<unknown>(r.card_ui_json, null)).data ?? null,
+      plan: CardPlanSnapshotSchema.safeParse(parseJson<unknown>(r.plan_json, null)).data ?? null,
+      attachments: normalizeAttachments(parseJson<unknown>(r.attachments_json, [])),
       watch: parseJson<DeployWatch | null>(r.watch_json, null), workerStatus, captainMsgId: typeof r.captain_msg_id === "number" ? r.captain_msg_id : null,
       snoozeUntil: (r.snooze_until as number | null) ?? null, epoch: r.epoch as number, attempts: r.attempts as number,
       leaseUntil: (r.lease_until as number | null) ?? null, runningSince: (r.running_since as number | null) ?? null,

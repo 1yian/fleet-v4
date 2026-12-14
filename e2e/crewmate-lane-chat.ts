@@ -116,14 +116,14 @@ try {
   const waitingCard = await runtime.dispatchCard({ mate: "frontend", project: "demo-app", title: "Gated work", body: "Do not start before approval.", needs: [prerequisite.id] });
   const decisionCard = runtime.cards.create({
     mate: "firstmate", holder: "captain", state: "held", project: "demo-app", title: "Review changes", body: "Review before returning the worker.",
-    cardUi: { actions: [{ id: "approve", label: "Approve", style: "primary", isDefault: true, declines: false, effect: "approve" }], uiState: {} },
+    cardUi: { openui: 'root = Col([Button("Approve", @ToAssistant("Approve"))])', uiState: {} },
   });
   for (const [cardId, state] of [[waitingCard.id, "waiting"], [decisionCard.id, "held"]] as const) {
     const res = await fetch(`${baseUrl}/api/cards/${cardId}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Here is context, not an approval." }) });
     if (state === "held") {
       assert.equal(res.status, 400, "Chat cannot bypass a pending decision");
       assert.equal(runtime.cards.get(decisionCard.id)?.holder, "captain", "A rejected chat message cannot transfer the captain's hold");
-      assert.equal(runtime.cards.get(decisionCard.id)?.cardUi?.actions[0]?.id, "approve", "A rejected chat message preserves the pending approval action");
+      assert.equal(runtime.cards.get(decisionCard.id)?.cardUi?.openui, decisionCard.cardUi?.openui, "A rejected chat message preserves the pending approval action");
       continue;
     }
     assert.equal(res.status, 200, `Chat adds context to a ${state} card`);

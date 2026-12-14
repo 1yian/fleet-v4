@@ -161,9 +161,8 @@ export async function verifyVoice(home: string) {
           let decisionId: string | undefined;
           if (!index && run === 0) {
             await emptyChat.waitFor();
-            decisionId = runtime.cards.create({ mate: "firstmate", title: decisionTitle, body: "Choose a pilot group.", state: "held", holder: "captain", cardUi: { summary: "Choose a pilot group.", actions: [], uiState: {} } }).id;
-            await page.locator("main").getByText(decisionTitle, { exact: true }).waitFor();
-            await emptyChat.waitFor({ state: "hidden" });
+            decisionId = runtime.cards.create({ mate: "firstmate", title: decisionTitle, body: "Choose a pilot group.", state: "held", holder: "captain", cardUi: { summary: "Choose a pilot group.", uiState: {} } }).id;
+            await emptyChat.waitFor({ state: "visible" });
             if (!(await stop.isVisible())) throw Error("An incoming decision stopped the recording in the same chat.");
           }
           if (run === 0) {
