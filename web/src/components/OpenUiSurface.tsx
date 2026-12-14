@@ -19,7 +19,7 @@ const iconButton = "fleet-press inline-flex items-center gap-1 rounded-lg px-2 p
 export function OpenUiSurface({ response, isStreaming, uiState = noState, onStateChange, onReply, title, toolbar = false, hidden, footer, managedState, pins: controlledPins }: {
   response: string; isStreaming?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
   onReply?: (reply: OpenUiReply) => Promise<void>; title?: string; toolbar?: boolean | "visual"; hidden?: boolean;
-  footer?: (pins: VisualAnnotation[], clear: () => void) => ReactNode;
+  footer?: (pins: VisualAnnotation[], clear: () => void, snapshot: () => UiState) => ReactNode;
   managedState?: boolean;
   pins?: { pins: VisualAnnotation[]; onChange: (pins: VisualAnnotation[]) => void };
 }) {
@@ -104,7 +104,7 @@ export function OpenUiSurface({ response, isStreaming, uiState = noState, onStat
     {active && composer}
     {(active || pins.length > 0) && <AnnotationsTray review={review} />}
     {error && <p role="alert" className="text-sm text-[var(--danger)]">{error}</p>}
-    {footer ? footer(pins, clear) : canAnnotate && pins.length > 0 && <button type="button" disabled={busy} className={iconButton} onClick={() => send("")}>Send annotations</button>}
+    {footer ? footer(pins, clear, () => ({ ...declared, ...latest.current })) : canAnnotate && pins.length > 0 && <button type="button" disabled={busy} className={iconButton} onClick={() => send("")}>Send annotations</button>}
   </>;
   if (expanded && !hidden) return createPortal(
     <div role="dialog" aria-modal="true" aria-label={title ?? "Expanded OpenUI"} className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-canvas)]">

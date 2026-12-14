@@ -174,7 +174,6 @@ export class FleetRuntime {
   private scrub = (s: string) => this.scrubber.scrubText(s);
   private scrubParts = (parts: string[]) => this.scrubber.scrubParts(parts);
   private asOpenUi = (text: string) => { const clean = this.scrub(text); return clean.trim() && !isOpenUiProgram(clean) ? markdownOpenUi(clean) : clean; };
-  private generatedUi = (card: Card) => !card.cardUi?.openui || card.cardUi.openui === markdownOpenUi(card.cardUi.summary ?? card.body);
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private deployHost(repo: RepoConfig): HostConfig | undefined {
     const id = repo.cloneHostId ?? repo.hostId;
@@ -525,7 +524,7 @@ export class FleetRuntime {
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
         const text = this.scrub(summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.cardUi?.summary?.trim() || card.title);
-        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { uiState: {} }), summary: text, openui: markdownOpenUi(text), uiState: {}, rowIcon: undefined }, reason: text, by: mate })!;
+        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { uiState: {} }), summary: text, openui: undefined, uiState: {}, rowIcon: undefined }, reason: text, by: mate })!;
         await this.attachRowIcon(held);
         return held;
       },
@@ -1348,7 +1347,7 @@ export class FleetRuntime {
       ? { title: this.scrub(args.title.trim()), searchDescription: (rawBody ?? explicitSummary ?? args.title).replaceAll(/\s+/gu, " ").trim().slice(0, 100) }
       : await generateCardTitle(this.router, rawBody ?? explicitSummary ?? "Untitled card");
     const bodyText = rawBody ?? explicitSummary ?? (suppliedOpenUi ? openUiText(suppliedOpenUi) || titled.title : titled.title);
-    const cardUi: CardUiPayload = { summary: explicitSummary, openui: suppliedOpenUi ?? markdownOpenUi(explicitSummary ?? bodyText), uiState: {} };
+    const cardUi: CardUiPayload = { summary: explicitSummary, openui: suppliedOpenUi, uiState: {} };
 
     if (args.ask && !args.forceAsk && blocked.blockedTargets?.[0]) {
       const reviewTarget = blocked.blockedTargets[0];
@@ -1432,8 +1431,7 @@ export class FleetRuntime {
     const cleanOpenUi = args.openui === undefined ? undefined : this.scrub(args.openui);
     if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) return fail(err); }
     const text = args.summary ?? args.body;
-    const keepsProgram = cleanOpenUi === undefined && !this.generatedUi(existing);
-    const uiPatch = cleanOpenUi !== undefined || text !== undefined ? { ...(text === undefined ? {} : { summary: this.scrub(text.trim()) }), ...(keepsProgram ? {} : { openui: cleanOpenUi ?? markdownOpenUi(this.scrub(text ?? "")) }), rowIcon: undefined } : undefined;
+    const uiPatch = cleanOpenUi !== undefined || text !== undefined ? { ...(text === undefined ? {} : { summary: this.scrub(text.trim()) }), ...(cleanOpenUi === undefined ? {} : { openui: cleanOpenUi }), rowIcon: undefined } : undefined;
     const updated = this.cards.updateCard(existing.id, {
       ...(args.title !== undefined ? { title: this.scrub(args.title.trim()) } : {}),
       ...(args.body !== undefined ? { body: this.scrub(args.body), searchDescription: this.scrub(args.body).replaceAll(/\s+/gu, " ").trim().slice(0, 100) } : {}),
@@ -1503,7 +1501,7 @@ export class FleetRuntime {
     const searchDescription = bodyText.slice(0, 100);
     const proposedUi = (card: Card): CardUiPayload => ({
       summary: explicitSummary ?? card.cardUi?.summary,
-      openui: suppliedOpenUi ?? (explicitSummary === undefined || !this.generatedUi(card) ? card.cardUi?.openui : undefined) ?? markdownOpenUi(bodyText),
+      openui: suppliedOpenUi ?? card.cardUi?.openui,
       uiState: {},
     });
     const reviewTarget = this.repeatTarget(existing);
@@ -1577,6 +1575,7 @@ export class FleetRuntime {
     const card = this.cards.get(cardId);
     if (!card) return card;
     const cardUi = this.requireDecisionPrompt(card, input.promptId);
+    if (input.clientId && this.cardChatReceipt(cardId, input.clientId)) return card;
     const mode = !secretSaved && openUiSecrets(cardUi.openui, "SecretInput").length ? "iterate" : input.mode;
     const attachments = resolveAttachments(input.attachments);
     const annotations = (input.annotations ?? []).map((a) => VisualAnnotationSchema.parse(a));
@@ -1588,7 +1587,7 @@ export class FleetRuntime {
     if (mode === "iterate") {
       if (input.uiState && Object.keys(input.uiState).length) this.cards.updateUiState(cardId, input.uiState);
       const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summary}`);
-      const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor } }, null);
+      const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId } }, null);
       if (!this.draining && !this.stopped && this.harness) {
         const id = `captain-${entry.id}`;
         const row: ChatMessage = { id, mateId: "firstmate", role: "user", text: summary, cardReply: { id: card.id, title: this.scrub(card.title) }, ts: entry.createdAt, awaitingReply: id, attachments };
@@ -1596,10 +1595,10 @@ export class FleetRuntime {
       }
       return this.cards.get(cardId);
     }
-    const repeatQuestion = this.repeatQuestion(this.repeatTarget(card), card.title, card.body, { ...cardUi, uiState }, this.cards.repeatTargets(card.id));
+    const repeatQuestion = secretSaved ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, { ...cardUi, uiState }, this.cards.repeatTargets(card.id));
     const entry = this.cards.recordCaptainDecision(card, {
       text: summary,
-      meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), context: input.context, annotations, decisionKind: "decided", chatClientId: input.clientId },
+      meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), context: input.context, annotations, decisionKind: "decided", chatClientId: input.clientId, ...(secretSaved ? { todo: true } : {}) },
       repeatQuestion,
     }, uiState, this.scrub((cardUi.openui && openUiText(cardUi.openui)) || cardUi.summary || card.body));
     if (!this.draining && !this.stopped && this.harness) {

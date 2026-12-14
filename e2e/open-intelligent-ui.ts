@@ -165,7 +165,13 @@ try {
   assert.equal(secretEmitted.exitCode, 0, secretEmitted.stdout);
   const secretCard = runtime.cards.listInbox("active").find((c) => c.title === "Deployment token");
   assert(secretCard, secretEmitted.stdout);
-  const secretPrompt = secretCard.cardUi?.promptId;
+  const doubled = await runtime.executeAxi(token, ["card", "create", "--title", "Two secrets", "--ask", "--openui", 'root = Col([SecretInput("global", "A_KEY", "A"), SecretInput("global", "B_KEY", "B")])']);
+  assert.notEqual(doubled.exitCode, 0, "A card requests at most one secret");
+  const edited = await runtime.executeAxi(token, ["card", "update", secretCard.id, "--summary", "Paste the deployment token again."]);
+  assert.equal(edited.exitCode, 0, edited.stdout);
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.openui, secretProgram, "A metadata edit keeps the authored program");
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.summary, "Paste the deployment token again.");
+  const secretPrompt = runtime.cards.get(secretCard.id)?.cardUi?.promptId;
   const sameOrigin = { "Content-Type": "application/json", Origin: url };
   const postSecret = (id: string, promptId: string | undefined, scope: string, name: string, value: string) => fetch(`${url}/api/cards/${id}/secrets/${scope}/${name}`, { method: "POST", headers: sameOrigin, body: JSON.stringify({ promptId, value }) });
   assert.equal((await postSecret(secretCard.id, "stale-prompt", "global", "DEMO_INPUT", "x")).status, 400, "A stale prompt cannot write the vault");
@@ -173,8 +179,13 @@ try {
   assert.equal((await postSecret(cardId, runtime.cards.get(cardId)?.cardUi?.promptId, "global", "DEMO_INPUT", "x")).status, 400, "A card that declares no SecretInput cannot write the vault");
   assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), undefined);
   assert.equal((await fetch(`${url}/api/cards/${secretCard.id}/secrets/global/DEMO_LINK/open-link?prompt=${secretPrompt}`, { method: "POST", headers: { Origin: url } })).status, 404, "A card cannot open a link secret it does not declare");
-  const reply = await fetch(`${url}/api/cards/${secretCard.id}/resolve`, { method: "POST", headers: sameOrigin, body: JSON.stringify({ promptId: secretPrompt, reply: "The link expired, can you resend?" }) });
-  assert.equal(reply.status, 200);
+  const clientId = "0123456789abcdef0123456789abcdef";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const help: Response = await fetch(`${url}/api/cards/${secretCard.id}/resolve`, { method: "POST", headers: sameOrigin, body: JSON.stringify({ promptId: secretPrompt, clientId, reply: "The link expired, can you resend?" }) });
+    assert.equal(help.status, 200);
+  }
+  assert.equal(runtime.cards.listEntries(secretCard.id).filter((entry) => entry.meta?.chatClientId === clientId).length, 1, "A resent help reply is recorded once");
+  assert(await runtime.hasCardChatReceipt(secretCard.id, clientId), "A help reply on a secret card has a delivery receipt");
   assert.equal(runtime.cards.get(secretCard.id)?.holder, "captain", "A reply without a saved secret leaves the request open");
   await nav.getByRole("button", { name: /^Inbox\b/u }).click();
   const request = page.getByRole("article", { name: "Deployment token" });
@@ -183,6 +194,7 @@ try {
   await request.getByRole("button", { name: "Save secret" }).click();
   await waitFor(() => runtime.cards.get(secretCard.id)?.holder === "firstmate", "Saving the secret completes the request");
   assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
+  assert.deepEqual(runtime.cards.listPriorCaptainDecisions({ cardId: secretCard.id, prUrl: null, branch: null }), [], "Saving a secret never becomes a repeatable decision");
   assert(!JSON.stringify(runtime.getChatHistory("firstmate")).includes("fixture-value-never-in-chat"));
   assert.deepEqual(errors, []);
   console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, video, diff, annotations and the same card across all three surfaces.");

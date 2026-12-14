@@ -32,7 +32,6 @@ interface ChatProps {
   onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
 }
 type SubmitChat = (text: string, files?: Attachment[]) => Promise<void>;
-export const ChatSubmit = createContext<SubmitChat | undefined>(undefined);
 type FleetNav = Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">;
 type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
 const fmtDur = (ms?: number) => (!ms || ms < 100 ? "<0.1s" : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
@@ -452,7 +451,7 @@ export function ChatView(p: ChatProps) {
     }
   }, [mateId, p.onSend, p.streamKey]);
   const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { setStarterError(undefined); scrollToBottom(); return submit(text, files); }, busy, onInput: settle, notice: starterError }} stopChat={stopChat} />;
-  return <ChatSubmit.Provider value={submit}><FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><div {...attachmentEvents(draftComposer.upload)} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  return <FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><div {...attachmentEvents(draftComposer.upload)} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
@@ -498,5 +497,5 @@ export function ChatView(p: ChatProps) {
       </div>
       {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setStarterError(undefined); void submit(prompt).catch((err) => setStarterError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
-  </div></FleetOpenUiHost.Provider></ChatSubmit.Provider>;
+  </div></FleetOpenUiHost.Provider>;
 }

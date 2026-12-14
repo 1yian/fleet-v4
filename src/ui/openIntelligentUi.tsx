@@ -75,28 +75,35 @@ export const fleetOpenUiLibrary = library.extend({
 
 const parser = createParser(fleetOpenUiLibrary.toJSONSchema());
 export const parseOpenUi = (code: string) => parser.parse(code.trim());
-export const isOpenUiProgram = (code: string) => /^\s*\$?[\p{L}_][\p{L}\p{N}_]*\s*=/u.test(code) && /^\s*root\s*=/mu.test(code) && !!parseOpenUi(code).root;
+export const isOpenUiProgram = (code: string) => !!parseOpenUi(code).root;
 export const openUiDeclaredState = (code: string): Record<string, unknown> => parseOpenUi(code).stateDeclarations ?? {};
 export const markdownOpenUi = (text: string) => `root = Col([Markdown(${JSON.stringify(text)})])`;
 
-export function validateOpenUi(code: string): string | null {
-  const { root, meta } = parseOpenUi(code);
-  const error = meta.errors[0]?.message;
-  return error ? `Invalid OpenUI program: ${error}` : root ? null : "OpenUI program must define a root component (e.g. root = Col([...])).";
-}
-
-export function openUiSecrets(code: string | undefined, typeName: "SecretInput" | "SecretLink"): { scope: string; name: string }[] {
-  const found: { scope: string; name: string }[] = [];
+const secretElements = (code: string | undefined, typeName: "SecretInput" | "SecretLink") => {
+  const found: Record<string, unknown>[] = [];
   const visit = (value: unknown) => {
     if (Array.isArray(value)) value.forEach(visit);
     else if (value && typeof value === "object" && (value as ElementNode).type === "element") {
       const { props, typeName: type } = value as ElementNode;
-      if (type === typeName && typeof props.scope === "string" && typeof props.name === "string") found.push({ scope: props.scope, name: props.name });
+      if (type === typeName) found.push(props);
       Object.values(props).forEach(visit);
     }
   };
   if (code) visit(parseOpenUi(code).root);
   return found;
+};
+
+export const openUiSecrets = (code: string | undefined, typeName: "SecretInput" | "SecretLink"): { scope: string; name: string }[] =>
+  secretElements(code, typeName).flatMap(({ scope, name }) => typeof scope === "string" && typeof name === "string" ? [{ scope, name }] : []);
+
+export function validateOpenUi(code: string): string | null {
+  const { root, meta } = parseOpenUi(code);
+  const error = meta.errors[0]?.message;
+  if (error) return `Invalid OpenUI program: ${error}`;
+  if (!root) return "OpenUI program must define a root component (e.g. root = Col([...])).";
+  const inputs = secretElements(code, "SecretInput");
+  if (inputs.length > 1) return "A card may contain one SecretInput. Create one card per secret.";
+  return inputs.length && openUiSecrets(code, "SecretInput").length !== 1 ? "SecretInput scope and name must be literal strings." : null;
 }
 
 export function openUiText(code: string): string {

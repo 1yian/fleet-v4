@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, Paperclip } from "lucide-react";
-import { FleetOpenUiHost, markdownOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
+import { FleetOpenUiHost, markdownOpenUi, openUiDeclaredState } from "../../../src/ui/openIntelligentUi.tsx";
 import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { formEditValues, nextFormEditId, retireSupersededDrafts, useComposerDraft } from "../composerDrafts.ts";
@@ -54,13 +54,14 @@ function CardPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze,
       return { edits: Object.keys(remaining).length ? remaining : undefined, ...(saved?.cardUi && saved.cardUi.promptId === promptId && saved.updatedAt >= (d.saved?.at ?? 0) ? { saved: { state: saved.cardUi.uiState, at: saved.updatedAt } } : {}) };
     }), () => {});
   };
-  const send = async ({ message, context, annotations }: Pick<OpenUiReply, "message" | "context" | "annotations">, iterate = false) => {
+  const known: Record<string, unknown> = { ...(card.cardUi?.openui ? openUiDeclaredState(card.cardUi.openui) : {}), ...uiState };
+  const send = async ({ message, context, annotations, uiState: submitted = {} }: Pick<OpenUiReply, "message" | "annotations"> & Partial<Pick<OpenUiReply, "context" | "uiState">>, iterate = false) => {
     const current = composer.getSnapshot();
     if (!held) throw new Error("This decision prompt is no longer active. Reload the card.");
     if (busy || current.uploading) throw new Error("Wait for the current send or upload to finish.");
     setBusy(true); setError(undefined);
     try {
-      await onResolve(card.id, { promptId, mode: iterate ? "iterate" : "resolve", reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: formEditValues(current.edits), annotations, attachments: current.files?.map((file) => file.id) });
+      await onResolve(card.id, { promptId, mode: iterate ? "iterate" : "resolve", reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: { ...Object.fromEntries(Object.entries(submitted).filter(([key, value]) => JSON.stringify(known[key]) !== JSON.stringify(value))), ...formEditValues(current.edits) }, annotations, attachments: current.files?.map((file) => file.id) });
       composer.patch(() => ({ text: "", files: [], pins: undefined }));
     } finally { setBusy(false); }
   };
@@ -78,9 +79,9 @@ function CardPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze,
     </header>
     <div className={embedded ? "space-y-3" : "space-y-3 p-4"}>
       <FleetOpenUiHost.Provider value={held && promptId ? { saveSecret: (scope, name, value) => api.saveCardSecret(card.id, promptId, scope, name, value), secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name) } : {}}>
-        <OpenUiSurface response={response} uiState={uiState} onStateChange={edit} managedState pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }} toolbar hidden={hidden} title={card.title} onReply={held ? send : undefined} footer={held ? (pins, clear) => <>
+        <OpenUiSurface response={response} uiState={uiState} onStateChange={edit} managedState pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }} toolbar hidden={hidden} title={card.title} onReply={held ? send : undefined} footer={held ? (pins, clear, snapshot) => <>
           {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
-          <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || pins.length) void send({ message: "", annotations: pins }, pins.length > 0).then(clear, (err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply.")); }} className="fleet-field-shell flex min-w-0 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
+          <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || pins.length) void send({ message: "", annotations: pins, uiState: snapshot() }, pins.length > 0).then(clear, (err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply.")); }} className="fleet-field-shell flex min-w-0 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
             <ReplyField composer={composer} label="Decision reply" placeholder={pins.length ? "Optional note with your annotations..." : "Reply to First Mate..."} />
             <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && pins.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-40">Send <CornerDownLeft className="size-3" /></button>
           </form>
