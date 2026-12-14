@@ -1,9 +1,15 @@
 import { isOpenUiProgram, openUiText } from "../ui/openIntelligentUi.tsx";
 import type { ChatMessage } from "./runtime.ts";
 
+const scopedState = (state: Record<string, unknown> | undefined, key: string | number) =>
+  Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(`${key}/`)).map(([k, v]) => [k.slice(`${key}/`.length), v]));
+
 export function chatCopyText(m: ChatMessage): string {
-  const text = m.turnContent?.flatMap((block) => block.type === "text" ? [block.text] : block.type === "visual" ? [block.payload.openui ?? block.fallbackText] : []) ?? [m.text];
-  return text.map((part) => m.role === "assistant" && isOpenUiProgram(part) ? openUiText(part) || part : part).join("\n\n");
+  const state = m.ui?.uiState;
+  const parts = m.turnContent
+    ? m.turnContent.flatMap((block, i) => block.type === "text" ? [{ text: block.text, state: scopedState(state, block.partId ?? i) }] : block.type === "visual" ? [{ text: block.payload.openui ?? block.fallbackText, state: scopedState(state, block.partId) }] : [])
+    : [{ text: m.text, state: state ?? {} }];
+  return parts.map(({ text, state: partState }) => m.role === "assistant" && isOpenUiProgram(text) ? openUiText(text, partState) || text : text).join("\n\n");
 }
 
 export const isBackgroundMessage = (m: ChatMessage) => !!m.fleetWake || (m.role === "assistant" && !chatCopyText(m).trim() && !m.ui?.openui && !m.turnContent?.some((b) => b.type === "visual"));

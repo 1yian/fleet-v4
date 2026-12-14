@@ -89,6 +89,9 @@ try {
   assert.equal(await notes.evaluate(() => window.opener), null);
   await notes.close();
   await counter.getByText("3 reviewers", { exact: true }).waitFor();
+  await waitFor(() => runtime.getChatHistory("firstmate").some((message) => message.ui?.uiState && Object.values(message.ui.uiState).includes(3)), "The counter state is stored with its chat message");
+  const counterMessage = runtime.getChatHistory("firstmate").find((message) => message.role === "assistant" && message.ui?.uiState && Object.values(message.ui.uiState).includes(3));
+  assert(counterMessage && chatCopyText(counterMessage).includes("3 reviewers"), "Copy returns the state the captain sees, not the declared default");
   await counter.getByRole("button", { name: "Copy count" }).click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "3 reviewers");
   await counter.getByRole("button", { name: "Reset count" }).click();
@@ -184,6 +187,7 @@ try {
     ["an invalid name", 'root = Col([SecretLink("global", "bad name", "A")])'],
     ["an unfinished program", 'root = Col([Title("Ready")'],
     ["an undefined name", 'root = Col([Title("Ready"), missing])'],
+    ["a root that renders nothing at first", '$show = false\nroot = $show ? Title("Ready") : null'],
   ] as const) {
     const rejected = await runtime.executeAxi(token, ["card", "create", "--title", "Rejected program", "--ask", "--openui", program]);
     assert.notEqual(rejected.exitCode, 0, `A card cannot contain ${label}`);
@@ -214,6 +218,11 @@ try {
   await waitFor(() => runtime.cards.get(secretCard.id)?.holder === "firstmate", "Saving the secret completes the request");
   assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
   assert.deepEqual(runtime.cards.listPriorCaptainDecisions({ cardId: secretCard.id, prUrl: null, branch: null }), [], "Saving a secret never becomes a repeatable decision");
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.openui, undefined, "A saved secret request is consumed with its program");
+  const reasked = await runtime.executeAxi(token, ["card", "ask", secretCard.id, "--summary", "Anything else before the deploy?", "--force-ask"]);
+  assert.equal(reasked.exitCode, 0, reasked.stdout);
+  assert.equal(runtime.cards.get(secretCard.id)?.cardUi?.openui, undefined, "Asking again does not revive the consumed secret request");
+  assert.equal(runtime.cards.get(secretCard.id)?.holder, "captain");
   assert(!JSON.stringify(runtime.getChatHistory("firstmate")).includes("fixture-value-never-in-chat"));
   await page.goto(url);
   await send("Show the conditional");

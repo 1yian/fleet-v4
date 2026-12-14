@@ -1600,7 +1600,7 @@ export class FleetRuntime {
       text: summary,
       meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), context: input.context, annotations, decisionKind: "decided", chatClientId: input.clientId, ...(secretSaved ? { todo: true } : {}) },
       repeatQuestion,
-    }, uiState, this.scrub((cardUi.openui && openUiText(cardUi.openui, uiState)) || cardUi.summary || card.body));
+    }, uiState, this.scrub((cardUi.openui && openUiText(cardUi.openui, uiState)) || cardUi.summary || card.body), secretSaved);
     if (!this.draining && !this.stopped && this.harness) {
       const row = this.projectCaptainDecision(entry);
       if (row) this.queueCardReply(row);

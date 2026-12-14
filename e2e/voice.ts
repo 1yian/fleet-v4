@@ -161,8 +161,11 @@ export async function verifyVoice(home: string) {
           let decisionId: string | undefined;
           if (!index && run === 0) {
             await emptyChat.waitFor();
+            const received = page.waitForResponse(async (response) => response.url().includes("/api/bootstrap") && (await response.text().catch(() => "")).includes(decisionTitle));
             decisionId = runtime.cards.create({ mate: "firstmate", title: decisionTitle, body: "Choose a pilot group.", state: "held", holder: "captain", cardUi: { summary: "Choose a pilot group.", uiState: {} } }).id;
-            await emptyChat.waitFor({ state: "visible" });
+            await received;
+            await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+            if (!(await emptyChat.isVisible())) throw Error("An incoming decision that no reply embeds appeared in the chat.");
             if (!(await stop.isVisible())) throw Error("An incoming decision stopped the recording in the same chat.");
           }
           if (run === 0) {

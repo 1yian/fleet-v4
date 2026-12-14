@@ -673,7 +673,8 @@ try {
   await page.fill('textarea[aria-label="Send decision to First Mate"]', pinNote);
   await page.clickText('main button[aria-label="Send message"]', "");
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${pinCard.id} `) && text.includes(pinComment) && text.endsWith(pinNote)), "First Mate receives the pins with the detail composer reply");
-  assert.equal((fixture.runtime.cards.listEntries(pinCard.id).find((entry) => entry.kind === "decision")?.meta?.annotations as unknown[] | undefined)?.length, 1, "A pin added in the Inbox survives into the detail composer decision");
+  assert.equal((fixture.runtime.cards.listEntries(pinCard.id).find((entry) => entry.by === "captain" && entry.kind === "reply")?.meta?.annotations as unknown[] | undefined)?.length, 1, "A pin added in the Inbox survives into the detail composer feedback");
+  assert.equal(fixture.runtime.cards.get(pinCard.id)?.holder, "captain", "Annotated feedback from the detail composer keeps the card open like the card form");
   const targetCard = fixture.runtime.cards.create({ mate: "firstmate", title: targetTitle, body: "Confirm the target.", state: "held", holder: "captain", cardUi: {
     uiState: { $target: "staging" }, openui: choices([targetLabel], '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], true)])'),
   } });

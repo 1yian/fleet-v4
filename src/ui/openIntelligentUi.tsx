@@ -84,7 +84,8 @@ const programError = (parsed: Parsed): string | null => {
   if (error) return `Invalid OpenUI program: ${error}`;
   if (!(parsed.root ?? parsed.rootExpression)) return "OpenUI program must define a root component (e.g. root = Col([...])).";
   if (parsed.meta.incomplete) return "OpenUI program is incomplete. Close every bracket and finish every statement.";
-  return parsed.meta.unresolved.length ? `OpenUI program uses undefined names: ${parsed.meta.unresolved.join(", ")}.` : null;
+  if (parsed.meta.unresolved.length) return `OpenUI program uses undefined names: ${parsed.meta.unresolved.join(", ")}.`;
+  return evaluatedRoot(parsed, {}) ? null : "OpenUI program renders nothing at first. Make the initial root a component.";
 };
 
 export const isOpenUiProgram = (code: string) => !programError(parseOpenUi(code));

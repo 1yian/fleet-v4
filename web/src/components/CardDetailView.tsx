@@ -228,7 +228,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   const handleSend = useCallback(async (text: string, attachments?: string[], clientId?: string): Promise<void> => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
-    const res = promptId && card ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, submittedCardState(card, decisionDraft.getSnapshot()), clientId) : await api.sendCardMessage(cardId, text, attachments, clientId);
+    const res = promptId && card ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, submittedCardState(card, decisionDraft.getSnapshot()), clientId, pins?.length ? "iterate" : undefined) : await api.sendCardMessage(cardId, text, attachments, clientId);
     if (promptId) clearDecisionDraft(() => ({ pins: undefined, edits: undefined }));
     if (res) setCard(res.card);
     await onRefresh();
