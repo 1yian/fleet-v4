@@ -31,6 +31,10 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
         assert(!systemText.includes("SearchImage"));
         return fauxAssistantMessage(prefix + rest);
       }
+      if (text === "Report then fail") {
+        if (round === 0) return fauxAssistantMessage([fauxText('root = Col([Title("Round two card"), Markdown("Checking before the failure.")])'), fauxToolCall("bash", { command: "printf checked" })], { stopReason: "toolUse" });
+        return fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 Unauthorized" });
+      }
       if (text === "Report with a status check") {
         if (round === 0) return fauxAssistantMessage([fauxText('root = Col([Title("Round one card"), Markdown("Checking status.")])'), fauxToolCall("bash", { command: "printf checked" })], { stopReason: "toolUse" });
         return fauxAssistantMessage('root = Col([Markdown("Status follow-up")])');
@@ -280,6 +284,16 @@ try {
   const statusReply = runtime.getChatHistory("firstmate").findLast((message) => message.role === "assistant" && message.text.includes("Status follow-up"));
   assert(statusReply, "The status reply is stored");
   assert(chatCopyText(statusReply).includes("Round one card") && chatCopyText(statusReply).includes("Status follow-up"), "An OpenUI block that precedes a plain tool call stays in the reply");
+  await send("Report then fail");
+  await page.getByText("Round two card", { exact: true }).waitFor();
+  await page.getByText(/Mate reply not delivered/u).first().waitFor();
+  const failedReply = runtime.getChatHistory("firstmate").findLast((message) => message.text.includes("Mate reply not delivered") && message.turnContent?.length);
+  assert(failedReply, "The failed turn keeps its earlier OpenUI block in the stored row");
+  assert(chatCopyText(failedReply).includes("Round two card") && chatCopyText(failedReply).includes("Mate reply not delivered"), "Copy returns the retained block with the failure notice");
+  const bare = join(home, "extensionless-program");
+  writeFileSync(bare, 'root = Col([Markdown("An extensionless program file.")])');
+  const fromBare = await runtime.executeAxi(token, ["card", "create", "--title", "Extensionless program", "--ask", "--file", bare]);
+  assert.equal(fromBare.exitCode, 0, "A readable program file is validated by content, not by its suffix");
   assert.deepEqual(errors, []);
   console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, video, diff, annotations and the same card across all three surfaces.");
 } catch (error) {

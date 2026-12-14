@@ -88,6 +88,7 @@ export class ChatTurnActivity {
       this.rounds.add(entry.id);
     }
   }
+  get retained() { return this.ordered.length; }
   blocks(tools: ChatToolTrace[], answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
     if (!this.ordered.length && !tools.some((t) => t.actions?.length)) return undefined;
     const out = [...this.ordered];

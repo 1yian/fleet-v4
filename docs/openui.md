@@ -2,7 +2,7 @@
 
 First Mate and lane mates use one OpenUI Lang library for streamed chat and card programs. Ordinary replies are `root = Col([Markdown("...")])`; old plain-text chat still renders as Markdown. Crewmate conversations and reports remain plain text and have no visual authoring commands.
 
-To create a decision, save an `.oui` program like this:
+To create a decision, save an OpenUI program (conventionally with an `.oui` extension; any readable file is accepted and validated) like this:
 
 ```text
 root = Col([Title("Release region", "lg"), Markdown("Staging is ready to verify."), form])

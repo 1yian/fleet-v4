@@ -1124,8 +1124,9 @@ try {
     const commentResponse = await fetch(`${fixture.url}/api/cards/${blockedComment.id}/reply`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Keep a backup on call." }),
     });
-    assert.equal(commentResponse.status, 500, "An ordinary comment must not report successful delivery when saving chat fails");
-    assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === blockedComment.id), "A failed comment never appears in live chat");
+    assert.equal(commentResponse.status, 200, "An ordinary comment is accepted once its durable record is committed");
+    assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === blockedComment.id), "A comment that cannot be saved to chat never appears in live chat");
+    assert(fixture.runtime.cards.pendingCaptainDecisions().some((entry) => entry.cardId === blockedComment.id), "The accepted comment waits in the durable handoff queue");
     assert.equal((await resolveCard(blockedOrdinary.id, { reply: "Pause at midnight", context: { choice: "midnight" } })).status, 200);
     assert.equal(fixture.runtime.cards.get(blockedOrdinary.id)?.holder, "firstmate");
     assert.equal((await resolveCard(blockedSource.id, { reply: "Approve", context: { choice: "approve" } })).status, 200);
@@ -1139,7 +1140,7 @@ try {
       assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === id), "An unsaved bubble never enters live history");
       assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === id), "An unsaved bubble is never broadcast");
     }
-    assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === blockedOrdinary.id), "The oldest unsaved decision reports its failed delivery; newer ones wait behind it");
+    assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === blockedComment.id), "The oldest unsaved reply reports its failed delivery; newer ones wait behind it");
     fixture.runtime.cards.hold(blockedOrdinary.id, "captain", { by: "firstmate", title: "Choose the replacement maintenance question", cardUi: { summary: "Replacement: choose the production freeze window.", uiState: {} } });
     await fixture.close();
     fixture = undefined;
@@ -1333,13 +1334,24 @@ try {
   try {
     assert.equal((await resolveCard(backlogCard.id, { mode: "iterate", reply: backlogText })).status, 200);
     const rejected = await fetch(`${fixture.url}/api/cards/${mateHeldCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: ordinaryText }) });
-    assert.equal(rejected.status, 500, "A reply that cannot queue behind committed feedback is rejected");
-    assert.equal(strandedReplies(mateHeldCard.id).length, 0, "A rejected reply commits no entry and no receipt");
+    assert.equal(rejected.status, 200, "A reply behind committed feedback is accepted into the same durable queue");
+    assert.equal(strandedReplies(mateHeldCard.id).length, 1, "The accepted reply is recorded once");
   } finally { rmdirSync(chatTempPath); }
-  const ordinary = await fetch(`${fixture.url}/api/cards/${mateHeldCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: ordinaryText }) });
-  assert.equal(ordinary.status, 200);
   await waitUntil(() => reachedFirstMate(backlogCard.id, backlogText) && reachedFirstMate(mateHeldCard.id, ordinaryText), "Backlog feedback and the ordinary reply reach First Mate");
   assert(orderIndex(backlogCard.id) < orderIndex(mateHeldCard.id), "An ordinary card reply never overtakes committed feedback");
+
+  const solo = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Solo legend", body: "Waiting on First Mate." });
+  const soloText = "Reply during an outage with nothing queued", soloClient = "0123456789abcdef0123456789abcdef";
+  mkdirSync(chatTempPath);
+  try {
+    const soloResponse = await fetch(`${fixture.url}/api/cards/${solo.id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: soloText, clientId: soloClient }) });
+    assert.equal(soloResponse.status, 200, "A reply with an empty backlog is accepted during a chat outage");
+    const receipt = await (await fetch(`${fixture.url}/api/cards/${solo.id}/messages/receipt/${soloClient}`)).json() as { stored: boolean };
+    assert.equal(receipt.stored, true, "The receipt confirms only a reply that will be delivered");
+    assert(!reachedFirstMate(solo.id, soloText));
+  } finally { rmdirSync(chatTempPath); }
+  await waitUntil(() => reachedFirstMate(solo.id, soloText), "The accepted reply reaches First Mate once chat is writable");
+  assert.equal(strandedReplies(solo.id).length, 1);
 
   const restartCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend after restart", body: "Tighten the legend.", cardUi: { uiState: { legend: "small" } } });
   const restartText = "Tighten the legend after the restart", restartState = { legend: "large" };

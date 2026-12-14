@@ -171,7 +171,6 @@ export class FleetRuntime {
     mkdirSync(this.chatLogDir, { recursive: true });
     this.hostId = deps.configStore.getLocalHost().id;
     this.cards.onCaptainReply = (card, entry, deliver) => this.receiveCaptainCardReply(card, entry, deliver);
-    this.cards.beforeCaptainReply = () => this.requireOrderedHandoff();
     if (existsSync(this.convMapPath)) try { for (const [k, v] of Object.entries(JSON.parse(readFileSync(this.convMapPath, "utf8")) as Record<string, number>)) this.mateConversations.set(k, Number(v) as ConversationId); } catch {}
   }
 
@@ -838,18 +837,10 @@ export class FleetRuntime {
     void this.mateTurns.run(row.mateId, () => this.runMateTurn(row.mateId, row)).catch((error) => this.reportCardReplyError(row, error));
   }
 
-  private requireOrderedHandoff() {
-    this.deliverPendingCardReplies();
-    if (this.harness && !this.stopped && !this.draining && this.cards.pendingCaptainDecisions().length) throw new Error("Earlier captain replies are still waiting to reach First Mate. Try again shortly.");
-  }
-
   private receiveCaptainCardReply(card: Card, entry: Entry, deliver: boolean) {
-    const mateId = "firstmate", id = `captain-${entry.id}`;
     const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title) };
-    const text = this.scrub(entry.text);
-    const row = deliver ? this.appendChatMessage(mateId, { id, mateId, role: "user", text, cardReply, ts: entry.createdAt, awaitingReply: id, attachments: entry.meta?.attachments as Attachment[] | undefined }) : undefined;
-    const answerAnchor = this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, text));
-    if (row) this.queueCardReply(row);
+    const answerAnchor = this.archiveChat("firstmate", "user", cardReplyArchiveText(cardReply, this.scrub(entry.text)));
+    if (deliver) this.deliverPendingCardReplies();
     return answerAnchor;
   }
 
@@ -868,12 +859,12 @@ export class FleetRuntime {
       this.cards.markCaptainDecisionProjected(entry.id);
       return;
     }
-    const iterate = entry.meta?.mode === "iterate";
-    const title = entry.meta!.questionTitle as string;
+    const decision = entry.kind === "decision";
+    const title = this.scrub(String(entry.meta?.questionTitle ?? entry.cardId));
     const row: ChatMessage = {
       id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id,
-      ...(iterate ? {} : { archived: false }),
-      cardReply: iterate ? { id: entry.cardId, title } : { id: entry.cardId, title, kind: cardDecisionKind(entry) },
+      ...(decision ? { archived: false } : {}),
+      cardReply: decision ? { id: entry.cardId, title, kind: cardDecisionKind(entry) } : { id: entry.cardId, title },
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
     if (!this.trySaveCardReply(row)) return false;
@@ -1114,13 +1105,14 @@ export class FleetRuntime {
         const cleanText = acknowledgeCard && settled.status === "done" && !modelText.trim() ? markdownOpenUi("I received your card reply, but couldn't confirm what happened next.")
           : this.asOpenUi(modelText);
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
-        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText });
+        const failure = `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`, retained = activity.retained > 0;
+        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText.trim() ? cleanText : retained ? markdownOpenUi(failure) : "" });
         const yielded = toolsList.some((tool) => tool.name === "yield" && tool.status === "done");
         const silentWake = Boolean(wakeRequest && yielded);
-        const transcript = cleanText.trim() ? cleanText : `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`;
-        const role = cleanText.trim() ? "assistant" : "system";
+        const transcript = cleanText.trim() ? cleanText : failure;
+        const role = cleanText.trim() || retained ? "assistant" : "system";
         const id = fixedId ?? `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
-        const wakeStatus = silentWake ? "quiet" : settled.status !== "done" ? "incomplete" : role === "assistant" ? "delivered" : "incomplete";
+        const wakeStatus = silentWake ? "quiet" : settled.status !== "done" ? "incomplete" : cleanText.trim() ? "delivered" : "incomplete";
         const recordWake = (trace?: Pick<ChatMessage, "startedAt" | "durationMs" | "activity" | "tools">) => {
           const row = wakeRequest && this.getChatHistory(mateId).find((m) => m.id === wakeRequest);
           if (row) this.appendChatMessage(mateId, { ...row, ...trace, fleetWake: { status: wakeStatus } });
@@ -1175,8 +1167,9 @@ export class FleetRuntime {
     } catch (error) {
       if (this.stopped) throw error;
       const tools = [...liveTools.values()].map((t) => (t.status === "running" ? { ...t, status: "error" as const } : t));
-      const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, turnContent = activity.blocks(tools, { text: diagnostic });
-      this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: "system", text: diagnostic, ts: this.nextChatTs(mateId), turnContent, tools, replyTo: this.liveInputs.get(mateId) });
+      const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, retained = activity.retained > 0, turnContent = activity.blocks(tools, { text: retained ? markdownOpenUi(diagnostic) : diagnostic });
+      const failed = this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: retained ? "assistant" : "system", text: diagnostic, ts: this.nextChatTs(mateId), turnContent, tools, replyTo: this.liveInputs.get(mateId) });
+      if (retained) this.archiveChat(mateId, "assistant", chatCopyText(failed, false));
       inbox.reported = true;
       throw error;
     } finally {

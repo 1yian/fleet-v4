@@ -58,7 +58,6 @@ export class CardStore {
   readonly triggers: TriggerStore;
   readonly dbPath: string;
   onCaptainReply?: (card: Card, entry: Entry, deliver: boolean) => number | null | undefined;
-  beforeCaptainReply?: () => void;
   private readonly db: Database;
   private counter = 0;
 
@@ -475,11 +474,11 @@ export class CardStore {
       ? card
       : null;
     const targetMate = captainCard && captainCard.holder !== "worker" ? captainCard.holder : null;
-    if (targetMate) this.beforeCaptainReply?.();
+    const meta = targetMate ? { ...input.meta, questionTitle: card!.title } : input.meta ?? null;
     const now = Date.now(), id = `e-${now.toString(36)}-${randomUUID().slice(0, 6)}`;
-    this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, repeat_question_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, input.meta ? JSON.stringify(input.meta) : null, input.repeatQuestion ? JSON.stringify(input.repeatQuestion) : null, now);
+    this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, repeat_question_json, created_at, pending_decision_delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, meta ? JSON.stringify(meta) : null, input.repeatQuestion ? JSON.stringify(input.repeatQuestion) : null, now, targetMate ? 1 : null);
     this.db.query("UPDATE cards SET updated_at = MAX(?, updated_at + 1) WHERE id = ?").run(now, cardId);
-    let entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta: input.meta ?? null, createdAt: now };
+    let entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta, createdAt: now };
     const autoWake = captainCard && targetMate && targetMate !== "firstmate"
       ? { mate: targetMate, note: `${captainCard.id} ${captainCard.title} - captain ${entry.kind}: ${entry.text.slice(0, 200)}`, terminal: true }
       : wake ?? undefined;
