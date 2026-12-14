@@ -286,7 +286,7 @@ try {
         const preTool = [...document.querySelectorAll('main span')].filter(el => el.textContent?.includes(${JSON.stringify(opts.gate2)})).at(-1);
         const steer = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.steerPrompt)}));
         const postTool = [...document.querySelectorAll('main span')].filter(el => el.textContent?.includes(${JSON.stringify(opts.postToolMarker)})).at(-1);
-        const reply = [...document.querySelectorAll('main .fleet-prose')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.finalReply)}));
+        const reply = [...document.querySelectorAll('main [data-fleet-openui]')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.finalReply)}));
         return {
           promptTop: prompt.getBoundingClientRect().top,
           preChipTop: preChip.getBoundingClientRect().top,
@@ -370,9 +370,9 @@ try {
   await page.waitForText("Drafted the release notes after the audit.");
   const verifyFollowUpOrder = async (stage: string) => {
     const pos = await page!.eval<{ firstReplyTop: number; followUpTop: number; secondReplyTop: number }>(`(() => {
-      const r1 = [...document.querySelectorAll('main .fleet-prose')].findLast(el => el.textContent?.includes('Release audit finished without steer.'));
+      const r1 = [...document.querySelectorAll('main [data-fleet-openui]')].findLast(el => el.textContent?.includes('Release audit finished without steer.'));
       const fu = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes('Then draft the release notes'));
-      const r2 = [...document.querySelectorAll('main .fleet-prose')].findLast(el => el.textContent?.includes('Drafted the release notes after the audit.'));
+      const r2 = [...document.querySelectorAll('main [data-fleet-openui]')].findLast(el => el.textContent?.includes('Drafted the release notes after the audit.'));
       return { firstReplyTop: r1.getBoundingClientRect().top, followUpTop: fu.getBoundingClientRect().top, secondReplyTop: r2.getBoundingClientRect().top };
     })()`);
     assert(pos.firstReplyTop < pos.followUpTop, `followUp (${stage}): first reply must precede follow-up message`);

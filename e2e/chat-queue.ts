@@ -75,7 +75,7 @@ try {
         const pendingCount = `([...document.querySelectorAll('main small')].filter(el => el.textContent.includes(${JSON.stringify(pendingLabel)})).length)`;
         const reply = "Status checked: API, iOS, Android.";
         const timeline = `(() => {
-          const rows = Array.from(document.querySelectorAll('main .fleet-user-message, main .fleet-prose'), el => el.textContent.trim());
+          const rows = Array.from(document.querySelectorAll('main .fleet-user-message, main [data-fleet-openui]'), el => el.textContent.trim());
           const start = rows.indexOf(${JSON.stringify(first)});
           return start < 0 ? [] : rows.slice(start);
         })()`;
