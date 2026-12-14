@@ -437,14 +437,17 @@ export function ChatView(p: ChatProps) {
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
   const [starterError, setStarterError] = useState<string>();
+  const unconfirmed = useRef<{ key: string; clientId: string }>(undefined);
   const submit = useCallback<SubmitChat>(async (text, attachments) => {
-    const clientId = newChatClientId(), started = performance.now();
+    const key = `${text}\u0000${attachments?.map((file) => file.id).join(",") ?? ""}`, clientId = unconfirmed.current?.key === key ? unconfirmed.current.clientId : newChatClientId(), started = performance.now();
     const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts: Date.now() } as const;
     if (attachments?.length && p.streamKey) sentFiles.current.set(clientId, attachments);
     setOptimistic((prev) => [...prev, { message, thinkingSince: started }]);
     try {
       await p.onSend(text, attachments?.map((file) => file.id), clientId);
+      unconfirmed.current = undefined;
     } catch (error) {
+      unconfirmed.current = error instanceof UnconfirmedChatSend ? { key, clientId } : undefined;
       sentFiles.current.delete(clientId);
       setOptimistic((prev) => prev.filter((send) => send.message.clientId !== clientId));
       throw error;

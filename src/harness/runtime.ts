@@ -847,6 +847,15 @@ export class FleetRuntime {
     return answerAnchor;
   }
 
+  private deliverPendingCardReplies() {
+    if (this.draining || this.stopped || !this.harness) return;
+    for (const entry of this.cards.pendingCaptainDecisions()) {
+      const row = this.projectCaptainDecision(entry);
+      if (row === false) return;
+      if (row) this.queueCardReply(row);
+    }
+  }
+
   private projectCaptainDecision(entry: Entry) {
     const mateId = "firstmate", id = `captain-${entry.id}`;
     if (this.getChatHistory(mateId).some((message) => message.id === id)) {
@@ -861,7 +870,7 @@ export class FleetRuntime {
       cardReply: iterate ? { id: entry.cardId, title } : { id: entry.cardId, title, kind: cardDecisionKind(entry) },
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
-    if (!this.trySaveCardReply(row)) return;
+    if (!this.trySaveCardReply(row)) return false;
     this.cards.markCaptainDecisionProjected(entry.id);
     return row;
   }
@@ -1580,15 +1589,11 @@ export class FleetRuntime {
   resolveCaptainCard(cardId: string, input: CardAnswerInput, secretSaved = false): Card | null {
     const card = this.cards.get(cardId);
     if (!card) return card;
-    const cardUi = this.requireDecisionPrompt(card, input.promptId);
-    const receipt = input.clientId ? this.cardChatReceipt(cardId, input.clientId) : undefined;
-    if (receipt) {
-      if (!this.draining && !this.stopped && this.harness && this.cards.pendingCaptainDecisions().some((entry) => entry.id === receipt.id)) {
-        const row = this.projectCaptainDecision(receipt);
-        if (row) this.queueCardReply(row);
-      }
+    if (input.clientId && this.cardChatReceipt(cardId, input.clientId)) {
+      this.deliverPendingCardReplies();
       return card;
     }
+    const cardUi = this.requireDecisionPrompt(card, input.promptId);
     const mode = !secretSaved && activeSecretInput(cardUi) ? "iterate" : input.mode;
     const manual = manualSecretCard(cardUi);
     const attachments = resolveAttachments(input.attachments);
@@ -1601,23 +1606,17 @@ export class FleetRuntime {
     if (mode === "iterate") {
       if (input.uiState && Object.keys(input.uiState).length) this.cards.updateUiState(cardId, input.uiState);
       const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summary}`);
-      const entry = this.cards.recordCaptainFeedback(cardId, { text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId } });
-      if (!this.draining && !this.stopped && this.harness) {
-        const row = this.projectCaptainDecision(entry);
-        if (row) this.queueCardReply(row);
-      }
+      this.cards.recordCaptainFeedback(cardId, { text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId } });
+      this.deliverPendingCardReplies();
       return this.cards.get(cardId);
     }
     const repeatQuestion = manual ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, { ...cardUi, uiState }, this.cards.repeatTargets(card.id));
-    const entry = this.cards.recordCaptainDecision(card, {
+    this.cards.recordCaptainDecision(card, {
       text: summary,
       meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), context: input.context, annotations, decisionKind: "decided", chatClientId: input.clientId, ...(manual ? { todo: true } : {}) },
       repeatQuestion,
     }, uiState, this.scrub((cardUi.openui && openUiText(cardUi.openui, uiState)) || cardUi.summary || card.body), secretSaved);
-    if (!this.draining && !this.stopped && this.harness) {
-      const row = this.projectCaptainDecision(entry);
-      if (row) this.queueCardReply(row);
-    }
+    this.deliverPendingCardReplies();
     return this.cards.get(card.id);
   }
 
@@ -1719,10 +1718,7 @@ export class FleetRuntime {
     this.cards.resurfaceExpiredSnoozes();
     if (!this.draining && this.harness && Date.now() >= this.nextPendingProjection) {
       this.nextPendingProjection = Date.now() + 2_000;
-      for (const entry of this.cards.pendingCaptainDecisions()) {
-        const row = this.projectCaptainDecision(entry);
-        if (row) this.queueCardReply(row);
-      }
+      this.deliverPendingCardReplies();
     }
     if (!this.draining) {
       const mates = new Set(["firstmate", ...this.configStore.get().lanes.map((l) => l.id)]);

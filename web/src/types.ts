@@ -27,4 +27,4 @@ export interface BootstrapPayload {
   scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; voiceRevision: number; diagnostics: DiagnosticsReport; recentEvents: LiveBusEvent[];
 }
 
-export interface CaptainAnswer { promptId?: string; context?: unknown; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; annotations?: VisualAnnotation[]; mode?: "iterate" | "resolve"; }
+export interface CaptainAnswer { promptId?: string; clientId?: string; context?: unknown; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; annotations?: VisualAnnotation[]; mode?: "iterate" | "resolve"; }

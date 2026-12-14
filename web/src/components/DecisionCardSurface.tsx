@@ -1,7 +1,7 @@
-import { useContext, useEffect, useId, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, Paperclip } from "lucide-react";
 import { FleetOpenUiHost, markdownOpenUi, openUiDeclaredState } from "../../../src/ui/openIntelligentUi.tsx";
-import { api } from "../api.ts";
+import { api, newChatClientId, UnconfirmedChatSend } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { formEditValues, nextFormEditId, retireSupersededDrafts, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
@@ -12,7 +12,7 @@ import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { usePresence } from "./ui.tsx";
 
 interface Props {
-  card: Card; embedded?: boolean; resolved?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
+  card: Card; embedded?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   onOpenCard?: (cardId: string) => void;
@@ -38,13 +38,13 @@ export function DecisionCardSurface(props: Props) {
   return <CardPrompt key={decisionDraftKey(props.card.id, props.card.cardUi?.promptId)} {...props} />;
 }
 
-function CardPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy }: Props) {
+function CardPrompt({ card, embedded, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy }: Props) {
   const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId();
   const composer = useComposerDraft(draftKey), { draft } = composer;
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false), [error, setError] = useState<string>();
   const snoozePresence = usePresence(showSnooze, 150);
-  const held = !resolved && card.state === "held" && card.holder === "captain", snoozed = cardStatus(card) === "snoozed";
+  const held = card.state === "held" && card.holder === "captain", snoozed = cardStatus(card) === "snoozed";
   useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
   useEffect(() => { if (hidden || snoozed) setShowSnooze(false); }, [hidden, snoozed]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
@@ -58,13 +58,22 @@ function CardPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze,
       return { edits: Object.keys(remaining).length ? remaining : undefined, ...(saved?.cardUi && saved.cardUi.promptId === promptId && saved.updatedAt >= (d.saved?.at ?? 0) ? { saved: { state: saved.cardUi.uiState, at: saved.updatedAt } } : {}) };
     }), () => {});
   };
+  const unconfirmed = useRef<{ key: string; clientId: string }>(undefined);
   const send = async ({ message, context, annotations, uiState: submitted = {} }: Pick<OpenUiReply, "message" | "annotations"> & Partial<Pick<OpenUiReply, "context" | "uiState">>, iterate = false) => {
     const current = composer.getSnapshot();
     if (!held) throw new Error("This decision prompt is no longer active. Reload the card.");
     if (busy || current.uploading) throw new Error("Wait for the current send or upload to finish.");
     setBusy(true); setError(undefined);
     try {
-      await onResolve(card.id, { promptId, mode: iterate ? "iterate" : "resolve", reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: { ...formEditValues(current.edits), ...submitted }, annotations, attachments: current.files?.map((file) => file.id) });
+      const payload = { promptId, mode: iterate ? "iterate" as const : "resolve" as const, reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: { ...formEditValues(current.edits), ...submitted }, annotations, attachments: current.files?.map((file) => file.id) };
+      const key = JSON.stringify(payload), clientId = unconfirmed.current?.key === key ? unconfirmed.current.clientId : newChatClientId();
+      try {
+        await onResolve(card.id, { ...payload, clientId });
+      } catch (error) {
+        unconfirmed.current = error instanceof UnconfirmedChatSend ? { key, clientId } : undefined;
+        throw error;
+      }
+      unconfirmed.current = undefined;
       composer.patch(() => ({ text: "", files: [], pins: undefined }));
     } finally { setBusy(false); }
   };

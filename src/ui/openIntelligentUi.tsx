@@ -113,7 +113,7 @@ const secretControls = (parsed: Parsed) => {
 };
 
 const secretTarget = ({ scope, name }: Record<string, unknown>) =>
-  typeof scope === "string" && typeof name === "string" && scope !== "" && scope === scope.trim() && SECRET_NAME_RE.test(name) ? { scope, name } : null;
+  typeof scope === "string" && typeof name === "string" && scope !== "" && scope === scope.trim() && scope !== "." && scope !== ".." && !/[/\\]/u.test(scope) && SECRET_NAME_RE.test(name) ? { scope, name } : null;
 
 export const openUiSecrets = (code: string | undefined, type: SecretType): { scope: string; name: string }[] =>
   (code ? secretControls(parseOpenUi(code)) : []).flatMap((control) => {

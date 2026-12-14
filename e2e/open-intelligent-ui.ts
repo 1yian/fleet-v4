@@ -184,6 +184,8 @@ try {
     ["a conditional secret input", '$s = true\nroot = $s ? SecretInput("global", "A_KEY", "A") : Title("Waiting")'],
     ["a conditional secret link", 'root = Col([$s ? SecretLink("global", "A_LINK", "A") : Title("Waiting")])\n$s = true'],
     ["an empty scope", 'root = Col([SecretInput("", "A_KEY", "A")])'],
+    ["a dot-segment scope", 'root = Col([SecretInput("..", "A_KEY", "A")])'],
+    ["a scope with a path separator", 'root = Col([SecretLink("a/b", "A_LINK", "A")])'],
     ["an invalid name", 'root = Col([SecretLink("global", "bad name", "A")])'],
     ["an unfinished program", 'root = Col([Title("Ready")'],
     ["an undefined name", 'root = Col([Title("Ready"), missing])'],

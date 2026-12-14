@@ -715,15 +715,23 @@ try {
   await page.clickText('main button[aria-label="Send message"]', "");
   await waitUntil(() => deliveredState(frozenCard.id, "staging"), "The detail composer records the state the captain saw, not a newer value from another tab");
   await page.eval("window.fetch = window.nativeFetch");
-  const lostTitle = "Confirm the lost response target", lostLabel = "Confirm lost response";
-  const lostCard = fixture.runtime.cards.create({ mate: "firstmate", title: lostTitle, body: "Confirm the lost response target.", state: "held", holder: "captain", cardUi: { uiState: {}, openui: choices([lostLabel]) } });
+  const lostTitle = "Paste the lost-response token", lostText = "The link expired, can you resend?";
+  const lostCard = fixture.runtime.cards.create({ mate: "firstmate", title: lostTitle, body: "Paste the token.", state: "held", holder: "captain", cardUi: { uiState: {}, openui: 'root = Col([Markdown("Paste the token."), SecretInput("global", "LOST_KEY", "Token")])' } });
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", lostTitle);
-  await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; let lost = false; window.fetch = async (url, init) => { const res = await send(url, init); if (!lost && String(url).endsWith("/resolve") && init?.method === "POST") { lost = true; throw new TypeError("response lost"); } return res; }; })()`);
-  await page.clickText("main article button", lostLabel);
-  await page.waitFor(`!Array.from(document.querySelectorAll('main article h3')).some((h) => h.textContent === ${JSON.stringify(lostTitle)})`, "the card leaves the Inbox after the receipt confirms the lost response");
+  await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; window.fetchLog = []; let lost = false; window.fetch = async (url, init) => { const target = String(url); window.fetchLog.push({ method: init?.method ?? "GET", target, body: init?.body ? String(init.body) : "" }); const res = await send(url, init); if (!lost && target.endsWith("/resolve") && init?.method === "POST") { lost = true; throw new TypeError("response lost"); } return res; }; })()`);
+  await page.fill('[aria-label="Decision reply"]', lostText);
+  await page.clickText("main article button[type=submit]", "Send");
+  await page.waitFor(`document.querySelector('[aria-label="Decision reply"]')?.value === ""`, "A confirmed receipt clears the submitted draft");
+  const fetchLog = await page.eval<{ method: string; target: string; body: string }[]>("window.fetchLog");
   await page.eval("window.fetch = window.nativeFetch");
-  assert.equal(fixture.runtime.cards.listEntries(lostCard.id).filter((e) => e.kind === "decision").length, 1, "A lost response is confirmed by receipt instead of submitting the decision twice");
+  const posts = fetchLog.filter((entry) => entry.method === "POST" && entry.target.endsWith(`/api/cards/${lostCard.id}/resolve`));
+  assert.equal(posts.length, 1, "The browser submits once and confirms the lost response by receipt instead of posting again");
+  const lostClient = (JSON.parse(posts[0]!.body) as { clientId: string }).clientId;
+  assert.match(lostClient, /^[0-9a-f]{32}$/u);
+  assert(fetchLog.some((entry) => entry.method === "GET" && entry.target.endsWith(`/api/cards/${lostCard.id}/messages/receipt/${lostClient}`)), "The receipt check uses the exact submitted client ID");
+  assert.equal(fixture.runtime.cards.listEntries(lostCard.id).filter((e) => e.by === "captain" && e.kind === "reply" && e.meta?.chatClientId === lostClient).length, 1, "The lost response leaves exactly one recorded reply");
+  assert.equal(fixture.runtime.cards.get(lostCard.id)?.holder, "captain", "Secret help feedback keeps the card open");
   const failTitle = "Confirm the failover target", failLabel = "Confirm failover";
   const failCard = fixture.runtime.cards.create({ mate: "firstmate", title: failTitle, body: "Confirm the failover target.", state: "held", holder: "captain", cardUi: targetUi(failLabel) });
   await openDetail(failTitle, failLabel);
@@ -1112,8 +1120,8 @@ try {
     for (const id of [blockedOrdinary.id, blockedSource.id]) {
       assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === id), "An unsaved bubble never enters live history");
       assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === id), "An unsaved bubble is never broadcast");
-      assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === id));
     }
+    assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === blockedOrdinary.id), "The oldest unsaved decision reports its failed delivery; newer ones wait behind it");
     fixture.runtime.cards.hold(blockedOrdinary.id, "captain", { by: "firstmate", title: "Choose the replacement maintenance question", cardUi: { summary: "Replacement: choose the production freeze window.", uiState: {} } });
     await fixture.close();
     fixture = undefined;
@@ -1277,6 +1285,18 @@ try {
   await waitUntil(() => reachedFirstMate(strandedCard.id, strandedText), "Committed feedback is handed to First Mate once chat is writable again, without another submit");
   assert.equal(strandedReplies(strandedCard.id).length, 1, "The retried feedback is still recorded once");
   assert.equal(fixture.runtime.cards.get(strandedCard.id)?.holder, "captain");
+
+  const orderFirst = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Change the target first", body: "Revise the target.", cardUi: { uiState: {} } });
+  const orderSecond = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Approve the target second", body: "Approve the target.", cardUi: { uiState: {} } });
+  const orderFeedback = "Change the target to staging", orderDecision = "Approve the target now";
+  mkdirSync(chatTempPath);
+  try {
+    assert.equal((await resolveCard(orderFirst.id, { mode: "iterate", reply: orderFeedback })).status, 200);
+  } finally { rmdirSync(chatTempPath); }
+  assert.equal((await resolveCard(orderSecond.id, { reply: orderDecision })).status, 200);
+  await waitUntil(() => reachedFirstMate(orderFirst.id, orderFeedback) && reachedFirstMate(orderSecond.id, orderDecision), "Both card replies reach First Mate");
+  const orderIndex = (cardId: string) => modelRequests.findIndex((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardId} `));
+  assert(orderIndex(orderFirst.id) < orderIndex(orderSecond.id), "Older committed feedback reaches First Mate before a newer decision");
 
   const restartCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend after restart", body: "Tighten the legend.", cardUi: { uiState: { legend: "small" } } });
   const restartText = "Tighten the legend after the restart", restartState = { legend: "large" };
