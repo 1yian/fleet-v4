@@ -1,9 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { SECRET_NAME_RE } from "./secretName.ts";
 
 export interface SecretMeta { readonly scope: string; readonly name: string; readonly masked: string; readonly updatedAt: number; }
 type SecretVault = Record<string, Record<string, { readonly value: string; readonly updatedAt: number }>>;
-export const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u;
 const maskSecret = (v: string) => (v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
 const isGroqKey = (value: unknown): value is string => typeof value === "string" && value.length <= 512 && /^gsk_[A-Za-z0-9._~+/-]+=*$/u.test(value);
 

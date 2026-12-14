@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
+import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import { markdownOpenUi } from "../src/ui/openIntelligentUi.tsx";
 import { findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
@@ -30,6 +31,7 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
         assert(!systemText.includes("SearchImage"));
         return fauxAssistantMessage(prefix + rest);
       }
+      if (text === "Show the conditional") return fauxAssistantMessage('$show = true\nroot = $show ? Title("Conditional ready") : Title("Conditional waiting")');
       if (text === "Show the release review") return fauxAssistantMessage(`root = Col([Markdown("Here is the live release review."), CardEmbed(${JSON.stringify(cardId)})])`);
       if (text.startsWith("Use this reviewer count") || text.startsWith("Captain message from card ")) {
         seen.push(text);
@@ -175,6 +177,18 @@ try {
   assert.equal(secretPrompt, secretCard.cardUi?.promptId, "A summary edit on an authored card keeps the prompt and the captain's draft");
   const runtimeChoice = await runtime.executeAxi(token, ["card", "create", "--title", "Runtime choice", "--ask", "--openui", '$show = true\nroot = $show ? Title("Ready") : Title("Waiting")']);
   assert.equal(runtimeChoice.exitCode, 0, "A runtime root choice is a valid program");
+  for (const [label, program] of [
+    ["a conditional secret input", '$s = true\nroot = $s ? SecretInput("global", "A_KEY", "A") : Title("Waiting")'],
+    ["a conditional secret link", 'root = Col([$s ? SecretLink("global", "A_LINK", "A") : Title("Waiting")])\n$s = true'],
+    ["an empty scope", 'root = Col([SecretInput("", "A_KEY", "A")])'],
+    ["an invalid name", 'root = Col([SecretLink("global", "bad name", "A")])'],
+    ["an unfinished program", 'root = Col([Title("Ready")'],
+    ["an undefined name", 'root = Col([Title("Ready"), missing])'],
+  ] as const) {
+    const rejected = await runtime.executeAxi(token, ["card", "create", "--title", "Rejected program", "--ask", "--openui", program]);
+    assert.notEqual(rejected.exitCode, 0, `A card cannot contain ${label}`);
+  }
+  assert(!runtime.cards.list().some((c) => c.title === "Rejected program"));
   const sameOrigin = { "Content-Type": "application/json", Origin: url };
   const postSecret = (id: string, promptId: string | undefined, scope: string, name: string, value: string) => fetch(`${url}/api/cards/${id}/secrets/${scope}/${name}`, { method: "POST", headers: sameOrigin, body: JSON.stringify({ promptId, value }) });
   assert.equal((await postSecret(secretCard.id, "stale-prompt", "global", "DEMO_INPUT", "x")).status, 400, "A stale prompt cannot write the vault");
@@ -201,6 +215,12 @@ try {
   assert.equal(runtime.secretStore.get("global", "DEMO_INPUT"), "fixture-value-never-in-chat");
   assert.deepEqual(runtime.cards.listPriorCaptainDecisions({ cardId: secretCard.id, prUrl: null, branch: null }), [], "Saving a secret never becomes a repeatable decision");
   assert(!JSON.stringify(runtime.getChatHistory("firstmate")).includes("fixture-value-never-in-chat"));
+  await page.goto(url);
+  await send("Show the conditional");
+  await page.getByText("Conditional ready", { exact: true }).waitFor();
+  const conditional = runtime.getChatHistory("firstmate").findLast((message) => message.role === "assistant" && message.text.includes("Conditional ready"));
+  assert(conditional, "The conditional reply is stored");
+  assert.equal(chatCopyText(conditional), "Conditional ready", "Copy returns the evaluated visible text, not the source program");
   assert.deepEqual(errors, []);
   console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, video, diff, annotations and the same card across all three surfaces.");
 } catch (error) {

@@ -705,6 +705,15 @@ try {
     };
   })()`);
   const deliveredState = (cardId: string, state: string) => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardId} `) && text.includes(`Interactive state: {"$target":"${state}"}`));
+  const frozenTitle = "Confirm the lagging target", frozenLabel = "Confirm lagging";
+  const frozenCard = fixture.runtime.cards.create({ mate: "firstmate", title: frozenTitle, body: "Confirm the lagging target.", state: "held", holder: "captain", cardUi: targetUi(frozenLabel) });
+  await openDetail(frozenTitle, frozenLabel);
+  await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; window.fetch = (url, init) => /\\/api\\/(bootstrap|cards\\/[^/]+\\/summary)/.test(String(url)) ? new Promise(() => {}) : send(url, init); })()`);
+  assert.equal((await patchForm(frozenCard.id, { $target: "production" }, frozenCard.cardUi?.promptId)).status, 200);
+  await page.fill('textarea[aria-label="Send decision to First Mate"]', "Go with what I see");
+  await page.clickText('main button[aria-label="Send message"]', "");
+  await waitUntil(() => deliveredState(frozenCard.id, "staging"), "The detail composer records the state the captain saw, not a newer value from another tab");
+  await page.eval("window.fetch = window.nativeFetch");
   const failTitle = "Confirm the failover target", failLabel = "Confirm failover";
   const failCard = fixture.runtime.cards.create({ mate: "firstmate", title: failTitle, body: "Confirm the failover target.", state: "held", holder: "captain", cardUi: targetUi(failLabel) });
   await openDetail(failTitle, failLabel);

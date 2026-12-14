@@ -1,9 +1,10 @@
 import { useContext, createContext, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { library, additionalRules, examples } from "@openuidev/intelligent-ui-library";
-import { createParser, generateSystemPrompt, type ElementNode } from "@openuidev/lang-core";
+import { createParser, evaluateRoot, generateSystemPrompt, type ElementNode, type EvalContext } from "@openuidev/lang-core";
 import { defineComponent } from "@openuidev/react-lang";
 import { z } from "zod/v4";
+import { SECRET_NAME_RE } from "../security/secretName.ts";
 import { actions } from "./actions.ts";
 import { exampleShoppingList } from "./promptExamples.ts";
 
@@ -73,41 +74,77 @@ export const fleetOpenUiLibrary = library.extend({
   actions: { add: actions },
 });
 
-const parser = createParser(fleetOpenUiLibrary.toJSONSchema());
+const schema = fleetOpenUiLibrary.toJSONSchema();
+const parser = createParser(schema);
 export const parseOpenUi = (code: string) => parser.parse(code.trim());
-const hasRoot = ({ root, rootExpression }: ReturnType<typeof parseOpenUi>) => !!(root ?? rootExpression);
-export const isOpenUiProgram = (code: string) => hasRoot(parseOpenUi(code));
+type Parsed = ReturnType<typeof parseOpenUi>;
+
+const programError = (parsed: Parsed): string | null => {
+  const error = parsed.meta.errors[0]?.message;
+  if (error) return `Invalid OpenUI program: ${error}`;
+  if (!(parsed.root ?? parsed.rootExpression)) return "OpenUI program must define a root component (e.g. root = Col([...])).";
+  if (parsed.meta.incomplete) return "OpenUI program is incomplete. Close every bracket and finish every statement.";
+  return parsed.meta.unresolved.length ? `OpenUI program uses undefined names: ${parsed.meta.unresolved.join(", ")}.` : null;
+};
+
+export const isOpenUiProgram = (code: string) => !programError(parseOpenUi(code));
 export const openUiDeclaredState = (code: string): Record<string, unknown> => parseOpenUi(code).stateDeclarations ?? {};
 export const markdownOpenUi = (text: string) => `root = Col([Markdown(${JSON.stringify(text)})])`;
 
-const secretElements = (code: string | undefined, typeName: "SecretInput" | "SecretLink") => {
-  const found: Record<string, unknown>[] = [];
+const SECRET_TYPES = ["SecretInput", "SecretLink"] as const;
+type SecretType = typeof SECRET_TYPES[number];
+const secretType = (value: unknown): value is SecretType => SECRET_TYPES.includes(value as SecretType);
+
+const secretControls = (parsed: Parsed) => {
+  const found: { type: SecretType; props: Record<string, unknown>; fixed: boolean }[] = [];
+  const seen = new Set<object>();
   const visit = (value: unknown) => {
-    if (Array.isArray(value)) value.forEach(visit);
-    else if (value && typeof value === "object" && (value as ElementNode).type === "element") {
-      const { props, typeName: type } = value as ElementNode;
-      if (type === typeName) found.push(props);
-      Object.values(props).forEach(visit);
-    }
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    const node = value as Record<string, unknown>;
+    if (node["type"] === "element" && secretType(node["typeName"])) found.push({ type: node["typeName"], props: node["props"] as Record<string, unknown>, fixed: true });
+    else if (node["k"] === "Comp" && secretType(node["name"])) found.push({ type: node["name"], props: (node["mappedProps"] ?? {}) as Record<string, unknown>, fixed: false });
+    Object.values(node).forEach(visit);
   };
-  if (code) visit(parseOpenUi(code).root);
+  visit(parsed.root);
+  visit(parsed.rootExpression);
   return found;
 };
 
-export const openUiSecrets = (code: string | undefined, typeName: "SecretInput" | "SecretLink"): { scope: string; name: string }[] =>
-  secretElements(code, typeName).flatMap(({ scope, name }) => typeof scope === "string" && typeof name === "string" ? [{ scope, name }] : []);
+const secretTarget = ({ scope, name }: Record<string, unknown>) =>
+  typeof scope === "string" && typeof name === "string" && scope !== "" && scope === scope.trim() && SECRET_NAME_RE.test(name) ? { scope, name } : null;
+
+export const openUiSecrets = (code: string | undefined, type: SecretType): { scope: string; name: string }[] =>
+  (code ? secretControls(parseOpenUi(code)) : []).flatMap((control) => {
+    const target = control.type === type && control.fixed ? secretTarget(control.props) : null;
+    return target ? [target] : [];
+  });
 
 export function validateOpenUi(code: string): string | null {
   const parsed = parseOpenUi(code);
-  const error = parsed.meta.errors[0]?.message;
-  if (error) return `Invalid OpenUI program: ${error}`;
-  if (!hasRoot(parsed)) return "OpenUI program must define a root component (e.g. root = Col([...])).";
-  const inputs = secretElements(code, "SecretInput");
-  if (inputs.length > 1) return "A card may contain one SecretInput. Create one card per secret.";
-  return inputs.length && openUiSecrets(code, "SecretInput").length !== 1 ? "SecretInput scope and name must be literal strings." : null;
+  const error = programError(parsed);
+  if (error) return error;
+  const controls = secretControls(parsed);
+  if (controls.some((control) => !control.fixed)) return "SecretInput and SecretLink cannot be conditional or computed. Place them directly in the card.";
+  const invalid = controls.find((control) => !secretTarget(control.props));
+  if (invalid) return `${invalid.type} needs a literal non-empty scope and a valid secret name (letters, digits and underscores).`;
+  return controls.filter((control) => control.type === "SecretInput").length > 1 ? "A card may contain one SecretInput. Create one card per secret." : null;
 }
 
-export function openUiText(code: string): string {
+const evaluatedRoot = (parsed: Parsed, state: Record<string, unknown>): ElementNode | null => {
+  const values = { ...parsed.stateDeclarations, ...state };
+  const functions = Object.fromEntries(Object.entries(schema.functions ?? {}).flatMap(([name, spec]) => {
+    const fn = fleetOpenUiLibrary.functions?.[name]?.fn;
+    return fn ? [[name, { ...spec, fn }]] : [];
+  }));
+  try {
+    return evaluateRoot(parsed, { ctx: { getState: (name: string) => values[name], resolveRef: () => undefined, functions, actions: schema.actions }, library: fleetOpenUiLibrary, store: null } as unknown as EvalContext);
+  } catch {
+    return parsed.root;
+  }
+};
+
+export function openUiText(code: string, state: Record<string, unknown> = {}): string {
   const parts: string[] = [];
   const collect = (value: unknown) => {
     if (typeof value === "string" || typeof value === "number") {
@@ -122,7 +159,7 @@ export function openUiText(code: string): string {
       }
     }
   };
-  collect(parseOpenUi(code).root);
+  collect(evaluatedRoot(parseOpenUi(code), state));
   return parts.join("\n");
 }
 

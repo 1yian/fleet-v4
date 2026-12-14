@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useState } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, Paperclip } from "lucide-react";
-import { FleetOpenUiHost, markdownOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
+import { FleetOpenUiHost, markdownOpenUi, openUiDeclaredState } from "../../../src/ui/openIntelligentUi.tsx";
 import { api } from "../api.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { formEditValues, nextFormEditId, retireSupersededDrafts, useComposerDraft } from "../composerDrafts.ts";
@@ -28,6 +28,10 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
   { label: "Park (no timer)", durationMs: () => null, reason: "Parked indefinitely" },
 ];
 
+type CardDraft = Pick<ReturnType<typeof useComposerDraft>["draft"], "saved" | "edits">;
+export const cardUiState = (card: Card, draft: CardDraft): Record<string, unknown> => ({ ...(draft.saved && draft.saved.at > card.updatedAt ? draft.saved.state : card.cardUi?.uiState), ...formEditValues(draft.edits) });
+export const submittedCardState = (card: Card, draft: CardDraft): Record<string, unknown> => ({ ...(card.cardUi?.openui ? openUiDeclaredState(card.cardUi.openui) : {}), ...cardUiState(card, draft) });
+
 export const decisionDraftKey = (cardId: string, promptId?: string): `card:${string}` => `card:${cardId}:${promptId ?? ""}:decision`;
 
 export function DecisionCardSurface(props: Props) {
@@ -44,7 +48,7 @@ function CardPrompt({ card, embedded, resolved, onResolve, onSnooze, onUnsnooze,
   useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
   useEffect(() => { if (hidden || snoozed) setShowSnooze(false); }, [hidden, snoozed]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
-  const uiState = { ...(draft.saved && draft.saved.at > card.updatedAt ? draft.saved.state : card.cardUi?.uiState), ...formEditValues(draft.edits) };
+  const uiState = cardUiState(card, draft);
   const edit = (patch: Record<string, unknown>) => {
     if (!held) return;
     const id = nextFormEditId();

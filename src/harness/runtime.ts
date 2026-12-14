@@ -1275,7 +1275,7 @@ export class FleetRuntime {
     if (!ui) return null;
     return {
       title: this.scrub(card.title),
-      summary: this.scrub(ui.summary?.trim() || (ui.openui && openUiText(ui.openui)) || ""),
+      summary: this.scrub(ui.summary?.trim() || (ui.openui && openUiText(ui.openui, ui.uiState)) || ""),
       primaryAction: "Open",
       hasVisual: Boolean(ui.openui),
       hasTodo: false,
@@ -1600,7 +1600,7 @@ export class FleetRuntime {
       text: summary,
       meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), context: input.context, annotations, decisionKind: "decided", chatClientId: input.clientId, ...(secretSaved ? { todo: true } : {}) },
       repeatQuestion,
-    }, uiState, this.scrub((cardUi.openui && openUiText(cardUi.openui)) || cardUi.summary || card.body));
+    }, uiState, this.scrub((cardUi.openui && openUiText(cardUi.openui, uiState)) || cardUi.summary || card.body));
     if (!this.draining && !this.stopped && this.harness) {
       const row = this.projectCaptainDecision(entry);
       if (row) this.queueCardReply(row);

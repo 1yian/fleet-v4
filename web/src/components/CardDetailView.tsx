@@ -4,10 +4,10 @@ import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, En
 import type { Attachment } from "../../../src/attachments.ts";
 import { api } from "../api.ts";
 import { publishStream } from "../liveStream.ts";
-import { formEditValues, useComposerDraft } from "../composerDrafts.ts";
+import { useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { ChatView } from "./ChatView.tsx";
-import { DecisionCardSurface, decisionDraftKey } from "./DecisionCardSurface.tsx";
+import { DecisionCardSurface, decisionDraftKey, submittedCardState } from "./DecisionCardSurface.tsx";
 import { OpenUiSurface } from "./OpenUiSurface.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
 
@@ -224,15 +224,15 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   }, [cardId, conversationId, earlier]);
 
   const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
-  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), { pins, edits } = decisionDraft.draft, clearDecisionDraft = decisionDraft.patch;
+  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), { pins } = decisionDraft.draft, clearDecisionDraft = decisionDraft.patch;
   const handleSend = useCallback(async (text: string, attachments?: string[], clientId?: string): Promise<void> => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
-    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, formEditValues(edits), clientId) : await api.sendCardMessage(cardId, text, attachments, clientId);
+    const res = promptId && card ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, submittedCardState(card, decisionDraft.getSnapshot()), clientId) : await api.sendCardMessage(cardId, text, attachments, clientId);
     if (promptId) clearDecisionDraft(() => ({ pins: undefined, edits: undefined }));
     if (res) setCard(res.card);
     await onRefresh();
-  }, [cardId, onRefresh, isCaptainHeld, promptId, pins, edits, clearDecisionDraft]);
+  }, [cardId, card, onRefresh, isCaptainHeld, promptId, pins, decisionDraft.getSnapshot, clearDecisionDraft]);
 
   const handleStop = useCallback(() => {
     void api.stopCard(cardId).then(() => onRefresh()).catch(() => {});
@@ -283,7 +283,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       ),
     });
   }
-  if (isCaptainHeld || !showApprovedPlan || !planMatchesCurrentUi) {
+  if (isCaptainHeld || (card.cardUi?.openui && (!showApprovedPlan || !planMatchesCurrentUi))) {
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   }
 
