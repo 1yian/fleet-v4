@@ -171,6 +171,7 @@ export class FleetRuntime {
     mkdirSync(this.chatLogDir, { recursive: true });
     this.hostId = deps.configStore.getLocalHost().id;
     this.cards.onCaptainReply = (card, entry, deliver) => this.receiveCaptainCardReply(card, entry, deliver);
+    this.cards.beforeCaptainReply = () => this.requireOrderedHandoff();
     if (existsSync(this.convMapPath)) try { for (const [k, v] of Object.entries(JSON.parse(readFileSync(this.convMapPath, "utf8")) as Record<string, number>)) this.mateConversations.set(k, Number(v) as ConversationId); } catch {}
   }
 
@@ -837,11 +838,12 @@ export class FleetRuntime {
     void this.mateTurns.run(row.mateId, () => this.runMateTurn(row.mateId, row)).catch((error) => this.reportCardReplyError(row, error));
   }
 
+  private requireOrderedHandoff() {
+    this.deliverPendingCardReplies();
+    if (this.harness && !this.stopped && !this.draining && this.cards.pendingCaptainDecisions().length) throw new Error("Earlier captain replies are still waiting to reach First Mate. Try again shortly.");
+  }
+
   private receiveCaptainCardReply(card: Card, entry: Entry, deliver: boolean) {
-    if (deliver) {
-      this.deliverPendingCardReplies();
-      if (this.harness && !this.stopped && !this.draining && this.cards.pendingCaptainDecisions().length) throw new Error("Earlier captain replies are still waiting to reach First Mate. Try again shortly.");
-    }
     const mateId = "firstmate", id = `captain-${entry.id}`;
     const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title) };
     const text = this.scrub(entry.text);
@@ -1139,7 +1141,7 @@ export class FleetRuntime {
         const response: ChatMessage = { id, mateId, role, text: silentWake ? "" : transcript, turnContent: silentWake ? undefined : turnContent, ts, model: selectionLabel, replyTo: this.liveInputs.get(mateId), ...trace };
         const msg = silentWake ? response : this.appendChatMessage(mateId, response);
         recordWake(silentWake ? trace : undefined);
-        if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, role === "assistant" ? openUiText(cleanText) || cleanText : transcript, Boolean(wakeRequest));
+        if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, role === "assistant" ? chatCopyText(response, false) || cleanText : transcript, Boolean(wakeRequest));
         if (answerId !== undefined) {
           const u = modelMessage?.usage, prevTokens = this.mateContext.get(mateId)?.tokens ?? 0, tokens = u ? u.input + u.cacheRead + u.cacheWrite : prevTokens;
           this.mateContext.set(mateId, { tokens, lastTurnAt: Date.now() });
@@ -1294,9 +1296,7 @@ export class FleetRuntime {
     return {
       title: this.scrub(card.title),
       summary: this.scrub(ui.summary?.trim() || (ui.openui && openUiText(ui.openui)) || ""),
-      primaryAction: "Open",
       hasVisual: Boolean(ui.openui),
-      hasTodo: false,
     };
   }
 

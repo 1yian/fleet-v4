@@ -19,7 +19,7 @@ const iconButton = "fleet-press inline-flex items-center gap-1 rounded-lg px-2 p
 export function OpenUiSurface({ response, isStreaming, inert, uiState = noState, onStateChange, onReply, title, toolbar = false, hidden, footer, managedState, pins: controlledPins }: {
   response: string; isStreaming?: boolean; inert?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
   onReply?: (reply: OpenUiReply) => Promise<void>; title?: string; toolbar?: boolean | "visual"; hidden?: boolean;
-  footer?: (pins: VisualAnnotation[], clear: () => void, snapshot: () => UiState) => ReactNode;
+  footer?: (pins: VisualAnnotation[], snapshot: () => UiState) => ReactNode;
   managedState?: boolean;
   pins?: { pins: VisualAnnotation[]; onChange: (pins: VisualAnnotation[]) => void };
 }) {
@@ -66,7 +66,7 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
   const [error, setError] = useState<string>();
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
-  const clear = () => { if (!controlledPins) setPins([]); cancelPin(); };
+  const clearSubmitted = (sent: VisualAnnotation[]) => { if (!controlledPins) setPins((current) => current.filter((pin) => !sent.some((submitted) => submitted.id === pin.id))); };
   useEffect(() => {
     if (!expanded || hidden || composer) return;
     const close = (event: KeyboardEvent) => { if (event.key === "Escape") setExpanded(false); };
@@ -78,8 +78,9 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     sending.current = true;
     setBusy(true);
     setError(undefined);
-    void onReply({ message, context, uiState: { ...declared, ...latest.current, ...formState }, annotations: pins })
-      .then(clear, (err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply."))
+    const sent = pins;
+    void onReply({ message, context, uiState: { ...declared, ...latest.current, ...formState }, annotations: sent })
+      .then(() => clearSubmitted(sent), (err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply."))
       .finally(() => { sending.current = false; setBusy(false); });
   };
   const action = (event: ActionEvent) => {
@@ -105,7 +106,7 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     {active && composer}
     {(active || pins.length > 0) && <AnnotationsTray review={review} />}
     {error && <p role="alert" className="text-sm text-[var(--danger)]">{error}</p>}
-    {footer ? footer(pins, clear, () => ({ ...declared, ...latest.current })) : canAnnotate && pins.length > 0 && <button type="button" disabled={busy} className={iconButton} onClick={() => send("")}>Send annotations</button>}
+    {footer ? footer(pins, () => ({ ...declared, ...latest.current })) : canAnnotate && pins.length > 0 && <button type="button" disabled={busy} className={iconButton} onClick={() => send("")}>Send annotations</button>}
   </>;
   if (expanded && !hidden && !frozen) return createPortal(
     <div role="dialog" aria-modal="true" aria-label={title ?? "Expanded OpenUI"} className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-canvas)]">

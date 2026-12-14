@@ -1,4 +1,4 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,12 +24,16 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
       if (text === prefix + rest) { yield prefix; await gate.promise; yield rest; }
       else yield text;
     },
-    scenario(text, _round, { systemText }) {
+    scenario(text, round, { systemText }) {
       if (text === "Build a reviewer counter") {
         assert(systemText.includes("Your ENTIRE response must be valid openui-lang code"));
         assert(systemText.includes("@CopyToClipboard"));
         assert(!systemText.includes("SearchImage"));
         return fauxAssistantMessage(prefix + rest);
+      }
+      if (text === "Report with a status check") {
+        if (round === 0) return fauxAssistantMessage([fauxText('root = Col([Title("Round one card"), Markdown("Checking status.")])'), fauxToolCall("bash", { command: "printf checked" })], { stopReason: "toolUse" });
+        return fauxAssistantMessage('root = Col([Markdown("Status follow-up")])');
       }
       if (text === "Show the conditional") return fauxAssistantMessage('$show = true\nroot = $show ? Title("Conditional ready") : Title("Conditional waiting")');
       if (text === "Show the release review") return fauxAssistantMessage(`root = Col([Markdown("Here is the live release review."), CardEmbed(${JSON.stringify(cardId)})])`);
@@ -270,6 +274,12 @@ try {
   const conditional = runtime.getChatHistory("firstmate").findLast((message) => message.role === "assistant" && message.text.includes("Conditional ready"));
   assert(conditional, "The conditional reply is stored");
   assert.equal(chatCopyText(conditional), "Conditional ready", "Copy returns the evaluated visible text, not the source program");
+  await send("Report with a status check");
+  await page.getByText("Round one card", { exact: true }).waitFor();
+  await page.getByText("Status follow-up", { exact: true }).waitFor();
+  const statusReply = runtime.getChatHistory("firstmate").findLast((message) => message.role === "assistant" && message.text.includes("Status follow-up"));
+  assert(statusReply, "The status reply is stored");
+  assert(chatCopyText(statusReply).includes("Round one card") && chatCopyText(statusReply).includes("Status follow-up"), "An OpenUI block that precedes a plain tool call stays in the reply");
   assert.deepEqual(errors, []);
   console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, video, diff, annotations and the same card across all three surfaces.");
 } catch (error) {

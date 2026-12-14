@@ -741,10 +741,15 @@ try {
   await page.clickText("main article button[type=submit]", "Send");
   await waitUntil(() => fixture!.runtime.cards.listEntries(draftCard.id).some((e) => e.by === "captain" && e.kind === "reply"), "The first note is recorded while the browser still waits");
   await page.fill('[aria-label="Decision reply"]', laterNote);
+  await page.clickText('main article button[role="switch"]', "Annotate");
+  await page.clickText("main article p", "Paste the token.");
+  await page.waitForSelector('input[aria-label="Annotation comment"]');
+  await page.fill('input[aria-label="Annotation comment"]', "Unsaved pin note");
   await page.eval("window.releaseResolve()");
   await Bun.sleep(500);
   await page.eval("window.fetch = window.nativeFetch");
   assert.equal(await page.eval<string>(`document.querySelector('[aria-label="Decision reply"]')?.value ?? ""`), laterNote, "A note typed while a send is pending survives its confirmation");
+  assert.equal(await page.eval<string>(`document.querySelector('input[aria-label="Annotation comment"]')?.value ?? ""`), "Unsaved pin note", "An annotation being written while a send is pending survives its confirmation");
   const failTitle = "Confirm the failover target", failLabel = "Confirm failover";
   const failCard = fixture.runtime.cards.create({ mate: "firstmate", title: failTitle, body: "Confirm the failover target.", state: "held", holder: "captain", cardUi: targetUi(failLabel) });
   await openDetail(failTitle, failLabel);
@@ -1327,6 +1332,9 @@ try {
   mkdirSync(chatTempPath);
   try {
     assert.equal((await resolveCard(backlogCard.id, { mode: "iterate", reply: backlogText })).status, 200);
+    const rejected = await fetch(`${fixture.url}/api/cards/${mateHeldCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: ordinaryText }) });
+    assert.equal(rejected.status, 500, "A reply that cannot queue behind committed feedback is rejected");
+    assert.equal(strandedReplies(mateHeldCard.id).length, 0, "A rejected reply commits no entry and no receipt");
   } finally { rmdirSync(chatTempPath); }
   const ordinary = await fetch(`${fixture.url}/api/cards/${mateHeldCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: ordinaryText }) });
   assert.equal(ordinary.status, 200);
