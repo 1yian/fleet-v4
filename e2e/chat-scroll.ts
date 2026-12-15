@@ -13,6 +13,7 @@ const runtime = await createFleetInstance({ fleetHome: home, startScheduler: fal
 const title = "Approve the release plan";
 const mate = "firstmate";
 const floatingTitle = "Confirm release readiness";
+const diagramSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240" fill="#326898"/></svg>';
 const createDecision = (title: string, openui: string) => {
   const card = runtime.cards.create({ mate, title, body: title, state: "held", holder: mate });
   runtime.cards.hold(card.id, "captain", {
@@ -29,7 +30,7 @@ const rows = Array.from({ length: 32 }, (_, i) => [`Release checkpoint ${i + 1}`
 const floating = createDecision(floatingTitle, `root = Col([Table(["Check", "Status"], ${JSON.stringify(rows)})])`);
 const ts = Date.now() + 100;
 runtime.getChatHistory(mate).push(
-  ...Array.from({ length: 22 }, (_, i) => ({ id: `note-${i}`, mateId: mate, role: "assistant" as const, text: `Release note ${i + 1}`, ts: ts - 1000 + i })),
+  ...Array.from({ length: 22 }, (_, i) => ({ id: `note-${i}`, mateId: mate, role: "assistant" as const, text: `Release note ${i + 1}${i === 3 ? "\n\n![Reading diagram](/reading-diagram.svg)" : ""}`, ts: ts - 1000 + i })),
   { id: "decision", mateId: mate, role: "assistant", text: `root = Col([Markdown("Please review this decision."), CardEmbed("${card.id}"), CardEmbed("${floating.id}"), Markdown("I will wait for your approval.")])`, ts },
   ...Array.from({ length: 9 }, (_, i) => ({ id: `wake-${i}`, mateId: mate, role: "system" as const, text: `Fleet update ${i + 1}`, ts: ts + i + 1, fleetWake: { status: i === 8 ? "delivered" as const : "pending" as const } })),
 );
@@ -43,7 +44,7 @@ if (shots) mkdirSync(shots, { recursive: true });
 try {
   console.log(`Chat scroll engines (${process.platform}): ${engines.map((engine) => engine.name()).join(", ")}`);
   for (const engine of engines) {
-    const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1" } : {});
+    const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1", ignoreDefaultArgs: ["--hide-scrollbars"] } : {});
     try {
       for (const { viewport, fallback } of [{ viewport: { width: 1440, height: 768 }, fallback: false }, { viewport: { width: 1440, height: 768 }, fallback: true }, { viewport: { width: 390, height: 844 }, fallback: false }]) {
         const label = `${engine.name()}-${viewport.width}${fallback ? "-script-sizing" : ""}`;
@@ -57,6 +58,11 @@ try {
         page.setDefaultTimeout(5000);
         const errors: string[] = [];
         page.on("pageerror", (err) => errors.push(err.message));
+        const releaseReadingMedia = Promise.withResolvers<void>();
+        await page.route("**/reading-diagram.svg", async (route) => {
+          await releaseReadingMedia.promise;
+          await route.fulfill({ contentType: "image/svg+xml", body: diagramSvg });
+        });
         const initial = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/chats/${mate}` && r.ok());
         await page.goto(url);
         if (fallback) await page.addStyleTag({ content: "textarea { field-sizing: fixed !important; }" });
@@ -84,8 +90,8 @@ try {
             return !!button && getComputedStyle(button).opacity === "0" && document.activeElement !== button;
           });
           assert(Math.abs((await position()).gap) <= 2, `${label}: transcript should stay at the scroll boundary`);
-          const summary = (await wakes.boundingBox())!;
-          assert(summary.y >= bounds.y && summary.y + summary.height <= bounds.y + bounds.height, `${label}: latest wake summary should fit in view`);
+          const summary = (await wakes.boundingBox())!, frame = (await scroller.boundingBox())!;
+          assert(summary.y >= frame.y && summary.y + summary.height <= frame.y + frame.height, `${label}: latest wake summary should fit in view`);
         };
         await atBottom();
         const note = inlineDecision.getByRole("textbox", { name: "Release note" });
@@ -136,13 +142,12 @@ try {
         if (shots) await page.screenshot({ path: join(shots, `${label}-bottom.png`) });
 
         const atBoundary = async (stage = "following") => {
+          const callSite = new Error().stack;
           await page.waitForFunction((selector) => {
             const el = document.querySelector(selector)!;
             return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2 && el.querySelector('[aria-label="Jump to latest"]')?.getAttribute("data-visible") === "false";
-          }, selector).catch(async () => assert.fail(`${label}: ${stage} should be pinned with Jump to latest hidden; ${JSON.stringify(await position())}`));
+          }, selector).catch(async () => assert.fail(`${label}: ${stage} should be pinned with Jump to latest hidden; ${JSON.stringify(await position())}\n${callSite}`));
         };
-        await scroller.evaluate((el) => { el.scrollTop -= 160; });
-        await atBoundary();
         await pointAtTranscript();
         await page.mouse.wheel(0, -200);
         await jump.waitFor();
@@ -157,21 +162,49 @@ try {
         await atBoundary("returning within 48px");
         await scroller.focus();
         await page.keyboard.press("PageUp");
-        await jump.waitFor().catch(async () => assert.fail(`${label}: PageUp did not leave follow mode; ${JSON.stringify(await position())}`));
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          return el.scrollHeight - el.clientHeight - el.scrollTop > el.clientHeight * 0.8;
+        }, selector).catch(async () => assert.fail(`${label}: PageUp did not scroll back one page; ${JSON.stringify(await position())}`));
+        await jump.waitFor();
         await jump.press("Enter");
         await atBoundary("jumping after PageUp");
 
         const gutter = await scroller.evaluate((el) => (el as HTMLElement).offsetWidth - el.clientWidth);
-        if (gutter > 0) {
+        if (gutter > 0 || engine === chromium) {
+          if (gutter === 0) {
+            await pointAtTranscript();
+            await page.mouse.wheel(0, -100);
+            await jump.waitFor();
+            await page.mouse.wheel(0, 300);
+            await atBoundary("revealing overlay scrollbar");
+          }
           const { x, y, width, height } = (await scroller.boundingBox())!;
-          await page.mouse.move(x + width - gutter / 2, y + height - 42);
+          const thumbX = x + width - (gutter > 0 ? gutter / 2 : 5);
+          await page.mouse.move(thumbX, y + height - 26);
           await page.mouse.down();
-          await page.mouse.move(x + width - gutter / 2, y + height - 112, { steps: 5 });
+          const dragEnd = engine === chromium ? await scroller.evaluateHandle((el) => {
+            const top = el.scrollTop, result = { ended: false };
+            const finish = () => {
+              if (el.scrollTop >= top - 48) return;
+              result.ended = true;
+              el.removeEventListener("scrollend", finish);
+            };
+            el.addEventListener("scrollend", finish);
+            return result;
+          }) : undefined;
+          await page.mouse.move(thumbX, y + height - 100, { steps: 5 });
           await page.mouse.up();
-          await jump.waitFor().catch(async () => assert.fail(`${label}: scrollbar drag did not leave follow mode; ${JSON.stringify(await position())}`));
-          await jump.press("Enter");
-          await atBoundary("jumping after scrollbar drag");
+          if (dragEnd) {
+            await page.waitForFunction((drag) => drag.ended, dragEnd);
+            await dragEnd.dispose();
+          }
+        } else {
+          await scroller.evaluate((el) => { el.scrollTop -= 160; });
         }
+        await jump.waitFor().catch(async () => assert.fail(`${label}: scrollbar movement did not leave follow mode with a ${gutter}px gutter; ${JSON.stringify(await position())}`));
+        await jump.press("Enter");
+        await atBoundary("jumping after scrollbar movement");
 
         if (viewport.width === 390) {
           await scroller.evaluate((el) => {
@@ -186,7 +219,8 @@ try {
         }
 
         const closedTop = (await position()).top;
-        await wakes.click();
+        const wakeBounds = (await wakes.boundingBox())!;
+        await page.mouse.click(wakeBounds.x + wakeBounds.width / 2, wakeBounds.y + wakeBounds.height / 2);
         await page.waitForFunction(({ selector, top }) => document.querySelector(selector)!.scrollTop > top + 100, { selector, top: closedTop }).catch(async () => assert.fail(`${label}: opening Thinking should expand the transcript; from ${closedTop} to ${JSON.stringify(await position())}`));
         await atBoundary("opening Thinking");
         await wakes.evaluate((button) => (button as HTMLButtonElement).click());
@@ -215,15 +249,20 @@ try {
         await atBoundary();
         await composer.fill("");
         await atBoundary();
+        const beforeGrowth = await position();
         await scroller.evaluate((el) => {
           document.querySelector(".fleet-composer textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
           el.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true }));
           el.scrollTop -= 300;
+          (el.firstElementChild as HTMLElement).style.paddingBottom = "180px";
         });
         await jump.waitFor();
         await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-        assert((await position()).gap >= 250, `${label}: a real upward scroll in the same frame as composer input must release follow`);
+        const afterGrowth = await position();
+        assert(beforeGrowth.top - afterGrowth.top >= 250 && afterGrowth.gap >= 400, `${label}: transcript growth in the same frame must not erase upward movement`);
         await jump.press("Enter");
+        await atBoundary();
+        await scroller.evaluate((el) => (el.firstElementChild as HTMLElement).style.removeProperty("padding-bottom"));
         await atBoundary();
         const settled = { id: "settled-scroll", mateId: mate, role: "assistant" as const, text: "Settled reply after the larger live stream.", ts: ts + 12 };
         runtime.bus.publish("chat.message", { message: settled });
@@ -339,7 +378,7 @@ try {
         const releaseMedia = Promise.withResolvers<void>();
         await page.route("**/deployment-diagram.svg", async (route) => {
           await releaseMedia.promise;
-          await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240" fill="#326898"/></svg>' });
+          await route.fulfill({ contentType: "image/svg+xml", body: diagramSvg });
         });
         runtime.bus.publish("card.held", { card: lateCard, decision: { seq: 1000, ts: lateTs, emitted: true } });
         runtime.bus.publish("chat.message", { message: { id: lateId, mateId: mate, role: "assistant", text: `[[card:${lateId}]]\n\n![Deployment diagram](/deployment-diagram.svg)`, ts: lateTs + 1 } });
@@ -355,6 +394,29 @@ try {
         await atBoundary("viewport shrink");
         await page.setViewportSize(viewport);
         await atBoundary("viewport growth");
+
+        if (await page.evaluate(() => CSS.supports("overflow-anchor", "auto"))) {
+          const diagram = page.getByRole("img", { name: "Reading diagram" }), marker = page.getByText("Release note 5", { exact: true });
+          const viewportTop = (await scroller.boundingBox())!.y;
+          const offset = (await marker.boundingBox())!.y - viewportTop - 4;
+          await pointAtTranscript();
+          await page.mouse.wheel(0, Math.round(offset));
+          await jump.waitFor();
+          await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+          const readingY = (await marker.boundingBox())!.y, unloaded = (await diagram.boundingBox())!;
+          assert(readingY >= viewportTop && readingY <= viewportTop + 8 && unloaded.y + unloaded.height <= viewportTop, `${label}: the reading note must be visible below the offscreen diagram`);
+          const readingTop = (await position()).top;
+          releaseReadingMedia.resolve();
+          await diagram.evaluate((el) => (el as HTMLImageElement).decode());
+          await page.waitForFunction(({ selector, top }) => document.querySelector(selector)!.scrollTop > top + 100, { selector, top: readingTop }).catch(async () => assert.fail(`${label}: loading the offscreen diagram should compensate the viewport from ${readingTop}px; ${JSON.stringify(await position())}`));
+          assert(Math.abs((await marker.boundingBox())!.y - readingY) <= 2, `${label}: late media above the viewport must preserve the visible note`);
+          await jump.press("Enter");
+          await atBoundary("returning after detached image sizing");
+        } else {
+          releaseReadingMedia.resolve();
+          await page.getByRole("img", { name: "Reading diagram" }).evaluate((el) => (el as HTMLImageElement).decode());
+          await atBoundary("late image sizing without native anchoring");
+        }
 
         const messagesPath = `**/api/chats/${mate}/messages`;
         const releasePosts = Promise.withResolvers<void>();
