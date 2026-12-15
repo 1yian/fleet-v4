@@ -30,6 +30,7 @@ const rows = Array.from({ length: 32 }, (_, i) => [`Release checkpoint ${i + 1}`
 const floating = createDecision(floatingTitle, `root = Col([Table(["Check", "Status"], ${JSON.stringify(rows)})])`);
 const ts = Date.now() + 100;
 runtime.getChatHistory(mate).push(
+  ...Array.from({ length: 16 }, (_, i) => ({ id: `archive-${i}`, mateId: mate, role: "assistant" as const, text: `Archived release note ${i + 1}`, ts: ts - 2000 + i })),
   ...Array.from({ length: 22 }, (_, i) => ({ id: `note-${i}`, mateId: mate, role: "assistant" as const, text: `Release note ${i + 1}${i === 3 ? "\n\n![Reading diagram](/reading-diagram.svg)" : ""}`, ts: ts - 1000 + i })),
   { id: "decision", mateId: mate, role: "assistant", text: `root = Col([Markdown("Please review this decision."), CardEmbed("${card.id}"), CardEmbed("${floating.id}"), Markdown("I will wait for your approval.")])`, ts },
   ...Array.from({ length: 9 }, (_, i) => ({ id: `wake-${i}`, mateId: mate, role: "system" as const, text: `Fleet update ${i + 1}`, ts: ts + i + 1, fleetWake: { status: i === 8 ? "delivered" as const : "pending" as const } })),
@@ -160,6 +161,18 @@ try {
         assert(await jump.isVisible(), `${label}: 55px away is still outside the re-pin zone`);
         await page.mouse.wheel(0, 16);
         await atBoundary("returning within 48px");
+        const incremental = await scroller.evaluate(async (el) => {
+          const start = el.scrollTop;
+          for (let i = 0; i < 56; i++) {
+            el.scrollTop -= 1;
+            await new Promise(requestAnimationFrame);
+          }
+          return start - el.scrollTop;
+        });
+        assert(incremental >= 54, `${label}: 1px upward steps must accumulate without snapping back; moved ${incremental}px`);
+        await jump.waitFor();
+        await jump.press("Enter");
+        await atBoundary("jumping after incremental upward scrolling");
         await scroller.focus();
         await page.keyboard.press("PageUp");
         await page.waitForFunction((selector) => {
@@ -218,6 +231,25 @@ try {
         stream(largeReply);
         await page.getByText("Live release update 40").waitFor();
         await atBoundary();
+        await pointAtTranscript();
+        await page.mouse.wheel(0, -60);
+        await jump.waitFor();
+        const beforeResize = await position();
+        assert(Math.abs(beforeResize.gap - 60) <= 2, `${label}: expected a 60px reading gap before resizing`);
+        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+        await page.setViewportSize({ ...viewport, height: viewport.height + 24 });
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+          return gap >= 32 && gap <= 40 && el.querySelector('[aria-label="Jump to latest"]')?.getAttribute("data-visible") === "false";
+        }, selector).catch(async () => assert.fail(`${label}: passive resize into the re-pin zone must leave a reading gap; ${JSON.stringify({ beforeResize, afterResize: await position() })}`));
+        stream(`${largeReply}\nUpdate after the detached viewport resize`);
+        await page.getByText("Update after the detached viewport resize").waitFor();
+        await jump.waitFor();
+        assert(Math.abs((await position()).top - beforeResize.top) <= 2, `${label}: growth after passive resize must not pull the reader to the bottom`);
+        await jump.press("Enter");
+        await page.setViewportSize(viewport);
+        await atBoundary("jumping after passive viewport resize");
         const oldBottom = await position();
         stream("Shortened live reply");
         await page.getByText("Shortened live reply", { exact: true }).waitFor();
@@ -358,6 +390,35 @@ try {
         assert(Math.abs((await anchor.boundingBox())!.y - anchorY) <= 2, `${label}: pagination should preserve the visible note position`);
         await jump.press("Enter");
         await atBoundary("jumping after pagination");
+
+        const releaseNextPage = Promise.withResolvers<void>();
+        await page.route(isEarlier, async (route) => { await releaseNextPage.promise; await route.continue(); }, { times: 1 });
+        await page.evaluate(({ selector, path }) => {
+          const json = Response.prototype.json;
+          Response.prototype.json = async function () {
+            const data = await json.call(this);
+            const url = this.url ? new URL(this.url) : undefined;
+            if (url?.pathname === path && url.searchParams.has("before")) {
+              Response.prototype.json = json;
+              const vp = document.querySelector(selector)!;
+              vp.addEventListener("scroll", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+              vp.scrollTop -= 160;
+            }
+            return data;
+          };
+        }, { selector, path: `/api/chats/${mate}` });
+        const nextRequested = page.waitForRequest((r) => isEarlier(new URL(r.url())));
+        await pointAtTranscript();
+        await page.mouse.wheel(0, 140 - (await position()).top);
+        await nextRequested;
+        await jump.press("Enter");
+        await atBoundary("jumping while the earlier page is in flight");
+        releaseNextPage.resolve();
+        await page.getByText("Archived release note 1", { exact: true }).waitFor();
+        await jump.waitFor().catch(async () => assert.fail(`${label}: the earlier page commit must not erase the pending upward scroll; ${JSON.stringify(await position())}`));
+        assert((await position()).gap >= 150, `${label}: the history prepend must preserve the new reading position`);
+        await jump.press("Enter");
+        await atBoundary("jumping after the pending page commits");
 
         const lateTitle = "Review the deployment checklist", lateId = `c-late-${label}`, lateTs = ts + 20;
         const lateCard = { ...runtime.cards.get(card.id)!, id: lateId, title: lateTitle };
