@@ -12,19 +12,16 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { encode as encodeToon } from "@toon-format/toon";
 import { attachedText, type Attachment } from "../attachments.ts";
-import { runAxi, type ActionReply, type AskCardAxiArgs, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type CreateCardAxiArgs, type DispatchCardAxiArgs, type UpdateCardAxiArgs, type VisualInput } from "../axi/engine.ts";
+import { runAxi, type ActionReply, type AskCardAxiArgs, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type CreateCardAxiArgs, type DispatchCardAxiArgs, type UpdateCardAxiArgs } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor, type Skill } from "../axi/skills.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
-  CanvasAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
-  type CanvasAnnotation, type CanvasMeta, type Card, type CardAction, type CardPlanSnapshot, type CardTodo, type CardUiPayload, type Entry, type EventBus, type SecretRef, type StructuredAction, type VisualPayload, type WorkerReport,
+  VisualAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
+  type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type Entry, type EventBus, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
-import { decisionActions } from "../board/decisionActions.ts";
-import { quickResolveAction } from "../board/quickResolve.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
-import { CanvasStore, validateCanvasSource } from "../ui/canvas.ts";
-import { openUiDeclaredState, validateOpenUi } from "../ui/openuiSpec.ts";
+import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -44,9 +41,10 @@ import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../securi
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
-import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
+import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
-import { ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, fleetActionChildren, turnTranscript, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
+import { chatCopyText } from "./chatTranscript.ts";
+import { turnTranscript, ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, fleetActionChildren, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
 const slugify = (raw: string) => raw.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-").replace(/^-|-$/gu, "");
@@ -77,7 +75,7 @@ export interface ChatMessage {
   readonly id: string; readonly mateId: string; readonly role: "user" | "assistant" | "system"; readonly text: string;
   readonly ts: number; readonly startedAt?: number; readonly model?: string; readonly thinking?: string; readonly durationMs?: number;
   readonly activity?: ChatActivityBlock[]; readonly tools?: ChatToolTrace[]; readonly cardId?: string; readonly turnContent?: ChatTurnBlock[];
-  readonly ui?: { readonly openui?: string; readonly canvas?: CanvasMeta; readonly uiState?: Record<string, unknown> };
+  readonly ui?: { readonly openui?: string; readonly uiState?: Record<string, unknown> };
 }
 export interface LiveStreamState {
   readonly mateId: string; readonly busy: boolean; readonly partialText: string; readonly activity?: ChatActivityBlock[];
@@ -101,20 +99,22 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
   } catch { return fallback; }
 }
 
-const MATE_COMPACT_TOKENS = 240_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000, STALE_CARD_SWEEP_MS = 45 * 60_000, SILENT_WAKE_MARKER = "FLEET_SILENT";
+const MATE_COMPACT_TOKENS = 240_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000, STALE_CARD_SWEEP_MS = 45 * 60_000;
 const fixedReplyId = (requestId: string) => `${requestId}-a`;
-type CardAnswerInput = { readonly promptId?: string; readonly clientId?: string; readonly actionId?: string; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly CanvasAnnotation[]; readonly mode?: "iterate" | "resolve" };
+type CardAnswerInput = { readonly promptId?: string; readonly clientId?: string; readonly context?: unknown; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly VisualAnnotation[]; readonly mode?: "iterate" | "resolve" };
 const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
 const routedLegacyDecision = (entry: Entry) => entry.kind === "decision" && (typeof entry.meta?.answerSourceEntryId === "string" || entry.meta?.resumeDecision === "answered" || entry.meta?.resumeDecision === "declined");
-const isSilentWakeReply = (text: string) => { const t = text.trim().replace(/^`+|`+$/gu, "").trim(); return !t || t.toUpperCase() === SILENT_WAKE_MARKER; };
 
 interface ExecutionTarget { readonly host: HostConfig; readonly home: HostConfig; readonly repoId: string; readonly key: string; }
+
+const activeSecretInput = (ui: CardUiPayload | null | undefined) => !ui?.secretSaved && openUiSecrets(ui?.openui, "SecretInput").length > 0;
+const manualSecretCard = (ui: CardUiPayload | null | undefined) => activeSecretInput(ui) || openUiSecrets(ui?.openui, "SecretLink").length > 0;
 
 export class FleetRuntime {
   readonly configStore: ConfigStore; readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
   readonly bus: EventBus; readonly cards: CardStore; readonly router: ModelRouter;
   readonly decisions: DecisionLayer; readonly dreaming: DreamingService;
-  readonly diagnostics: DiagnosticsEngine; readonly optchat: OptChatManager; readonly canvas: CanvasStore;
+  readonly diagnostics: DiagnosticsEngine; readonly optchat: OptChatManager;
   private readonly captainInboxes = new Map<string, CaptainInbox>();
   private readonly mateTurns: MateTurns;
   private readonly pollIntervalMs: number; private readonly compactTokenThreshold: number; private readonly cacheColdMs: number;
@@ -132,7 +132,6 @@ export class FleetRuntime {
   private readonly terminateConvs = new Set<string>(); private operatorToken = "";
   private readonly reservedBranches = new Map<string, Set<string>>(); private readonly branchRenames = new Map<string, Promise<void>>();
   private readonly mateConversations = new Map<string, ConversationId>(); private readonly conversationMeta = new Map<string, ConversationMeta>();
-  private readonly visualSink = new Map<string, (visual: VisualPayload) => void>();
   private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>(); private readonly chatMessages = new Map<string, ChatMessage[]>();
   private readonly liveStreams = new Map<string, LiveStreamState>(); private readonly liveInputs = new Map<string, string>();
   private readonly activeWorkers = new Map<string, Promise<void>>(); private readonly deferredCleanup = new Set<string>();
@@ -145,7 +144,7 @@ export class FleetRuntime {
   private readonly placementRetries = new Map<string, number>();
   private dreamingBusy = false; private lastStaleSweepAt = Date.now(); private lastAttachmentCleanup = 0;
   private backgroundTicks = new Set<Promise<void>>();
-  private pollTimer: ReturnType<typeof setInterval> | null = null; private stopped = false; private draining = false;
+  private nextPendingProjection = 0; private pollTimer: ReturnType<typeof setInterval> | null = null; private stopped = false; private draining = false;
   private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve(); private readonly shutdown = new AbortController(); private startupSweep: Promise<void> = Promise.resolve(); private readonly restoredReview = new Map<string, string>(); private readonly activeTargets = new Map<string, ExecutionTarget>();
   private readonly chatLogDir: string; private readonly convMapPath: string; private readonly hostId: string;
 
@@ -167,7 +166,6 @@ export class FleetRuntime {
     this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatManager(deps.configStore.fleetHome, deps.router, deps.scrubber, deps.optchatBudget ?? OPTCHAT_DEFAULT_BUDGET);
-    this.canvas = new CanvasStore(deps.configStore.fleetHome);
     this.chatLogDir = join(deps.configStore.fleetHome, "harness", "chats");
     this.convMapPath = join(deps.configStore.fleetHome, "harness", "conversations.json");
     mkdirSync(this.chatLogDir, { recursive: true });
@@ -178,6 +176,7 @@ export class FleetRuntime {
 
   private scrub = (s: string) => this.scrubber.scrubText(s);
   private scrubParts = (parts: string[]) => this.scrubber.scrubParts(parts);
+  private asOpenUi = (text: string) => { const clean = this.scrub(text); return clean.trim() && !isOpenUiProgram(clean) ? markdownOpenUi(clean) : clean; };
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private deployHost(repo: RepoConfig): HostConfig | undefined {
     const id = repo.cloneHostId ?? repo.hostId;
@@ -370,9 +369,10 @@ export class FleetRuntime {
     const captainZoomExt = createCaptainZoomExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id) });
     this.codemodeSandbox = new CodemodeSandbox();
     const codemodeExt = createCodemodeExtension({ sandbox: this.codemodeSandbox });
-    for (const ext of [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt]) registry.install(ext);
-    this.firstMateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt];
-    this.laneExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt];
+    const yieldExt = createMateYieldExtension((id) => this.terminateConvs.add(id));
+    for (const ext of [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt, yieldExt]) registry.install(ext);
+    this.firstMateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, yieldExt];
+    this.laneExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt, yieldExt];
     this.workerExtensions = [baseExt, codingExt, codemodeExt, webExt, captainZoomExt];
     this.dreamerExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt];
     this.dreamerRemovedTools = (codingExt.tools ?? []).filter((t) => t.name === "write" || t.name === "edit");
@@ -401,7 +401,7 @@ export class FleetRuntime {
     await this.resumeWorkers();
     this.harness.resume();
     this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
-    for (const entry of this.cards.pendingCaptainDecisions()) this.projectCaptainDecision(entry);
+    for (const entry of this.cards.pendingCaptainDecisions()) if (this.projectCaptainDecision(entry) === false) break;
     for (const file of readdirSync(this.chatLogDir).filter((f) => f.endsWith(".json"))) {
       const history = this.getChatHistory(file.slice(0, -5));
       for (const saved of history.filter((m) => m.awaitingReply || (m.cardReply?.kind && m.archived === false))) {
@@ -526,8 +526,8 @@ export class FleetRuntime {
         }
         const parent = this.cards.parentMate(mate);
         if (parent) return this.cards.hold(id, parent, { by: mate, reason: this.stampAnchor(this.scrub(summary || "Needs your judgment."), anchor()) })!;
-        const text = this.scrub(summary?.trim() || card.cardUi?.summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.title);
-        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: text, uiState: {}, rowIcon: undefined }, reason: text, by: mate, emitted: true })!;
+        const text = this.scrub(summary?.trim() || latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.entry.text?.trim() || card.cardUi?.summary?.trim() || card.title);
+        const held = this.cards.hold(id, "captain", { cardUi: { ...(card.cardUi ?? { uiState: {} }), summary: text, uiState: {}, rowIcon: undefined }, reason: text, by: mate })!;
         await this.attachRowIcon(held);
         return held;
       },
@@ -547,26 +547,6 @@ export class FleetRuntime {
         return { status: "canceled", reason: clean, message: `Card ${cardId} canceled${notes.length ? ` (${notes.join("; ")})` : ""}.` };
       },
       runSetup: (p, args) => this.handleToolSetup(p.convId ?? "", args, p.mateId),
-      attachUi: (p, payload) => {
-        const cleanOpenUi = payload.openui !== undefined ? this.scrub(payload.openui) : undefined;
-        if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) throw new Error(err); }
-        const cleanCanvas = payload.canvas ? { kind: payload.canvas.kind, source: this.scrub(payload.canvas.source), title: payload.canvas.title ? this.scrub(payload.canvas.title) : undefined, summary: payload.canvas.summary ? this.scrub(payload.canvas.summary) : undefined } : undefined;
-        if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) throw new Error(err); }
-        const targetCardId = p.role === "worker" ? p.cardId : payload.cardId;
-        if (targetCardId) {
-          const existing = this.cards.get(targetCardId);
-          if (!existing) throw new Error(`Card ${targetCardId} not found.`);
-          const savedCanvas = cleanCanvas ? this.canvas.save(targetCardId, cleanCanvas) : undefined;
-          const visualAuthor = p.role === "worker" ? "worker" : "mate";
-          this.cards.updateCardUi(targetCardId, { ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}), visualAuthor, rowIcon: undefined });
-          return savedCanvas ? `Canvas v${savedCanvas.version} (${savedCanvas.kind}) attached to card ${targetCardId}.` : `OpenUI visual attached to card ${targetCardId}.`;
-        }
-        const sink = p.convId && this.visualSink.get(p.convId);
-        if (!sink) throw new Error("Inline chat visuals require an active mate turn (or pass --card <id>).");
-        const savedCanvas = cleanCanvas ? this.canvas.save(`chat-${p.convId}-${Date.now().toString(36)}`, cleanCanvas) : undefined;
-        sink({ ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}), ...(savedCanvas ? { canvas: savedCanvas } : {}) });
-        return savedCanvas ? `Interactive Canvas v${savedCanvas.version} (${savedCanvas.kind}) attached to this turn.` : "OpenUI visual attached to this turn.";
-      },
       renameBranch: async (p, name) => {
         const authorize = () => {
           const c = this.cards.get(p.cardId);
@@ -598,25 +578,11 @@ export class FleetRuntime {
           if (meta) this.conversationMeta.set(p.convId, { ...meta, branchName: name });
         } finally { reservation.release(); }
       },
-      workerReport: async (p, report, ui) => {
+      workerReport: async (p, report) => {
         const current = this.cards.get(p.cardId);
         if (!current || current.state !== "running" || current.epoch !== p.epoch) return fail(`Card ${p.cardId} is no longer running for this worker.`);
         const opt = (text?: string) => (text === undefined ? undefined : this.scrub(text));
         const clean: WorkerReport = { ...report, summary: opt(report.summary)!, evidence: opt(report.evidence), needs: opt(report.needs), pr: opt(report.pr) === report.pr ? report.pr : undefined, replyTo: opt(report.replyTo) };
-        const cleanOpenUi = ui?.visual?.openui !== undefined ? this.scrub(ui.visual.openui) : undefined;
-        if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) return fail(err); }
-        const cleanCanvas = ui?.visual?.canvas ? { kind: ui.visual.canvas.kind, source: this.scrub(ui.visual.canvas.source), title: ui.visual.canvas.title ? this.scrub(ui.visual.canvas.title) : undefined, summary: ui.visual.canvas.summary ? this.scrub(ui.visual.canvas.summary) : undefined } : undefined;
-        if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
-        const savedCanvas = cleanCanvas ? this.canvas.save(p.cardId, cleanCanvas) : undefined;
-        const prevUi = current.cardUi;
-        const nextOpenUi = cleanOpenUi ?? prevUi?.openui;
-        const nextCanvas = savedCanvas ?? prevUi?.canvas;
-        const nextActions = ui?.actions?.length ? ui.actions.map((a) => ({ ...a, id: opt(a.id)!, label: opt(a.label)! })) : (prevUi?.actions ?? []);
-        const hasVisual = nextOpenUi !== undefined || Boolean(nextCanvas);
-        const visualAuthor = cleanOpenUi !== undefined || savedCanvas ? "worker" : prevUi?.visualAuthor;
-        const cardUi = ui && (ui.actions?.length || cleanOpenUi !== undefined || savedCanvas || prevUi)
-          ? { ...prevUi, summary: clean.summary, ...(!hasVisual && clean.needs ? { recommendation: clean.needs } : {}), actions: nextActions, ...(nextOpenUi !== undefined ? { openui: nextOpenUi } : {}), ...(nextCanvas ? { canvas: nextCanvas } : {}), ...(visualAuthor ? { visualAuthor } : {}), uiState: prevUi?.uiState ?? {} }
-          : undefined;
         const repo = current.project ? this.configStore.getRepo(current.project) : undefined;
         let verifiedWatch: { readonly live: string | null; readonly evidence: string } | undefined;
         if ((report.status === "watching" || report.status === "done") && current.watch?.reason === "unhealthy" && current.watch.endsAt !== null) {
@@ -628,25 +594,15 @@ export class FleetRuntime {
           if (!check.ok) return fail(`Fresh deployment check failed (${check.evidence}). Open a revert PR and report regressed with --pr and --evidence instead of ${report.status === "done" ? "closing" : "re-parking"}.`);
           verifiedWatch = { live: check.live, evidence: check.evidence };
         }
-        const directResurface = report.status === "needs-decision" && this.isDirectCaptainIterateTurn(p.cardId);
         let result: ReturnType<CardStore["recordWorkerReport"]>;
         try {
-          result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { cardUi, deploy: repo?.deploy, verifiedWatch, quietWake: directResurface });
+          result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { deploy: repo?.deploy, verifiedWatch });
         } catch (err) {
           return fail(err instanceof Error ? err.message : String(err));
         }
         if (!result) return fail(`Card ${p.cardId} is no longer running for this worker.`);
-        let { card } = result;
+        const { card } = result;
         const { unlocked, startedDeployWatch } = result;
-        if (directResurface && card.state === "held") {
-          const refreshedUi = { ...(card.cardUi ?? { actions: [], uiState: {} }), summary: clean.summary, visualAuthor: "worker" as const, rowIcon: undefined };
-          if (card.holder !== "firstmate") this.cards.hold(card.id, "firstmate", { by: card.holder, initiatedBy: "firstmate", reason: clean.summary });
-          const returned = this.cards.hold(card.id, "captain", { cardUi: refreshedUi, by: "firstmate", initiatedBy: "firstmate", reason: clean.summary, emitted: true });
-          if (returned) {
-            card = returned;
-            await this.attachRowIcon(card);
-          }
-        }
         if (REPORT_EFFECTS[report.status] !== "continue") this.terminateConvs.add(p.convId);
         if (startedDeployWatch && repo?.deploy?.refreshOnMerge) {
           const refresh = Promise.resolve().then(async () => {
@@ -882,13 +838,19 @@ export class FleetRuntime {
   }
 
   private receiveCaptainCardReply(card: Card, entry: Entry, deliver: boolean) {
-    const mateId = "firstmate", id = `captain-${entry.id}`;
     const cardReply: CardReplyMeta = { id: card.id, title: this.scrub(card.title) };
-    const text = this.scrub(entry.text);
-    const row = deliver ? this.appendChatMessage(mateId, { id, mateId, role: "user", text, cardReply, ts: entry.createdAt, awaitingReply: id, attachments: entry.meta?.attachments as Attachment[] | undefined }) : undefined;
-    const answerAnchor = this.archiveChat(mateId, "user", cardReplyArchiveText(cardReply, text));
-    if (row) this.queueCardReply(row);
+    const answerAnchor = this.archiveChat("firstmate", "user", cardReplyArchiveText(cardReply, this.scrub(entry.text)));
+    if (deliver) this.deliverPendingCardReplies();
     return answerAnchor;
+  }
+
+  private deliverPendingCardReplies() {
+    if (this.draining || this.stopped || !this.harness) return;
+    for (const entry of this.cards.pendingCaptainDecisions()) {
+      const row = this.projectCaptainDecision(entry);
+      if (row === false) return;
+      if (row) this.queueCardReply(row);
+    }
   }
 
   private projectCaptainDecision(entry: Entry) {
@@ -897,13 +859,15 @@ export class FleetRuntime {
       this.cards.markCaptainDecisionProjected(entry.id);
       return;
     }
-    const title = entry.meta!.questionTitle as string;
+    const decision = entry.kind === "decision";
+    const title = this.scrub(String(entry.meta?.questionTitle ?? entry.cardId));
     const row: ChatMessage = {
-      id, mateId, role: "user", text: entry.text, ts: entry.createdAt, awaitingReply: id, archived: false,
-      cardReply: { id: entry.cardId, title, kind: cardDecisionKind(entry) },
+      id, mateId, role: "user", text: this.scrub(entry.text), ts: entry.createdAt, awaitingReply: id,
+      ...(decision ? { archived: false } : {}),
+      cardReply: decision ? { id: entry.cardId, title, kind: cardDecisionKind(entry) } : { id: entry.cardId, title },
       attachments: entry.meta?.attachments as Attachment[] | undefined,
     };
-    if (!this.trySaveCardReply(row)) return;
+    if (!this.trySaveCardReply(row)) return false;
     this.cards.markCaptainDecisionProjected(entry.id);
     return row;
   }
@@ -931,13 +895,13 @@ export class FleetRuntime {
     const decisionEntryId = requestId.startsWith("captain-") ? requestId.slice("captain-".length) : undefined;
     const selection = decisionEntryId && cardReply ? this.cards.listEntries(cardReply.id).find((entry) => entry.id === decisionEntryId)?.meta : undefined;
     const isIterate = selection?.mode === "iterate";
-    const action = isDecision && typeof selection?.actionId === "string" ? this.scrub(`\nAction ID: ${JSON.stringify(selection.actionId)}`) : "";
+    const context = selection?.context === undefined ? "" : this.scrub(`\nAction context: ${JSON.stringify(selection.context)}`);
     const snapshot = isDecision && decisionEntryId ? this.cards.decisionSnapshot(decisionEntryId) : undefined;
     const iterateState = isIterate && selection?.uiState && typeof selection.uiState === "object" && Object.keys(selection.uiState as Record<string, unknown>).length ? selection.uiState : undefined;
     const formState = `${snapshot?.question ? this.scrub(`\nQuestion shown to the captain: ${JSON.stringify(snapshot.question)}`) : ""}${snapshot?.state ? this.scrub(`\nInteractive state: ${JSON.stringify(snapshot.state)}`) : iterateState ? this.scrub(`\nInteractive state: ${JSON.stringify(iterateState)}`) : ""}`;
     const iterateHint = isIterate && cardReply ? ` This is in-place visual feedback; ${cardReply.id} stays open in the captain's court. Revise it in place with \`fleet card update ${cardReply.id} ...\` without closing or re-asking.` : "";
     const prompt = cardReply
-      ? `Captain message from card ${cardReply.id} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${iterateHint}${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}${action}${formState}\n\n${text}`
+      ? `Captain message from card ${cardReply.id} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${iterateHint}${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}${context}${formState}\n\n${text}`
       : resumeNote ?? text;
     const replyRow = (id = requestId) => {
       const row = this.getChatHistory(mateId).find((m) => m.id === id);
@@ -960,10 +924,9 @@ export class FleetRuntime {
     this.activeTurnTools.set(convKey, liveTools);
     if (!hideStream) this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     const watch = await conv.watch(BACKGROUND_CONTEXT);
-    let stream = new ChatTurnStream(watch.value, this.scrubParts), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.scrub);
+    let stream = new ChatTurnStream(watch.value, this.scrubParts), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.asOpenUi);
     const entryStartedAt = (entries: readonly (typeof watch.value.entries)[number][], first?: EntryId) =>
       first === undefined ? undefined : entries.find((e) => e.id >= first && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
-    this.visualSink.set(convKey, (spec) => { activity.observe(watch.value.entries); activity.visual(spec); if (!hideStream && !hideCardText) this.setLiveStream({ ...this.getLiveStream(mateId), partialText: "", turnContent: activity.blocks([...liveTools.values()]) }); });
     watch.start(async (call) => {
       if (call.kind !== "value" || deferredDeliveries.length > 0) return;
       activity.observe(call.value.entries);
@@ -1011,7 +974,7 @@ export class FleetRuntime {
               this.ownLiveInput(mateId, e.data);
               liveTools.clear();
               stream = new ChatTurnStream({ ...c.value, entries: upToSteer }, this.scrubParts);
-              activity = new ChatTurnActivity(e.id, this.scrub);
+              activity = new ChatTurnActivity(e.id, this.asOpenUi);
               segmentFirstEntry = e.id;
               this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt: e.model?.[0]?.timestamp ?? Date.now() });
             } else if (prevRunFirst !== undefined) {
@@ -1130,7 +1093,7 @@ export class FleetRuntime {
         if (acknowledgeCard && isDecision && !pendingDecision && !savedAck && !persistedAttempts.has(settled) && settled.status === "unanswered" && settled.reason === "aborted" && settled.entry !== undefined) await retryAck(settled);
         const fixedId = wakeRequest || (acknowledgeCard && !pendingDecision) ? fixedReplyId(wakeRequest ?? requestId) : undefined;
         let reply = await readAnswer(settled);
-        const needsAck = settled.status === "done" ? isSilentWakeReply(reply.text)
+        const needsAck = settled.status === "done" ? !reply.text.trim()
           : Boolean(isDecision && settled.entry !== undefined && (settled.reason !== "aborted" || persistedAttempts.has(settled)));
         if (acknowledgeCard && !pendingDecision && !savedAck && needsAck && !this.stopped && !this.getChatHistory(mateId).some((m) => m.id === fixedId)) {
           if (reply.answerId !== undefined) seen.add(completionKey(settled));
@@ -1139,18 +1102,17 @@ export class FleetRuntime {
         }
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
         const { answerId, answer, modelMessage, text: modelText } = reply;
-        const cleanText = acknowledgeCard && settled.status === "done" && isSilentWakeReply(modelText) ? "I received your card reply, but couldn't confirm what happened next." : modelText;
+        const cleanText = acknowledgeCard && settled.status === "done" && !modelText.trim() ? markdownOpenUi("I received your card reply, but couldn't confirm what happened next.")
+          : this.asOpenUi(modelText);
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
-        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText }), hasVisual = turnContent?.some((b) => b.type === "visual");
-        const silentWake = Boolean(wakeRequest && !hasVisual && (settled.status === "done" ? isSilentWakeReply(cleanText) : !cleanText.trim()));
-        const deliveredText = cleanText.trim() ? cleanText : `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`;
-        if (hasVisual && turnContent && !wakeRequest) {
-          const tail = turnContent.at(-1);
-          this.setLiveStream({ ...this.getLiveStream(mateId), turnContent: tail?.type === "text" ? turnContent.slice(0, -1) : turnContent, partialText: tail?.type === "text" ? tail.text : "", thinkingActive: false, activeTools: toolsList });
-        }
-        const role = cleanText.trim() || hasVisual ? "assistant" : "system", transcript = hasVisual ? turnTranscript(turnContent) : deliveredText;
+        const failure = `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`, retained = activity.retained > 0;
+        const yielded = toolsList.some((tool) => tool.name === "yield" && tool.status === "done");
+        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText.trim() ? cleanText : retained && !yielded ? markdownOpenUi(failure) : "" });
+        const silentWake = Boolean(wakeRequest && yielded && !retained && !cleanText.trim());
+        const transcript = cleanText.trim() ? cleanText : yielded && retained ? turnTranscript(turnContent) : failure;
+        const role = cleanText.trim() || retained ? "assistant" : "system";
         const id = fixedId ?? `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
-        const wakeStatus = settled.status !== "done" ? "incomplete" : silentWake ? "quiet" : role === "assistant" ? "delivered" : "incomplete";
+        const wakeStatus = silentWake ? "quiet" : settled.status !== "done" ? "incomplete" : cleanText.trim() || (yielded && retained) ? "delivered" : "incomplete";
         const recordWake = (trace?: Pick<ChatMessage, "startedAt" | "durationMs" | "activity" | "tools">) => {
           const row = wakeRequest && this.getChatHistory(mateId).find((m) => m.id === wakeRequest);
           if (row) this.appendChatMessage(mateId, { ...row, ...trace, fleetWake: { status: wakeStatus } });
@@ -1171,7 +1133,7 @@ export class FleetRuntime {
         const response: ChatMessage = { id, mateId, role, text: silentWake ? "" : transcript, turnContent: silentWake ? undefined : turnContent, ts, model: selectionLabel, replyTo: this.liveInputs.get(mateId), ...trace };
         const msg = silentWake ? response : this.appendChatMessage(mateId, response);
         recordWake(silentWake ? trace : undefined);
-        if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, transcript, Boolean(wakeRequest));
+        if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, role === "assistant" ? chatCopyText(response, false) || cleanText : transcript, Boolean(wakeRequest));
         if (answerId !== undefined) {
           const u = modelMessage?.usage, prevTokens = this.mateContext.get(mateId)?.tokens ?? 0, tokens = u ? u.input + u.cacheRead + u.cacheWrite : prevTokens;
           this.mateContext.set(mateId, { tokens, lastTurnAt: Date.now() });
@@ -1182,7 +1144,7 @@ export class FleetRuntime {
         try { if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId); } catch (e) { this.reportDreamError(e); }
         const nextBoundary = pendingRunFirst;
         stream = new ChatTurnStream(nextBoundary === undefined ? watch.value : { ...watch.value, entries: watch.value.entries.filter((x) => x.id <= nextBoundary) }, this.scrubParts);
-        activity = new ChatTurnActivity(nextBoundary ?? watch.value.entries.at(-1)?.id, this.scrub);
+        activity = new ChatTurnActivity(nextBoundary ?? watch.value.entries.at(-1)?.id, this.asOpenUi);
         liveTools.clear();
         deliverDeferred();
         return msg;
@@ -1205,12 +1167,12 @@ export class FleetRuntime {
     } catch (error) {
       if (this.stopped) throw error;
       const tools = [...liveTools.values()].map((t) => (t.status === "running" ? { ...t, status: "error" as const } : t));
-      const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, turnContent = activity.blocks(tools, { text: diagnostic }), hasVisual = turnContent?.some((b) => b.type === "visual");
-      this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: hasVisual ? "assistant" : "system", text: hasVisual ? turnTranscript(turnContent) : diagnostic, ts: this.nextChatTs(mateId), turnContent, tools, replyTo: this.liveInputs.get(mateId) });
+      const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, retained = activity.retained > 0, turnContent = activity.blocks(tools, { text: retained ? markdownOpenUi(diagnostic) : diagnostic });
+      this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: retained ? "assistant" : "system", text: diagnostic, ts: this.nextChatTs(mateId), turnContent, tools, replyTo: this.liveInputs.get(mateId) });
       inbox.reported = true;
       throw error;
     } finally {
-      this.captainInboxes.delete(mateId); this.visualSink.delete(convKey); detachActivity?.(); this.activeTurnTools.delete(convKey);
+      this.captainInboxes.delete(mateId); detachActivity?.(); this.activeTurnTools.delete(convKey);
       await watch.stop().catch(() => {});
       this.setLiveStream({ mateId, busy: false, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     }
@@ -1293,7 +1255,7 @@ export class FleetRuntime {
     for (const { mateId, scope } of [{ mateId: "firstmate", scope: "global" }, ...this.configStore.get().lanes.map((l) => ({ mateId: l.id, scope: l.id }))]) {
       const history = this.conversationHistory(mateId);
       if ((history.at(-1)?.ts ?? 0) > this.dreaming.readScope(scope).updatedAt) {
-        await this.dreaming.synthesizeRollout(scope, history.slice(-40).map((m) => `${m.role}: ${m.text}`).join("\n"), dreamerCharter).catch((e) => this.reportDreamError(e));
+        await this.dreaming.synthesizeRollout(scope, history.slice(-40).map((m) => `${m.role}: ${chatCopyText(m, false)}`).join("\n"), dreamerCharter).catch((e) => this.reportDreamError(e));
         const convId = this.mateConversations.get(mateId); if (convId !== undefined) this.dreaming.refreshFrozenSummary(String(convId), scope);
       }
     }
@@ -1308,25 +1270,14 @@ export class FleetRuntime {
     return card;
   }
 
-  private cardCanvasSource(card: Card | null): VisualInput["canvas"] {
-    const saved = card?.cardUi?.canvas;
-    const stored = saved ? this.canvas.readSource(saved.scopeId, saved.version) : null;
-    return stored ? { kind: stored.revision.kind, source: stored.source } : undefined;
-  }
-
   private repeatTarget(card: Card): RepeatTarget {
     return { cardId: card.id, prUrl: card.prUrl, branch: card.branchName };
   }
 
-  private repeatQuestion(target: RepeatTarget, title: string, body: string, ui: CardUiPayload | null, canvas: VisualInput["canvas"], blockedTargets?: readonly RepeatTarget[]): RepeatQuestion {
-    const { visualText, visualHash } = decisionVisual({ openui: ui?.openui, canvas });
+  private repeatQuestion(target: RepeatTarget, title: string, body: string, ui: CardUiPayload | null, blockedTargets?: readonly RepeatTarget[]): RepeatQuestion {
+    const { visualText, visualHash } = decisionVisual(ui?.openui);
     return {
       ...target, blockedTargets, title: this.scrub(title.trim()), summary: this.scrub(ui?.summary || body),
-      details: {
-        recommendation: ui?.recommendation ? this.scrub(ui.recommendation) : null,
-        consequences: ui?.consequences ? this.scrub(ui.consequences) : null,
-        actions: (ui?.actions ?? []).map(({ id, label, style, isDefault, declines, effect }) => ({ id, label: this.scrub(label), style, isDefault, declines, effect })),
-      },
       visualText: this.scrub(visualText).slice(0, 4000), visualHash, uiStateEmpty: Object.keys(ui?.uiState ?? {}).length === 0,
     };
   }
@@ -1336,10 +1287,8 @@ export class FleetRuntime {
     if (!ui) return null;
     return {
       title: this.scrub(card.title),
-      summary: this.scrub(ui.summary?.trim() || ui.todo?.steps.join(" ") || ""),
-      primaryAction: this.scrub(quickResolveAction(ui)?.label ?? "Open"),
-      hasVisual: Boolean(ui.openui || ui.canvas),
-      hasTodo: Boolean(ui.todo),
+      summary: this.scrub(ui.summary?.trim() || (ui.openui && openUiText(ui.openui)) || ""),
+      hasVisual: Boolean(ui.openui),
     };
   }
 
@@ -1362,18 +1311,11 @@ export class FleetRuntime {
       if (snap && Object.keys(snap).length) uiState = { ...snap };
     }
     const openui = ui?.openui;
-    const canvas = ui?.canvas;
-    if (!openui && !canvas && !Object.keys(uiState).length) return null;
-    if (card.plan && card.plan.openui === openui && card.plan.canvas?.version === canvas?.version && JSON.stringify(card.plan.uiState) === JSON.stringify(uiState)) {
+    if (!openui && !Object.keys(uiState).length) return null;
+    if (card.plan && card.plan.openui === openui && JSON.stringify(card.plan.uiState) === JSON.stringify(uiState)) {
       return null;
     }
-    return { ...(openui !== undefined ? { openui } : {}), ...(canvas ? { canvas } : {}), uiState, approvedAt: Date.now() };
-  }
-
-  private isDirectCaptainIterateTurn(cardId: string): boolean {
-    const entries = this.cards.listEntries(cardId, false);
-    const prior = entries.findLast((e) => e.by === "captain" || e.by === "firstmate" || e.kind === "report" || e.kind === "decision");
-    return Boolean(prior && prior.by === "captain" && prior.meta?.mode === "iterate" && prior.meta?.directToWorker === true);
+    return { ...(openui !== undefined ? { openui } : {}), uiState, approvedAt: Date.now() };
   }
 
   private validateRepoAccess(targetMate: string, project?: string): string | null {
@@ -1382,18 +1324,6 @@ export class FleetRuntime {
     const lane = this.configStore.get().lanes.find((l) => l.id === targetMate);
     if (lane?.allowedRepos.length && !lane.allowedRepos.includes(project)) return `Blocked: lane '${targetMate}' is not allowed to dispatch to project '${project}'.`;
     return null;
-  }
-
-  private validateTodoInput(todo?: CardTodo, actions?: readonly CardAction[]): { readonly ok: true; readonly cleanTodo?: CardTodo } | { readonly ok: false; readonly error: string } {
-    if (!todo) return { ok: true };
-    if (todo.secretRequest && actions?.length) return { ok: false, error: "A secret to-do completes only when the captain saves the secret. Do not pass --actions." };
-    if (todo.secretLink) {
-      const { scope, name } = todo.secretLink;
-      const rawUrl = this.secretStore.get(scope, name);
-      if (rawUrl === undefined) return { ok: false, error: `Link secret '${scope}:${name}' was not found in Fleet secrets.` };
-      if (!parseSecretHttpUrl(rawUrl)) return { ok: false, error: `Link secret '${scope}:${name}' does not contain a valid http(s) URL.` };
-    }
-    return { ok: true, cleanTodo: { ...todo, steps: todo.steps.map((s) => this.scrub(s)) } };
   }
 
   private async handleToolCreateCard(convId: string, args: CreateCardAxiArgs, fallbackMateId: string): Promise<ActionReply> {
@@ -1406,16 +1336,8 @@ export class FleetRuntime {
     if (args.initiativeId !== undefined && this.cards.getInitiative(args.initiativeId)?.mate !== targetMate && this.cards.getInitiative(args.initiativeId)?.mate !== mateId) {
       return fail(`Initiative ${args.initiativeId} not found for ${mateId}.`);
     }
-    const todoCheck = this.validateTodoInput(args.todo, args.actions);
-    if (!todoCheck.ok) return fail(todoCheck.error);
-    const cleanTodo = todoCheck.cleanTodo;
-    const defaultTodoActions: readonly CardAction[] = cleanTodo && !cleanTodo.secretRequest
-      ? [{ id: "done", label: "Done", style: "primary", isDefault: true, declines: false, effect: "approve" }]
-      : [];
-    const suppliedOpenUi = args.visual?.openui === undefined ? undefined : this.scrub(args.visual.openui);
-    if (suppliedOpenUi !== undefined) { const err = validateOpenUi(suppliedOpenUi); if (err) return fail(err); }
-    const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
-    if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
+    const suppliedOpenUi = args.openui === undefined ? undefined : this.scrub(args.openui);
+    if (suppliedOpenUi !== undefined) { const err = validateOpenUi(suppliedOpenUi) ?? this.secretLinkError(suppliedOpenUi); if (err) return fail(err); }
     const readBlocked = () => {
       const blockedCards: Card[] = [];
       for (const id of blockIds) {
@@ -1434,22 +1356,12 @@ export class FleetRuntime {
     const titled = args.title?.trim()
       ? { title: this.scrub(args.title.trim()), searchDescription: (rawBody ?? explicitSummary ?? args.title).replaceAll(/\s+/gu, " ").trim().slice(0, 100) }
       : await generateCardTitle(this.router, rawBody ?? explicitSummary ?? "Untitled card");
-    const bodyText = rawBody ?? explicitSummary ?? (cleanTodo?.steps.length ? cleanTodo.steps.map((s, i) => `${i + 1}. ${s}`).join("\n") : titled.title);
-    const hasVisual = suppliedOpenUi !== undefined || Boolean(cleanCanvas);
-    const cardUi: CardUiPayload | null = (args.ask || hasVisual || cleanTodo || args.actions?.length || explicitSummary || args.recommendation || args.consequences) ? {
-      ...(explicitSummary !== undefined ? { summary: explicitSummary } : {}),
-      recommendation: args.recommendation ? this.scrub(args.recommendation) : undefined,
-      consequences: args.consequences ? this.scrub(args.consequences) : undefined,
-      ...(suppliedOpenUi !== undefined ? { openui: suppliedOpenUi } : {}),
-      ...(hasVisual ? { visualAuthor: "mate" as const } : {}),
-      ...(cleanTodo ? { todo: cleanTodo } : {}),
-      actions: [...((cleanTodo && !args.actions?.length ? undefined : args.actions) ?? (cleanTodo ? defaultTodoActions : undefined) ?? [])],
-      uiState: {},
-    } : null;
+    const bodyText = rawBody ?? explicitSummary ?? (suppliedOpenUi ? openUiText(suppliedOpenUi) || titled.title : titled.title);
+    const cardUi: CardUiPayload = { summary: explicitSummary, openui: suppliedOpenUi, uiState: {} };
 
-    if (args.ask && !args.forceAsk && !cleanTodo && blocked.blockedTargets?.[0]) {
+    if (args.ask && !args.forceAsk && blocked.blockedTargets?.[0] && !manualSecretCard(cardUi)) {
       const reviewTarget = blocked.blockedTargets[0];
-      const question = this.repeatQuestion(reviewTarget, titled.title, bodyText, cardUi, cleanCanvas, blocked.blockedTargets);
+      const question = this.repeatQuestion(reviewTarget, titled.title, bodyText, cardUi, blocked.blockedTargets);
       const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget, blocked.blockedTargets));
       const liveBlocked = readBlocked();
       if (typeof liveBlocked === "string") return fail(liveBlocked);
@@ -1469,7 +1381,7 @@ export class FleetRuntime {
 
     const state = args.dispatch ? undefined : "held";
     const holder = args.dispatch ? undefined : (args.ask ? "captain" : targetMate);
-    let card = this.cards.create({
+    const card = this.cards.create({
       mate: targetMate,
       title: titled.title,
       searchDescription: titled.searchDescription,
@@ -1486,10 +1398,6 @@ export class FleetRuntime {
       captainMsgId,
       repeatTargets: blocked.blockedTargets,
     });
-    if (cleanCanvas) {
-      const savedCanvas = this.canvas.save(card.id, cleanCanvas);
-      card = this.cards.updateCardUi(card.id, { canvas: savedCanvas, visualAuthor: "mate" }) ?? card;
-    }
     for (const b of blocked.blockedCards) this.cards.addNeeds(b.id, [card.id]);
     if (args.ask) {
       await this.attachRowIcon(card);
@@ -1498,8 +1406,7 @@ export class FleetRuntime {
         card: card.id,
         holder: card.holder,
         title: card.title,
-        ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}),
-        message: `Created card ${card.id} ("${card.title}", holder=captain). Write [[card:${card.id}]] on its own line in your reply to show it inline in chat. Revise in place with \`fleet card update ${card.id} ...\`, or start a worker with \`fleet card dispatch ${card.id} --project <id> --body "..."\`.`,
+        message: `Created card ${card.id} ("${card.title}", holder=captain). Use CardEmbed("${card.id}") in your reply to show it inline. Revise in place with \`fleet card update ${card.id} ...\`, or start a worker with \`fleet card dispatch ${card.id} --project <id> --body "..."\`.`,
       };
     }
     if (args.dispatch) {
@@ -1517,9 +1424,16 @@ export class FleetRuntime {
       card: card.id,
       holder: card.holder,
       title: card.title,
-      ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}),
-      message: `Created card ${card.id} ("${card.title}", open, holder=${card.holder}). Surface to captain with \`fleet card ask ${card.id}\` and write [[card:${card.id}]] in your reply, revise with \`fleet card update ${card.id} ...\`, or start a worker with \`fleet card dispatch ${card.id} --project <id> --body "..."\`.`,
+      message: `Created card ${card.id} ("${card.title}", open, holder=${card.holder}). Surface to captain with \`fleet card ask ${card.id}\` and use CardEmbed("${card.id}") in your reply, revise with \`fleet card update ${card.id} ...\`, or start a worker with \`fleet card dispatch ${card.id} --project <id> --body "..."\`.`,
     };
+  }
+
+  private secretLinkError(openui: string | undefined): string | null {
+    for (const { scope, name } of openUiSecrets(openui, "SecretLink")) {
+      const value = this.secretStore.get(scope, name);
+      if (value === undefined || !parseSecretHttpUrl(value)) return `SecretLink ${scope}/${name} needs an existing secret that holds an http(s) URL.`;
+    }
+    return null;
   }
 
   private async handleToolUpdateCard(convId: string, args: UpdateCardAxiArgs, fallbackMateId: string): Promise<ActionReply> {
@@ -1532,22 +1446,10 @@ export class FleetRuntime {
       if (repoErr) return fail(repoErr);
       if (existing.project && existing.project !== args.project) return fail(`Card ${existing.id} already belongs to project '${existing.project}'.`);
     }
-    const cleanOpenUi = args.visual?.openui === undefined ? undefined : this.scrub(args.visual.openui);
-    if (cleanOpenUi !== undefined) { const err = validateOpenUi(cleanOpenUi); if (err) return fail(err); }
-    const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
-    if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
-    const savedCanvas = cleanCanvas ? this.canvas.save(existing.id, cleanCanvas) : undefined;
-    const hasVisualUpdate = cleanOpenUi !== undefined || Boolean(savedCanvas);
-    const uiPatch: Partial<CardUiPayload> | undefined = (hasVisualUpdate || args.summary !== undefined || args.recommendation !== undefined || args.consequences !== undefined || args.actions !== undefined) ? {
-      ...(args.summary !== undefined ? { summary: this.scrub(args.summary.trim()) } : {}),
-      ...(args.recommendation !== undefined ? { recommendation: this.scrub(args.recommendation) } : {}),
-      ...(args.consequences !== undefined ? { consequences: this.scrub(args.consequences) } : {}),
-      ...(cleanOpenUi !== undefined ? { openui: cleanOpenUi } : {}),
-      ...(savedCanvas ? { canvas: savedCanvas } : {}),
-      ...(hasVisualUpdate ? { visualAuthor: "mate" as const } : {}),
-      ...(args.actions !== undefined ? { actions: [...args.actions] } : {}),
-      rowIcon: undefined,
-    } : undefined;
+    const cleanOpenUi = args.openui === undefined ? undefined : this.scrub(args.openui);
+    { const err = (cleanOpenUi !== undefined ? validateOpenUi(cleanOpenUi) : null) ?? this.secretLinkError(cleanOpenUi ?? (isCaptainHeld(existing) ? existing.cardUi?.openui : undefined)); if (err) return fail(err); }
+    const text = args.summary ?? args.body;
+    const uiPatch = cleanOpenUi !== undefined || text !== undefined ? { ...(text === undefined ? {} : { summary: this.scrub(text.trim()) }), ...(cleanOpenUi === undefined ? {} : { openui: cleanOpenUi }), rowIcon: undefined } : undefined;
     const updated = this.cards.updateCard(existing.id, {
       ...(args.title !== undefined ? { title: this.scrub(args.title.trim()) } : {}),
       ...(args.body !== undefined ? { body: this.scrub(args.body), searchDescription: this.scrub(args.body).replaceAll(/\s+/gu, " ").trim().slice(0, 100) } : {}),
@@ -1555,8 +1457,7 @@ export class FleetRuntime {
       ...(uiPatch ? { cardUi: uiPatch } : {}),
     })!;
     if (updated.state === "held" && updated.holder === "captain") await this.attachRowIcon(updated);
-    const revNote = savedCanvas ? ` (canvas v${savedCanvas.version})` : "";
-    return { status: "updated", card: updated.id, holder: updated.holder, title: updated.title, ...(savedCanvas ? { canvasVersion: savedCanvas.version } : {}), message: `Updated card ${updated.id}${revNote} by ${mateId}.` };
+    return { status: "updated", card: updated.id, holder: updated.holder, title: updated.title, message: `Updated card ${updated.id} by ${mateId}.` };
   }
 
   private async handleToolDispatchExisting(convId: string, args: DispatchCardAxiArgs, fallbackMateId: string): Promise<ActionReply> {
@@ -1603,12 +1504,6 @@ export class FleetRuntime {
     const targetCardId = args.cardId || this.conversationMeta.get(convId)?.cardId;
     if (!targetCardId) return fail("Card id is required.");
     if (mateId !== "firstmate") return fail("Only First Mate may ask the captain. Use fleet card escalate <id>.");
-    const todoCheck = this.validateTodoInput(args.todo, args.actions);
-    if (!todoCheck.ok) return fail(todoCheck.error);
-    const cleanTodo = todoCheck.cleanTodo;
-    const defaultTodoActions: readonly CardAction[] = cleanTodo && !cleanTodo.secretRequest
-      ? [{ id: "done", label: "Done", style: "primary", isDefault: true, declines: false, effect: "approve" }]
-      : [];
     const readTarget = () => {
       const existing = this.cards.get(targetCardId);
       if (!existing) return `Card ${targetCardId} not found.`;
@@ -1616,29 +1511,21 @@ export class FleetRuntime {
     };
     let existing = readTarget();
     if (typeof existing === "string") return fail(existing);
-    const suppliedOpenUi = args.visual?.openui === undefined ? undefined : this.scrub(args.visual.openui);
-    if (suppliedOpenUi !== undefined) { const err = validateOpenUi(suppliedOpenUi); if (err) return fail(err); }
-    const cleanCanvas = args.visual?.canvas ? { kind: args.visual.canvas.kind, source: this.scrub(args.visual.canvas.source), title: args.visual.canvas.title ? this.scrub(args.visual.canvas.title) : undefined, summary: args.visual.canvas.summary ? this.scrub(args.visual.canvas.summary) : undefined } : undefined;
-    if (cleanCanvas) { const err = validateCanvasSource(cleanCanvas.kind, cleanCanvas.source); if (err) return fail(err); }
+    const suppliedOpenUi = args.openui === undefined ? undefined : this.scrub(args.openui);
+    { const err = (suppliedOpenUi !== undefined ? validateOpenUi(suppliedOpenUi) : null) ?? this.secretLinkError(suppliedOpenUi ?? existing.cardUi?.openui); if (err) return fail(err); }
     const title = this.scrub((args.title ?? existing.title).trim());
     const explicitSummary = args.summary?.trim() ? this.scrub(args.summary.trim()) : undefined;
-    const fallbackSummary = explicitSummary ?? existing.cardUi?.summary;
-    const bodyText = fallbackSummary ?? (cleanTodo?.steps.length ? cleanTodo.steps.map((s, i) => `${i + 1}. ${s}`).join("\n") : title);
+    const bodyText = explicitSummary ?? existing.cardUi?.summary ?? existing.body;
     const searchDescription = bodyText.slice(0, 100);
-    const newVisual = suppliedOpenUi !== undefined || Boolean(cleanCanvas);
     const proposedUi = (card: Card): CardUiPayload => ({
-      ...(fallbackSummary !== undefined ? { summary: fallbackSummary } : {}),
-      recommendation: args.recommendation !== undefined ? this.scrub(args.recommendation) : card.cardUi?.recommendation,
-      consequences: args.consequences !== undefined ? this.scrub(args.consequences) : card.cardUi?.consequences,
+      summary: explicitSummary ?? card.cardUi?.summary,
       openui: suppliedOpenUi ?? card.cardUi?.openui,
-      visualAuthor: newVisual ? "mate" : card.cardUi?.visualAuthor,
-      ...(cleanTodo ? { todo: cleanTodo } : {}),
-      actions: [...((cleanTodo && !args.actions?.length ? undefined : args.actions) ?? (cleanTodo ? defaultTodoActions : card.cardUi?.actions) ?? [])],
+      secretSaved: suppliedOpenUi === undefined || sameSecretRequest(card.cardUi?.openui, suppliedOpenUi) ? card.cardUi?.secretSaved : undefined,
       uiState: {},
     });
     const reviewTarget = this.repeatTarget(existing);
-    if (!args.forceAsk && !cleanTodo) {
-      const question = this.repeatQuestion(reviewTarget, title, existing.body, proposedUi(existing), cleanCanvas ?? this.cardCanvasSource(existing));
+    if (!args.forceAsk && !manualSecretCard(proposedUi(existing))) {
+      const question = this.repeatQuestion(reviewTarget, title, existing.body, proposedUi(existing));
       const match = await this.decisions.screenRepeatDecision(question, this.cards.listPriorCaptainDecisions(reviewTarget));
       const live = readTarget();
       if (typeof live === "string") return fail(live);
@@ -1652,21 +1539,19 @@ export class FleetRuntime {
     }
     if (existing.state === "done" || existing.state === "canceled") return fail(`Card ${existing.id} is already closed.`);
     if (existing.state !== "held" || (existing.holder !== mateId && existing.holder !== "captain")) return fail("The card must be held by First Mate before asking the captain.");
-    const savedCanvas = cleanCanvas ? this.canvas.save(existing.id, cleanCanvas) : existing.cardUi?.canvas;
-    const cardUi = { ...proposedUi(existing), ...(savedCanvas ? { canvas: savedCanvas } : {}) };
-    const card = this.cards.hold(existing.id, "captain", { cardUi, title, searchDescription, reason: bodyText, by: mateId, emitted: true })!;
+    const cardUi = proposedUi(existing);
+    const card = this.cards.hold(existing.id, "captain", { cardUi, title, searchDescription, reason: bodyText, by: mateId })!;
     await this.attachRowIcon(card);
     return {
       status: "surfaced",
       card: card.id,
       holder: card.holder,
       title: card.title,
-      ...(card.cardUi?.canvas ? { canvasVersion: card.cardUi.canvas.version } : {}),
-      message: `Surfaced card ${card.id} ("${card.title}") to captain Inbox. Write [[card:${card.id}]] on its own line in your reply to show it inline in chat.`,
+      message: `Surfaced card ${card.id} ("${card.title}") to captain Inbox. Use CardEmbed("${card.id}") in your reply to show it inline.`,
     };
   }
 
-  private formatFeedbackBody(card: Card, input: { readonly reply?: string; readonly annotations?: readonly CanvasAnnotation[]; readonly uiState?: Record<string, unknown> }): string {
+  private formatFeedbackBody(card: Card, input: { readonly reply?: string; readonly annotations?: readonly VisualAnnotation[] }): string {
     const parts: string[] = [];
     const pins = input.annotations ?? [];
     if (pins.length) {
@@ -1677,7 +1562,6 @@ export class FleetRuntime {
         parts.push(`${idx + 1}. [${pin.targetLabel}] ${pin.comment.trim()} (${where})${quote}`);
       });
     }
-    if (input.uiState && Object.keys(input.uiState).length) parts.push(`Interactive state: ${JSON.stringify(input.uiState)}`);
     if (input.reply?.trim()) parts.push(input.reply.trim());
     return parts.join("\n");
   }
@@ -1694,92 +1578,50 @@ export class FleetRuntime {
     return this.cards.updateUiState(cardId, patch);
   }
 
-  resolveCaptainCard(cardId: string, input: CardAnswerInput, secretSaved?: SecretRef): Card | null {
+  cardDeclaresSecret(cardId: string, promptId: string | undefined, type: "SecretInput" | "SecretLink", scope: string, name: string): boolean {
     const card = this.cards.get(cardId);
-    if (!card) return card;
-    if (input.mode === "iterate") {
-      if (card.state === "done" || card.state === "canceled") return card;
-      if (isCaptainHeld(card)) {
-        const cardUi = this.requireDecisionPrompt(card, input.promptId);
-        const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
-        const attachments = resolveAttachments(input.attachments);
-        const reply = attachedText(input.reply ?? "", attachments);
-        if (!reply && !annotations.length && !Object.keys(input.uiState ?? {}).length) throw new InvalidCardAction("Feedback text or annotations required");
-        if (input.uiState && Object.keys(input.uiState).length) this.cards.updateUiState(cardId, input.uiState);
-        const liveUi = this.cards.get(cardId)?.cardUi ?? cardUi;
-        const mergedUiState = { ...(liveUi.openui ? openUiDeclaredState(liveUi.openui) : {}), ...liveUi.uiState, ...input.uiState };
-        const feedback = this.scrub(this.formatFeedbackBody(card, { reply, annotations }));
-        const workerFeedback = this.scrub(this.formatFeedbackBody(card, { reply, annotations, uiState: mergedUiState }));
-        if (!feedback && !Object.keys(mergedUiState).length) return this.cards.get(cardId);
-        const label = annotations.length ? `Annotations (${annotations.length})` : undefined;
-        const summaryText = [label, feedback].filter(Boolean).join(": ") || "Updated visual feedback";
-        const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summaryText}`);
-        const stampedText = this.stampAnchor(summaryText, answerAnchor);
-        const directToWorker = cardUi.visualAuthor === "worker" && Boolean(card.project) && (card.attempts > 0 || card.conversationId !== null) && !this.cards.unmetNeeds(card.needs).length;
-        if (directToWorker) {
-          this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: summaryText, meta: { attachments, annotations, uiState: mergedUiState, mode: "iterate", directToWorker: true, promptId: input.promptId, answerAnchor } }, { mate: card.mate, note: `${card.id} ${card.title} - captain sent visual feedback directly to worker:\n${stampedText}`, quiet: true, terminal: false });
-          this.cards.queue(cardId, { resetAttempts: true, holder: "worker" });
-          const claimed = this.cards.claimCard(cardId);
-          if (claimed) {
-            const workerNote = `Captain sent visual annotations directly on ${card.id} (${card.title}). Revise the visual in place with \`fleet-worker ui\` and report \`needs-decision\` when ready:\n\n${this.stampAnchor(workerFeedback || summaryText, answerAnchor)}`;
-            void this.runWorkerCard(claimed, workerNote);
-          }
-          return this.cards.get(cardId);
-        }
-        const entry = this.cards.addEntry(cardId, { by: "captain", kind: "reply", text: summaryText, meta: { attachments, annotations, uiState: mergedUiState, mode: "iterate", promptId: input.promptId, answerAnchor } }, null);
-        if (!this.draining && !this.stopped && this.harness) {
-          const id = `captain-${entry.id}`;
-          const row: ChatMessage = { id, mateId: "firstmate", role: "user", text: summaryText, cardReply: { id: card.id, title: this.scrub(card.title) }, ts: entry.createdAt, awaitingReply: id, attachments };
-          if (this.trySaveCardReply(row)) this.queueCardReply(row);
-        }
-        return this.cards.get(cardId);
-      }
-      if (input.promptId !== undefined) throw new InvalidCardAction("This decision prompt is no longer active. Reload the card.");
-      const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
-      const attachments = resolveAttachments(input.attachments);
-      const feedback = this.scrub(this.formatFeedbackBody(card, { reply: attachedText(input.reply ?? "", attachments), annotations, uiState: input.uiState }));
-      if (!feedback) return card;
-      if (input.uiState) this.cards.updateUiState(cardId, input.uiState);
-      const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${feedback}`);
-      const text = this.stampAnchor(feedback, answerAnchor);
-      this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: { attachments, annotations, uiState: input.uiState, mode: "iterate", answerAnchor } }, { mate: card.mate, note: `${card.id} ${card.title} - captain sent visual feedback (keep card open & revise with \`fleet card update ${card.id}\` or act):\n${text}`, terminal: true });
-      return this.cards.get(cardId);
-    }
-    const cardUi = this.requireDecisionPrompt(card, input.promptId);
-    const attachments = secretSaved ? [] : resolveAttachments(input.attachments);
-    const selectedLabel = secretSaved ? undefined : decisionActions(cardUi).find((action) => action.id === input.actionId)?.label;
-    if (!secretSaved && input.actionId && selectedLabel === undefined) throw new InvalidCardAction("Unknown decision action");
-    const annotations = (input.annotations ?? []).map((a) => CanvasAnnotationSchema.parse(a));
-    const reply = attachedText(input.reply ?? "", attachments);
-    if (selectedLabel === undefined && !secretSaved && !reply && !annotations.length && !Object.keys(input.uiState ?? {}).length) throw new InvalidCardAction("Decision text or selection required");
-    const uiState = { ...(cardUi.openui ? openUiDeclaredState(cardUi.openui) : {}), ...cardUi.uiState, ...input.uiState };
-    const feedback = this.formatFeedbackBody(card, { reply, annotations });
-    const decisionKind = selectedLabel === undefined ? "decided" : "picked";
-    const label = selectedLabel ?? (annotations.length ? `Annotations (${annotations.length})` : undefined);
-    const caption = secretSaved ? `Saved secret ${secretSaved.name} (scope: ${secretSaved.scope})` : label;
-    const summary = [caption, feedback].filter(Boolean).join(": ") || "Submitted decision form";
-    const todo = cardUi.todo;
-    const repeatUi = { ...cardUi, uiState };
-    const repeatQuestion = todo ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, repeatUi, this.cardCanvasSource(card), this.cards.repeatTargets(card.id));
-    const entry = this.cards.recordCaptainDecision(card, {
-      text: this.scrub(summary),
-      meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), actionId: input.actionId, annotations, decisionKind, chatClientId: input.clientId, ...(todo ? { todo: true } : {}) },
-      repeatQuestion,
-    }, uiState, this.scrub((todo ? [cardUi.summary?.trim(), ...todo.steps.map((step, i) => `${i + 1}. ${step}`)].filter(Boolean).join("\n") : (cardUi.summary || card.body)) ?? ""));
-    if (!this.draining && !this.stopped && this.harness) {
-      const row = this.projectCaptainDecision(entry);
-      if (row) this.queueCardReply(row);
-    }
-    return this.cards.get(card.id);
+    return Boolean(card && isCaptainHeld(card) && promptId && card.cardUi?.promptId === promptId && (type === "SecretLink" || !card.cardUi.secretSaved) && openUiSecrets(card.cardUi.openui, type).some((s) => s.scope === scope && s.name === name));
   }
 
-  async completeCardSecret(cardId: string, promptId: string, value: string): Promise<SecretMeta> {
-    const card = this.cards.get(cardId);
-    const req = card?.state === "held" && card.holder === "captain" ? card.cardUi?.todo?.secretRequest : undefined;
-    if (!req || promptId !== card?.cardUi?.promptId) throw new InvalidCardAction("This secret request is no longer active. Reload the card.");
-    const secret = this.secretStore.set(req.scope, req.name, value);
-    this.resolveCaptainCard(cardId, { promptId }, req);
+  completeCardSecret(cardId: string, promptId: string, scope: string, name: string, value: string): SecretMeta {
+    if (!this.cardDeclaresSecret(cardId, promptId, "SecretInput", scope, name)) throw new InvalidCardAction("This secret request is no longer active. Reload the card.");
+    const secret = this.secretStore.set(scope, name, value);
+    this.resolveCaptainCard(cardId, { promptId, reply: `Saved secret ${scope}/${name}.`, context: { scope, name } }, true);
     return secret;
+  }
+
+  resolveCaptainCard(cardId: string, input: CardAnswerInput, secretSaved = false): Card | null {
+    const card = this.cards.get(cardId);
+    if (!card) return card;
+    if (input.clientId && this.cardChatReceipt(cardId, input.clientId)) {
+      this.deliverPendingCardReplies();
+      return card;
+    }
+    const cardUi = this.requireDecisionPrompt(card, input.promptId);
+    const mode = !secretSaved && activeSecretInput(cardUi) ? "iterate" : input.mode;
+    const manual = manualSecretCard(cardUi);
+    const attachments = resolveAttachments(input.attachments);
+    const annotations = (input.annotations ?? []).map((a) => VisualAnnotationSchema.parse(a));
+    const reply = attachedText(input.reply ?? "", attachments);
+    if (!reply && !annotations.length && !Object.keys(input.uiState ?? {}).length) throw new InvalidCardAction("Decision text or selection required");
+    const uiState = { ...(cardUi.openui ? openUiDeclaredState(cardUi.openui) : {}), ...cardUi.uiState, ...input.uiState };
+    const feedback = this.formatFeedbackBody(card, { reply, annotations });
+    const summary = this.scrub([annotations.length ? `Annotations (${annotations.length})` : undefined, feedback].filter(Boolean).join(": ") || "Submitted decision form");
+    if (mode === "iterate") {
+      if (input.uiState && Object.keys(input.uiState).length) this.cards.updateUiState(cardId, input.uiState);
+      const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summary}`);
+      this.cards.recordCaptainFeedback(cardId, { text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId, questionTitle: this.scrub(card.title) } });
+      this.deliverPendingCardReplies();
+      return this.cards.get(cardId);
+    }
+    const repeatQuestion = manual ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, { ...cardUi, uiState }, this.cards.repeatTargets(card.id));
+    this.cards.recordCaptainDecision(card, {
+      text: summary,
+      meta: { attachments, promptId: input.promptId, questionTitle: this.scrub(card.title), context: input.context, annotations, decisionKind: "decided", chatClientId: input.clientId, ...(manual ? { todo: true } : {}) },
+      repeatQuestion,
+    }, uiState, this.scrub((cardUi.openui && openUiText(cardUi.openui, uiState)) || cardUi.summary || card.body), secretSaved);
+    this.deliverPendingCardReplies();
+    return this.cards.get(card.id);
   }
 
   private cleanupCardWorktreeIfPresent(card: Card) { if (this.activeWorkers.has(card.id)) this.deferredCleanup.add(card.id); else void this.removeCardWorktree(card, this.executionTarget(card)); }
@@ -1878,6 +1720,10 @@ export class FleetRuntime {
     }, this.scrub).catch((err) => { this.bus.publish("trigger.error", { reason: this.scrub(String(err)) }); });
     this.backgroundTicks.add(checks); void checks.finally(() => this.backgroundTicks.delete(checks));
     this.cards.resurfaceExpiredSnoozes();
+    if (!this.draining && this.harness && Date.now() >= this.nextPendingProjection) {
+      this.nextPendingProjection = Date.now() + 2_000;
+      this.deliverPendingCardReplies();
+    }
     if (!this.draining) {
       const mates = new Set(["firstmate", ...this.configStore.get().lanes.map((l) => l.id)]);
       this.mateTurns.poll(this.cards, mates, async (mate, batch) => {
@@ -1897,7 +1743,7 @@ export class FleetRuntime {
           }
           this.appendChatMessage(mate, { ...row, fleetWake: { status: "pending" } });
         }
-        const prompt = `Fleet inbox for ${mate}:\n${notes}\n\nAct on what needs attention. Settle ready-to-merge and needs-decision cards under charter or prior captain decisions, or escalate them. Put every outstanding captain decision in the captain's Inbox; lane mates escalate to their parent. Chat is not a substitute. Reply with exactly ${SILENT_WAKE_MARKER} only after handling those cards and if no message to the captain is needed.`;
+        const prompt = `Fleet inbox for ${mate}:\n${notes}\n\nAct on what needs attention. Settle ready-to-merge and needs-decision cards under charter or prior captain decisions, or escalate them. Put every outstanding captain decision in the captain's Inbox; lane mates escalate to their parent. Chat is not a substitute. Call yield() only after handling those cards and if no message to the captain is needed.`;
         await this.runMateTurn(mate, { ...row, text: prompt });
         return true;
       }, (mate, err) => this.bus.publish("wake.error", { mateId: mate, reason: this.scrub(String(err)) }));
@@ -2084,6 +1930,10 @@ export class FleetRuntime {
     if (this.stopped || this.draining) throw new InvalidCardAction("Fleet is restarting. Retry after reconnecting.");
     const card = this.cards.get(cardId);
     if (!card) throw new InvalidCardAction("Card not found");
+    if (clientId && this.cardChatReceipt(cardId, clientId)) {
+      this.deliverPendingCardReplies();
+      return { card };
+    }
     if (isCaptainHeld(card)) throw new InvalidCardAction("This card is waiting on your decision. Reload it and send the decision to First Mate.");
     const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
@@ -2099,7 +1949,7 @@ export class FleetRuntime {
       this.cards.addEntry(cardId, { by: "captain", kind: "reply", text, meta: forWorker || attachments?.length || clientId ? { attachments, chatClientId: clientId, ...(forWorker ? { cardChat: true } : {}) } : null }, forWorker ? null : undefined);
       if (forWorker && !this.cards.unmetNeeds(card.needs).length) {
         const latest = card.state === "held" ? latestWorkerReport(this.cards.listEntries(cardId, false), card.epoch) : undefined;
-        const stopped = latest?.report.status === "stopped" && card.holder === card.mate && card.holder !== "captain" && !card.cardUi?.actions.length && !card.snoozeUntil && !card.watch;
+        const stopped = latest?.report.status === "stopped" && card.holder === card.mate && card.holder !== "captain" && !card.snoozeUntil && !card.watch;
         if (stopped) this.cards.queue(cardId, { resetAttempts: true, holder: "worker" });
         if (stopped || card.state === "queued") {
           const claimed = this.cards.claimCard(cardId);
@@ -2399,7 +2249,7 @@ export class FleetRuntime {
           return `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${direct ?? ""}`;
         }
         const latestNote = notes.findLast((e) => e.by === card.mate || (hadConversation && e.by.startsWith("system:"))
-          || (e.by === "captain" && (hadConversation || card.watch || routedLegacyDecision(e) || e.meta?.directToWorker === true)));
+          || (e.by === "captain" && (hadConversation || card.watch || routedLegacyDecision(e))));
         const directPrompt = direct ? (chat.length && !hadConversation ? `Card #${card.id}: ${card.title}\n\n${card.body}\n\nCaptain: ${direct}` : direct) : null;
         return directPrompt ?? (card.watch && latestNote?.by !== card.mate && latestNote?.by !== "captain"
           ? `Resume ${card.id}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`
@@ -2422,8 +2272,7 @@ export class FleetRuntime {
         if (prompt === null) {
           const planLines: string[] = [];
           if (card.plan) {
-            const planKind = [card.plan.openui ? "OpenUI" : "", card.plan.canvas ? `Canvas v${card.plan.canvas.version} (${card.plan.canvas.kind})` : ""].filter(Boolean).join(" + ");
-            if (planKind) planLines.push(`Approved visual plan attached (${planKind}); inspect via \`fleet-worker card\`.`);
+            planLines.push("The captain approved the plan for this card.");
             if (Object.keys(card.plan.uiState).length) planLines.push(`Approved plan selections: ${JSON.stringify(card.plan.uiState)}`);
           }
           return { text: [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), ...planLines, `Task:\n${card.body}`].join("\n\n"), source };

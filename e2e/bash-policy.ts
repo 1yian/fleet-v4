@@ -1,3 +1,4 @@
+import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -206,13 +207,13 @@ export async function verifyBashPolicy(root: string): Promise<void> {
   const remoteHome = join(root, "remote-home");
   try {
     const idleReply = await runtime.sendChatMessage("firstmate", "SCENARIO_IDLE_RESUME");
-    assert.equal(idleReply.text, "IDLE_RESUME_OK", `Idle resume failed: ${idleReply.text}`);
+    assert.equal(chatCopyText(idleReply), "IDLE_RESUME_OK", `Idle resume failed: ${idleReply.text}`);
     assert(observations.idleYieldResult.includes("idle for"), `Expected idle yield reason, got: ${observations.idleYieldResult}`);
     assert(observations.idleYieldResult.includes("started"), `Expected initial output before idle yield, got: ${observations.idleYieldResult}`);
     assert(observations.idleFinalResult.includes("completed-after-idle"), `Expected final output after resume, got: ${observations.idleFinalResult}`);
 
     const cacheReply = await runtime.sendChatMessage("firstmate", "SCENARIO_CACHE_YIELD_KILL");
-    assert.equal(cacheReply.text, "CACHE_KILL_OK", `Cache yield/kill failed: ${cacheReply.text}`);
+    assert.equal(chatCopyText(cacheReply), "CACHE_KILL_OK", `Cache yield/kill failed: ${cacheReply.text}`);
     assert(observations.cacheYieldResult.includes("prompt-cache window"), `Expected prompt-cache yield (skipping idle yield for explicit long timeout), got: ${observations.cacheYieldResult}`);
     assert(observations.manualKillResult.includes("Terminated job"), `Expected kill confirmation, got: ${observations.manualKillResult}`);
     assert(existsSync(pidFileManualKill), "Expected child PID file for manual kill test");
@@ -221,7 +222,7 @@ export async function verifyBashPolicy(root: string): Promise<void> {
     assert(!isPidAlive(manualPid), `Background child PID ${manualPid} should be dead after bash({ jobId, kill: true })`);
 
     const hardReply = await runtime.sendChatMessage("firstmate", "SCENARIO_HARD_TIMEOUT");
-    assert.equal(hardReply.text, "HARD_TIMEOUT_OK", `Hard timeout failed: ${hardReply.text}`);
+    assert.equal(chatCopyText(hardReply), "HARD_TIMEOUT_OK", `Hard timeout failed: ${hardReply.text}`);
     assert(observations.hardKillResult.includes("timed out"), `Expected hard timeout error, got: ${observations.hardKillResult}`);
     assert(existsSync(pidFileHardKill), "Expected child PID file for hard timeout test");
     const hardPid = Number(readFileSync(pidFileHardKill, "utf8").trim());
@@ -229,12 +230,12 @@ export async function verifyBashPolicy(root: string): Promise<void> {
     assert(!isPidAlive(hardPid), `Child PID ${hardPid} should be SIGKILLed with process group on hard timeout`);
 
     const stdinReply = await runtime.sendChatMessage("firstmate", "SCENARIO_STDIN_PROMPT");
-    assert.equal(stdinReply.text, "STDIN_PROMPT_OK", `Stdin prompt test failed: ${stdinReply.text}`);
+    assert.equal(chatCopyText(stdinReply), "STDIN_PROMPT_OK", `Stdin prompt test failed: ${stdinReply.text}`);
     assert(observations.stdinPromptResult.includes("GIT=0"), `Expected GIT_TERMINAL_PROMPT=0 default, got: ${observations.stdinPromptResult}`);
     assert(observations.stdinPromptResult.includes("interactive prompt"), `Expected stdin interactive prompt warning, got: ${observations.stdinPromptResult}`);
 
     const cmReply = await runtime.sendChatMessage("firstmate", "SCENARIO_CODEMODE_BASH");
-    assert.equal(cmReply.text, "CODEMODE_OK", `Codemode bash failed: ${cmReply.text}`);
+    assert.equal(chatCopyText(cmReply), "CODEMODE_OK", `Codemode bash failed: ${cmReply.text}`);
     assert(observations.codemodeResult.includes("codemode-ok"), `Expected codemode bash output, got: ${observations.codemodeResult}`);
 
     await runtime.addOrCloneRepo({ id: "bash-repo", name: "Bash Repo", source: repoDir, useDirectPath: true });

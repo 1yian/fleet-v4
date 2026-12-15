@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
 import { DeferringCards } from "./deferralLock.ts";
-import type { BootstrapPayload, CaptainAnswer, CaptainDecision, Card, ChatMessage, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
+import type { BootstrapPayload, CaptainAnswer, Card, ChatMessage, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { createLane, ProjectView } from "./components/WorkspaceViews.tsx";
 import { useNavigationPrefs } from "./components/MateTree.tsx";
@@ -19,13 +19,12 @@ const SettingsView = lazy(() => import("./components/SettingsView.tsx").then((m)
 const upsert = <T extends { id: string; updatedAt: number }>(rows: T[], changed: T) =>
   [...rows.filter((r) => r.id !== changed.id), changed].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
 
-type ChatTranscript = { messages: ChatMessage[]; captainDecisions: CaptainDecision[]; previousReplyTs?: number };
-type ChatRequest = { updates: Array<{ message: ChatMessage; seq: number }>; decisions: Array<{ decision: CaptainDecision; seq: number }>; streamSeq?: number };
+type ChatTranscript = { messages: ChatMessage[] };
+type ChatRequest = { updates: Array<{ message: ChatMessage; seq: number }>; streamSeq?: number };
 const applyChatMessage = (rows: ChatMessage[], msg: ChatMessage) => {
   const idx = rows.findIndex((r) => r.id === msg.id);
   return idx < 0 ? [...rows, msg] : msg.ts > rows[idx]!.ts ? [...rows.slice(0, idx), ...rows.slice(idx + 1), msg] : rows.map((r) => r.id === msg.id ? msg : r);
 };
-const mergeDecisions = (a: CaptainDecision[], b: CaptainDecision[]) => Array.from(new Map([...a, ...b].map((d) => [d.seq, d])).values()).sort((x, y) => x.seq - y.seq);
 
 function patchBoard(data: BootstrapPayload, event: LiveBusEvent & { pulse?: FleetPulse }): BootstrapPayload {
   const init = event.data.initiative as Initiative | undefined;
@@ -33,8 +32,7 @@ function patchBoard(data: BootstrapPayload, event: LiveBusEvent & { pulse?: Flee
   const card = event.data.card as Card | undefined;
   if (!card) return data;
   const cards = upsert(data.cards, card), held = cards.filter((c) => c.state === "held" && c.holder === "captain"), now = Date.now();
-  const decision = event.data.decision as Omit<CaptainDecision, "card"> | undefined, captainDecisions = data.captainDecisions ?? [];
-  return { ...data, cards, pulse: event.pulse ?? data.pulse, captainDecisions: decision ? (captainDecisions.some((d) => d.seq === decision.seq) ? captainDecisions.map((d) => d.seq === decision.seq ? { ...d, card } : d) : [...captainDecisions, { ...decision, card }]) : captainDecisions, inbox: held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= now), snoozed: held.filter((c) => c.snoozeUntil && c.snoozeUntil > now) };
+  return { ...data, cards, pulse: event.pulse ?? data.pulse, inbox: held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= now), snoozed: held.filter((c) => c.snoozeUntil && c.snoozeUntil > now) };
 }
 
 export function App() {
@@ -72,7 +70,7 @@ export function App() {
 
   const chatRequests = useRef<Record<string, ChatRequest>>({}), appliedSeq = useRef<Record<string, number>>({}), generation = useRef(0), streamBaseline = useRef<Record<string, boolean>>({}), fallbackOrder = useRef<Record<string, number>>({}), snapshotGen = useRef<Record<string, number>>({}), requestCount = useRef(0);
   const loadMateChat = useCallback(async (mateId: string): Promise<boolean> => {
-    const request: ChatRequest = { updates: [], decisions: [] }, gen = generation.current, order = ++requestCount.current;
+    const request: ChatRequest = { updates: [] }, gen = generation.current, order = ++requestCount.current;
     chatRequests.current[mateId] = request;
     try {
       let from, res;
@@ -86,7 +84,7 @@ export function App() {
         setChatHistory((p) => {
           const current = p[mateId], known = new Set(current?.messages.map((m) => m.id));
           const messages = [...(current?.messages ?? []), ...res.messages.filter((m) => !known.has(m.id))].sort((a, b) => a.ts - b.ts);
-          return { ...p, [mateId]: { messages, previousReplyTs: current?.previousReplyTs ?? res.previousReplyTs, captainDecisions: mergeDecisions(res.captainDecisions, current?.captainDecisions ?? []) } };
+          return { ...p, [mateId]: { messages } };
         });
         if (res.stream && !streamBaseline.current[mateId] && order > (fallbackOrder.current[mateId] ?? 0)) { fallbackOrder.current[mateId] = order; publishStream(res.stream, res.serverTime); }
         return false;
@@ -94,7 +92,7 @@ export function App() {
       const messages = request.updates.reduce((rows, update) => update.seq > res.seq ? applyChatMessage(rows, update.message) : rows, res.messages);
       if (messages[0]) oldest.current[mateId] = messages[0].id; else delete oldest.current[mateId];
       setHasEarlier((p) => ({ ...p, [mateId]: res.hasEarlier }));
-      setChatHistory((p) => ({ ...p, [mateId]: { messages, previousReplyTs: res.previousReplyTs, captainDecisions: mergeDecisions(mergeDecisions(p[mateId]?.captainDecisions ?? [], res.captainDecisions), request.decisions.filter((d) => d.seq > res.seq).map((d) => d.decision)) } }));
+      setChatHistory((p) => ({ ...p, [mateId]: { messages } }));
       appliedSeq.current[mateId] = Math.max(appliedSeq.current[mateId] ?? 0, res.seq);
       snapshotGen.current[mateId] = gen;
       if (res.stream && (request.streamSeq ?? 0) <= res.seq) { publishStream(res.stream, res.serverTime); streamBaseline.current[mateId] = true; }
@@ -113,7 +111,7 @@ export function App() {
     if (res.reset) { if (!await loadMateChat(mateId)) throw new Error("History changed while loading earlier messages."); return; }
     if (res.messages[0]) oldest.current[mateId] = res.messages[0].id;
     setHasEarlier((p) => ({ ...p, [mateId]: res.hasEarlier }));
-    setChatHistory((p) => ({ ...p, [mateId]: { messages: [...res.messages.filter((m) => !p[mateId]?.messages.some((row) => row.id === m.id)), ...(p[mateId]?.messages ?? [])], previousReplyTs: res.messages.length ? res.previousReplyTs : p[mateId]?.previousReplyTs, captainDecisions: mergeDecisions(res.captainDecisions, p[mateId]?.captainDecisions ?? []) } }));
+    setChatHistory((p) => ({ ...p, [mateId]: { messages: [...res.messages.filter((m) => !p[mateId]?.messages.some((row) => row.id === m.id)), ...(p[mateId]?.messages ?? [])] } }));
   }, [loadMateChat]);
   useEffect(() => { if (view.kind === "chat") void loadMateChat(view.mateId); }, [view, loadMateChat]);
   useEffect(() => {
@@ -153,16 +151,13 @@ export function App() {
           chatRequests.current[msg.mateId]?.updates.push({ message: msg, seq: parsed.seq });
           setChatHistory((prev) => {
             const t = prev[msg.mateId], messages = applyChatMessage(t?.messages ?? [], msg);
-            return { ...prev, [msg.mateId]: { ...t, captainDecisions: t?.captainDecisions ?? [], messages } };
+            return { ...prev, [msg.mateId]: { messages } };
           });
           return;
         }
         if (parsed.type === "chat.ui_state") { void loadMateChat(String(parsed.data["mateId"] ?? "firstmate")); return; }
         if (parsed.data["card"] || parsed.type === "initiative.updated") {
           patches.current?.push(parsed); setData((prev) => prev && patchBoard(prev, parsed)); setBoardUpdatedAt(Date.now());
-          const card = parsed.data.card as Card | undefined, decision = parsed.data.decision as Omit<CaptainDecision, "card"> | undefined;
-          if (card && decision) for (const mateId of new Set(["firstmate", card.mate])) chatRequests.current[mateId]?.decisions.push({ decision: { ...decision, card }, seq: parsed.seq });
-          if (card && decision) setChatHistory((prev) => { const next = { ...prev }; for (const mateId of new Set(["firstmate", card.mate])) if (prev[mateId]) next[mateId] = { ...prev[mateId], captainDecisions: mergeDecisions(prev[mateId].captainDecisions, [{ ...decision, card }]) }; return next; });
           if (activeView.current.kind === "card") setRefreshTick((t) => t + 1);
           return;
         }
@@ -189,7 +184,7 @@ export function App() {
       if (sent) {
         setChatHistory((prev) => {
           const t = prev[mateId];
-          return t?.messages.some((row) => row.id === sent.id) ? prev : { ...prev, [mateId]: { ...t, captainDecisions: t?.captainDecisions ?? [], messages: applyChatMessage(t?.messages ?? [], sent) } };
+          return t?.messages.some((row) => row.id === sent.id) ? prev : { ...prev, [mateId]: { messages: applyChatMessage(t?.messages ?? [], sent) } };
         });
         if (sent.role !== "user" && clientId) retireStream(mateId, clientId);
       }
@@ -235,7 +230,7 @@ export function App() {
     <BoardCardStatus.Provider value={boardCardStatus(new Set(data.config.lanes.map((l) => l.id)))}>
       <DeferringCards.Provider value={deferring}>
       <SidebarToggleContext.Provider value={sidebarToggle.context}>
-        <div className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
+        <div data-ready className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
           <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <button ref={mobileNavTrigger} type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
@@ -255,7 +250,7 @@ export function App() {
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
             <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
-              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} previousReplyTs={chatHistory[activeMateId]?.previousReplyTs} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} captainDecisions={chatHistory[activeMateId] ? mergeDecisions(chatHistory[activeMateId].captainDecisions, data.captainDecisions) : []} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
+              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onResolveCard={handleResolveCard} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
               {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} updatedAt={boardUpdatedAt} refreshFailed={boardRefreshFailed} onRefresh={refreshBootstrap} onResolve={handleResolveCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "routines" && <RoutinesView routines={data.triggers} lanes={data.config.lanes} />}

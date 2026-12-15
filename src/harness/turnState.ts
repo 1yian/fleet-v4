@@ -2,7 +2,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, type Conversation, type ConversationView, type EntryId, type EntryRecord, type LiveState } from "@earendil-works/pi-durable";
 import type { CardStore } from "../board/store.ts";
-import type { VisualPayload } from "../board/types.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -10,7 +9,7 @@ import type { ChatMessage, ChatToolTrace, LiveStreamState } from "./runtime.ts";
 
 export type ChatTurnBlock =
   | { readonly type: "text"; readonly text: string; readonly version?: 1; readonly turnId?: string; readonly partId?: string; readonly seq?: number; readonly kind?: "text"; readonly payload?: string; readonly fallbackText?: string }
-  | { readonly type: "visual"; version: 1; turnId: string; partId: string; seq: number; kind: "visual"; payload: VisualPayload; fallbackText: string }
+  | { readonly type: "visual"; version: 1; turnId: string; partId: string; seq: number; kind: "visual"; payload: { openui?: string }; fallbackText: string }
   | { readonly type: "card"; readonly text: string; readonly cardId: string }
   | { readonly type: "tools"; readonly callId: string };
 
@@ -69,15 +68,6 @@ export class ChatTurnStream {
   }
 }
 
-const visualFallback = (payload: VisualPayload) => {
-  const parts: string[] = [];
-  if (payload.openui) parts.push(payload.openui.slice(0, 600));
-  if (payload.canvas) {
-    const latest = payload.canvas.revisions.at(-1);
-    parts.push(`[Canvas ${payload.canvas.scopeId} v${payload.canvas.version} (${payload.canvas.kind})${latest?.title ? `: ${latest.title}` : ""}${latest?.summary ? ` - ${latest.summary}` : ""}]`);
-  }
-  return parts.join("\n") || "[Visual]";
-};
 export const turnTranscript = (blocks?: ChatTurnBlock[]) => blocks?.flatMap((b) => (b.type === "visual" ? [b.fallbackText] : b.type === "text" ? [b.text] : [])).join("\n\n") ?? "";
 
 export class ChatTurnActivity {
@@ -85,10 +75,8 @@ export class ChatTurnActivity {
   private readonly rounds = new Set<EntryId>();
   private readonly ordered: ChatTurnBlock[] = [];
   private readonly turnId = crypto.randomUUID();
-  private visualCount = 0;
   constructor(lastEntry: EntryId | undefined, private readonly clean: (text: string) => string) { this.latestEntry = lastEntry; }
   private textPart = (text: string, seq: number): ChatTurnBlock => ({ type: "text", text, version: 1, turnId: this.turnId, partId: `${this.turnId}:${seq}`, seq, kind: "text", payload: text, fallbackText: text });
-  visual(payload: VisualPayload) { if (this.visualCount >= 12) throw new Error("At most 12 visuals per turn"); const seq = this.ordered.length; this.ordered.push({ type: "visual", kind: "visual", version: 1, turnId: this.turnId, partId: `${this.turnId}:${seq}`, seq, payload, fallbackText: visualFallback(payload) }); this.visualCount++; }
   observe(entries: readonly EntryRecord[]) {
     for (const entry of entries) {
       if (this.latestEntry !== undefined && entry.id <= this.latestEntry) continue;
@@ -100,8 +88,9 @@ export class ChatTurnActivity {
       this.rounds.add(entry.id);
     }
   }
+  get retained() { return this.ordered.length; }
   blocks(tools: ChatToolTrace[], answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
-    if (!this.visualCount && !tools.some((t) => t.actions?.length)) return undefined;
+    if (!this.ordered.length && !tools.some((t) => t.actions?.length)) return undefined;
     const out = [...this.ordered];
     if (answer?.text && (answer.id === undefined || !this.rounds.has(answer.id))) out.push(this.textPart(answer.text, this.ordered.length));
     return out;

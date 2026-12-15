@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { SECRET_NAME_RE } from "../security/secretStore.ts";
 
 export interface LiveBusEvent { readonly type: string; readonly seq: number; readonly ts: number; readonly data: Record<string, unknown>; }
 type BusListener = (event: LiveBusEvent) => void;
@@ -28,38 +27,13 @@ export const ENTRY_KINDS = ["reply", "status", "decision", "escalation", "answer
 export type EntryKind = (typeof ENTRY_KINDS)[number];
 export type WorkerStatus = "working" | "in-review" | "ready-to-merge" | null;
 
-export const CardActionSchema = z.object({
-  id: z.string().min(1), label: z.string().min(1),
-  style: z.enum(["primary", "secondary", "danger"]).default("secondary"),
-  isDefault: z.boolean().default(false), declines: z.boolean().default(false),
-  effect: z.enum(["reply", "approve", "decline", "cancel"]).default("reply"),
-});
-export type CardAction = z.infer<typeof CardActionSchema>;
-
 export const CardAttachmentSchema = z.object({
   id: z.string().min(1), name: z.string().min(1), mimeType: z.string().min(1),
   url: z.string().min(1), size: z.number().int().nonnegative().default(0), createdAt: z.number().int(),
 });
 export type CardAttachment = z.infer<typeof CardAttachmentSchema>;
 
-export const CanvasRevisionSchema = z.object({
-  version: z.number().int().positive(),
-  kind: z.enum(["html", "tsx"]),
-  title: z.string().optional(),
-  summary: z.string().optional(),
-  createdAt: z.number().int(),
-});
-export type CanvasRevision = z.infer<typeof CanvasRevisionSchema>;
-
-export const CanvasMetaSchema = z.object({
-  scopeId: z.string().min(1),
-  version: z.number().int().positive(),
-  kind: z.enum(["html", "tsx"]),
-  revisions: z.array(CanvasRevisionSchema).default([]),
-});
-export type CanvasMeta = z.infer<typeof CanvasMetaSchema>;
-
-export const CanvasAnnotationSchema = z.object({
+export const VisualAnnotationSchema = z.object({
   id: z.string().min(1),
   version: z.number().int().positive().optional(),
   source: z.enum(["canvas", "openui", "card"]),
@@ -68,45 +42,22 @@ export const CanvasAnnotationSchema = z.object({
   quote: z.string().optional(),
   comment: z.string().min(1),
 });
-export type CanvasAnnotation = z.infer<typeof CanvasAnnotationSchema>;
-
-export const VisualPayloadSchema = z.object({
-  openui: z.string().optional(),
-  canvas: CanvasMetaSchema.optional(),
-});
-export type VisualPayload = z.infer<typeof VisualPayloadSchema>;
-
-export const SecretRefSchema = z.object({
-  scope: z.string().trim().min(1),
-  name: z.string().trim().regex(SECRET_NAME_RE, "Invalid secret name"),
-});
-export type SecretRef = z.infer<typeof SecretRefSchema>;
-
-export const CardTodoSchema = z.object({
-  steps: z.array(z.string().trim().min(1)).default([]),
-  secretRequest: SecretRefSchema.optional(),
-  secretLink: SecretRefSchema.optional(),
-});
-export type CardTodo = z.infer<typeof CardTodoSchema>;
+export type VisualAnnotation = z.infer<typeof VisualAnnotationSchema>;
 
 export const INBOX_ROW_ICONS = ["approve", "reply", "view", "task"] as const;
 export type InboxRowIcon = (typeof INBOX_ROW_ICONS)[number];
 
 export const CardPlanSnapshotSchema = z.object({
   openui: z.string().optional(),
-  canvas: CanvasMetaSchema.optional(),
   uiState: z.record(z.string(), z.unknown()).default({}),
   approvedAt: z.number().int(),
 });
 export type CardPlanSnapshot = z.infer<typeof CardPlanSnapshotSchema>;
 
 export const CardUiPayloadSchema = z.object({
-  promptId: z.string().optional(), summary: z.string().optional(), recommendation: z.string().optional(), consequences: z.string().optional(),
-  openui: z.string().optional(), canvas: CanvasMetaSchema.optional(),
-  visualAuthor: z.enum(["mate", "worker"]).optional(),
-  todo: CardTodoSchema.optional(),
+  promptId: z.string().optional(), summary: z.string().optional(),
+  openui: z.string().optional(), secretSaved: z.boolean().optional(),
   rowIcon: z.enum(INBOX_ROW_ICONS).optional(),
-  actions: z.array(CardActionSchema).default([]),
   uiState: z.record(z.string(), z.unknown()).default({}),
 });
 export type CardUiPayload = z.infer<typeof CardUiPayloadSchema>;
@@ -134,7 +85,6 @@ export interface Card {
 export interface Entry { readonly id: string; readonly cardId: string; readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal: boolean; readonly meta: Record<string, unknown> | null; readonly createdAt: number; }
 export interface BoardEvent { readonly seq: number; readonly type: string; readonly cardId: string | null; readonly payload: Record<string, unknown>; readonly createdAt: number; }
 export interface FleetPulse { readonly working: number; readonly needsYou: number; readonly snoozed: number; readonly queued: number; readonly waiting: number; readonly done: number; }
-export interface CaptainDecision { readonly seq: number; readonly ts: number; readonly card: Card; readonly emitted?: true; }
 
 export const REPORT_STATUSES = ["working", "note", "in-review", "ready-to-merge", "watching", "regressed", "done", "merged", "blocked", "needs-decision", "failed", "stopped"] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];

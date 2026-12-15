@@ -1,5 +1,5 @@
 export type {
-  CanvasAnnotation, CanvasMeta, CanvasRevision, CaptainDecision, Card, CardAction, CardState, CardUiPayload, Entry as EntryRecord, FleetPulse, InboxRowIcon, Initiative, LiveBusEvent, StructuredAction, VisualPayload,
+  VisualAnnotation, Card, CardState, CardUiPayload, Entry as EntryRecord, FleetPulse, InboxRowIcon, Initiative, LiveBusEvent, StructuredAction,
 } from "../../src/board/types.ts";
 export type { FleetConfig, HostConfig, LaneConfig, RepoConfig } from "../../src/config/schema.ts";
 export type { DecisionStats } from "../../src/decisions/decide.ts";
@@ -11,7 +11,7 @@ export type { DiscoveredPeer, DiscoveredRepo, HostProbeResult } from "../../src/
 export type { SecretMeta } from "../../src/security/secretStore.ts";
 export type { DiagnosticsReport } from "../../src/system/diagnostics.ts";
 
-import type { CanvasAnnotation, CaptainDecision, Card, FleetPulse, Initiative, LiveBusEvent } from "../../src/board/types.ts";
+import type { VisualAnnotation, Card, FleetPulse, Initiative, LiveBusEvent } from "../../src/board/types.ts";
 import type { FleetConfig } from "../../src/config/schema.ts";
 import type { DecisionStats } from "../../src/decisions/decide.ts";
 import type { AccountStatus } from "../../src/router/modelRouter.ts";
@@ -23,9 +23,8 @@ export type { TriggerSummary };
 export interface BootstrapPayload {
   triggers: TriggerSummary[];
   config: FleetConfig; pulse: FleetPulse; cards: Card[]; initiatives: Initiative[]; inbox: Card[]; snoozed: Card[];
-  captainDecisions: CaptainDecision[];
   accounts: AccountStatus[]; jev: DecisionStats;
   scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; voiceRevision: number; diagnostics: DiagnosticsReport; recentEvents: LiveBusEvent[];
 }
 
-export interface CaptainAnswer { promptId?: string; actionId?: string; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; annotations?: CanvasAnnotation[]; mode?: "iterate" | "resolve"; }
+export interface CaptainAnswer { promptId?: string; clientId?: string; context?: unknown; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; annotations?: VisualAnnotation[]; mode?: "iterate" | "resolve"; }

@@ -1,14 +1,14 @@
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
-import { api } from "../api.ts";
+import { api, UnconfirmedChatSend } from "../api.ts";
 import { publishStream } from "../liveStream.ts";
-import { formEditValues, useComposerDraft } from "../composerDrafts.ts";
+import { unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
-import { ChatSubmit, ChatView } from "./ChatView.tsx";
-import { DecisionCardSurface, decisionDraftKey } from "./DecisionCardSurface.tsx";
-import { GenerativeUI } from "./GenerativeUI.tsx";
+import { ChatView } from "./ChatView.tsx";
+import { DecisionCardSurface, decisionDraftKey, submittedCardState } from "./DecisionCardSurface.tsx";
+import { OpenUiSurface } from "./OpenUiSurface.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
 
 interface Props {
@@ -141,27 +141,8 @@ function mergeCardMessages(card: Card, entries: readonly EntryRecord[], rows: re
   const brief = normalize(card.body);
   const inTrace = rows.some((row) => row.role === "user" && !byId.has(row.id) && normalize(row.text).includes(brief));
   const messages = [...chat.map((row) => byId.get(row.id) ?? row), ...board.filter((row) => !traceIds.has(row.id) && (row.delivery || !mirrored.delete(`${row.role}:${normalize(row.text)}`)))];
-  if (brief && !inTrace) messages.push({ id: `${card.id}-brief`, mateId: card.mate, role: "user", text: card.body, ts: card.createdAt });
+  if (brief && !inTrace && (!card.cardUi?.openui || card.attempts > 0 || card.conversationId)) messages.push({ id: `${card.id}-brief`, mateId: card.mate, role: "user", text: card.body, ts: card.createdAt });
   return messages.sort((a, b) => a.ts - b.ts);
-}
-
-function CardVisual({ card, isOpen, onUiStateChange }: { card: Card; isOpen: boolean; onUiStateChange: Props["onUiStateChange"] }) {
-  const submit = useContext(ChatSubmit);
-  return (
-    <GenerativeUI
-      openui={card.cardUi?.openui}
-      canvas={card.cardUi?.canvas}
-      uiState={card.cardUi?.uiState}
-      onStateChange={(p) => void onUiStateChange(card.id, p).catch(() => {})}
-      annotatable={isOpen}
-      targetMateLabel={card.id}
-      title={card.title}
-      onIterate={isOpen && submit ? async ({ annotations, reply, uiState }) => {
-        const lines = [reply?.trim(), ...annotations.map((a, i) => `${i + 1}. [${a.targetLabel}]${a.quote ? ` ("${a.quote}")` : ""}: ${a.comment}`), Object.keys(uiState).length ? `Interactive state: ${JSON.stringify(uiState)}` : ""].filter(Boolean);
-        if (lines.length) await submit(lines.join("\n"));
-      } : undefined}
-    />
-  );
 }
 
 function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => void }) {
@@ -243,16 +224,29 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   }, [cardId, conversationId, earlier]);
 
   const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
-  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), { pins, edits, version } = decisionDraft.draft, clearDecisionDraft = decisionDraft.patch, latestVersion = card?.cardUi?.canvas?.version;
+  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), clearDecisionDraft = decisionDraft.patch;
+  const unconfirmed = useRef<{ key: string; clientId: string }>(undefined);
+  const submissionKey = (text: string, attachments?: string[]) => promptId && card ? JSON.stringify([card.id, promptId, decisionDraft.getSnapshot().pins?.length ? "iterate" : "resolve", text, attachments ?? [], decisionDraft.getSnapshot().pins ?? [], submittedCardState(card, decisionDraft.getSnapshot())]) : undefined;
   const handleSend = useCallback(async (text: string, attachments?: string[], clientId?: string): Promise<void> => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
-    if (promptId && version !== undefined && latestVersion !== undefined && version !== latestVersion) throw new Error("Return to the latest revision to send the decision.");
-    const res = promptId ? await api.sendCardDecision(cardId, promptId, text, attachments, pins, formEditValues(edits), clientId) : await api.sendCardMessage(cardId, text, attachments, clientId);
-    if (promptId) clearDecisionDraft(() => ({ pins: undefined, edits: undefined }));
+    const sent = decisionDraft.getSnapshot(), key = submissionKey(text, attachments);
+    let res;
+    try {
+      res = promptId && card ? await api.sendCardDecision(cardId, promptId, text, attachments, sent.pins, submittedCardState(card, sent), clientId, sent.pins?.length ? "iterate" : undefined) : await api.sendCardMessage(cardId, text, attachments, clientId);
+    } catch (error) {
+      unconfirmed.current = key && clientId && error instanceof UnconfirmedChatSend ? { key, clientId } : undefined;
+      throw error;
+    }
+    unconfirmed.current = undefined;
+    if (promptId) clearDecisionDraft((current) => unsubmittedPinsAndEdits(current, sent));
     if (res) setCard(res.card);
     await onRefresh();
-  }, [cardId, onRefresh, isCaptainHeld, promptId, pins, edits, version, latestVersion, clearDecisionDraft]);
+  }, [cardId, card, onRefresh, isCaptainHeld, promptId, decisionDraft.getSnapshot, clearDecisionDraft]);
+  const retryClientId = (text: string, attachments?: string[]) => {
+    const key = submissionKey(text, attachments);
+    return key && unconfirmed.current?.key === key ? unconfirmed.current.clientId : undefined;
+  };
 
   const handleStop = useCallback(() => {
     void api.stopCard(cardId).then(() => onRefresh()).catch(() => {});
@@ -278,9 +272,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
   const planMatchesCurrentUi = Boolean(
     card.plan && card.cardUi
     && card.cardUi.openui === card.plan.openui
-    && card.cardUi.canvas?.version === card.plan.canvas?.version,
   );
-  const showApprovedPlan = Boolean(card.plan && (card.plan.openui || card.plan.canvas) && (!isCaptainHeld || !planMatchesCurrentUi));
+  const showApprovedPlan = Boolean(card.plan && card.plan.openui && (!isCaptainHeld || !planMatchesCurrentUi));
   if (showApprovedPlan && card.plan) {
     const planSelections = Object.keys(card.plan.uiState);
     inlineItems.push({
@@ -292,14 +285,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
             {planSelections.length > 0 && <span className="ml-2 text-[12px] font-normal text-[var(--text-muted)]">· {planSelections.length} selection{planSelections.length === 1 ? "" : "s"}</span>}
           </summary>
           <div className="p-4 space-y-3 border-t border-[var(--border-hairline)]">
-            <GenerativeUI
-              openui={card.plan.openui}
-              canvas={card.plan.canvas}
-              uiState={card.plan.uiState}
-              onStateChange={() => {}}
-              annotatable={false}
-              title={`${card.title} (Approved Plan)`}
-            />
+            {card.plan.openui && <OpenUiSurface response={card.plan.openui} uiState={card.plan.uiState} toolbar title={`${card.title} (Approved plan)`} />}
             {planSelections.length > 0 && (
               <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
                 <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
@@ -311,15 +297,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       ),
     });
   }
-  if (isCaptainHeld) {
+  if (isCaptainHeld || (card.cardUi?.openui && (!showApprovedPlan || !planMatchesCurrentUi))) {
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
-  } else if ((card.cardUi?.openui || card.cardUi?.canvas) && !(showApprovedPlan && planMatchesCurrentUi)) {
-    inlineItems.push({
-      ts: Number.MAX_SAFE_INTEGER,
-      element: (
-        <CardVisual key={`${card.id}-ui`} card={card} isOpen={isOpen} onUiStateChange={onUiStateChange} />
-      ),
-    });
   }
 
   return (
@@ -328,6 +307,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       mateName={card.id}
       streamKey={streamKey}
       composerKey={isCaptainHeld ? decisionDraftKey(card.id, promptId) : `card:${card.id}`}
+      worker
       composerLabel={isCaptainHeld ? "Send decision to First Mate" : undefined}
       messages={messages}
       inlineItems={inlineItems}
@@ -335,6 +315,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       onEarlier={loadEarlier}
       historyHead={rows[0]?.id}
       onSend={handleSend}
+      retryClientId={retryClientId}
       onStop={handleStop}
       onOpenCard={onOpenCard}
       onOpenFleetSetup={onOpenFleetSetup}

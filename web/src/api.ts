@@ -1,4 +1,4 @@
-import type { BootstrapPayload, CanvasAnnotation, CaptainAnswer, CaptainDecision, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LaneConfig, LiveStreamState, MemoryScope, RepoConfig, SecretMeta } from "./types.ts";
+import type { BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LaneConfig, LiveStreamState, MemoryScope, RepoConfig, SecretMeta } from "./types.ts";
 
 class HttpError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -48,7 +48,7 @@ export const api = {
   saveRoute: (tier: string, route: { chain?: string[] | null; useTypeSafe?: boolean }) => send("PUT", `/api/models/${enc(tier)}`, route),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
-  getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; captainDecisions: CaptainDecision[]; previousReplyTs?: number; hasEarlier: boolean; reset?: boolean; serverTime: number; seq: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),
+  getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; hasEarlier: boolean; reset?: boolean; serverTime: number; seq: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),
   stopChat: (mateId: string) => send("POST", `/api/chats/${enc(mateId)}/stop`),
   withdrawChat: (mateId: string, id: string) => send("DELETE", `/api/chats/${enc(mateId)}/messages/${enc(id)}`),
   sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[], clientId?: string) => sendChatMessage<{ message: ChatMessage }>(`/api/chats/${enc(mateId)}/messages`, { text, whenBusy, attachments }, clientId),
@@ -58,13 +58,13 @@ export const api = {
   getCardDiff: (cardId: string) => req<{ diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null }>(`/api/cards/${enc(cardId)}/diff`),
   getWorkerTrace: (cardId: string, through: number) => req<{ cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null }>(`/api/cards/${enc(cardId)}/trace?through=${through}`),
   sendCardMessage: (cardId: string, text: string, attachments?: string[], clientId?: string) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/messages`, { text, attachments }, clientId),
-  sendCardDecision: (cardId: string, promptId: string, reply: string, attachments?: string[], annotations?: CanvasAnnotation[], uiState?: Record<string, unknown>, clientId?: string) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/resolve`, { promptId, reply, attachments, ...(annotations?.length ? { annotations } : {}), ...(uiState && Object.keys(uiState).length ? { uiState } : {}) }, clientId, `/api/cards/${enc(cardId)}/messages`),
+  sendCardDecision: (cardId: string, promptId: string, reply: string, attachments?: string[], annotations?: VisualAnnotation[], uiState?: Record<string, unknown>, clientId?: string, mode?: "iterate") => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/resolve`, { promptId, reply, attachments, ...(mode ? { mode } : {}), ...(annotations?.length ? { annotations } : {}), ...(uiState && Object.keys(uiState).length ? { uiState } : {}) }, clientId, `/api/cards/${enc(cardId)}/messages`),
   stopCard: (cardId: string) => send<{ ok: boolean }>("POST", `/api/cards/${enc(cardId)}/stop`),
   replyCard: (cardId: string, text: string, attachments?: string[]) => send<{ entry: EntryRecord; card: Card }>("POST", `/api/cards/${enc(cardId)}/reply`, { text, attachments }),
   assignCardInitiative: (cardId: string, initiativeId: string | null) => send<{ card: Card }>("PATCH", `/api/cards/${enc(cardId)}/initiative`, { initiativeId }),
   renameInitiative: (id: string, title: string, summary?: string) => send<{ initiative: Initiative }>("PATCH", `/api/initiatives/${enc(id)}`, { title, summary }),
   deleteInitiative: (id: string) => send<{ ok: boolean }>("DELETE", `/api/initiatives/${enc(id)}`),
-  resolveCard: (cardId: string, payload: CaptainAnswer) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/resolve`, payload),
+  resolveCard: (cardId: string, payload: CaptainAnswer) => sendChatMessage<{ card: Card }>(`/api/cards/${enc(cardId)}/resolve`, payload, payload.clientId, `/api/cards/${enc(cardId)}/messages`),
   snoozeCard: (cardId: string, payload: { snoozeUntil: number | null; reason?: string }) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/snooze`, payload),
   unsnoozeCard: (cardId: string) => send<{ card: Card }>("POST", `/api/cards/${enc(cardId)}/unsnooze`),
   patchCardUiState: (cardId: string, patch: Record<string, unknown>, promptId?: string) => send<{ card: Card }>("PATCH", `/api/cards/${enc(cardId)}/ui-state`, { patch, promptId }),
@@ -88,7 +88,8 @@ export const api = {
   deleteRepo: (repoId: string) => send<{ ok: boolean }>("DELETE", `/api/repos/${enc(repoId)}`),
   testRepoStartup: (repoId: string) => send<{ result: { ok: boolean; exitCode: number; durationMs: number; scrubbedOutput: string; redactionCount: number } }>("POST", `/api/repos/${enc(repoId)}/test-startup`),
   setSecret: (scope: string, name: string, value: string) => send<{ secret: SecretMeta }>("POST", "/api/secrets", { scope, name, value }),
-  saveCardSecret: (cardId: string, promptId: string, value: string) => send<{ secret: SecretMeta }>("POST", "/api/secrets", { cardId, promptId, value }),
+  saveCardSecret: (cardId: string, promptId: string, scope: string, name: string, value: string) => send<{ secret: SecretMeta }>("POST", `/api/cards/${enc(cardId)}/secrets/${enc(scope)}/${enc(name)}`, { promptId, value }),
+  cardSecretLink: (cardId: string, promptId: string, scope: string, name: string) => `/api/cards/${enc(cardId)}/secrets/${enc(scope)}/${enc(name)}/open-link?prompt=${enc(promptId)}`,
   deleteSecret: (scope: string, name: string) => send<{ ok: boolean }>("DELETE", `/api/secrets/${enc(scope)}/${enc(name)}`),
   getMemory: () => req<{ scopes: MemoryScope[]; checkpoints: DreamerCheckpoint[] }>("/api/memory"),
   overrideMemory: (scope: string, mode: "remember" | "forget", text: string) => send<{ memory: MemoryScope }>("POST", "/api/memory/override", { scope, mode, text }),

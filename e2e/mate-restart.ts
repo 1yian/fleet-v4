@@ -1,3 +1,4 @@
+import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -69,11 +70,11 @@ export async function verifyMateRestart(root: string) {
     assert.equal((await history()).at(-1)?.text, "Check the host before deploy");
     release.resolve();
     assert.equal(await child.exited, 0);
-    assert.equal((await quiet)?.message.text, "Host verification finished.");
+    assert.equal((await quiet)?.message.text, 'root = Col([Markdown("Host verification finished.")])');
     entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
     child = start(75);
     chat = await ready();
-    assert.equal((await history()).at(-1)?.text, "Host verification finished.");
+    assert.equal(chatCopyText((await history()).at(-1)!), "Host verification finished.");
     const forced = send("Check the host again").catch(() => undefined);
     await entered.promise;
     assert.equal((await (await send("Use the captain's correction")).json()).message.delivery, "steer");
@@ -85,7 +86,7 @@ export async function verifyMateRestart(root: string) {
     for (;;) {
       const messages = await history();
       assert(!messages.some((m) => m.text.includes("Mate reply not delivered")));
-      if (messages.at(-1)?.text === "Verification resumed with the captain's correction." && !messages.some((m) => m.delivery === "steer")) {
+      if (messages.at(-1) && chatCopyText(messages.at(-1)!) === "Verification resumed with the captain's correction." && !messages.some((m) => m.delivery === "steer")) {
         assert(messages.some((m) => m.role === "system" && m.text.includes("Tool work may be incomplete: $ curl") && m.text.includes("Continuing: Check the host again")));
         assert.equal(messages.filter((m) => m.role === "user" && m.text === "Use the captain's correction").length, 1);
         break;
