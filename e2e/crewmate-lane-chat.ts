@@ -25,6 +25,9 @@ let holdRelease = Promise.withResolvers<void>();
 const traceSecret = "sample-private-trace-value";
 const tracePath = `./${"x".repeat(60)}${traceSecret}/README.md`;
 const auditPr = "https://github.com/fleet-test/demo-app/pull/7";
+const releaseWorkerText = Promise.withResolvers<void>();
+const workerPrefix = "## Safari verification\n\nConfirmed **Safari";
+const workerSuffix = " dark mode** checks are included.";
 const gateServer = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -60,6 +63,10 @@ try {
     startScheduler: false,
     pollIntervalMs: 30,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
+      async *textChunks(text) {
+        if (text === workerPrefix + workerSuffix) { yield workerPrefix; await releaseWorkerText.promise; yield workerSuffix; }
+        else yield text;
+      },
       scenario(text, round, { lastToolResult }) {
         if (text.includes("Check lane composer flow")) {
           if (round === 0) {
@@ -100,7 +107,7 @@ try {
           return fauxAssistantMessage("Live guard completed.");
         }
         if (text.includes("Also check Safari dark mode")) {
-          return fauxAssistantMessage("Confirmed Safari dark mode checks are included.");
+          return fauxAssistantMessage(workerPrefix + workerSuffix);
         }
         return undefined;
       },
@@ -219,7 +226,12 @@ try {
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
   await receiptChecked(workerPath);
   holdRelease.resolve();
-  await page.waitForText("Confirmed Safari dark mode checks are included.");
+  await page.waitFor(`document.querySelector('main .fleet-prose h2')?.textContent === 'Safari verification' && [...document.querySelectorAll('main .fleet-prose strong')].some(el => el.textContent === 'Safari')`, "worker renders the heading and unfinished bold span before completion");
+  assert.equal(await page.eval(`document.querySelector('main').innerText.includes('**Safari')`), false);
+  await page.eval(`window.workerHeadingCounts = []; new MutationObserver(() => { window.workerHeadingCounts.push([...document.querySelectorAll('main .fleet-prose h2')].filter(el => el.textContent === 'Safari verification').length); }).observe(document.querySelector('main'), {childList: true, subtree: true});`);
+  releaseWorkerText.resolve();
+  await page.waitFor(`document.querySelector('main .fleet-prose strong')?.textContent === 'Safari dark mode' && !document.querySelector('[data-activity-drawer="live"]')`, "the worker's final Markdown is committed");
+  assert(await page.eval<boolean>(`window.workerHeadingCounts.every(count => count === 1)`), "worker live-to-history handoff must not duplicate or remove the heading");
   await assertSentOnce(workerPrompt);
 
   await page.clickSelector('main header button[aria-label="Card actions"]');
@@ -268,6 +280,7 @@ try {
   assert.deepEqual(page.errors, [], "No browser console or page errors");
   console.log("PASS: Crewmate (running & finished) and lane mate pages render pure First-Mate-style chat with live composer and top-bar ... cancel menu.");
 } finally {
+  releaseWorkerText.resolve();
   holdRelease.resolve();
   await page?.close();
   gateServer.stop(true);

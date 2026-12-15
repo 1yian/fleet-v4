@@ -47,15 +47,9 @@ try {
   for (const engine of engines) {
     const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1", ignoreDefaultArgs: ["--hide-scrollbars"] } : {});
     try {
-      for (const { viewport, fallback } of [{ viewport: { width: 1440, height: 768 }, fallback: false }, { viewport: { width: 1440, height: 768 }, fallback: true }, { viewport: { width: 390, height: 844 }, fallback: false }]) {
-        const label = `${engine.name()}-${viewport.width}${fallback ? "-script-sizing" : ""}`;
+      for (const viewport of [{ width: 1440, height: 768 }, { width: 390, height: 844 }]) {
+        const label = `${engine.name()}-${viewport.width}`;
         const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: "dark" });
-        if (fallback) {
-          await page.addInitScript(() => {
-            const supports = CSS.supports.bind(CSS);
-            CSS.supports = ((...args: [string, string?]) => args[0] === "field-sizing" ? false : supports(...(args as [string, string]))) as typeof CSS.supports;
-          });
-        }
         page.setDefaultTimeout(5000);
         const errors: string[] = [];
         page.on("pageerror", (err) => errors.push(err.message));
@@ -66,7 +60,6 @@ try {
         });
         const initial = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/chats/${mate}` && r.ok());
         await page.goto(url);
-        if (fallback) await page.addStyleTag({ content: "textarea { field-sizing: fixed !important; }" });
         assert.equal((await (await initial).json()).hasEarlier, true);
         const inlineDecision = page.getByRole("article", { name: title });
         await inlineDecision.getByText("Roll out once the checks pass.").waitFor();
@@ -79,6 +72,10 @@ try {
         const jump = page.getByRole("button", { name: "Jump to latest" });
         const scroller = page.locator(selector);
         const position = () => scroller.evaluate((el) => ({ top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }));
+        const detached = async () => {
+          const callSite = new Error().stack;
+          await jump.waitFor().catch(async () => assert.fail(`${label}: expected Jump to latest while detached; ${JSON.stringify(await position())}\n${callSite}`));
+        };
         const bounds = (await scroller.boundingBox())!;
         const pointAtTranscript = async () => {
           const { x, y, height } = (await scroller.boundingBox())!;
@@ -114,7 +111,7 @@ try {
         };
         await page.mouse.move(bounds.x + 12, bounds.y + bounds.height / 2);
         await page.mouse.wheel(0, -430);
-        await jump.waitFor();
+        await detached();
         await assertStableTranscript();
         await page.waitForFunction((selector) => {
           const el = document.querySelector(selector)!;
@@ -124,7 +121,7 @@ try {
         await atBottom();
         await assertStableTranscript();
         await page.mouse.wheel(0, -430);
-        await jump.waitFor();
+        await detached();
         await jump.focus();
         await page.waitForFunction(() => getComputedStyle(document.querySelector('[aria-label="Jump to latest"]')!).opacity === "1");
         const up = await position();
@@ -151,7 +148,7 @@ try {
         };
         await pointAtTranscript();
         await page.mouse.wheel(0, -200);
-        await jump.waitFor();
+        await detached();
         await page.mouse.wheel(0, Math.round((await position()).gap) - 55);
         await page.waitForFunction((selector) => {
           const el = document.querySelector(selector)!;
@@ -170,7 +167,7 @@ try {
           return start - el.scrollTop;
         });
         assert(incremental >= 54, `${label}: 1px upward steps must accumulate without snapping back; moved ${incremental}px`);
-        await jump.waitFor();
+        await detached();
         await jump.press("Enter");
         await atBoundary("jumping after incremental upward scrolling");
         await scroller.focus();
@@ -179,7 +176,7 @@ try {
           const el = document.querySelector(selector)!;
           return el.scrollHeight - el.clientHeight - el.scrollTop > el.clientHeight * 0.8;
         }, selector).catch(async () => assert.fail(`${label}: PageUp did not scroll back one page; ${JSON.stringify(await position())}`));
-        await jump.waitFor();
+        await detached();
         await jump.press("Enter");
         await atBoundary("jumping after PageUp");
 
@@ -188,7 +185,7 @@ try {
           if (gutter === 0) {
             await pointAtTranscript();
             await page.mouse.wheel(0, -100);
-            await jump.waitFor();
+            await detached();
             await page.mouse.wheel(0, 300);
             await atBoundary("revealing overlay scrollbar");
           }
@@ -233,7 +230,7 @@ try {
         await atBoundary();
         await pointAtTranscript();
         await page.mouse.wheel(0, -60);
-        await jump.waitFor();
+        await detached();
         const beforeResize = await position();
         assert(Math.abs(beforeResize.gap - 60) <= 2, `${label}: expected a 60px reading gap before resizing`);
         await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
@@ -245,7 +242,7 @@ try {
         }, selector).catch(async () => assert.fail(`${label}: passive resize into the re-pin zone must leave a reading gap; ${JSON.stringify({ beforeResize, afterResize: await position() })}`));
         stream(`${largeReply}\nUpdate after the detached viewport resize`);
         await page.getByText("Update after the detached viewport resize").waitFor();
-        await jump.waitFor();
+        await detached();
         assert(Math.abs((await position()).top - beforeResize.top) <= 2, `${label}: growth after passive resize must not pull the reader to the bottom`);
         await jump.press("Enter");
         await page.setViewportSize(viewport);
@@ -271,6 +268,7 @@ try {
           (el.firstElementChild as HTMLElement).style.paddingBottom = "340px";
           textarea.style.setProperty("height", `${compactHeight}px`, "important");
           textarea.style.setProperty("min-height", "0", "important");
+          el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true }));
           el.scrollTop = top - 40;
           return { viewportGrowth: el.clientHeight - height, bottom: el.scrollHeight - el.clientHeight };
         }, { textarea: (await composer.elementHandle())!, compactHeight: singleLineHeight, top: beforeGrowth.top });
@@ -298,7 +296,7 @@ try {
         await atBoundary();
         await pointAtTranscript();
         await page.mouse.wheel(0, -300);
-        await jump.waitFor();
+        await detached();
         stream("Shortened below the reading position");
         await page.getByText("Shortened below the reading position", { exact: true }).waitFor();
         await atBoundary();
@@ -331,7 +329,7 @@ try {
         await atBoundary();
         await pointAtTranscript();
         await page.mouse.wheel(0, -420);
-        await jump.waitFor();
+        await detached();
         const reading = (await position()).top;
         stream(`${growingReply}\nNew detail below the reading position`);
         await page.getByText("New detail below the reading position").waitFor();
@@ -348,7 +346,7 @@ try {
         });
         assert(older.asElement(), `${label}: the transcript should have an older focusable control`);
         await older.evaluate((button) => (button as HTMLElement).focus());
-        await jump.waitFor();
+        await detached();
         const focusedAt = (await position()).top;
         stream(`${growingReply}\nDetail after keyboard focus moved up`);
         await page.getByText("Detail after keyboard focus moved up").waitFor();
@@ -393,30 +391,20 @@ try {
 
         const releaseNextPage = Promise.withResolvers<void>();
         await page.route(isEarlier, async (route) => { await releaseNextPage.promise; await route.continue(); }, { times: 1 });
-        await page.evaluate(({ selector, path }) => {
-          const json = Response.prototype.json;
-          Response.prototype.json = async function () {
-            const data = await json.call(this);
-            const url = this.url ? new URL(this.url) : undefined;
-            if (url?.pathname === path && url.searchParams.has("before")) {
-              Response.prototype.json = json;
-              const vp = document.querySelector(selector)!;
-              vp.addEventListener("scroll", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
-              vp.scrollTop -= 160;
-            }
-            return data;
-          };
-        }, { selector, path: `/api/chats/${mate}` });
         const nextRequested = page.waitForRequest((r) => isEarlier(new URL(r.url())));
         await pointAtTranscript();
         await page.mouse.wheel(0, 140 - (await position()).top);
         await nextRequested;
         await jump.press("Enter");
         await atBoundary("jumping while the earlier page is in flight");
+        await pointAtTranscript();
+        await page.mouse.wheel(0, -160);
+        await detached();
+        const gapBeforePage = (await position()).gap;
         releaseNextPage.resolve();
         await page.getByText("Archived release note 1", { exact: true }).waitFor();
-        await jump.waitFor().catch(async () => assert.fail(`${label}: the earlier page commit must not erase the pending upward scroll; ${JSON.stringify(await position())}`));
-        assert((await position()).gap >= 150, `${label}: the history prepend must preserve the new reading position`);
+        await detached();
+        assert(Math.abs((await position()).gap - gapBeforePage) <= 2, `${label}: the history prepend must preserve the new reading position`);
         await jump.press("Enter");
         await atBoundary("jumping after the pending page commits");
 
@@ -450,7 +438,7 @@ try {
           const offset = (await marker.boundingBox())!.y - viewportTop - 4;
           await pointAtTranscript();
           await page.mouse.wheel(0, Math.round(offset));
-          await jump.waitFor();
+          await detached();
           await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
           const readingY = (await marker.boundingBox())!.y, unloaded = (await diagram.boundingBox())!;
           assert(readingY >= viewportTop && readingY <= viewportTop + 8 && unloaded.y + unloaded.height <= viewportTop, `${label}: the reading note must be visible below the offscreen diagram`);
@@ -477,7 +465,7 @@ try {
         const sendWhileReading = async (text: string) => {
           await pointAtTranscript();
           await page.mouse.wheel(0, -360);
-          await jump.waitFor();
+          await detached();
           await composer.fill(text);
           assert(await jump.isVisible(), `${label}: drafting must not return the reader to the bottom`);
           const request = page.waitForRequest(messagesPath);

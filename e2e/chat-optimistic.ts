@@ -428,9 +428,37 @@ try {
   assert.equal(await bubble(cardNote).getByText(cardToken, { exact: false }).count(), 0, "the confirmed bubble shows the server-scrubbed text");
   await single(bubble(cardNote));
   assert.equal(await cardNode?.evaluate((node) => node.isConnected), true, "confirmed card message must reuse the original bubble");
+  await cardComposer.pressSequentially("Release notes");
+  await cardComposer.press("Shift+Enter");
+  await cardComposer.pressSequentially("Keep this unsent");
+  await cardComposer.press("Home");
+  await cardComposer.pressSequentially("Draft: ");
+  const savedDraft = "Release notes\nDraft: Keep this unsent";
+  assert.equal(await cardComposer.inputValue(), savedDraft);
+  const composingPosted: string[] = [];
+  const onRequest = (request: import("playwright").Request) => { if (request.method() === "POST" && new URL(request.url()).pathname === cardPath) composingPosted.push(request.url()); };
+  page.on("request", onRequest);
+  await cardComposer.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await frames(page);
+  assert.deepEqual(composingPosted, [], "confirming a composition must not send the draft");
+  page.off("request", onRequest);
+  for (const [event, name] of [["paste", "pasted.txt"], ["drop", "dropped.txt"]] as const) {
+    await cardComposer.evaluate((el, { event, name }) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["Release material"], name, { type: "text/plain" }));
+      el.dispatchEvent(event === "paste"
+        ? new ClipboardEvent(event, { bubbles: true, cancelable: true, clipboardData: transfer })
+        : new DragEvent(event, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    }, { event, name });
+    await page.getByRole("button", { name: `Remove ${name}` }).waitFor();
+  }
   await page.reload();
   await openCard();
   await single(bubble(cardNote));
+  assert.equal(await cardComposer.inputValue(), savedDraft);
+  await page.getByRole("button", { name: "Remove pasted.txt" }).waitFor();
+  await page.getByRole("button", { name: "Remove dropped.txt" }).click();
+  await page.getByRole("button", { name: "Remove dropped.txt" }).waitFor({ state: "hidden" });
   assert.deepEqual(errors, []);
   console.log("PASS delayed idle send and Thinking, attachment reconciliation, delayed steer, failed send draft restore, and card send reconciliation");
 } finally {

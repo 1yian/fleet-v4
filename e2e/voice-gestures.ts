@@ -86,6 +86,40 @@ try {
         };
         await draft.fill(draftText);
         if (!phone) {
+          await page.evaluate(() => {
+            class LocalSpeech {
+              static async available({ processLocally }: { processLocally: boolean }) { return processLocally ? "available" : "unavailable"; }
+              processLocally = false;
+              onresult?: (event: { results: { transcript: string }[][] }) => void;
+              start(track: MediaStreamTrack) {
+                if (!this.processLocally || track.kind !== "audio") throw Error("Expected on-device recognition using the recording track");
+                Object.assign(window, { dictate: (words: string) => this.onresult?.({ results: [[{ transcript: words }]] }) });
+              }
+              abort() {}
+            }
+            Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: LocalSpeech });
+          });
+          const dictate = async (words: string) => {
+            await page.waitForFunction(() => typeof Reflect.get(window, "dictate") === "function");
+            await page.evaluate((text) => Reflect.get(window, "dictate")(text), words);
+          };
+          const beforePreview = uploads;
+          await start.click(); await ready();
+          await dictate("Please review");
+          await page.waitForFunction((expected) => document.querySelector(".fleet-composer textarea")?.getAttribute("readonly") === null && (document.querySelector(".fleet-composer textarea") as HTMLTextAreaElement).value === expected, `${draftText} Please review`);
+          await draft.focus();
+          await draft.press("Home");
+          await draft.pressSequentially("My ");
+          await dictate("Please review the release");
+          await page.waitForFunction((expected) => (document.querySelector(".fleet-composer textarea") as HTMLTextAreaElement).value === expected, `My ${draftText} Please review the release`);
+          assert.equal(await draft.evaluate((el) => (el as HTMLTextAreaElement).selectionStart), 3);
+          assert.equal(uploads, beforePreview);
+          await stop.click(); await start.waitFor();
+          assert.equal(await draft.inputValue(), `My ${draftText} ${transcript}`);
+          assert.equal(uploads, beforePreview + 1);
+          assert.equal(sent().length, baseline);
+          await draft.fill(draftText);
+          await page.evaluate(() => { Reflect.deleteProperty(window, "SpeechRecognition"); });
           for (const capped of [false, true]) {
             const before = uploads;
             await start.click(); await ready();

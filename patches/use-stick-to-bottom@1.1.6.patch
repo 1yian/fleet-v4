@@ -1,0 +1,70 @@
+diff --git a/dist/useStickToBottom.d.ts b/dist/useStickToBottom.d.ts
+index d30cdd9dd9657ba149d79d4ff7322ac76d9961ef..768fcf4b0914ab8bb815aea8d30872646b697c4a 100644
+--- a/dist/useStickToBottom.d.ts
++++ b/dist/useStickToBottom.d.ts
+@@ -56,6 +56,7 @@ export type GetTargetScrollTop = (targetScrollTop: number, context: ScrollElemen
+ export interface StickToBottomOptions extends SpringAnimation {
+     resize?: Animation;
+     initial?: Animation | boolean;
++    nearBottomOffset?: number;
+     targetScrollTop?: GetTargetScrollTop;
+ }
+ export type ScrollToBottomOptions = ScrollBehavior | {
+diff --git a/dist/useStickToBottom.js b/dist/useStickToBottom.js
+index 7d659edace3f497dc867d3ce24d31180e18cf909..2571a386e266c4487d54eba2566bef498e7b9785 100644
+--- a/dist/useStickToBottom.js
++++ b/dist/useStickToBottom.js
+@@ -124,7 +124,7 @@ export const useStickToBottom = (options = {}) => {
+                 return this.calculatedTargetScrollTop - this.scrollTop;
+             },
+             get isNearBottom() {
+-                return this.scrollDifference <= STICK_TO_BOTTOM_OFFSET_PX;
++                return this.scrollDifference <= (optionsRef.current.nearBottomOffset ?? STICK_TO_BOTTOM_OFFSET_PX);
+             },
+         };
+     }, []);
+@@ -263,12 +263,11 @@ export const useStickToBottom = (options = {}) => {
+                 return;
+             }
+             const isScrollingDown = scrollTop > lastScrollTop;
+-            const isScrollingUp = scrollTop < lastScrollTop;
+             if (state.animation?.ignoreEscapes) {
+                 state.scrollTop = lastScrollTop;
+                 return;
+             }
+-            if (isScrollingUp) {
++            if (scrollTop < lastScrollTop && state.scrollDifference > 0) {
+                 setEscapedFromLock(true);
+                 setIsAtBottom(false);
+             }
+@@ -276,13 +275,18 @@ export const useStickToBottom = (options = {}) => {
+                 setEscapedFromLock(false);
+             }
+             if (!state.escapedFromLock && state.isNearBottom) {
+-                setIsAtBottom(true);
++                if (isScrollingDown && !state.isAtBottom) {
++                    void scrollToBottom({ animation: optionsRef.current.resize });
++                }
++                else {
++                    setIsAtBottom(true);
++                }
+             }
+         }, 1);
+-    }, [setEscapedFromLock, setIsAtBottom, isSelecting, state]);
++    }, [setEscapedFromLock, setIsAtBottom, isSelecting, state, scrollToBottom]);
+     const handleWheel = useCallback(({ target, deltaY }) => {
+         let element = target;
+-        while (!["scroll", "auto"].includes(getComputedStyle(element).overflow)) {
++        while (!["scroll", "auto"].includes(getComputedStyle(element).overflowY)) {
+             if (!element.parentElement) {
+                 return;
+             }
+@@ -347,7 +351,7 @@ export const useStickToBottom = (options = {}) => {
+                  * if we are want to un-escape from the lock, because the resize
+                  * could have caused the container to be at the bottom.
+                  */
+-                if (state.isNearBottom) {
++                if (state.scrollDifference <= 1) {
+                     setEscapedFromLock(false);
+                     setIsAtBottom(true);
+                 }
