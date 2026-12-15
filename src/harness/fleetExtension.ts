@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
+import type { VaultCalls } from "./bashTool.ts";
 import type { WorkerToolDetails } from "./turnState.ts";
 import { CompactionTask, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, section, ToolTask, type AfterToolsDecision, type Conversation, type Extension, type Submission } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
@@ -74,12 +75,27 @@ export interface ConversationMeta {
 export interface FleetHarnessCallbacks {
   readonly getMeta: (id: string) => ConversationMeta | undefined;
   readonly getEcosystemSnapshot: () => string;
+  readonly getVaultCalls?: (id: string) => VaultCalls | undefined;
   readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly parentCallId?: string }) => void;
   readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => WorkerToolDetails | undefined;
   readonly consumeTerminateTurn?: (id: string) => boolean;
   readonly isDraining?: () => boolean;
 }
 
+const withheld = "Private vault output withheld from the transcript.";
+function scrubOutsideVaultReplies(text: string, replies: Set<string>, scrubber: SecretScrubber) {
+  if (replies.has(text.replace(/\n$/u, ""))) return text;
+  const protectedSpans = new Map<string, string>();
+  for (const reply of replies) {
+    if (!reply || !text.includes(reply) || scrubber.scrubText(reply) === reply) continue;
+    const marker = crypto.randomUUID();
+    protectedSpans.set(marker, reply);
+    text = text.replaceAll(reply, marker);
+  }
+  text = scrubber.scrubText(text);
+  for (const [marker, reply] of protectedSpans) text = text.replaceAll(marker, () => reply);
+  return text;
+}
 const textOut = (text: string, isError?: boolean) => ({ output: [{ type: "text" as const, text }], ...(isError ? { isError: true } : {}) });
 const scrubContent = (s: SecretScrubber, c: unknown): unknown => typeof c === "string" ? s.scrubText(c) : Array.isArray(c) ? c.map((x) => (x && typeof x === "object" && (x as { type?: unknown }).type === "text" && typeof (x as { text?: unknown }).text === "string" ? { ...x, text: s.scrubText((x as { text: string }).text) } : x)) : c;
 const isInside = (target: string, root: string) => { const rel = relative(resolve(root), resolve(target)); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
@@ -143,6 +159,18 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         },
         afterTool: (call, result, api) => {
           const k = String(api.conversationId), parts: string[] = []; let changed = false;
+          const calls = callbacks.getVaultCalls?.(k), vault = calls?.get(call.id);
+          if (vault && calls) {
+            if (call.parent) {
+              const parent = calls.get(call.parent.callId) ?? { replies: new Set<string>() };
+              for (const reply of vault.replies) parent.replies.add(reply);
+              calls.set(call.parent.callId, parent);
+            }
+            const text = result.output?.flatMap(b => b.type === "text" ? [b.text] : []).join("\n") ?? "";
+            vault.text = scrubOutsideVaultReplies(text, vault.replies, scrubber);
+            callbacks.onToolEnd?.(k, { id: call.id, name: call.name, output: withheld, isError: Boolean(result.isError) });
+            return { ...result, output: [{ type: "text", text: withheld }], diagnostics: result.diagnostics?.map(d => ({ ...d, message: scrubber.scrubText(d.message) })) };
+          }
           const nextOutput = (result.output ?? []).map((b) => { if (b.type !== "text") return b; const r = scrubber.scrub(b.text); parts.push(r.text); if (r.redacted > 0) { changed = true; return { ...b, text: r.text }; } return b; });
           const nextDiags = result.diagnostics?.map((d) => { const r = scrubber.scrub(d.message); if (r.redacted > 0) { changed = true; return { ...d, message: r.text }; } return d; });
           const diag = nextDiags?.map((d) => `[${d.severity}] ${d.message}`).join("\n"), output = parts.join("\n").slice(0, 8000) || (diag ? `<harness>\n${diag}\n</harness>` : "");
@@ -154,7 +182,14 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         },
       }),
       hook(GenerationTask, {
-        beforeRequest: (req) => ({ messages: req.messages.map((m) => ({ ...m, content: scrubContent(scrubber, m.content) })) as unknown as typeof req.messages }),
+        beforeRequest: (req, api) => {
+          const calls = callbacks.getVaultCalls?.(String(api.conversationId));
+          return { messages: req.messages.map(m => {
+            const text = m.role === "toolResult" ? calls?.get(m.toolCallId)?.text : undefined;
+            if (text !== undefined && m.role === "toolResult") return { ...m, content: m.content.map(b => b.type === "text" && b.text === withheld ? { ...b, text } : b) };
+            return { ...m, content: scrubContent(scrubber, m.content) };
+          }) as unknown as typeof req.messages };
+        },
         afterTools: (_assistant, _results, api) => (metaOf(api)?.role === "worker" && callbacks.isDraining?.() ? { tasks: [hookTask(DrainStopTask, {})] } : undefined),
       }),
     ],

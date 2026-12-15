@@ -37,6 +37,7 @@ const itemHint = "No unique matching item. Use fleet vault list --search <query>
 export class BitwardenVault {
   private readonly dir: string;
   private session?: string;
+  private active?: { BW_CLIENTID: string; BW_CLIENTSECRET: string; BW_PASSWORD: string };
   private queue = Promise.resolve();
 
   constructor(private store: SecretStore) {
@@ -71,6 +72,8 @@ export class BitwardenVault {
   private async run(request: VaultRequest): Promise<Record<string, unknown> | string> {
     const BW_CLIENTID = this.store.get("bitwarden", "BW_CLIENTID"), BW_CLIENTSECRET = this.store.get("bitwarden", "BW_CLIENTSECRET"), BW_PASSWORD = this.store.get("bitwarden", "BW_PASSWORD");
     const credentials = { BW_CLIENTID, BW_CLIENTSECRET, BW_PASSWORD };
+    const apiChanged = this.active && (this.active.BW_CLIENTID !== BW_CLIENTID || this.active.BW_CLIENTSECRET !== BW_CLIENTSECRET);
+    if (apiChanged || this.active?.BW_PASSWORD !== BW_PASSWORD) this.session = undefined;
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     chmodSync(this.dir, 0o700);
     const available = !!Bun.which("bw", { PATH: process.env.PATH });
@@ -86,7 +89,7 @@ export class BitwardenVault {
     let state = await this.status();
     for (let attempt = 0; ; attempt++) {
       const changeServer = !onUs(state.serverUrl);
-      const changeAccount = state.userId && BW_CLIENTID !== `user.${state.userId}`;
+      const changeAccount = (attempt === 0 && apiChanged) || (state.userId && BW_CLIENTID !== `user.${state.userId}`);
       if (changeServer || changeAccount || state.status !== "unlocked" || !this.session) {
         this.session = undefined;
         if ((changeServer || changeAccount) && state.status !== "unauthenticated") await this.bw(["logout"]);
@@ -94,6 +97,7 @@ export class BitwardenVault {
         if (changeServer || changeAccount || state.status === "unauthenticated") {
           await this.bw(["login", "--apikey"], { BW_CLIENTID, BW_CLIENTSECRET }, "Bitwarden login failed. Check the API key in Fleet Secrets.");
         }
+        this.active = { BW_CLIENTID, BW_CLIENTSECRET, BW_PASSWORD };
         this.session = await this.bw(["unlock", "--passwordenv", "BW_PASSWORD", "--raw"], { BW_PASSWORD }, "Bitwarden unlock failed. Check bitwarden:BW_PASSWORD in Fleet Secrets.");
         if (!this.session) throw new VaultError("Bitwarden unlock returned no session.");
       }

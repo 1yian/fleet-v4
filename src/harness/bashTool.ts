@@ -44,7 +44,10 @@ export interface ResolvedBashPlan {
   readonly clampedByLease: boolean;
 }
 
+export type VaultCalls = Map<string, { replies: Set<string>; text?: string }>;
+
 export interface BashExecutionContext {
+  readonly vault?: { calls: VaultCalls; bind: (onRead: (text: string) => void) => { token: string; release: () => void } };
   readonly cwd: string;
   readonly env: Record<string, string>;
   readonly sshHost?: HostConfig;
@@ -213,6 +216,9 @@ class ShellJob {
   private exitGraceTimer?: ReturnType<typeof setTimeout>;
   private waiter: Waiter | null = null;
   private readonly unread = new TailBuffer();
+  readonly vaultReplies = new Set<string>();
+  readonly privateTail = new TailBuffer();
+  private readonly releaseToken?: () => void;
   private readonly recentTail = new TailBuffer();
   private readonly spillPrefix: Buffer[] = [];
   private spillStream: WriteStream | null = null;
@@ -227,7 +233,9 @@ class ShellJob {
     this.hardDeadlineAt = this.startedAt + Math.round(hardTimeoutSeconds * 1000);
     this.onProgress = ctx.onProgress;
 
-    const env = { ...NON_INTERACTIVE_ENV_DEFAULTS, ...ctx.env };
+    const binding = ctx.vault?.bind(text => this.vaultReplies.add(text));
+    this.releaseToken = binding?.release;
+    const env = { ...NON_INTERACTIVE_ENV_DEFAULTS, ...ctx.env, ...(binding && { FLEET_AXI_TOKEN: binding.token }) };
     const inv = sshHost?.sshTarget
       ? buildHostShellInvocation(sshHost, `export PATH=${resolveRemotePathExpr(sshHost.fleetHome)}/shims/worker:"$PATH"; ${command}`, { cwd, env })
       : { argv: [resolveLocalBash(), "-c", command], cwd, env };
@@ -252,8 +260,13 @@ class ShellJob {
       if (!buf.length) return;
       this.lastOutputAt = Date.now();
       this.onProgress?.();
-      this.recordSpill(buf);
       const text = buf.toString("utf8");
+      if (this.vaultReplies.size) {
+        this.privateTail.push(text);
+        this.waiter?.onChunk("");
+        return;
+      }
+      this.recordSpill(buf);
       this.recentTail.push(text);
       if (this.waiter) this.waiter.onChunk(text);
       else this.unread.push(text);
@@ -348,6 +361,7 @@ class ShellJob {
   private finishProcess(code: number | null, signal: NodeJS.Signals | null): void {
     if (this.settled) return;
     clearTimeout(this.hardTimer);
+    this.releaseToken?.();
     clearTimeout(this.exitGraceTimer);
     if (this.spillStream) {
       try { this.spillStream.end(); } catch {}
@@ -506,7 +520,7 @@ function shellResult(job: ShellJob, api: ToolExecutionApi, reason: BashYieldReas
   }
 
   const { text, truncated } = api.retainedOutput();
-  const output = { output: text, truncated, ...(job.spillPath ? { fullOutputPath: job.spillPath } : {}) };
+  const output = { output: text + job.privateTail.drain(), truncated, ...(job.spillPath ? { fullOutputPath: job.spillPath } : {}) };
   const elapsedSeconds = Math.round(job.elapsedSeconds * 10) / 10;
   const stdinHint = computeStdinHint(job, text || job.recentOutput, reason === "idle");
   const hint = stdinHint && { stdinHint };
@@ -599,7 +613,10 @@ export function createFleetBashTool(opts: {
         if (context.abortSignal?.aborted) throw new ExecutionError("aborted", "Command aborted");
         throw new Error("Command aborted");
       }
-      return shellResult(job, api, result, plan.clampedByLease);
+      if (job.vaultReplies.size) execCtx.vault?.calls.set(api.callId, { replies: job.vaultReplies });
+      const response = shellResult(job, api, result, plan.clampedByLease);
+      if (!job.vaultReplies.size) return response;
+      return { ...response, output: [{ type: "text" as const, text: response.structuredOutput.output }] };
     },
   });
 }

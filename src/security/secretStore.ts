@@ -4,7 +4,8 @@ import { join } from "node:path";
 export interface SecretMeta { readonly scope: string; readonly name: string; readonly masked: string; readonly updatedAt: number; }
 type SecretVault = Record<string, Record<string, { readonly value: string; readonly updatedAt: number }>>;
 export const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u;
-const maskSecret = (scope: string, v: string) => (scope === "bitwarden" || v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
+const isVaultCredential = (scope: string, name: string) => scope === "bitwarden" && ["BW_CLIENTID", "BW_CLIENTSECRET", "BW_PASSWORD"].includes(name);
+const maskSecret = (scope: string, name: string, v: string) => (isVaultCredential(scope, name) || v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
 const isGroqKey = (value: unknown): value is string => typeof value === "string" && value.length <= 512 && /^gsk_[A-Za-z0-9._~+/-]+=*$/u.test(value);
 
 export function parseSecretHttpUrl(raw: string): string | null {
@@ -83,7 +84,7 @@ export class SecretStore {
     put(bucket, cleanName, { value, updatedAt });
     put(this.vault, cleanScope, bucket);
     this.persist();
-    return { scope: cleanScope, name: cleanName, masked: maskSecret(cleanScope, value), updatedAt };
+    return { scope: cleanScope, name: cleanName, masked: maskSecret(cleanScope, cleanName, value), updatedAt };
   }
 
   get(scope: string, name: string): string | undefined {
@@ -100,12 +101,14 @@ export class SecretStore {
   }
 
   listMeta = (scope?: string): SecretMeta[] => (scope ? [scope] : Object.keys(this.vault))
-    .flatMap((s) => Object.entries(own(this.vault, s) ?? {}).map(([name, e]) => ({ scope: s, name, masked: maskSecret(s, e.value), updatedAt: e.updatedAt })))
+    .flatMap((s) => Object.entries(own(this.vault, s) ?? {}).map(([name, e]) => ({ scope: s, name, masked: maskSecret(s, name, e.value), updatedAt: e.updatedAt })))
     .sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name));
 
   getEnvForRepo(repoId: string): Record<string, string> {
     const env: Record<string, string> = {};
-    for (const bucket of [own(this.vault, "global"), repoId === "bitwarden" ? undefined : own(this.vault, repoId)]) for (const [name, e] of Object.entries(bucket ?? {})) put(env, name, e.value);
+    for (const scope of ["global", repoId]) for (const [name, e] of Object.entries(own(this.vault, scope) ?? {})) {
+      if (!isVaultCredential(scope, name)) put(env, name, e.value);
+    }
     return env;
   }
 

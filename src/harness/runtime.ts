@@ -44,7 +44,7 @@ import { BitwardenVault } from "../security/bitwardenVault.ts";
 import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
-import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
+import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig, type VaultCalls } from "./bashTool.ts";
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
 import { ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, fleetActionChildren, turnTranscript, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
@@ -130,7 +130,8 @@ export class FleetRuntime {
   private firstMateExtensions: Extension[] = []; private laneExtensions: Extension[] = []; private workerExtensions: Extension[] = []; private dreamerExtensions: Extension[] = [];
   private dreamerRemovedTools: ToolRegistration[] = [];
   private roleToolNames: Record<"mate" | "worker" | "dreamer", string[]> = { mate: [], worker: [], dreamer: [] };
-  private readonly axiTokens = new Map<string, AxiPrincipal>(); private readonly convAxiToken = new Map<string, string>();
+  private readonly axiTokens = new Map<string, AxiPrincipal & { onVaultRead?: (text: string) => void }>(); private readonly convAxiToken = new Map<string, string>();
+  private readonly vaultCalls = new Map<string, VaultCalls>();
   private readonly terminateConvs = new Set<string>(); private operatorToken = "";
   private readonly reservedBranches = new Map<string, Set<string>>(); private readonly branchRenames = new Map<string, Promise<void>>();
   private readonly mateConversations = new Map<string, ConversationId>(); private readonly conversationMeta = new Map<string, ConversationMeta>();
@@ -312,6 +313,14 @@ export class FleetRuntime {
     }
     return {
       cwd: fallbackCwd ?? homedir(),
+      vault: m?.role === "mate" ? {
+        calls: this.vaultCalls.get(convKey)!,
+        bind: onVaultRead => {
+          const token = `flt_${randomBytes(18).toString("base64url")}`;
+          this.axiTokens.set(token, { role: "mate", mateId: m.mateId, convId: convKey, onVaultRead });
+          return { token, release: () => this.axiTokens.delete(token) };
+        },
+      } : undefined,
       env: { ...baseEnv, PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken },
     };
   }
@@ -345,6 +354,7 @@ export class FleetRuntime {
       matePrompt: PROMPT("mate.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
         getMeta: (id) => this.conversationMeta.get(id), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
+        getVaultCalls: id => this.vaultCalls.get(id),
         onToolStart: (convId, info) => {
           const m = this.conversationMeta.get(convId);
           if (m?.role === "worker" && m.cardId) { let set = this.inFlightWorkerTools.get(m.cardId); if (!set) { set = new Set(); this.inFlightWorkerTools.set(m.cardId, set); } set.add(info.id); }
@@ -355,7 +365,7 @@ export class FleetRuntime {
           const m = this.conversationMeta.get(convId);
           if (m?.role === "worker" && m.cardId) { const set = this.inFlightWorkerTools.get(m.cardId); set?.delete(info.id); if (set && set.size === 0) this.inFlightWorkerTools.delete(m.cardId); }
           renewIfWorker(convId, WORKER_ACTIVE_LEASE_MS);
-          updateTools(convId, (map) => { const prev = map.get(info.id), now = Date.now(); map.set(info.id, { id: info.id, name: info.name, parentCallId: prev?.parentCallId, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: m?.role === "mate" && /\bfleet\s+vault\s+(?:get|totp|list)\b/u.test(prev?.input ?? "") ? "Private vault output withheld from the transcript." : this.scrub(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1, actions: prev?.actions }); });
+          updateTools(convId, (map) => { const prev = map.get(info.id), now = Date.now(); map.set(info.id, { id: info.id, name: info.name, parentCallId: prev?.parentCallId, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrub(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1, actions: prev?.actions }); });
           if (m?.role !== "worker") return;
           const tools = this.activeTurnTools.get(convId), tool = tools?.get(info.id);
           if (!tools || !tool || tool.parentCallId) return;
@@ -466,6 +476,7 @@ export class FleetRuntime {
     }
     const res = await runAxi(principal, this.createAxiBackend(principal), args);
     this.attachStructuredAction(principal.convId, res.action);
+    if (res.verbatim && args[0] === "vault" && ["get", "totp", "list"].includes(args[1]!)) principal.onVaultRead?.(res.stdout.slice(0, -1));
     return { exitCode: res.exitCode, stdout: res.verbatim ? res.stdout : this.scrub(res.stdout), action: res.action };
   }
 
@@ -962,6 +973,7 @@ export class FleetRuntime {
     const deferredDeliveries: string[] = [];
     const failedRuns = new Map<SubmissionId, SubmissionId>();
     this.activeTurnTools.set(convKey, liveTools);
+    this.vaultCalls.set(convKey, new Map());
     if (!hideStream) this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     const watch = await conv.watch(BACKGROUND_CONTEXT);
     let stream = new ChatTurnStream(watch.value, this.scrubParts), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.scrub);
@@ -1215,6 +1227,7 @@ export class FleetRuntime {
       throw error;
     } finally {
       this.captainInboxes.delete(mateId); this.visualSink.delete(convKey); detachActivity?.(); this.activeTurnTools.delete(convKey);
+      this.vaultCalls.delete(convKey);
       await watch.stop().catch(() => {});
       this.setLiveStream({ mateId, busy: false, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     }
