@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
@@ -9,10 +9,13 @@ import { installReviewFixture } from "../test-support/reviewFixture.ts";
 
 const root = mkdtempSync(join(tmpdir(), "fleet-vault-")), home = join(root, "fleet"), bin = join(root, "bin"), dir = join(home, "secrets/bw");
 installReviewFixture(bin);
+mkdirSync(dir, { recursive: true });
+writeFileSync(join(dir, "server"), "https://vault.example");
 new ConfigStore(home).update({ piAuthPath: join(root, "no-auth"), piTiersPath: join(root, "no-tiers") });
 const credentials = { BW_CLIENTID: "user.fixture-id", BW_CLIENTSECRET: "fake-client-secret", BW_PASSWORD: "fake-unlock-password" };
 const reserved = [...Object.values(credentials), "fake-session-value"];
-const privateData = ["item-password", "personal-note", "custom-secret", "seed-not-code", "012345"];
+const token = `ghp_${"a1B2c3D4e5".repeat(4)}`, otherSecret = "other-fleet-secret-value";
+const privateData = ["item-password", "personal-note", "custom-secret", "seed-not-code", "012345", "shadow-pass", "custom-note", token, otherSecret];
 const fake = join(bin, "bw");
 writeFileSync(fake, `#!/usr/bin/env bun
 import { existsSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
@@ -24,20 +27,22 @@ const stored = ${JSON.stringify(credentials)}, session = "fake-session-value";
 const fail = () => { console.error(session, ...Object.values(stored)); console.log(session, ...Object.values(stored)); process.exit(1) };
 if ((BW_CLIENTID || BW_CLIENTSECRET) && cmd !== "login" || BW_PASSWORD && cmd !== "unlock") fail();
 const loggedIn = existsSync("logged-in"), unlocked = loggedIn && BW_SESSION === session && !existsSync("locked");
-const main = { id: "one", name: "Site Account", type: 1, folderId: "work", login: { username: "captain", password: "item-password", totp: "seed-not-code", uris: [{ uri: "https://site.example/login" }] }, notes: "personal-note", fields: [{ name: "PIN", type: 1, value: "custom-secret" }] };
+const main = { id: "one", name: "Site Account", type: 1, login: { username: "captain", password: "item-password", totp: "seed-not-code", uris: [{ uri: "https://site.example/login" }] }, notes: "personal-note", fields: [{ name: "PIN", type: 1, value: "custom-secret" }] };
 const other = { id: "two", name: "Personal", type: 2, notes: "another note" };
+const shadow = { id: "three", name: "Shadow", type: 1, login: { username: "shade", password: "shadow-pass" }, fields: [{ name: "notes", type: 0, value: "custom-note" }] };
+const tokens = { id: "four", name: "Tokens", type: 1, login: { username: "tok", password: ${JSON.stringify(token)} }, fields: [{ name: "Other", type: 1, value: ${JSON.stringify(otherSecret)} }] };
+const items = [main, other, shadow, tokens];
 if (cmd === "status") console.log(JSON.stringify({status: !loggedIn ? "unauthenticated" : unlocked ? "unlocked" : "locked", lastSync: existsSync("synced") ? "2026-01-01T00:00:00Z" : null, serverUrl: existsSync("server") ? readFileSync("server", "utf8") : null, userId: loggedIn ? "fixture-id" : null}));
 else if (cmd === "config" && kind === "server" && !loggedIn) writeFileSync("server", id);
 else if (cmd === "logout" && loggedIn) unlinkSync("logged-in");
-else if (cmd === "login" && kind === "--apikey" && !loggedIn && BW_CLIENTID === stored.BW_CLIENTID && BW_CLIENTSECRET === stored.BW_CLIENTSECRET) writeFileSync("logged-in", "", { flag: "wx" });
+else if (cmd === "login" && kind === "--apikey" && !loggedIn && BW_CLIENTID === stored.BW_CLIENTID && BW_CLIENTSECRET === stored.BW_CLIENTSECRET) { writeFileSync("logged-in", "", { flag: "wx" }); writeFileSync("login-server", existsSync("server") ? readFileSync("server", "utf8") : "default"); }
 else if (cmd === "unlock" && loggedIn && kind === "--passwordenv" && id === "BW_PASSWORD" && BW_PASSWORD === stored.BW_PASSWORD && process.argv.includes("--raw")) {
   if (existsSync("locked")) unlinkSync("locked");
   console.log(session);
 } else if (!unlocked) fail();
 else if (existsSync("expire")) { unlinkSync("expire"); writeFileSync("locked", ""); fail(); }
-else if (cmd === "list" && kind === "items") console.log(JSON.stringify([main, other]));
-else if (cmd === "list" && kind === "folders") console.log(JSON.stringify([{id: "work", name: "Work"}]));
-else if (cmd === "get" && kind === "item" && [main.id, main.name].includes(id)) console.log(JSON.stringify(main));
+else if (cmd === "list" && kind === "items") console.log(JSON.stringify(items));
+else if (cmd === "get" && kind === "item" && items.some(i => [i.id, i.name].includes(id))) console.log(JSON.stringify(items.find(i => [i.id, i.name].includes(id))));
 else if (cmd === "get" && kind === "item" && id === "unsafe") console.log(JSON.stringify({...main, id, name: session, notes: stored.BW_PASSWORD}));
 else if (cmd === "get" && kind === "totp" && id === main.id) console.log("012345");
 else if (cmd === "sync") writeFileSync("synced", "");
@@ -86,12 +91,12 @@ try {
     runtime.secretStore.set("bitwarden", name, value);
   }
   assert.deepEqual(runtime.secretStore.getEnvForRepo("bitwarden"), {});
-  const [all, filtered] = await Promise.all([mate(["vault", "list"]), lane(["vault", "list", "--search", "CAPTAIN", "--folder", "Work"])]);
-  for (const value of ["one", "Site Account", "Personal", "captain", "site.example", "Work", "hasTotp", "hasNotes", "fieldCount"]) assert(all.includes(value));
+  runtime.secretStore.set("global", "OTHER_FLEET_SECRET", otherSecret);
+  const [all, filtered] = await Promise.all([mate(["vault", "list"]), lane(["vault", "list", "--search", "CAPTAIN"])]);
+  for (const value of ["one", "Site Account", "Personal", "captain", "site.example", "hasTotp", "hasNotes", "fieldCount"]) assert(all.includes(value));
   assert(!privateData.some(s => all.includes(s)));
   assert.match(filtered, /Site Account/);
   assert.doesNotMatch(filtered, /Personal/);
-  assert.doesNotMatch(await lane(["vault", "list", "--folder", "Personal"]), /Site Account/);
   assert.doesNotMatch(await lane(["vault", "list", "--search", "absent"]), /Site Account/);
   const full = await mate(["vault", "get", "Site Account"]);
   for (const value of ["one", "captain", "site.example", "item-password", "personal-note", "PIN", "custom-secret", "012345"]) assert(full.includes(value));
@@ -99,7 +104,15 @@ try {
   writeFileSync(join(dir, "expire"), "");
   assert.equal(await lane(["vault", "totp", "one"]), "012345");
   assert.equal(await mate(["vault", "get", "one", "--field", "PIN"]), "custom-secret");
-  assert.match(await mate(["vault", "sync"]), /itemCount: 2\nsyncedAt:/);
+  assert.match(await mate(["vault", "sync"]), /itemCount: 4\nsyncedAt:/);
+  assert.equal(readFileSync(join(dir, "login-server"), "utf8"), "https://bitwarden.com");
+  assert.equal(await mate(["vault", "get", "four", "--field", "password"]), token);
+  assert.equal(await mate(["vault", "get", "Tokens", "--field", "Other"]), otherSecret);
+  const tokenItem = await mate(["vault", "get", "four"]);
+  assert(tokenItem.includes(token) && tokenItem.includes(otherSecret));
+  assert.equal(await mate(["vault", "get", "three", "--field", "password"]), "shadow-pass");
+  assert.match(await mate(["vault", "get", "three", "--field", "notes"], 1), /both a built-in item property and a custom field/);
+  assert.match(await mate(["vault", "get", "three"]), /custom-note/);
   const status = await lane(["vault", "status"]);
   for (const value of ["status: unlocked", "BW_CLIENTSECRET: true", "2026-01-01"]) assert(status.includes(value));
   await mate(["vault", "get", "missing"], 1);
@@ -107,17 +120,12 @@ try {
   await mate(["vault", "delete", "one"], 2);
   const events = runtime.bus.recent();
   assert(![...privateData, ...reserved].some(s => JSON.stringify(events).includes(s)));
-  assert.deepEqual(events.filter(e => e.type === "vault.accessed" && e.ts > 0).map(e => e.data), ["get", "totp", "get"].map(action => ({ mateId: action === "totp" ? "engineering" : "firstmate", action, id: "one", name: "Site Account" })));
   assert(!readFileSync(runtime.secretStore.vaultPath, "utf8").includes("fake-session-value"));
   await app.stop();
   app = await start();
   assert.match(await app.mate(["vault", "status"]), /status: locked/);
   assert.equal(await app.mate(["vault", "get", "one", "--field", "password"]), "item-password");
-  app.runtime.secretStore.set("bitwarden", "BW_SERVER", "https://vault.example");
-  assert.match(await app.mate(["vault", "sync"]), /itemCount: 2/);
-  assert(existsSync(join(dir, "server")));
-  assert.match(await app.mate(["vault", "status"]), /server: vault.example/);
-  console.log("Bitwarden vault passed: role shims and skills, status, metadata, concurrent access, fields, TOTP, sync, re-unlock, restart, server change, redaction and audit");
+  console.log("Bitwarden vault passed: role shims and skills, status, metadata, concurrent access, fields, TOTP, sync, re-unlock, restart, US-only login, exact credentials, field ambiguity and redaction");
 } finally {
   await app.stop();
   rmSync(root, { recursive: true, force: true });

@@ -1,28 +1,24 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import type { EventBus } from "../board/types.ts";
 import type { SecretStore } from "./secretStore.ts";
 
 export type VaultRequest =
   | { action: "status" }
   | { action: "sync" }
-  | { action: "list"; search?: string; folder?: string }
+  | { action: "list"; search?: string }
   | { action: "get" | "totp"; item: string; field?: string };
 
 export class VaultError extends Error {}
 class CommandError extends VaultError {}
 
 const us = "https://vault.bitwarden.com";
-const serverUrl = (raw?: string | null) => {
-  const url = URL.parse(raw || us);
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new VaultError("Use an HTTPS vault URL for bitwarden:BW_SERVER.");
-  return url.href === "https://bitwarden.com/" ? us : url.href.replace(/\/$/u, "");
-};
+const usServers = new Set([us, "https://bitwarden.com"]);
+const onUs = (raw?: string | null) => !raw || usServers.has(raw.replace(/\/+$/u, ""));
 const statusSchema = z.object({ status: z.enum(["unauthenticated", "locked", "unlocked"]), serverUrl: z.string().nullish(), userId: z.string().nullish(), lastSync: z.iso.datetime({ offset: true }).nullish() });
 const text = z.string().nullish();
 const itemSchema = z.object({
-  id: z.string().min(1).regex(/^[^-]/u), name: z.string(), type: z.number(), folderId: text, notes: text,
+  id: z.string().min(1).regex(/^[^-]/u), name: z.string(), type: z.number(), notes: text,
   login: z.object({ username: text, password: text, totp: text, uris: z.array(z.object({ uri: text })).nullish() }).nullish(),
   fields: z.array(z.object({ name: text, value: text, type: z.number().optional() })).nullish(),
 });
@@ -41,12 +37,12 @@ export class BitwardenVault {
   private session?: string;
   private queue = Promise.resolve();
 
-  constructor(private store: SecretStore, private bus: EventBus) {
+  constructor(private store: SecretStore) {
     this.dir = join(store.secretsDir, "bw");
   }
 
-  execute(mateId: string, request: VaultRequest) {
-    const result = this.queue.then(() => this.run(mateId, request));
+  execute(request: VaultRequest) {
+    const result = this.queue.then(() => this.run(request));
     this.queue = result.then(() => {}, () => {});
     return result;
   }
@@ -70,16 +66,15 @@ export class BitwardenVault {
     return statusSchema.parse(JSON.parse(raw));
   }
 
-  private async run(mateId: string, request: VaultRequest): Promise<Record<string, unknown> | string> {
+  private async run(request: VaultRequest): Promise<Record<string, unknown> | string> {
     const BW_CLIENTID = this.store.get("bitwarden", "BW_CLIENTID"), BW_CLIENTSECRET = this.store.get("bitwarden", "BW_CLIENTSECRET"), BW_PASSWORD = this.store.get("bitwarden", "BW_PASSWORD");
     const credentials = { BW_CLIENTID, BW_CLIENTSECRET, BW_PASSWORD };
-    const server = serverUrl(this.store.get("bitwarden", "BW_SERVER"));
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     chmodSync(this.dir, 0o700);
     const available = !!Bun.which("bw", { PATH: process.env.PATH });
     if (request.action === "status") {
       const state = available ? await this.status().catch(() => null) : null;
-      return { available, server: new URL(server).host, stored: Object.fromEntries(Object.entries(credentials).map(([k, v]) => [k, !!v])), status: state?.status ?? "unknown", lastSync: state?.lastSync ?? null };
+      return { available, server: new URL(us).host, stored: Object.fromEntries(Object.entries(credentials).map(([k, v]) => [k, !!v])), status: state?.status ?? "unknown", lastSync: state?.lastSync ?? null };
     }
     if (!BW_CLIENTID || !BW_CLIENTSECRET || !BW_PASSWORD) {
       const missing = Object.entries(credentials).filter(([, v]) => !v).map(([k]) => `bitwarden:${k}`);
@@ -88,14 +83,14 @@ export class BitwardenVault {
     if (!available) throw new VaultError("Bitwarden CLI (bw) is not available on the Fleet server PATH.");
     let state = await this.status();
     for (let attempt = 0; ; attempt++) {
-      const changeServer = serverUrl(state.serverUrl) !== server;
+      const changeServer = !onUs(state.serverUrl);
       const changeAccount = state.userId && BW_CLIENTID !== `user.${state.userId}`;
       if (changeServer || changeAccount || state.status !== "unlocked" || !this.session) {
         this.session = undefined;
         if ((changeServer || changeAccount) && state.status !== "unauthenticated") await this.bw(["logout"]);
-        if (changeServer) await this.bw(["config", "server", server === us ? "https://bitwarden.com" : server]);
+        if (changeServer) await this.bw(["config", "server", "https://bitwarden.com"]);
         if (changeServer || changeAccount || state.status === "unauthenticated") {
-          await this.bw(["login", "--apikey"], { BW_CLIENTID, BW_CLIENTSECRET }, "Bitwarden login failed. Check the server and API key in Fleet Secrets.");
+          await this.bw(["login", "--apikey"], { BW_CLIENTID, BW_CLIENTSECRET }, "Bitwarden login failed. Check the API key in Fleet Secrets.");
         }
         this.session = await this.bw(["unlock", "--passwordenv", "BW_PASSWORD", "--raw"], { BW_PASSWORD }, "Bitwarden unlock failed. Check bitwarden:BW_PASSWORD in Fleet Secrets.");
         if (!this.session) throw new VaultError("Bitwarden unlock returned no session.");
@@ -105,10 +100,7 @@ export class BitwardenVault {
         const protectedValues = [BW_CLIENTID, BW_CLIENTSECRET, BW_PASSWORD, this.session];
         const serialized = JSON.stringify(result);
         if (protectedValues.some(value => serialized.includes(JSON.stringify(value).slice(1, -1)))) throw new VaultError("Bitwarden returned reserved credentials. Result withheld.");
-        if (request.action === "get" || request.action === "totp") {
-          this.bus.publish("vault.accessed", { mateId, action: request.action, id: result.id, name: result.name });
-          if (request.action === "totp" || request.field) return result.value as string;
-        }
+        if (request.action === "totp" || (request.action === "get" && request.field)) return result.value as string;
         return result;
       } catch (error) {
         if (!(error instanceof CommandError) || attempt) throw error;
@@ -123,16 +115,11 @@ export class BitwardenVault {
       if (request.action === "sync") await this.bw(["sync"]);
       const items = itemSchema.array().parse(JSON.parse(await this.bw(["list", "items"])));
       if (request.action === "sync") return { itemCount: items.length, syncedAt: new Date().toISOString() };
-      const folders = z.array(z.object({ id: text, name: z.string() })).parse(JSON.parse(await this.bw(["list", "folders"])));
-      const names = new Map(folders.map(f => [f.id, f.name]));
       const query = request.search?.toLowerCase();
       return { items: items.map(item => {
         const meta = identity(item);
-        return { ...meta, uris: meta.uris.map(metadataUri), type: item.type, folder: names.get(item.folderId) ?? null, hasTotp: !!item.login?.totp, hasNotes: !!item.notes, fieldCount: item.fields?.length ?? 0 };
-      }).filter(item => {
-        if (request.folder && item.folder?.toLowerCase() !== request.folder.toLowerCase()) return false;
-        return !query || [item.name, item.username, ...item.uris].some(s => s?.toLowerCase().includes(query));
-      }) };
+        return { ...meta, uris: meta.uris.map(metadataUri), type: item.type, hasTotp: !!item.login?.totp, hasNotes: !!item.notes, fieldCount: item.fields?.length ?? 0 };
+      }).filter(item => !query || [item.name, item.username, ...item.uris].some(s => s?.toLowerCase().includes(query))) };
     }
     if (request.item.startsWith("-")) throw new VaultError(itemHint);
     const item = itemSchema.parse(JSON.parse(await this.bw(["get", "item", request.item], {}, itemHint)));
@@ -142,7 +129,9 @@ export class BitwardenVault {
     const totp = login?.totp && (!field || field === "totp") ? z.string().regex(/^[A-Z0-9]{5,10}$/u).parse(await this.bw(["get", "totp", id])) : null;
     const data = { ...identity(item), password: login?.password ?? null, notes: item.notes ?? null, totp, fields: fields ?? [] };
     if (!field) return data;
-    const value = Object.hasOwn(data, field) ? data[field as keyof typeof data] : fields?.find(f => f.name === field)?.value;
+    const custom = fields?.find(f => f.name === field);
+    if (request.action === "get" && custom && Object.hasOwn(data, field)) throw new VaultError(`"${field}" is both a built-in item property and a custom field. Run fleet vault get <id> and read the custom field from fields.`);
+    const value = Object.hasOwn(data, field) ? data[field as keyof typeof data] : custom?.value;
     if (value == null) throw new VaultError("The item has no value for that field.");
     return { id, name, value: typeof value === "string" ? value : JSON.stringify(value) };
   }

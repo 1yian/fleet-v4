@@ -167,7 +167,7 @@ export class FleetRuntime {
     this.staleCardThresholdMs = deps.staleCardThresholdMs ?? STALE_CARD_SWEEP_MS;
     this.bashPolicy = deps.bashPolicy; this.workerToolLeaseMs = deps.workerToolLeaseMs ?? WORKER_TOOL_LEASE_MS;
     this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs);
-    this.vault = new BitwardenVault(deps.secretStore, deps.bus);
+    this.vault = new BitwardenVault(deps.secretStore);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatManager(deps.configStore.fleetHome, deps.router, deps.scrubber, deps.optchatBudget ?? OPTCHAT_DEFAULT_BUDGET);
     this.canvas = new CanvasStore(deps.configStore.fleetHome);
@@ -466,13 +466,13 @@ export class FleetRuntime {
     }
     const res = await runAxi(principal, this.createAxiBackend(principal), args);
     this.attachStructuredAction(principal.convId, res.action);
-    return { exitCode: res.exitCode, stdout: this.scrub(res.stdout), action: res.action };
+    return { exitCode: res.exitCode, stdout: res.verbatim ? res.stdout : this.scrub(res.stdout), action: res.action };
   }
 
   private createAxiBackend(_principal: AxiPrincipal): AxiBackend {
     return {
       trigger: (owner, op, id, spec) => op === "add" ? { trigger: this.cards.triggers.add(owner, spec) } : op === "ls" ? { triggers: this.cards.triggers.list(owner) } : this.cards.triggers.manage(id, op, owner),
-      vault: (mateId, request) => this.vault.execute(mateId, request),
+      vault: (request) => this.vault.execute(request),
       getPulse: () => this.cards.getPulse(),
       listCards: (filter) => this.cards.list(filter),
       getCardDetail: (cardId) => {
