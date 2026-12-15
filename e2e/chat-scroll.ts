@@ -367,9 +367,10 @@ try {
           await releaseMedia.promise;
           await route.fulfill({ contentType: "image/svg+xml", body: diagramSvg });
         });
-        runtime.bus.publish("card.held", { card: lateCard, decision: { seq: 1000, ts: lateTs, emitted: true } });
-        runtime.bus.publish("chat.message", { message: { id: lateId, mateId: mate, role: "assistant", text: `[[card:${lateId}]]\n\n![Deployment diagram](/deployment-diagram.svg)`, ts: lateTs + 1 } });
-        const arrived = page.locator(".fleet-inline-decision").getByRole("article", { name: lateTitle });
+        runtime.bus.publish("card.held", { card: lateCard });
+        runtime.bus.publish("chat.message", { message: { id: lateId, mateId: mate, role: "assistant", text: `root = Col([CardEmbed("${lateId}")])`, ts: lateTs + 1 } });
+        runtime.bus.publish("chat.message", { message: { id: `${lateId}-media`, mateId: mate, role: "assistant", text: "![Deployment diagram](/deployment-diagram.svg)", ts: lateTs + 2 } });
+        const arrived = page.getByRole("article", { name: lateTitle });
         await arrived.waitFor();
         await atBoundary("inline card arrival");
         const beforeMedia = (await position()).top;
