@@ -325,7 +325,7 @@ function MateReply({ streamKey, background, thinkingSince, sendId, onSend, worke
 
 const sendFailureMessage = (err: unknown, rejected: string) => err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : rejected;
 
-function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: SubmitChat; busy: boolean; onInput: () => void; notice?: string }; stopChat: () => void }) {
+function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: SubmitChat; busy: boolean; notice?: string }; stopChat: () => void }) {
   const { draft, setDraft, restoreCursor, restoreFailedSend } = composer, [sendError, setSendError] = useState<string>(), textarea = useRef<HTMLTextAreaElement>(null);
   const [voice, setVoice] = useState<VoicePhase>("idle"), voiceMic = useRef<VoiceMicHandle>(null);
   const dictating = voice !== "idle", voiceSend = voice === "recording", input = draft.text;
@@ -349,7 +349,7 @@ function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeo
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
     {(sendError ?? chat.notice) && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError ?? chat.notice}</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
-    <textarea ref={attachTextarea} value={input} readOnly={dictating} onInput={chat.onInput} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
+    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
       <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={text => void submit(text, undefined, () => composer.appendTranscript(text))} /></div>
@@ -416,7 +416,7 @@ export function ChatView(p: ChatProps) {
     loadingEarlier.current = true;
     void onEarlier(mateId).then(() => setFailedPage(undefined), () => setFailedPage({ load: onEarlier, head: historyHead })).finally(() => { loadingEarlier.current = false; });
   }, [hasEarlier, onEarlier, mateId, historyHead, earlierFailed]);
-  const { scrollRef, contentRef, scrollToBottom, settle, interrupt, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
+  const { scrollRef, contentRef, scrollToBottom, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
   useEffect(() => {
     const vp = scrollRef.current, content = contentRef.current;
     if (!hasEarlier || !vp || !content) return;
@@ -439,6 +439,7 @@ export function ChatView(p: ChatProps) {
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
   const [starterError, setStarterError] = useState<string>();
   const submit = useCallback<SubmitChat>(async (text, attachments) => {
+    scrollToBottom();
     const clientId = p.retryClientId?.(text, attachments?.map((file) => file.id)) ?? newChatClientId(), started = performance.now();
     const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts: Date.now() } as const;
     if (attachments?.length && p.streamKey) sentFiles.current.set(clientId, attachments);
@@ -450,9 +451,9 @@ export function ChatView(p: ChatProps) {
       setOptimistic((prev) => prev.filter((send) => send.message.clientId !== clientId));
       throw error;
     }
-  }, [mateId, p.onSend, p.streamKey]);
-  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { setStarterError(undefined); scrollToBottom(); return submit(text, files); }, busy, onInput: settle, notice: starterError }} stopChat={stopChat} />;
-  return <FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><div {...attachmentEvents(draftComposer.upload)} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  }, [mateId, p.onSend, p.streamKey, scrollToBottom]);
+  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { setStarterError(undefined); return submit(text, files); }, busy, notice: starterError }} stopChat={stopChat} />;
+  return <FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
@@ -481,7 +482,7 @@ export function ChatView(p: ChatProps) {
             )}
           </div>
         )
-      ) : <div ref={scrollRef} {...events} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
+      ) : <div ref={scrollRef} {...events} tabIndex={0} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none [overflow-anchor:none] px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>

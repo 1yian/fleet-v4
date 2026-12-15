@@ -37,7 +37,7 @@ const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDi
 const url = `http://127.0.0.1:${server.port}`;
 const args = process.argv.slice(2), shots = args.find((arg) => !arg.startsWith("--"));
 const engines = process.platform === "darwin" || args.includes("--webkit") ? [webkit, chromium] : [chromium];
-const selector = ".fleet-chat .overflow-y-auto";
+const selector = ".fleet-chat .overflow-y-auto.overscroll-y-none";
 const stream = (text: string) => runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt: ts, partialText: markdownOpenUi(text.replaceAll("\n", "\n\n")), activeTools: [] } });
 if (shots) mkdirSync(shots, { recursive: true });
 try {
@@ -45,7 +45,7 @@ try {
   for (const engine of engines) {
     const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1" } : {});
     try {
-      for (const { viewport, fallback } of [{ viewport: { width: 1280, height: 768 }, fallback: false }, { viewport: { width: 1280, height: 768 }, fallback: true }, { viewport: { width: 390, height: 844 }, fallback: false }]) {
+      for (const { viewport, fallback } of [{ viewport: { width: 1440, height: 768 }, fallback: false }, { viewport: { width: 1440, height: 768 }, fallback: true }, { viewport: { width: 390, height: 844 }, fallback: false }]) {
         const label = `${engine.name()}-${viewport.width}${fallback ? "-script-sizing" : ""}`;
         const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: "dark" });
         if (fallback) {
@@ -73,7 +73,10 @@ try {
         const scroller = page.locator(selector);
         const position = () => scroller.evaluate((el) => ({ top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }));
         const bounds = (await scroller.boundingBox())!;
-        const pointAtTranscript = () => page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+        const pointAtTranscript = async () => {
+          const { x, y, height } = (await scroller.boundingBox())!;
+          await page.mouse.move(x + 12, y + height / 2);
+        };
         const atBottom = async () => {
           await jump.waitFor({ state: "hidden" });
           await page.waitForFunction(() => {
@@ -132,13 +135,64 @@ try {
         await assertStableTranscript();
         if (shots) await page.screenshot({ path: join(shots, `${label}-bottom.png`) });
 
-        const atBoundary = async () => {
+        const atBoundary = async (stage = "following") => {
           await page.waitForFunction((selector) => {
             const el = document.querySelector(selector)!;
-            return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2;
-          }, selector);
-          assert.equal(await jump.count(), 0, `${label}: jump to latest should stay hidden while following`);
+            return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2 && el.querySelector('[aria-label="Jump to latest"]')?.getAttribute("data-visible") === "false";
+          }, selector).catch(async () => assert.fail(`${label}: ${stage} should be pinned with Jump to latest hidden; ${JSON.stringify(await position())}`));
         };
+        await scroller.evaluate((el) => { el.scrollTop -= 160; });
+        await atBoundary();
+        await pointAtTranscript();
+        await page.mouse.wheel(0, -200);
+        await jump.waitFor();
+        await page.mouse.wheel(0, Math.round((await position()).gap) - 55);
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+          return gap >= 52 && gap <= 58;
+        }, selector);
+        assert(await jump.isVisible(), `${label}: 55px away is still outside the re-pin zone`);
+        await page.mouse.wheel(0, 16);
+        await atBoundary("returning within 48px");
+        await scroller.focus();
+        await page.keyboard.press("PageUp");
+        await jump.waitFor().catch(async () => assert.fail(`${label}: PageUp did not leave follow mode; ${JSON.stringify(await position())}`));
+        await jump.press("Enter");
+        await atBoundary("jumping after PageUp");
+
+        const gutter = await scroller.evaluate((el) => (el as HTMLElement).offsetWidth - el.clientWidth);
+        if (gutter > 0) {
+          const { x, y, width, height } = (await scroller.boundingBox())!;
+          await page.mouse.move(x + width - gutter / 2, y + height - 42);
+          await page.mouse.down();
+          await page.mouse.move(x + width - gutter / 2, y + height - 112, { steps: 5 });
+          await page.mouse.up();
+          await jump.waitFor().catch(async () => assert.fail(`${label}: scrollbar drag did not leave follow mode; ${JSON.stringify(await position())}`));
+          await jump.press("Enter");
+          await atBoundary("jumping after scrollbar drag");
+        }
+
+        if (viewport.width === 390) {
+          await scroller.evaluate((el) => {
+            const touch = (type: string, clientY: number) => Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientY }] });
+            el.dispatchEvent(touch("touchstart", 150));
+            el.dispatchEvent(touch("touchmove", 260));
+            el.scrollTop -= 110;
+          });
+          await jump.waitFor();
+          await jump.press("Enter");
+          await atBoundary("jumping after upward touch scroll");
+        }
+
+        const closedTop = (await position()).top;
+        await wakes.click();
+        await page.waitForFunction(({ selector, top }) => document.querySelector(selector)!.scrollTop > top + 100, { selector, top: closedTop }).catch(async () => assert.fail(`${label}: opening Thinking should expand the transcript; from ${closedTop} to ${JSON.stringify(await position())}`));
+        await atBoundary("opening Thinking");
+        await wakes.evaluate((button) => (button as HTMLButtonElement).click());
+        await page.waitForFunction(({ selector, top }) => Math.abs(document.querySelector(selector)!.scrollTop - top) <= 2, { selector, top: closedTop }).catch(async () => assert.fail(`${label}: closing Thinking should shrink the transcript; from ${closedTop} to ${JSON.stringify(await position())}`));
+        await atBoundary("collapsing Thinking");
+
         const growingReply = Array.from({ length: 12 }, (_, i) => `Streaming release detail ${i + 1}`).join("\n");
         const largeReply = Array.from({ length: 40 }, (_, i) => `Live release update ${i + 1}`).join("\n");
         stream(largeReply);
@@ -268,15 +322,78 @@ try {
         const releasePage = Promise.withResolvers<void>();
         await page.route(isEarlier, async (route) => { await releasePage.promise; await route.continue(); });
         const requested = page.waitForRequest((r) => isEarlier(new URL(r.url())));
+        await pointAtTranscript();
         await page.mouse.wheel(0, 140 - (await position()).top);
-        await requested;
+        await requested.catch(async () => assert.fail(`${label}: expected an earlier page request; ${JSON.stringify(await position())}`));
         const anchor = page.getByText("Release note 19", { exact: true });
-        const anchorY = (await anchor.boundingBox())!.y;
+        const anchorY = (await anchor.boundingBox().catch(async () => assert.fail(`${label}: expected Release note 19 before pagination; visible history: ${(await scroller.innerText()).slice(0, 600)}`)))!.y;
         releasePage.resolve();
         await page.getByText("Release note 1", { exact: true }).waitFor();
         assert(Math.abs((await anchor.boundingBox())!.y - anchorY) <= 2, `${label}: pagination should preserve the visible note position`);
+        await jump.press("Enter");
+        await atBoundary("jumping after pagination");
+
+        const lateTitle = "Review the deployment checklist", lateId = `c-late-${label}`, lateTs = ts + 20;
+        const lateCard = { ...runtime.cards.get(card.id)!, id: lateId, title: lateTitle };
+        const media = page.getByRole("img", { name: "Deployment diagram" });
+        const releaseMedia = Promise.withResolvers<void>();
+        await page.route("**/deployment-diagram.svg", async (route) => {
+          await releaseMedia.promise;
+          await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240" fill="#326898"/></svg>' });
+        });
+        runtime.bus.publish("card.held", { card: lateCard, decision: { seq: 1000, ts: lateTs, emitted: true } });
+        runtime.bus.publish("chat.message", { message: { id: lateId, mateId: mate, role: "assistant", text: `[[card:${lateId}]]\n\n![Deployment diagram](/deployment-diagram.svg)`, ts: lateTs + 1 } });
+        const arrived = page.locator(".fleet-inline-decision").getByRole("article", { name: lateTitle });
+        await arrived.waitFor();
+        await atBoundary("inline card arrival");
+        const beforeMedia = (await position()).top;
+        releaseMedia.resolve();
+        await media.evaluate((el) => (el as HTMLImageElement).decode());
+        await atBoundary("late image sizing");
+        assert((await position()).top - beforeMedia > 100, `${label}: decoded media must grow the transcript`);
+        await page.setViewportSize({ width: viewport.width - 30, height: viewport.height - 170 });
+        await atBoundary("viewport shrink");
+        await page.setViewportSize(viewport);
+        await atBoundary("viewport growth");
+
+        const messagesPath = `**/api/chats/${mate}/messages`;
+        const releasePosts = Promise.withResolvers<void>();
+        await page.route(messagesPath, async (route) => {
+          await releasePosts.promise;
+          await route.fulfill({ json: {} });
+        });
+        const pendingPosts: Array<Promise<unknown>> = [];
+        const sendWhileReading = async (text: string) => {
+          await pointAtTranscript();
+          await page.mouse.wheel(0, -360);
+          await jump.waitFor();
+          await composer.fill(text);
+          assert(await jump.isVisible(), `${label}: drafting must not return the reader to the bottom`);
+          const request = page.waitForRequest(messagesPath);
+          await composer.press("Enter");
+          const posted = await request.catch(() => assert.fail(`${label}: send did not post "${text}"`));
+          pendingPosts.push(posted.response());
+          assert.equal(posted.postDataJSON().text, text);
+          await page.locator(".fleet-user-message").getByText(text, { exact: true }).waitFor();
+          await atBoundary(text);
+        };
+        runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: false, partialText: "", activeTools: [] } });
+        const thinking = page.locator('[data-activity-drawer="live"]');
+        await thinking.waitFor({ state: "detached" });
+        await sendWhileReading("Check the deployment timeline");
+        await thinking.waitFor();
+        stream(largeReply);
+        await page.getByText("Live release update 40").waitFor();
+        await atBoundary("streaming after send");
+        await sendWhileReading("Include the mobile timeline too");
+        stream(`${largeReply}\nMobile deployment detail`);
+        await page.getByText("Mobile deployment detail").waitFor();
+        await atBoundary("streaming after steer");
+        if (shots) await page.screenshot({ path: join(shots, `${label}-steered.png`) });
+        releasePosts.resolve();
+        await Promise.all(pendingPosts);
         assert.deepEqual(errors, []);
-        console.log(`PASS ${label}: scroll past the table and jump, follow live resize and completion, respect upward scroll, and preserve pagination position`);
+        console.log(`PASS ${label}: follow streams, Thinking, cards and viewport resize; respect upward scroll and pagination; snap on send and steer`);
         await page.close();
       }
     } finally {
