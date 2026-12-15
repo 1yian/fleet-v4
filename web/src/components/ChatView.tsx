@@ -325,11 +325,22 @@ function MateReply({ streamKey, background, thinkingSince, sendId, onSend, worke
 
 const sendFailureMessage = (err: unknown, rejected: string) => err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : rejected;
 
-function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: SubmitChat; busy: boolean; onInput: () => void; notice?: string }; stopChat: () => void }) {
+function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: SubmitChat; busy: boolean; onEdit: (event: Event) => void; notice?: string }; stopChat: () => void }) {
   const { draft, setDraft, restoreCursor, restoreFailedSend } = composer, [sendError, setSendError] = useState<string>(), textarea = useRef<HTMLTextAreaElement>(null);
   const [voice, setVoice] = useState<VoicePhase>("idle"), voiceMic = useRef<VoiceMicHandle>(null);
   const dictating = voice !== "idle", voiceSend = voice === "recording", input = draft.text;
   const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => { textarea.current = el; restoreCursor(el); }, [restoreCursor]);
+  const onEdit = chat.onEdit;
+  useLayoutEffect(() => {
+    const el = textarea.current;
+    if (!el) return;
+    el.addEventListener("beforeinput", onEdit);
+    el.addEventListener("input", onEdit);
+    return () => {
+      el.removeEventListener("beforeinput", onEdit);
+      el.removeEventListener("input", onEdit);
+    };
+  }, [onEdit]);
   useEffect(() => { const el = textarea.current; if (!el || CSS.supports("field-sizing", "content")) return; const probe = el.cloneNode() as HTMLTextAreaElement; probe.value = el.value; probe.removeAttribute("id"); probe.tabIndex = -1; probe.setAttribute("aria-hidden", "true"); Object.assign(probe.style, { position: "fixed", visibility: "hidden", pointerEvents: "none", height: "auto", width: `${el.offsetWidth}px` }); document.body.append(probe); const fit = Math.min(probe.scrollHeight, 220); probe.remove(); el.style.height = `${fit}px`; }, [input]);
   const trimmed = input.trim();
   const canSend = voiceSend || (!dictating && (!!trimmed || !!draft.files?.length));
@@ -349,7 +360,7 @@ function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeo
   }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
     {(sendError ?? chat.notice) && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError ?? chat.notice}</p>}
     <AttachmentChips files={draft.files} remove={composer.remove} />
-    <textarea ref={attachTextarea} value={input} readOnly={dictating} onInput={chat.onInput} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
+    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
       <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={text => void submit(text, undefined, () => composer.appendTranscript(text))} /></div>
@@ -362,10 +373,25 @@ function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeo
   </form>;
 }
 
-type AnchorProps = { first?: string; viewport: React.RefObject<HTMLDivElement | null>; children: React.ReactNode };
-class PreservePageAnchor extends Component<AnchorProps> {
-  getSnapshotBeforeUpdate(prev: AnchorProps) { const vp = this.props.viewport.current; if (!vp || prev.first === this.props.first) return null; const top = vp.getBoundingClientRect().top; for (const row of vp.firstElementChild?.children ?? []) { const r = row.getBoundingClientRect(); if (r.bottom >= top) return { row, y: r.top }; } return null; }
-  componentDidUpdate(_: AnchorProps, __: unknown, anchor: { row: Element; y: number } | null) { const vp = this.props.viewport.current; if (anchor?.row.isConnected && vp) vp.scrollTop += anchor.row.getBoundingClientRect().top - anchor.y; }
+type AnchorProps = { first?: string; viewport: React.RefObject<HTMLDivElement | null>; snapshotFollow: () => (() => void) | null; children: React.ReactNode };
+class PreserveTranscriptAnchor extends Component<AnchorProps> {
+  getSnapshotBeforeUpdate(prev: AnchorProps) {
+    const follow = this.props.snapshotFollow();
+    if (follow) return follow;
+    const vp = this.props.viewport.current;
+    if (!vp || prev.first === this.props.first) return null;
+    const top = vp.getBoundingClientRect().top;
+    for (const row of vp.firstElementChild?.children ?? []) {
+      const r = row.getBoundingClientRect();
+      if (r.bottom >= top) return { row, y: r.top };
+    }
+    return null;
+  }
+  componentDidUpdate(_: AnchorProps, __: unknown, anchor: (() => void) | { row: Element; y: number } | null) {
+    if (typeof anchor === "function") { anchor(); return; }
+    const vp = this.props.viewport.current;
+    if (anchor?.row.isConnected && vp) vp.scrollTop += anchor.row.getBoundingClientRect().top - anchor.y;
+  }
   render() { return this.props.children; }
 }
 
@@ -416,7 +442,7 @@ export function ChatView(p: ChatProps) {
     loadingEarlier.current = true;
     void onEarlier(mateId).then(() => setFailedPage(undefined), () => setFailedPage({ load: onEarlier, head: historyHead })).finally(() => { loadingEarlier.current = false; });
   }, [hasEarlier, onEarlier, mateId, historyHead, earlierFailed]);
-  const { scrollRef, contentRef, scrollToBottom, settle, interrupt, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
+  const { scrollRef, contentRef, scrollToBottom, snapshotFollow, syncComposerEdit, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
   useEffect(() => {
     const vp = scrollRef.current, content = contentRef.current;
     if (!hasEarlier || !vp || !content) return;
@@ -451,8 +477,8 @@ export function ChatView(p: ChatProps) {
       throw error;
     }
   }, [mateId, p.onSend, p.streamKey]);
-  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { setStarterError(undefined); scrollToBottom(); return submit(text, files); }, busy, onInput: settle, notice: starterError }} stopChat={stopChat} />;
-  return <FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><div {...attachmentEvents(draftComposer.upload)} onKeyDownCapture={interrupt} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { setStarterError(undefined); scrollToBottom(); return submit(text, files); }, busy, onEdit: syncComposerEdit, notice: starterError }} stopChat={stopChat} />;
+  return <FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
@@ -481,11 +507,11 @@ export function ChatView(p: ChatProps) {
             )}
           </div>
         )
-      ) : <div ref={scrollRef} {...events} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
+      ) : <div ref={scrollRef} {...events} tabIndex={0} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
-            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages streamKey={streamKey} thinkingSince={thinkingSince} sendId={sendId} pending={pending} sentFiles={sentFiles.current} mateName={p.mateName} messages={delivered} decisions={decisions} worker={worker} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={submit} /></PreservePageAnchor>
+            <PreserveTranscriptAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef} snapshotFollow={snapshotFollow}><ChatMessages streamKey={streamKey} thinkingSince={thinkingSince} sendId={sendId} pending={pending} sentFiles={sentFiles.current} mateName={p.mateName} messages={delivered} decisions={decisions} worker={worker} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={submit} /></PreserveTranscriptAnchor>
           </ActivityTranscript>
           <div className="h-1" />
         </div>

@@ -13,6 +13,7 @@ const runtime = await createFleetInstance({ fleetHome: home, startScheduler: fal
 const title = "Approve the release plan";
 const mate = "firstmate";
 const floatingTitle = "Confirm release readiness";
+const diagramSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240" fill="#326898"/></svg>';
 const createDecision = (title: string, openui: string) => {
   const card = runtime.cards.create({ mate, title, body: title, state: "held", holder: mate });
   runtime.cards.hold(card.id, "captain", {
@@ -29,7 +30,8 @@ const rows = Array.from({ length: 32 }, (_, i) => [`Release checkpoint ${i + 1}`
 const floating = createDecision(floatingTitle, `root = Col([Table(["Check", "Status"], ${JSON.stringify(rows)})])`);
 const ts = Date.now() + 100;
 runtime.getChatHistory(mate).push(
-  ...Array.from({ length: 22 }, (_, i) => ({ id: `note-${i}`, mateId: mate, role: "assistant" as const, text: `Release note ${i + 1}`, ts: ts - 1000 + i })),
+  ...Array.from({ length: 16 }, (_, i) => ({ id: `archive-${i}`, mateId: mate, role: "assistant" as const, text: `Archived release note ${i + 1}`, ts: ts - 2000 + i })),
+  ...Array.from({ length: 22 }, (_, i) => ({ id: `note-${i}`, mateId: mate, role: "assistant" as const, text: `Release note ${i + 1}${i === 3 ? "\n\n![Reading diagram](/reading-diagram.svg)" : ""}`, ts: ts - 1000 + i })),
   { id: "decision", mateId: mate, role: "assistant", text: `root = Col([Markdown("Please review this decision."), CardEmbed("${card.id}"), CardEmbed("${floating.id}"), Markdown("I will wait for your approval.")])`, ts },
   ...Array.from({ length: 9 }, (_, i) => ({ id: `wake-${i}`, mateId: mate, role: "system" as const, text: `Fleet update ${i + 1}`, ts: ts + i + 1, fleetWake: { status: i === 8 ? "delivered" as const : "pending" as const } })),
 );
@@ -37,15 +39,15 @@ const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDi
 const url = `http://127.0.0.1:${server.port}`;
 const args = process.argv.slice(2), shots = args.find((arg) => !arg.startsWith("--"));
 const engines = process.platform === "darwin" || args.includes("--webkit") ? [webkit, chromium] : [chromium];
-const selector = ".fleet-chat .overflow-y-auto";
+const selector = ".fleet-chat .overflow-y-auto.overscroll-y-none";
 const stream = (text: string) => runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt: ts, partialText: markdownOpenUi(text.replaceAll("\n", "\n\n")), activeTools: [] } });
 if (shots) mkdirSync(shots, { recursive: true });
 try {
   console.log(`Chat scroll engines (${process.platform}): ${engines.map((engine) => engine.name()).join(", ")}`);
   for (const engine of engines) {
-    const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1" } : {});
+    const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1", ignoreDefaultArgs: ["--hide-scrollbars"] } : {});
     try {
-      for (const { viewport, fallback } of [{ viewport: { width: 1280, height: 768 }, fallback: false }, { viewport: { width: 1280, height: 768 }, fallback: true }, { viewport: { width: 390, height: 844 }, fallback: false }]) {
+      for (const { viewport, fallback } of [{ viewport: { width: 1440, height: 768 }, fallback: false }, { viewport: { width: 1440, height: 768 }, fallback: true }, { viewport: { width: 390, height: 844 }, fallback: false }]) {
         const label = `${engine.name()}-${viewport.width}${fallback ? "-script-sizing" : ""}`;
         const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: "dark" });
         if (fallback) {
@@ -57,6 +59,11 @@ try {
         page.setDefaultTimeout(5000);
         const errors: string[] = [];
         page.on("pageerror", (err) => errors.push(err.message));
+        const releaseReadingMedia = Promise.withResolvers<void>();
+        await page.route("**/reading-diagram.svg", async (route) => {
+          await releaseReadingMedia.promise;
+          await route.fulfill({ contentType: "image/svg+xml", body: diagramSvg });
+        });
         const initial = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/chats/${mate}` && r.ok());
         await page.goto(url);
         if (fallback) await page.addStyleTag({ content: "textarea { field-sizing: fixed !important; }" });
@@ -73,7 +80,10 @@ try {
         const scroller = page.locator(selector);
         const position = () => scroller.evaluate((el) => ({ top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }));
         const bounds = (await scroller.boundingBox())!;
-        const pointAtTranscript = () => page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+        const pointAtTranscript = async () => {
+          const { x, y, height } = (await scroller.boundingBox())!;
+          await page.mouse.move(x + 12, y + height / 2);
+        };
         const atBottom = async () => {
           await jump.waitFor({ state: "hidden" });
           await page.waitForFunction(() => {
@@ -81,8 +91,8 @@ try {
             return !!button && getComputedStyle(button).opacity === "0" && document.activeElement !== button;
           });
           assert(Math.abs((await position()).gap) <= 2, `${label}: transcript should stay at the scroll boundary`);
-          const summary = (await wakes.boundingBox())!;
-          assert(summary.y >= bounds.y && summary.y + summary.height <= bounds.y + bounds.height, `${label}: latest wake summary should fit in view`);
+          const summary = (await wakes.boundingBox())!, frame = (await scroller.boundingBox())!;
+          assert(summary.y >= frame.y && summary.y + summary.height <= frame.y + frame.height, `${label}: latest wake summary should fit in view`);
         };
         await atBottom();
         const note = inlineDecision.getByRole("textbox", { name: "Release note" });
@@ -132,18 +142,114 @@ try {
         await assertStableTranscript();
         if (shots) await page.screenshot({ path: join(shots, `${label}-bottom.png`) });
 
-        const atBoundary = async () => {
+        const atBoundary = async (stage = "following") => {
+          const callSite = new Error().stack;
           await page.waitForFunction((selector) => {
             const el = document.querySelector(selector)!;
-            return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2;
-          }, selector);
-          assert.equal(await jump.count(), 0, `${label}: jump to latest should stay hidden while following`);
+            return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2 && el.querySelector('[aria-label="Jump to latest"]')?.getAttribute("data-visible") === "false";
+          }, selector).catch(async () => assert.fail(`${label}: ${stage} should be pinned with Jump to latest hidden; ${JSON.stringify(await position())}\n${callSite}`));
         };
+        await pointAtTranscript();
+        await page.mouse.wheel(0, -200);
+        await jump.waitFor();
+        await page.mouse.wheel(0, Math.round((await position()).gap) - 55);
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+          return gap >= 52 && gap <= 58;
+        }, selector);
+        assert(await jump.isVisible(), `${label}: 55px away is still outside the re-pin zone`);
+        await page.mouse.wheel(0, 16);
+        await atBoundary("returning within 48px");
+        const incremental = await scroller.evaluate(async (el) => {
+          const start = el.scrollTop;
+          for (let i = 0; i < 56; i++) {
+            el.scrollTop -= 1;
+            await new Promise(requestAnimationFrame);
+          }
+          return start - el.scrollTop;
+        });
+        assert(incremental >= 54, `${label}: 1px upward steps must accumulate without snapping back; moved ${incremental}px`);
+        await jump.waitFor();
+        await jump.press("Enter");
+        await atBoundary("jumping after incremental upward scrolling");
+        await scroller.focus();
+        await page.keyboard.press("PageUp");
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          return el.scrollHeight - el.clientHeight - el.scrollTop > el.clientHeight * 0.8;
+        }, selector).catch(async () => assert.fail(`${label}: PageUp did not scroll back one page; ${JSON.stringify(await position())}`));
+        await jump.waitFor();
+        await jump.press("Enter");
+        await atBoundary("jumping after PageUp");
+
+        const gutter = await scroller.evaluate((el) => (el as HTMLElement).offsetWidth - el.clientWidth);
+        if (gutter > 0 || engine === chromium) {
+          if (gutter === 0) {
+            await pointAtTranscript();
+            await page.mouse.wheel(0, -100);
+            await jump.waitFor();
+            await page.mouse.wheel(0, 300);
+            await atBoundary("revealing overlay scrollbar");
+          }
+          const { x, y, width, height } = (await scroller.boundingBox())!;
+          const thumbX = x + width - (gutter > 0 ? gutter / 2 : 5);
+          await page.mouse.move(thumbX, y + height - 26);
+          await page.mouse.down();
+          const dragEnd = engine === chromium ? await scroller.evaluateHandle((el) => {
+            const top = el.scrollTop, result = { ended: false };
+            const finish = () => {
+              if (el.scrollTop >= top - 48) return;
+              result.ended = true;
+              el.removeEventListener("scrollend", finish);
+            };
+            el.addEventListener("scrollend", finish);
+            return result;
+          }) : undefined;
+          await page.mouse.move(thumbX, y + height - 100, { steps: 5 });
+          await page.mouse.up();
+          if (dragEnd) {
+            await page.waitForFunction((drag) => drag.ended, dragEnd);
+            await dragEnd.dispose();
+          }
+          await jump.waitFor().catch(async () => assert.fail(`${label}: native thumb drag did not leave follow mode with a ${gutter}px gutter; ${JSON.stringify(await position())}`));
+          await jump.press("Enter");
+          await atBoundary("jumping after native thumb drag");
+        }
+
+        const closedTop = (await position()).top;
+        const wakeBounds = (await wakes.boundingBox())!;
+        await page.mouse.click(wakeBounds.x + wakeBounds.width / 2, wakeBounds.y + wakeBounds.height / 2);
+        await page.waitForFunction(({ selector, top }) => document.querySelector(selector)!.scrollTop > top + 100, { selector, top: closedTop }).catch(async () => assert.fail(`${label}: opening Thinking should expand the transcript; from ${closedTop} to ${JSON.stringify(await position())}`));
+        await atBoundary("opening Thinking");
+        await wakes.evaluate((button) => (button as HTMLButtonElement).click());
+        await page.waitForFunction(({ selector, top }) => Math.abs(document.querySelector(selector)!.scrollTop - top) <= 2, { selector, top: closedTop }).catch(async () => assert.fail(`${label}: closing Thinking should shrink the transcript; from ${closedTop} to ${JSON.stringify(await position())}`));
+        await atBoundary("collapsing Thinking");
+
         const growingReply = Array.from({ length: 12 }, (_, i) => `Streaming release detail ${i + 1}`).join("\n");
         const largeReply = Array.from({ length: 40 }, (_, i) => `Live release update ${i + 1}`).join("\n");
         stream(largeReply);
         await page.getByText("Live release update 40").waitFor();
         await atBoundary();
+        await pointAtTranscript();
+        await page.mouse.wheel(0, -60);
+        await jump.waitFor();
+        const beforeResize = await position();
+        assert(Math.abs(beforeResize.gap - 60) <= 2, `${label}: expected a 60px reading gap before resizing`);
+        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+        await page.setViewportSize({ ...viewport, height: viewport.height + 24 });
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+          return gap >= 32 && gap <= 40 && el.querySelector('[aria-label="Jump to latest"]')?.getAttribute("data-visible") === "false";
+        }, selector).catch(async () => assert.fail(`${label}: passive resize into the re-pin zone must leave a reading gap; ${JSON.stringify({ beforeResize, afterResize: await position() })}`));
+        stream(`${largeReply}\nUpdate after the detached viewport resize`);
+        await page.getByText("Update after the detached viewport resize").waitFor();
+        await jump.waitFor();
+        assert(Math.abs((await position()).top - beforeResize.top) <= 2, `${label}: growth after passive resize must not pull the reader to the bottom`);
+        await jump.press("Enter");
+        await page.setViewportSize(viewport);
+        await atBoundary("jumping after passive viewport resize");
         const oldBottom = await position();
         stream("Shortened live reply");
         await page.getByText("Shortened live reply", { exact: true }).waitFor();
@@ -159,17 +265,26 @@ try {
         await atBoundary();
         await composer.fill(Array.from({ length: 7 }, (_, i) => `Edited draft line ${i + 1}`).join("\n"));
         await atBoundary();
-        await composer.fill("");
-        await atBoundary();
-        await scroller.evaluate((el) => {
-          document.querySelector(".fleet-composer textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true }));
-          el.scrollTop -= 300;
-        });
-        await jump.waitFor();
-        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-        assert((await position()).gap >= 250, `${label}: a real upward scroll in the same frame as composer input must release follow`);
+        const beforeGrowth = await position();
+        const geometry = await scroller.evaluate((el, { textarea, compactHeight, top }) => {
+          const height = el.clientHeight;
+          (el.firstElementChild as HTMLElement).style.paddingBottom = "340px";
+          textarea.style.setProperty("height", `${compactHeight}px`, "important");
+          textarea.style.setProperty("min-height", "0", "important");
+          el.scrollTop = top - 40;
+          return { viewportGrowth: el.clientHeight - height, bottom: el.scrollHeight - el.clientHeight };
+        }, { textarea: (await composer.elementHandle())!, compactHeight: singleLineHeight, top: beforeGrowth.top });
+        assert(geometry.viewportGrowth > 100 && geometry.bottom > beforeGrowth.top + 48, `${label}: viewport and transcript must grow together without clamping the old top; ${JSON.stringify(geometry)}`);
+        await jump.waitFor().catch(async () => assert.fail(`${label}: concurrent viewport and transcript growth erased an upward position change; ${JSON.stringify(await position())}`));
+        assert(Math.abs((await position()).top - (beforeGrowth.top - 40)) <= 2, `${label}: concurrent growth must preserve the new reading position`);
         await jump.press("Enter");
+        await atBoundary();
+        await composer.fill("");
+        await scroller.evaluate((el, textarea) => {
+          (el.firstElementChild as HTMLElement).style.removeProperty("padding-bottom");
+          textarea.style.removeProperty("min-height");
+          if (textarea.style.getPropertyPriority("height") === "important") textarea.style.removeProperty("height");
+        }, (await composer.elementHandle())!);
         await atBoundary();
         const settled = { id: "settled-scroll", mateId: mate, role: "assistant" as const, text: "Settled reply after the larger live stream.", ts: ts + 12 };
         runtime.bus.publish("chat.message", { message: settled });
@@ -250,16 +365,13 @@ try {
           }) ?? null;
         });
         assert(reachable.asElement(), `${label}: the transcript should still have an older focusable control`);
-        await reachable.evaluate((button) => {
-          document.querySelector(".fleet-composer textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
-          document.querySelector(".fleet-composer textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
-          (button as HTMLElement).focus();
-        });
+        await composer.fill("Draft before moving focus");
+        await reachable.evaluate((button) => (button as HTMLElement).focus());
         await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
         assert(await reachable.evaluate((button, el) => {
           const room = el.getBoundingClientRect(), box = button!.getBoundingClientRect();
           return box.bottom > room.top && box.top < room.bottom;
-        }, (await scroller.elementHandle())!), `${label}: shift-tabbing into an older control in the frame after typing keeps it on screen`);
+        }, (await scroller.elementHandle())!), `${label}: focusing an older control after typing keeps it on screen`);
         await reachable.dispose();
         await jump.press("Enter");
         await atBoundary();
@@ -268,15 +380,131 @@ try {
         const releasePage = Promise.withResolvers<void>();
         await page.route(isEarlier, async (route) => { await releasePage.promise; await route.continue(); });
         const requested = page.waitForRequest((r) => isEarlier(new URL(r.url())));
+        await pointAtTranscript();
         await page.mouse.wheel(0, 140 - (await position()).top);
-        await requested;
+        await requested.catch(async () => assert.fail(`${label}: expected an earlier page request; ${JSON.stringify(await position())}`));
         const anchor = page.getByText("Release note 19", { exact: true });
-        const anchorY = (await anchor.boundingBox())!.y;
+        const anchorY = (await anchor.boundingBox().catch(async () => assert.fail(`${label}: expected Release note 19 before pagination; visible history: ${(await scroller.innerText()).slice(0, 600)}`)))!.y;
         releasePage.resolve();
         await page.getByText("Release note 1", { exact: true }).waitFor();
         assert(Math.abs((await anchor.boundingBox())!.y - anchorY) <= 2, `${label}: pagination should preserve the visible note position`);
+        await jump.press("Enter");
+        await atBoundary("jumping after pagination");
+
+        const releaseNextPage = Promise.withResolvers<void>();
+        await page.route(isEarlier, async (route) => { await releaseNextPage.promise; await route.continue(); }, { times: 1 });
+        await page.evaluate(({ selector, path }) => {
+          const json = Response.prototype.json;
+          Response.prototype.json = async function () {
+            const data = await json.call(this);
+            const url = this.url ? new URL(this.url) : undefined;
+            if (url?.pathname === path && url.searchParams.has("before")) {
+              Response.prototype.json = json;
+              const vp = document.querySelector(selector)!;
+              vp.addEventListener("scroll", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+              vp.scrollTop -= 160;
+            }
+            return data;
+          };
+        }, { selector, path: `/api/chats/${mate}` });
+        const nextRequested = page.waitForRequest((r) => isEarlier(new URL(r.url())));
+        await pointAtTranscript();
+        await page.mouse.wheel(0, 140 - (await position()).top);
+        await nextRequested;
+        await jump.press("Enter");
+        await atBoundary("jumping while the earlier page is in flight");
+        releaseNextPage.resolve();
+        await page.getByText("Archived release note 1", { exact: true }).waitFor();
+        await jump.waitFor().catch(async () => assert.fail(`${label}: the earlier page commit must not erase the pending upward scroll; ${JSON.stringify(await position())}`));
+        assert((await position()).gap >= 150, `${label}: the history prepend must preserve the new reading position`);
+        await jump.press("Enter");
+        await atBoundary("jumping after the pending page commits");
+
+        const lateTitle = "Review the deployment checklist", lateId = `c-late-${label}`, lateTs = ts + 20;
+        const lateCard = { ...runtime.cards.get(card.id)!, id: lateId, title: lateTitle };
+        const media = page.getByRole("img", { name: "Deployment diagram" });
+        const releaseMedia = Promise.withResolvers<void>();
+        await page.route("**/deployment-diagram.svg", async (route) => {
+          await releaseMedia.promise;
+          await route.fulfill({ contentType: "image/svg+xml", body: diagramSvg });
+        });
+        runtime.bus.publish("card.held", { card: lateCard });
+        runtime.bus.publish("chat.message", { message: { id: lateId, mateId: mate, role: "assistant", text: `root = Col([CardEmbed("${lateId}")])`, ts: lateTs + 1 } });
+        runtime.bus.publish("chat.message", { message: { id: `${lateId}-media`, mateId: mate, role: "assistant", text: "![Deployment diagram](/deployment-diagram.svg)", ts: lateTs + 2 } });
+        const arrived = page.getByRole("article", { name: lateTitle });
+        await arrived.waitFor();
+        await atBoundary("inline card arrival");
+        const beforeMedia = (await position()).top;
+        releaseMedia.resolve();
+        await media.evaluate((el) => (el as HTMLImageElement).decode());
+        await atBoundary("late image sizing");
+        assert((await position()).top - beforeMedia > 100, `${label}: decoded media must grow the transcript`);
+        await page.setViewportSize({ width: viewport.width - 30, height: viewport.height - 170 });
+        await atBoundary("viewport shrink");
+        await page.setViewportSize(viewport);
+        await atBoundary("viewport growth");
+
+        if (await page.evaluate(() => CSS.supports("overflow-anchor", "auto"))) {
+          const diagram = page.getByRole("img", { name: "Reading diagram" }), marker = page.getByText("Release note 5", { exact: true });
+          const viewportTop = (await scroller.boundingBox())!.y;
+          const offset = (await marker.boundingBox())!.y - viewportTop - 4;
+          await pointAtTranscript();
+          await page.mouse.wheel(0, Math.round(offset));
+          await jump.waitFor();
+          await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+          const readingY = (await marker.boundingBox())!.y, unloaded = (await diagram.boundingBox())!;
+          assert(readingY >= viewportTop && readingY <= viewportTop + 8 && unloaded.y + unloaded.height <= viewportTop, `${label}: the reading note must be visible below the offscreen diagram`);
+          const readingTop = (await position()).top;
+          releaseReadingMedia.resolve();
+          await diagram.evaluate((el) => (el as HTMLImageElement).decode());
+          await page.waitForFunction(({ selector, top }) => document.querySelector(selector)!.scrollTop > top + 100, { selector, top: readingTop }).catch(async () => assert.fail(`${label}: loading the offscreen diagram should compensate the viewport from ${readingTop}px; ${JSON.stringify(await position())}`));
+          assert(Math.abs((await marker.boundingBox())!.y - readingY) <= 2, `${label}: late media above the viewport must preserve the visible note`);
+          await jump.press("Enter");
+          await atBoundary("returning after detached image sizing");
+        } else {
+          releaseReadingMedia.resolve();
+          await page.getByRole("img", { name: "Reading diagram" }).evaluate((el) => (el as HTMLImageElement).decode());
+          await atBoundary("late image sizing without native anchoring");
+        }
+
+        const messagesPath = `**/api/chats/${mate}/messages`;
+        const releasePosts = Promise.withResolvers<void>();
+        await page.route(messagesPath, async (route) => {
+          await releasePosts.promise;
+          await route.fulfill({ json: {} });
+        });
+        const pendingPosts: Array<Promise<unknown>> = [];
+        const sendWhileReading = async (text: string) => {
+          await pointAtTranscript();
+          await page.mouse.wheel(0, -360);
+          await jump.waitFor();
+          await composer.fill(text);
+          assert(await jump.isVisible(), `${label}: drafting must not return the reader to the bottom`);
+          const request = page.waitForRequest(messagesPath);
+          await composer.press("Enter");
+          const posted = await request.catch(() => assert.fail(`${label}: send did not post "${text}"`));
+          pendingPosts.push(posted.response());
+          assert.equal(posted.postDataJSON().text, text);
+          await page.locator(".fleet-user-message").getByText(text, { exact: true }).waitFor();
+          await atBoundary(text);
+        };
+        runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: false, partialText: "", activeTools: [] } });
+        const thinking = page.locator('[data-activity-drawer="live"]');
+        await thinking.waitFor({ state: "detached" });
+        await sendWhileReading("Check the deployment timeline");
+        await thinking.waitFor();
+        stream(largeReply);
+        await page.getByText("Live release update 40").waitFor();
+        await atBoundary("streaming after send");
+        await sendWhileReading("Include the mobile timeline too");
+        stream(`${largeReply}\nMobile deployment detail`);
+        await page.getByText("Mobile deployment detail").waitFor();
+        await atBoundary("streaming after steer");
+        if (shots) await page.screenshot({ path: join(shots, `${label}-steered.png`) });
+        releasePosts.resolve();
+        await Promise.all(pendingPosts);
         assert.deepEqual(errors, []);
-        console.log(`PASS ${label}: scroll past the table and jump, follow live resize and completion, respect upward scroll, and preserve pagination position`);
+        console.log(`PASS ${label}: follow streams, Thinking, cards and viewport resize; respect upward scroll and pagination; snap on send and steer`);
         await page.close();
       }
     } finally {
