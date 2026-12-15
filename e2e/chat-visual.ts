@@ -36,6 +36,13 @@ try {
       await page.screenshot({ path: join(output, `${width}-${theme}.png`) });
       await page.close();
     }
+    const streaming = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await streaming.goto(url);
+    await streaming.getByRole("cell", { name: "Pending", exact: true }).waitFor();
+    const startedAt = Date.now();
+    const publish = setInterval(() => fleet.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt, partialText: "$PATH", activeTools: [] } }), 100);
+    try { await streaming.getByText("$PATH", { exact: true }).waitFor(); } finally { clearInterval(publish); }
+    await streaming.close();
   } finally { await browser.close(); }
 } finally {
   server.stop(true);

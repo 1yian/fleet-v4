@@ -263,18 +263,32 @@ try {
         await composer.fill(Array.from({ length: 7 }, (_, i) => `Edited draft line ${i + 1}`).join("\n"));
         await atBoundary();
         const beforeGrowth = await position();
-        const geometry = await scroller.evaluate((el, { textarea, compactHeight, top }) => {
+        await scroller.evaluate((el, { textarea, compactHeight }) => {
           const height = el.clientHeight;
-          (el.firstElementChild as HTMLElement).style.paddingBottom = "340px";
-          textarea.style.setProperty("height", `${compactHeight}px`, "important");
-          textarea.style.setProperty("min-height", "0", "important");
-          el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true }));
-          el.scrollTop = top - 40;
-          return { viewportGrowth: el.clientHeight - height, bottom: el.scrollHeight - el.clientHeight };
-        }, { textarea: (await composer.elementHandle())!, compactHeight: singleLineHeight, top: beforeGrowth.top });
+          Object.assign(window, { grown: new Promise<{ viewportGrowth: number; bottom: number }>((done) => el.addEventListener("keydown", () => requestAnimationFrame(() => {
+            (el.firstElementChild as HTMLElement).style.paddingBottom = "340px";
+            textarea.style.setProperty("height", `${compactHeight}px`, "important");
+            textarea.style.setProperty("min-height", "0", "important");
+            done({ viewportGrowth: el.clientHeight - height, bottom: el.scrollHeight - el.clientHeight });
+          }), { once: true })) });
+        }, { textarea: (await composer.elementHandle())!, compactHeight: singleLineHeight });
+        await scroller.focus();
+        await page.keyboard.press("PageUp");
+        const geometry = await page.evaluate(() => Reflect.get(window, "grown") as Promise<{ viewportGrowth: number; bottom: number }>);
         assert(geometry.viewportGrowth > 100 && geometry.bottom > beforeGrowth.top + 48, `${label}: viewport and transcript must grow together without clamping the old top; ${JSON.stringify(geometry)}`);
-        await jump.waitFor().catch(async () => assert.fail(`${label}: concurrent viewport and transcript growth erased an upward position change; ${JSON.stringify(await position())}`));
-        assert(Math.abs((await position()).top - (beforeGrowth.top - 40)) <= 2, `${label}: concurrent growth must preserve the new reading position`);
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          return el.scrollHeight - el.clientHeight - el.scrollTop > el.clientHeight * 0.8;
+        }, selector).catch(async () => assert.fail(`${label}: PageUp during concurrent viewport and transcript growth was pulled back to the bottom; ${JSON.stringify(await position())}`));
+        await detached();
+        await jump.press("Enter");
+        await atBoundary();
+        await scroller.evaluate((el, target) => {
+          (el.firstElementChild as HTMLElement).style.paddingBottom = "340px";
+          target.focus();
+        }, (await note.elementHandle())!);
+        await jump.waitFor().catch(async () => assert.fail(`${label}: focusing an older control during transcript growth must leave follow mode; ${JSON.stringify(await position())}`));
+        assert((await position()).gap > 48, `${label}: focusing an older control during growth must keep it in view`);
         await jump.press("Enter");
         await atBoundary();
         await composer.fill("");

@@ -89,10 +89,7 @@ const programError = (parsed: Parsed): string | null => {
 };
 
 export const isOpenUiProgram = (code: string) => !programError(parseOpenUi(code));
-export const looksLikeOpenUi = (text: string) => {
-  const start = text.trimStart();
-  return "root".startsWith(start) || /^root\s*(?:=|$)|^\$\w*\s*(?:=|$)/u.test(start) || Boolean(parseOpenUi(text).rootExpression);
-};
+export const looksLikeOpenUi = (text: string) => /^\s*(?:root|\$\w+)\s*=/u.test(text) || Boolean(parseOpenUi(text).rootExpression);
 export const openUiDeclaredState = (code: string): Record<string, unknown> => parseOpenUi(code).stateDeclarations ?? {};
 export const markdownOpenUi = (text: string) => `root = Col([Markdown(${JSON.stringify(text)})])`;
 
