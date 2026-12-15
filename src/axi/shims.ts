@@ -24,22 +24,20 @@ if [ -z "$API_URL" ] && [ -f "$HOME_DIR/fleet.pid" ]; then
 fi
 [ -z "$API_URL" ] && API_URL="http://127.0.0.1:4100"
 ${tokenBlock}
-TMP_OUT=$(mktemp "\${TMPDIR:-/tmp}/fleet-axi.XXXXXX")
-trap 'rm -f "$TMP_OUT"' EXIT
 N=$#
 for a in "$@"; do
   set -- "$@" --data-urlencode "a=$a"
 done
 while [ "$N" -gt 0 ]; do shift; N=$((N - 1)); done
-HTTP_CODE=$(curl --silent --show-error --max-time 120 --output "$TMP_OUT" --write-out "%{http_code}" \\
+REPLY=$(curl --silent --show-error --max-time 120 --write-out "%{http_code}" \\
   -X POST "$API_URL/api/axi" \\
   -H "Authorization: Bearer $TOKEN" \\
-  -H "Content-Type: application/x-www-form-urlencoded" "$@" 2>/dev/null) || HTTP_CODE="000"
-if [ -s "$TMP_OUT" ]; then cat "$TMP_OUT"; fi
-case "$HTTP_CODE" in
-  200) exit 0 ;;
-  400) exit 2 ;;
-  000)
+  -H "Content-Type: application/x-www-form-urlencoded" "$@" 2>/dev/null) || REPLY="000"
+printf '%s' "\${REPLY%???}"
+case "$REPLY" in
+  *200) exit 0 ;;
+  *400) exit 2 ;;
+  *000)
     printf 'error: Fleet daemon unreachable at %s\\nhelp: Ensure Fleet is running (\\\`fleet status\\\` or \\\`fleet daemon status\\\`).\\n' "$API_URL"
     exit 1
     ;;

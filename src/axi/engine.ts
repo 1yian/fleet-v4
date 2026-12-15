@@ -5,6 +5,7 @@ import {
   CardTodoSchema, formatReportLine, readReport, REPORT_STATUSES, SecretRefSchema, WorkerReportSchema,
   type Card, type CardAction, type CardTodo, type Entry, type FleetPulse, type SecretRef, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
+import { VaultError, type VaultRequest } from "../security/bitwardenVault.ts";
 import { validateCanvasSource } from "../ui/canvas.ts";
 import { getUiGuide, UI_GUIDE_TOPICS } from "../ui/guides.ts";
 import { validateOpenUi } from "../ui/openuiSpec.ts";
@@ -51,6 +52,7 @@ export interface AskCardAxiArgs {
   readonly visual?: VisualInput; readonly forceAsk?: boolean;
 }
 export interface AxiBackend {
+  readonly vault: (mateId: string, request: VaultRequest) => Promise<Record<string, unknown> | string>;
   readonly trigger: (owner: string, op: string, id: string, spec: Record<string, unknown>) => Record<string, unknown>;
   readonly getPulse: () => FleetPulse;
   readonly listCards: (filter?: { readonly holder?: string; readonly mate?: string }) => Card[];
@@ -569,11 +571,26 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   return usageErr(`unknown card subcommand '${sub}' (valid: create, update, dispatch, ask, escalate, return, close, cancel, list, get, needs, initiative)`, cardHelp);
 }
 
+async function runVault(backend: AxiBackend, mateId: string, [action, ...args]: readonly string[]): Promise<AxiResult> {
+  const help = "usage: fleet vault status | list [--search <query>] [--folder <name>] | get <id-or-name> [--field <name>] | totp <id-or-name> | sync";
+  if (!action || action === "--help" || action === "-h") return ok(help);
+  if (action !== "status" && action !== "list" && action !== "get" && action !== "totp" && action !== "sync") return usageErr("Unknown vault action.", help);
+  const item = action === "get" || action === "totp";
+  const flags: FlagMap = action === "list" ? { search: ["string", "Match name, username or URI"], folder: ["string", "Exact folder name"] } : action === "get" ? { field: ["string", "Return just one standard or custom field"] } : {};
+  const p = parseCmd(args, `fleet vault ${action}${item ? " <id-or-name>" : ""}`, "Read-only Bitwarden access. Never echo secrets in chat.", flags);
+  if (!p.ok) return p.res;
+  if (p.pos.length !== (item ? 1 : 0) || (item && !p.pos[0]?.trim()) || Object.values(p.f).includes("")) return usageErr("Invalid vault arguments.", p.help);
+  const request: VaultRequest = item ? { action, item: p.pos[0]!, field: p.f.field as string | undefined } : action === "list" ? { action, search: p.f.search as string | undefined, folder: p.f.folder as string | undefined } : { action };
+  try { return ok(await backend.vault(mateId, request)); }
+  catch (error) { return cmdErr(error instanceof VaultError ? error.message : "Bitwarden request failed. Check fleet vault status and the server configuration."); }
+}
+
 async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, projects, machines, and lanes\ncommands:\n  card <create|update|dispatch|ask|escalate|return|close|cancel|list|get|needs|initiative> | trigger | models | accounts | status | skill [name [file]] | setup <action> | ui`;
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, projects, machines, and lanes\ncommands:\n  card <create|update|dispatch|ask|escalate|return|close|cancel|list|get|needs|initiative> | trigger | models | accounts | status | vault | skill [name [file]] | setup <action> | ui`;
   if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects, machines, and lanes", [`Run \`${bin} card list\` or \`${bin} card <id>\` to inspect cards`, `Run \`${bin} card create --title "..." --ask\` to create a visual Plan Card`, `Run \`${bin} card dispatch <id> --project <id> --body "..."\` to start a worker`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
+  if (cmd === "vault") return runVault(backend, principal.mateId, rest);
   if (cmd === "card") return runMateCardAxi(principal, backend, bin, rest);
   if (cmd === "status") return handleStatus(backend, bin, rest);
   if (cmd === "ui") return handleUi(principal, backend, bin, rest);
@@ -606,7 +623,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const actionChip: StructuredAction = { kind: `setup:${action}`, text: `${rawAction}${targetId ? ` · ${targetId}` : ""}`, settings: setupSettingsTab(action), targetId, tone: reply.status === "failed" ? "error" : "neutral" };
     return reply.status === "failed" ? cmdErr(reply.message, undefined, actionChip) : ok({ ...reply, action }, actionChip);
   }
-  return usageErr(`unknown command '${cmd}' (valid: card, trigger, models, accounts, status, skill, setup, ui)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: card, trigger, models, accounts, status, vault, skill, setup, ui)`, topHelp);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {

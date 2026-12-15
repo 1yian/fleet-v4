@@ -40,6 +40,7 @@ import { applyRename, branchInventory, branchRule, checkRename, conflicts, Renam
 import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
+import { BitwardenVault } from "../security/bitwardenVault.ts";
 import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
@@ -116,6 +117,7 @@ export class FleetRuntime {
   readonly decisions: DecisionLayer; readonly dreaming: DreamingService;
   readonly diagnostics: DiagnosticsEngine; readonly optchat: OptChatManager; readonly canvas: CanvasStore;
   private readonly captainInboxes = new Map<string, CaptainInbox>();
+  private readonly vault: BitwardenVault;
   private readonly mateTurns: MateTurns;
   private readonly pollIntervalMs: number; private readonly compactTokenThreshold: number; private readonly cacheColdMs: number;
   private readonly coldCompactMinTokens: number; private readonly dreamEveryNTurns: number; private readonly dreamEveryNCards: number;
@@ -165,6 +167,7 @@ export class FleetRuntime {
     this.staleCardThresholdMs = deps.staleCardThresholdMs ?? STALE_CARD_SWEEP_MS;
     this.bashPolicy = deps.bashPolicy; this.workerToolLeaseMs = deps.workerToolLeaseMs ?? WORKER_TOOL_LEASE_MS;
     this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs);
+    this.vault = new BitwardenVault(deps.secretStore, deps.bus);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatManager(deps.configStore.fleetHome, deps.router, deps.scrubber, deps.optchatBudget ?? OPTCHAT_DEFAULT_BUDGET);
     this.canvas = new CanvasStore(deps.configStore.fleetHome);
@@ -469,6 +472,7 @@ export class FleetRuntime {
   private createAxiBackend(_principal: AxiPrincipal): AxiBackend {
     return {
       trigger: (owner, op, id, spec) => op === "add" ? { trigger: this.cards.triggers.add(owner, spec) } : op === "ls" ? { triggers: this.cards.triggers.list(owner) } : this.cards.triggers.manage(id, op, owner),
+      vault: (mateId, request) => this.vault.execute(mateId, request),
       getPulse: () => this.cards.getPulse(),
       listCards: (filter) => this.cards.list(filter),
       getCardDetail: (cardId) => {
