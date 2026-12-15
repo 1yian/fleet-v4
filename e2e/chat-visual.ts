@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -40,8 +41,18 @@ try {
     await streaming.goto(url);
     await streaming.getByRole("cell", { name: "Pending", exact: true }).waitFor();
     const startedAt = Date.now();
-    const publish = setInterval(() => fleet.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt, partialText: "$PATH", activeTools: [] } }), 100);
+    const publishing = (partialText: string) => setInterval(() => fleet.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt, partialText, activeTools: [] } }), 100);
+    const requested: string[] = [];
+    streaming.on("request", (request) => { if (new URL(request.url()).pathname === "/provisional-probe.png") requested.push(request.url()); });
+    let publish = publishing("$PATH");
     try { await streaming.getByText("$PATH", { exact: true }).waitFor(); } finally { clearInterval(publish); }
+    publish = publishing("Before ![Probe alt](/provisional-probe.png) after");
+    try { await streaming.getByText("Probe alt").waitFor(); } finally { clearInterval(publish); }
+    await streaming.waitForTimeout(300);
+    assert.deepEqual(requested, [], "a live reply must not fetch Markdown images before it settles");
+    fleet.bus.publish("chat.message", { message: { id: "settled-image", mateId: mate, role: "assistant", text: "Done ![Probe alt](/provisional-probe.png)", ts: Date.now() } });
+    fleet.bus.publish("chat.stream", { stream: { mateId: mate, busy: false, partialText: "", partialThinking: "", activeTools: [] } });
+    await streaming.waitForRequest((request) => new URL(request.url()).pathname === "/provisional-probe.png");
     await streaming.close();
   } finally { await browser.close(); }
 } finally {

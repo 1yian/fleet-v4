@@ -57,8 +57,13 @@ const markdownComponents: StreamdownProps["components"] = {
   table: ({ node: _node, children, ...props }) => <div className="fleet-table-wrap"><table {...props}>{children}</table></div>,
 };
 
-const MarkdownProse = memo(function MarkdownProse({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  return <Streamdown className="fleet-prose" components={markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} parseIncompleteMarkdown={streaming}>{text}</Streamdown>;
+const provisionalComponents: StreamdownProps["components"] = {
+  ...markdownComponents,
+  img: ({ node: _node, alt }) => alt ? <span className="text-[var(--text-muted)]">{alt}</span> : null,
+};
+
+const MarkdownProse = memo(function MarkdownProse({ text, streaming = false, provisional = false }: { text: string; streaming?: boolean; provisional?: boolean }) {
+  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} parseIncompleteMarkdown={streaming}>{text}</Streamdown>;
 });
 
 function ToolDetails({ tool }: { tool: ChatToolTrace }) {
@@ -200,15 +205,17 @@ const sendOpenUiReply = (send?: SubmitChat) => send && (async ({ message, contex
   await send([formatChatAnnotations(annotations, message, uiState), context === undefined ? undefined : `Context: ${JSON.stringify(context)}`].filter(Boolean).join("\n"));
 });
 
+const deferImages = (raw: string) => raw.replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1");
+
 function TurnContent({ blocks = [], text, live, state, patch, onSend, worker }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; text?: string; live?: boolean; onSend?: SubmitChat; worker?: boolean }) {
   const render = (raw: string, key: string | number, streaming = false, visual = false) => {
-    if (worker || (!visual && !(streaming ? looksLikeOpenUi(raw) : isOpenUiProgram(raw)))) return <MarkdownProse key={key} text={raw} streaming={streaming} />;
+    if (worker || (!visual && !(streaming ? looksLikeOpenUi(raw) : isOpenUiProgram(raw)))) return <MarkdownProse key={key} text={raw} streaming={streaming} provisional={live} />;
     const prefix = key === "tail" ? "" : `${key}/`;
     const scoped = prefix ? Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), v])) : state;
-    return <OpenUiSurface key={key} toolbar="visual" response={raw} isStreaming={streaming} inert={live} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
+    return <OpenUiSurface key={key} toolbar="visual" response={live ? deferImages(raw) : raw} isStreaming={streaming} inert={live} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
   };
   return <div className="space-y-3">
-    {blocks.map((b, i) => b.type === "visual" ? b.payload.openui ? render(b.payload.openui, b.partId, false, true) : <MarkdownProse key={b.partId} text={b.fallbackText} />
+    {blocks.map((b, i) => b.type === "visual" ? b.payload.openui ? render(b.payload.openui, b.partId, false, true) : <MarkdownProse key={b.partId} text={b.fallbackText} provisional={live} />
       : b.type === "text" ? render(b.text, b.partId ?? i) : null)}
     {text ? render(text, "tail", live) : null}
   </div>;
