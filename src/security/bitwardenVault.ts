@@ -30,6 +30,8 @@ function metadataUri(uri: string) {
   url.username = url.password = url.hash = url.search = "";
   return url.href;
 }
+const containsAny = (node: unknown, needles: string[]): boolean =>
+  typeof node === "string" ? needles.some(needle => node.includes(needle)) : Array.isArray(node) ? node.some(child => containsAny(child, needles)) : !!node && typeof node === "object" && Object.values(node).some(child => containsAny(child, needles));
 const itemHint = "No unique matching item. Use fleet vault list --search <query> and retry with its ID.";
 
 export class BitwardenVault {
@@ -98,9 +100,8 @@ export class BitwardenVault {
       try {
         const result = await this.read(request);
         const protectedValues = [BW_CLIENTID, BW_CLIENTSECRET, BW_PASSWORD, this.session];
-        const serialized = JSON.stringify(result);
-        if (protectedValues.some(value => serialized.includes(JSON.stringify(value).slice(1, -1)))) throw new VaultError("Bitwarden returned reserved credentials. Result withheld.");
-        if (request.action === "totp" || (request.action === "get" && request.field)) return result.value as string;
+        if (containsAny(result, protectedValues)) throw new VaultError("Bitwarden returned reserved credentials. Result withheld.");
+        if (request.action === "totp" || (request.action === "get" && request.field)) return typeof result.value === "string" ? result.value : JSON.stringify(result.value);
         return result;
       } catch (error) {
         if (!(error instanceof CommandError) || attempt) throw error;
@@ -129,10 +130,10 @@ export class BitwardenVault {
     const totp = login?.totp && (!field || field === "totp") ? z.string().regex(/^[A-Z0-9]{5,10}$/u).parse(await this.bw(["get", "totp", id])) : null;
     const data = { ...identity(item), password: login?.password ?? null, notes: item.notes ?? null, totp, fields: fields ?? [] };
     if (!field) return data;
-    const custom = fields?.find(f => f.name === field);
-    if (request.action === "get" && custom && Object.hasOwn(data, field)) throw new VaultError(`"${field}" is both a built-in item property and a custom field. Run fleet vault get <id> and read the custom field from fields.`);
-    const value = Object.hasOwn(data, field) ? data[field as keyof typeof data] : custom?.value;
+    const custom = fields?.filter(f => f.name === field) ?? [];
+    if (request.action === "get" && (custom.length > 1 || (custom.length && Object.hasOwn(data, field)))) throw new VaultError(`"${field}" matches more than one value. Run fleet vault get <id> without --field and read the intended one from the output.`);
+    const value = Object.hasOwn(data, field) ? data[field as keyof typeof data] : custom[0]?.value;
     if (value == null) throw new VaultError("The item has no value for that field.");
-    return { id, name, value: typeof value === "string" ? value : JSON.stringify(value) };
+    return { id, name, value };
   }
 }

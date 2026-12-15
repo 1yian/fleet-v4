@@ -2,20 +2,22 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { installReviewFixture } from "../test-support/reviewFixture.ts";
+import { installFauxE2eProviders } from "./fauxModels.ts";
 
 const root = mkdtempSync(join(tmpdir(), "fleet-vault-")), home = join(root, "fleet"), bin = join(root, "bin"), dir = join(home, "secrets/bw");
 installReviewFixture(bin);
 mkdirSync(dir, { recursive: true });
 writeFileSync(join(dir, "server"), "https://vault.example");
 new ConfigStore(home).update({ piAuthPath: join(root, "no-auth"), piTiersPath: join(root, "no-tiers") });
-const credentials = { BW_CLIENTID: "user.fixture-id", BW_CLIENTSECRET: "fake-client-secret", BW_PASSWORD: "fake-unlock-password" };
+const credentials = { BW_CLIENTID: "user.fixture-id", BW_CLIENTSECRET: "fake-client-secret", BW_PASSWORD: 'fake\\unlock"password' };
 const reserved = [...Object.values(credentials), "fake-session-value"];
 const token = `ghp_${"a1B2c3D4e5".repeat(4)}`, otherSecret = "other-fleet-secret-value";
-const privateData = ["item-password", "personal-note", "custom-secret", "seed-not-code", "012345", "shadow-pass", "custom-note", token, otherSecret];
+const privateData = ["item-password", "personal-note", "custom-secret", "seed-not-code", "012345", "shadow-pass", "custom-note", "pin-one", "pin-two", token, otherSecret];
 const fake = join(bin, "bw");
 writeFileSync(fake, `#!/usr/bin/env bun
 import { existsSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
@@ -31,7 +33,9 @@ const main = { id: "one", name: "Site Account", type: 1, login: { username: "cap
 const other = { id: "two", name: "Personal", type: 2, notes: "another note" };
 const shadow = { id: "three", name: "Shadow", type: 1, login: { username: "shade", password: "shadow-pass" }, fields: [{ name: "notes", type: 0, value: "custom-note" }] };
 const tokens = { id: "four", name: "Tokens", type: 1, login: { username: "tok", password: ${JSON.stringify(token)} }, fields: [{ name: "Other", type: 1, value: ${JSON.stringify(otherSecret)} }] };
-const items = [main, other, shadow, tokens];
+const dup = { id: "five", name: "Dup", type: 1, login: { username: "dup", password: "dup-pass" }, fields: [{ name: "PIN", type: 1, value: "pin-one" }, { name: "PIN", type: 1, value: "pin-two" }] };
+const escaped = { id: "six", name: "Escaped", type: 1, login: { username: "esc", password: "esc-pass", uris: [{ uri: "https://e.example/#" + stored.BW_PASSWORD }] }, fields: [{ name: "leak", type: 0, value: stored.BW_PASSWORD }] };
+const items = [main, other, shadow, tokens, dup, escaped];
 if (cmd === "status") console.log(JSON.stringify({status: !loggedIn ? "unauthenticated" : unlocked ? "unlocked" : "locked", lastSync: existsSync("synced") ? "2026-01-01T00:00:00Z" : null, serverUrl: existsSync("server") ? readFileSync("server", "utf8") : null, userId: loggedIn ? "fixture-id" : null}));
 else if (cmd === "config" && kind === "server" && !loggedIn) writeFileSync("server", id);
 else if (cmd === "logout" && loggedIn) unlinkSync("logged-in");
@@ -50,8 +54,19 @@ else fail();
 `, { mode: 0o755 });
 process.env.PATH = `${bin}:${process.env.PATH}`;
 assert.equal(Bun.which("bw", { PATH: process.env.PATH }), fake);
+const observed = { vaultToolResult: "" };
 const start = async () => {
-  const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [], pollIntervalMs: 600_000 });
+  const runtime = await createFleetInstance({
+    fleetHome: home, startScheduler: false, peerDiscovery: () => [], pollIntervalMs: 600_000, minWakeGapMs: 5, wakeCoalesceMs: 5,
+    beforeStart: inst => installFauxE2eProviders(inst.router.models, {
+      scenario(userText, round, ctx) {
+        if (!userText.includes("VAULT_TRACE")) return undefined;
+        if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: "fleet vault get one --field password" })], { stopReason: "toolUse" });
+        observed.vaultToolResult = ctx.lastToolResult;
+        return fauxAssistantMessage("VAULT_TRACE_OK");
+      },
+    }),
+  });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   await runtime.start();
   const run = (token: string, role: "mate" | "worker" | "dreamer" = "mate") => async (args: string[], code = 0) => {
@@ -104,28 +119,47 @@ try {
   writeFileSync(join(dir, "expire"), "");
   assert.equal(await lane(["vault", "totp", "one"]), "012345");
   assert.equal(await mate(["vault", "get", "one", "--field", "PIN"]), "custom-secret");
-  assert.match(await mate(["vault", "sync"]), /itemCount: 4\nsyncedAt:/);
+  assert.match(await mate(["vault", "sync"]), /itemCount: 6\nsyncedAt:/);
   assert.equal(readFileSync(join(dir, "login-server"), "utf8"), "https://bitwarden.com");
   assert.equal(await mate(["vault", "get", "four", "--field", "password"]), token);
   assert.equal(await mate(["vault", "get", "Tokens", "--field", "Other"]), otherSecret);
   const tokenItem = await mate(["vault", "get", "four"]);
   assert(tokenItem.includes(token) && tokenItem.includes(otherSecret));
   assert.equal(await mate(["vault", "get", "three", "--field", "password"]), "shadow-pass");
-  assert.match(await mate(["vault", "get", "three", "--field", "notes"], 1), /both a built-in item property and a custom field/);
+  assert.match(await mate(["vault", "get", "three", "--field", "notes"], 1), /matches more than one value/);
   assert.match(await mate(["vault", "get", "three"]), /custom-note/);
+  assert.match(await mate(["vault", "get", "five", "--field", "PIN"], 1), /matches more than one value/);
+  const dupFull = await mate(["vault", "get", "five"]);
+  assert(dupFull.includes("pin-one") && dupFull.includes("pin-two"));
+  assert.equal(await mate(["vault", "get", "five", "--field", "password"]), "dup-pass");
+  for (const args of [["six"], ["six", "--field", "fields"], ["six", "--field", "uris"], ["six", "--field", "leak"]]) assert.match(await mate(["vault", "get", ...args], 1), /reserved credentials/);
+  assert.equal(await mate(["vault", "get", "six", "--field", "password"]), "esc-pass");
+  assert.match(await mate(["vault", "list", "--search", "escaped"]), /Escaped/);
   const status = await lane(["vault", "status"]);
   for (const value of ["status: unlocked", "BW_CLIENTSECRET: true", "2026-01-01"]) assert(status.includes(value));
   await mate(["vault", "get", "missing"], 1);
   await mate(["vault", "get", "unsafe"], 1);
   await mate(["vault", "delete", "one"], 2);
-  const events = runtime.bus.recent();
-  assert(![...privateData, ...reserved].some(s => JSON.stringify(events).includes(s)));
+  const published: string[] = [];
+  runtime.bus.subscribe(event => { published.push(JSON.stringify(event)); });
+  const reply = await runtime.sendChatMessage("firstmate", "VAULT_TRACE");
+  assert.equal(reply.text, "VAULT_TRACE_OK");
+  assert(observed.vaultToolResult.includes("item-password"), `The mate must still receive the exact password, got: ${observed.vaultToolResult}`);
+  const exposed = JSON.stringify([published, runtime.getChatHistory("firstmate"), runtime.getLiveStream("firstmate"), runtime.bus.recent()]);
+  assert(![...privateData, ...reserved].some(s => exposed.includes(s)), "Vault output reached the chat stream or history");
+  assert(exposed.includes("Private vault output withheld"));
+  const reservedNow = reserved.splice(0);
+  runtime.secretStore.set("bitwarden", "BW_PASSWORD", "name");
+  assert.match(await mate(["vault", "list"]), /Site Account/);
+  assert.equal(await mate(["vault", "get", "one", "--field", "password"]), "item-password");
+  runtime.secretStore.set("bitwarden", "BW_PASSWORD", credentials.BW_PASSWORD);
+  reserved.push(...reservedNow);
   assert(!readFileSync(runtime.secretStore.vaultPath, "utf8").includes("fake-session-value"));
   await app.stop();
   app = await start();
   assert.match(await app.mate(["vault", "status"]), /status: locked/);
   assert.equal(await app.mate(["vault", "get", "one", "--field", "password"]), "item-password");
-  console.log("Bitwarden vault passed: role shims and skills, status, metadata, concurrent access, fields, TOTP, sync, re-unlock, restart, US-only login, exact credentials, field ambiguity and redaction");
+  console.log("Bitwarden vault passed: role shims and skills, status, metadata, concurrent access, fields, TOTP, sync, re-unlock, restart, US-only login, exact credentials, field ambiguity, reserved-value guard and private transcripts");
 } finally {
   await app.stop();
   rmSync(root, { recursive: true, force: true });

@@ -355,7 +355,7 @@ export class FleetRuntime {
           const m = this.conversationMeta.get(convId);
           if (m?.role === "worker" && m.cardId) { const set = this.inFlightWorkerTools.get(m.cardId); set?.delete(info.id); if (set && set.size === 0) this.inFlightWorkerTools.delete(m.cardId); }
           renewIfWorker(convId, WORKER_ACTIVE_LEASE_MS);
-          updateTools(convId, (map) => { const prev = map.get(info.id), now = Date.now(); map.set(info.id, { id: info.id, name: info.name, parentCallId: prev?.parentCallId, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrub(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1, actions: prev?.actions }); });
+          updateTools(convId, (map) => { const prev = map.get(info.id), now = Date.now(); map.set(info.id, { id: info.id, name: info.name, parentCallId: prev?.parentCallId, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: m?.role === "mate" && /\bfleet\s+vault\s+(?:get|totp|list)\b/u.test(prev?.input ?? "") ? "Private vault output withheld from the transcript." : this.scrub(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1, actions: prev?.actions }); });
           if (m?.role !== "worker") return;
           const tools = this.activeTurnTools.get(convId), tool = tools?.get(info.id);
           if (!tools || !tool || tool.parentCallId) return;
