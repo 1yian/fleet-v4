@@ -373,10 +373,25 @@ function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeo
   </form>;
 }
 
-type AnchorProps = { first?: string; viewport: React.RefObject<HTMLDivElement | null>; children: React.ReactNode };
-class PreservePageAnchor extends Component<AnchorProps> {
-  getSnapshotBeforeUpdate(prev: AnchorProps) { const vp = this.props.viewport.current; if (!vp || prev.first === this.props.first) return null; const top = vp.getBoundingClientRect().top; for (const row of vp.firstElementChild?.children ?? []) { const r = row.getBoundingClientRect(); if (r.bottom >= top) return { row, y: r.top }; } return null; }
-  componentDidUpdate(_: AnchorProps, __: unknown, anchor: { row: Element; y: number } | null) { const vp = this.props.viewport.current; if (anchor?.row.isConnected && vp) vp.scrollTop += anchor.row.getBoundingClientRect().top - anchor.y; }
+type AnchorProps = { first?: string; viewport: React.RefObject<HTMLDivElement | null>; snapshotFollow: () => (() => void) | null; children: React.ReactNode };
+class PreserveTranscriptAnchor extends Component<AnchorProps> {
+  getSnapshotBeforeUpdate(prev: AnchorProps) {
+    const follow = this.props.snapshotFollow();
+    if (follow) return follow;
+    const vp = this.props.viewport.current;
+    if (!vp || prev.first === this.props.first) return null;
+    const top = vp.getBoundingClientRect().top;
+    for (const row of vp.firstElementChild?.children ?? []) {
+      const r = row.getBoundingClientRect();
+      if (r.bottom >= top) return { row, y: r.top };
+    }
+    return null;
+  }
+  componentDidUpdate(_: AnchorProps, __: unknown, anchor: (() => void) | { row: Element; y: number } | null) {
+    if (typeof anchor === "function") { anchor(); return; }
+    const vp = this.props.viewport.current;
+    if (anchor?.row.isConnected && vp) vp.scrollTop += anchor.row.getBoundingClientRect().top - anchor.y;
+  }
   render() { return this.props.children; }
 }
 
@@ -427,7 +442,7 @@ export function ChatView(p: ChatProps) {
     loadingEarlier.current = true;
     void onEarlier(mateId).then(() => setFailedPage(undefined), () => setFailedPage({ load: onEarlier, head: historyHead })).finally(() => { loadingEarlier.current = false; });
   }, [hasEarlier, onEarlier, mateId, historyHead, earlierFailed]);
-  const { scrollRef, contentRef, scrollToBottom, syncComposerEdit, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
+  const { scrollRef, contentRef, scrollToBottom, snapshotFollow, syncComposerEdit, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
   useEffect(() => {
     const vp = scrollRef.current, content = contentRef.current;
     if (!hasEarlier || !vp || !content) return;
@@ -496,7 +511,7 @@ export function ChatView(p: ChatProps) {
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
-            <PreservePageAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef}><ChatMessages streamKey={streamKey} thinkingSince={thinkingSince} sendId={sendId} pending={pending} sentFiles={sentFiles.current} mateName={p.mateName} messages={delivered} decisions={decisions} worker={worker} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={submit} /></PreservePageAnchor>
+            <PreserveTranscriptAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef} snapshotFollow={snapshotFollow}><ChatMessages streamKey={streamKey} thinkingSince={thinkingSince} sendId={sendId} pending={pending} sentFiles={sentFiles.current} mateName={p.mateName} messages={delivered} decisions={decisions} worker={worker} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={submit} /></PreserveTranscriptAnchor>
           </ActivityTranscript>
           <div className="h-1" />
         </div>

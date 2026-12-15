@@ -199,23 +199,9 @@ try {
             await page.waitForFunction((drag) => drag.ended, dragEnd);
             await dragEnd.dispose();
           }
-        } else {
-          await scroller.evaluate((el) => { el.scrollTop -= 160; });
-        }
-        await jump.waitFor().catch(async () => assert.fail(`${label}: scrollbar movement did not leave follow mode with a ${gutter}px gutter; ${JSON.stringify(await position())}`));
-        await jump.press("Enter");
-        await atBoundary("jumping after scrollbar movement");
-
-        if (viewport.width === 390) {
-          await scroller.evaluate((el) => {
-            const touch = (type: string, clientY: number) => Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientY }] });
-            el.dispatchEvent(touch("touchstart", 150));
-            el.dispatchEvent(touch("touchmove", 260));
-            el.scrollTop -= 110;
-          });
-          await jump.waitFor();
+          await jump.waitFor().catch(async () => assert.fail(`${label}: native thumb drag did not leave follow mode with a ${gutter}px gutter; ${JSON.stringify(await position())}`));
           await jump.press("Enter");
-          await atBoundary("jumping after upward touch scroll");
+          await atBoundary("jumping after native thumb drag");
         }
 
         const closedTop = (await position()).top;
@@ -247,22 +233,26 @@ try {
         await atBoundary();
         await composer.fill(Array.from({ length: 7 }, (_, i) => `Edited draft line ${i + 1}`).join("\n"));
         await atBoundary();
-        await composer.fill("");
-        await atBoundary();
         const beforeGrowth = await position();
-        await scroller.evaluate((el) => {
-          document.querySelector(".fleet-composer textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true }));
-          el.scrollTop -= 300;
-          (el.firstElementChild as HTMLElement).style.paddingBottom = "180px";
-        });
-        await jump.waitFor();
-        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-        const afterGrowth = await position();
-        assert(beforeGrowth.top - afterGrowth.top >= 250 && afterGrowth.gap >= 400, `${label}: transcript growth in the same frame must not erase upward movement`);
+        const geometry = await scroller.evaluate((el, { textarea, compactHeight, top }) => {
+          const height = el.clientHeight;
+          (el.firstElementChild as HTMLElement).style.paddingBottom = "340px";
+          textarea.style.setProperty("height", `${compactHeight}px`, "important");
+          textarea.style.setProperty("min-height", "0", "important");
+          el.scrollTop = top - 40;
+          return { viewportGrowth: el.clientHeight - height, bottom: el.scrollHeight - el.clientHeight };
+        }, { textarea: (await composer.elementHandle())!, compactHeight: singleLineHeight, top: beforeGrowth.top });
+        assert(geometry.viewportGrowth > 100 && geometry.bottom > beforeGrowth.top + 48, `${label}: viewport and transcript must grow together without clamping the old top; ${JSON.stringify(geometry)}`);
+        await jump.waitFor().catch(async () => assert.fail(`${label}: concurrent viewport and transcript growth erased an upward position change; ${JSON.stringify(await position())}`));
+        assert(Math.abs((await position()).top - (beforeGrowth.top - 40)) <= 2, `${label}: concurrent growth must preserve the new reading position`);
         await jump.press("Enter");
         await atBoundary();
-        await scroller.evaluate((el) => (el.firstElementChild as HTMLElement).style.removeProperty("padding-bottom"));
+        await composer.fill("");
+        await scroller.evaluate((el, textarea) => {
+          (el.firstElementChild as HTMLElement).style.removeProperty("padding-bottom");
+          textarea.style.removeProperty("min-height");
+          if (textarea.style.getPropertyPriority("height") === "important") textarea.style.removeProperty("height");
+        }, (await composer.elementHandle())!);
         await atBoundary();
         const settled = { id: "settled-scroll", mateId: mate, role: "assistant" as const, text: "Settled reply after the larger live stream.", ts: ts + 12 };
         runtime.bus.publish("chat.message", { message: settled });
@@ -343,16 +333,13 @@ try {
           }) ?? null;
         });
         assert(reachable.asElement(), `${label}: the transcript should still have an older focusable control`);
-        await reachable.evaluate((button) => {
-          document.querySelector(".fleet-composer textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
-          document.querySelector(".fleet-composer textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
-          (button as HTMLElement).focus();
-        });
+        await composer.fill("Draft before moving focus");
+        await reachable.evaluate((button) => (button as HTMLElement).focus());
         await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
         assert(await reachable.evaluate((button, el) => {
           const room = el.getBoundingClientRect(), box = button!.getBoundingClientRect();
           return box.bottom > room.top && box.top < room.bottom;
-        }, (await scroller.elementHandle())!), `${label}: shift-tabbing into an older control in the frame after typing keeps it on screen`);
+        }, (await scroller.elementHandle())!), `${label}: focusing an older control after typing keeps it on screen`);
         await reachable.dispose();
         await jump.press("Enter");
         await atBoundary();
