@@ -140,9 +140,12 @@ export class CardStore {
         UPDATE triggers SET owner = 'firstmate' WHERE owner != 'firstmate';
         UPDATE mate_inbox SET mate = 'firstmate', batch = NULL WHERE mate != 'firstmate';
       `);
-      const retiredRoutines = (this.db.query("SELECT id, spec FROM triggers WHERE state = 'active' AND json_extract(spec, '$.when') LIKE 'event:%'").all() as { id: string; spec: string }[])
-        .filter(t => (JSON.parse(t.spec) as { when: string }).when.split(" ").slice(1).some(f => f.startsWith("mate=") ? f !== "mate=firstmate" : f.startsWith("holder=") && f !== "holder=firstmate" && f !== "holder=captain"));
-      for (const t of retiredRoutines) this.db.query("UPDATE triggers SET state = 'paused', version = version + 1 WHERE id = ?").run(t.id);
+      if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 4) {
+        const retiredRoutines = (this.db.query("SELECT id, spec FROM triggers WHERE state = 'active' AND json_extract(spec, '$.when') LIKE 'event:%'").all() as { id: string; spec: string }[])
+          .filter(t => (JSON.parse(t.spec) as { when: string }).when.split(" ").slice(1).some(f => f.startsWith("mate=") ? f !== "mate=firstmate" : f.startsWith("holder=") && !["holder=firstmate", "holder=captain", "holder=worker"].includes(f)));
+        for (const t of retiredRoutines) this.db.query("UPDATE triggers SET state = 'paused', version = version + 1 WHERE id = ?").run(t.id);
+        this.db.run("PRAGMA user_version = 4");
+      }
       for (const card of inherited) this.enqueueSystemWake("firstmate", "card.reassigned", `${card.id} ${card.title} - inherited hold. Review this card.`, { cardId: card.id }, { terminal: true });
     }).immediate();
     this.counter = (this.db.query("SELECT COUNT(*) as c FROM cards").get() as { c: number } | null)?.c ?? 0;

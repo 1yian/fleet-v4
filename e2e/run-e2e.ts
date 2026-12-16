@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -270,9 +269,6 @@ async function verifyFluidPlacement() {
     await stopping;
     runtime.cards.close();
     await inflightRun;
-    const legacyDb = new Database(runtime.cards.dbPath);
-    legacyDb.query("UPDATE cards SET mate = 'legacy-lane' WHERE id = ?").run(child.id);
-    legacyDb.close();
     restarted = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
     restartedServer = startFleetHttpServer(restarted, { host: "127.0.0.1", port: 0 });
     restarted.configStore.upsertHost({ ...restarted.configStore.getHost("peer"), sshTarget: "offline.test" });
@@ -292,13 +288,13 @@ async function verifyFluidPlacement() {
     await restarted.start();
     await Bun.sleep(150);
     const offlineRestarted = restarted.cards.get(child.id)!;
-    assert(offlineRestarted.mate === "firstmate" && offlineRestarted.state === "queued" && offlineRestarted.host === child.host && offlineRestarted.worktreePath === child.worktreePath && offlineRestarted.conversationId === child.conversationId, "Restart with offline owner must abort and re-queue without losing pin");
+    assert(offlineRestarted.state === "queued" && offlineRestarted.host === child.host && offlineRestarted.worktreePath === child.worktreePath && offlineRestarted.conversationId === child.conversationId, "Restart with offline owner must abort and re-queue without losing pin");
     assert(gateHits === 0 && offlineWorkerCalls === 0, `Offline owner durable submission must not run in background (gateHits=${gateHits}, offlineWorkerCalls=${offlineWorkerCalls})`);
     restarted.configStore.upsertHost({ ...restarted.configStore.getHost("peer"), sshTarget: "peer.test" });
     const returnedAfterRestart = restarted.cards.claimCard(child.id)!;
     await restarted.runWorkerCard(returnedAfterRestart, "Resume after offline owner returns");
     const finalChild = restarted.cards.get(child.id)!;
-    assert(finalChild.mate === "firstmate" && finalChild.state === "held" && finalChild.host === child.host && finalChild.worktreePath === child.worktreePath && finalChild.conversationId === child.conversationId && gateHits === 0 && offlineWorkerCalls === 0, "Worker must resume once on its original host and restore uncommitted edits after offline restart");
+    assert(finalChild.state === "held" && finalChild.host === child.host && finalChild.worktreePath === child.worktreePath && finalChild.conversationId === child.conversationId && gateHits === 0 && offlineWorkerCalls === 0, "Worker must resume once on its original host and restore uncommitted edits after offline restart");
     console.log("PASS: Classifier placement, offline exclusion, remote SSH env/shim/startup/cache, cross-machine parent HEAD & pinned return after offline retry and restart.");
   } finally { uploadRelease.resolve(); workerRelease.resolve(); handoffGate.stop(true); release.resolve(); gate.stop(true); server.stop(true); restartedServer?.stop(true); process.env["PATH"] = prevPath; await runtime.stop().catch(() => {}); try { runtime.cards.close(); } catch {} await restarted?.stop().catch(() => {}); try { restarted?.cards.close(); } catch {} }
 }

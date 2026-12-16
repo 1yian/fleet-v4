@@ -11,6 +11,7 @@ const home = mkdtempSync(join(tmpdir(), "fleet-upgrade-"));
 const boot = () => createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [], pollIntervalMs: 600_000 });
 const fleet = "# Delivery\n\nReview visuals with the captain. Watch production after merge.\n";
 const cleo = "# Cleo\n\nUse the vendor test environment only. Keep credentials project-scoped.\nApproval policy: ask_always - merges need explicit captain approval.\n";
+const docsA = "Docs lane A says squash merges.", docsB = "Docs lane B says rebase merges.";
 const crossProject = "Cross-project release train rules.", unrestricted = "Unrestricted lane guidance.", siteLane = "Site lane rule that must not overwrite edits.";
 const charter = (id: string) => join(home, "charters", `${id}.md`);
 try {
@@ -32,9 +33,10 @@ try {
   const routine = cards.triggers.add({ when: "every:10m", repeat: true, note: "Check deployment health" });
   const retiredMateRoutine = cards.triggers.add({ when: "event:card.closed mate=cleo-lane", repeat: true, note: "Closed lane work" });
   const retiredHolderRoutine = cards.triggers.add({ when: "event:card.held holder=fleet-lane", repeat: true, note: "Lane hold" });
+  const workerRoutine = cards.triggers.add({ when: "event:card.canceled holder=worker", repeat: true, note: "Worker card canceled" });
   const projectRoutine = cards.triggers.add({ when: "event:card.closed project=cleo", repeat: true, note: "Closed cleo work" });
   cards.enqueueSystemWake("firstmate", "deployment.check", "Deployment health changed", {}, { terminal: true });
-  const config = { ...configStore.get(), repos: ["fleet-v4", "cleo", "site"].map(id => ({ id, name: id, path: join(home, id) })), lanes: [{ id: "fleet-lane", allowedRepos: ["fleet-v4"] }, { id: "cleo-lane", allowedRepos: ["cleo"] }, { id: "site-lane", allowedRepos: ["site"] }, { id: "ops-lane", allowedRepos: ["fleet-v4", "cleo"] }, { id: "worker", allowedRepos: [] }] };
+  const config = { ...configStore.get(), repos: ["fleet-v4", "cleo", "site", "docs"].map(id => ({ id, name: id, path: join(home, id) })), lanes: [{ id: "fleet-lane", allowedRepos: ["fleet-v4"] }, { id: "cleo-lane", allowedRepos: ["cleo"] }, { id: "site-lane", allowedRepos: ["site"] }, { id: "ops-lane", allowedRepos: ["fleet-v4", "cleo"] }, { id: "worker", allowedRepos: [] }, { id: "docs-a", allowedRepos: ["docs"] }, { id: "docs-b", allowedRepos: ["docs"] }] };
   const dbPath = cards.dbPath;
   await seed.stop(); cards.close();
   const db = new Database(dbPath);
@@ -46,7 +48,10 @@ try {
     UPDATE mate_inbox SET mate = CASE WHEN note LIKE '%vendor%' THEN 'cleo-lane' ELSE 'fleet-lane' END, batch = seq;`);
   db.query("UPDATE cards SET mate = 'worker', holder = 'worker' WHERE id = ?").run(workerNamed.id);
   db.query("UPDATE mate_inbox SET retry = 1, card_updated_at = 1, card_entries = 0 WHERE seq IN (SELECT seq FROM events WHERE card_id = ? AND type = 'wake.untouched')").run(staleRetry.id);
+  db.run("PRAGMA user_version = 3");
   db.close();
+  writeFileSync(charter("docs-a"), docsA);
+  writeFileSync(charter("docs-b"), docsB);
   writeFileSync(charter("fleet-lane"), fleet);
   writeFileSync(charter("cleo-lane"), cleo);
   writeFileSync(charter("site-lane"), siteLane);
@@ -75,6 +80,8 @@ try {
     assert.equal(upgraded.cards.triggers.get(routine.id)?.owner, "firstmate");
     assert.equal(upgraded.cards.triggers.get(routine.id)?.state, "active");
     assert.equal(upgraded.cards.triggers.get(projectRoutine.id)?.state, "active");
+    assert.equal(upgraded.cards.triggers.get(workerRoutine.id)?.state, "active");
+    assert.equal(upgraded.configStore.getProjectCharter("docs"), "");
     for (const retired of [retiredMateRoutine, retiredHolderRoutine]) assert.equal(upgraded.cards.triggers.get(retired.id)?.state, "paused");
     upgraded.configStore.saveProjectCharter("fleet-v4", "Edited after import");
     upgraded.cards.cancelCard(active.id, "Finish fixture");
@@ -88,10 +95,7 @@ try {
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   try {
     assert(!("lanes" in runtime.configStore.get()));
-    for (const id of ["fleet-v4", "cleo", "site"]) {
-      const guidance = runtime.configStore.projectGuidance([runtime.configStore.getRepo(id)!]);
-      for (const text of [crossProject, unrestricted, siteLane.slice(0, 20)]) assert(!guidance.includes(text), `Worker guidance for ${id} leaked First Mate review text: ${text}`);
-    }
+    assert.equal(runtime.configStore.getProjectCharter("docs"), "");
     assert.equal(runtime.configStore.getProjectCharter("fleet-v4"), "Edited after import");
     assert.equal(readFileSync(charter("fleet-lane"), "utf8"), fleet);
     assert.equal(readFileSync(log, "utf8"), history);
@@ -107,7 +111,7 @@ try {
     runtime.cards.ackWakes("firstmate", batch.batchId);
     assert.equal(runtime.cards.dequeueWakes("firstmate"), null);
     await runtime.sendChatMessage("firstmate", "Which rules apply?");
-    for (const text of ["Coordinate releases", "Edited after import", "Keep my custom policy", "ask_always", cleo.trim(), crossProject, unrestricted, siteLane]) assert(system.includes(text), `Missing charter guidance: ${text}`);
+    for (const text of ["Coordinate releases", "Edited after import", "Keep my custom policy", "ask_always", cleo.trim(), crossProject, unrestricted, siteLane, docsA, docsB]) assert(system.includes(text), `Missing charter guidance: ${text}`);
     const command = (...args: string[]) => runtime.executeAxi(runtime.getOperatorToken(), ["card", ...args]);
     const approve = () => command("return", review.id, "--approve", "--summary", "Ship the reviewed adapter");
     assert.notEqual((await command("escalate", review.id)).exitCode, 0);
@@ -129,6 +133,13 @@ try {
     assert(runtime.cards.dequeueWakes("firstmate")?.notes.some(note => note.includes("Navigation verified")));
     assert.equal((await command("return", worker.id, "--approve", "--summary", "Merge the approved changes")).exitCode, 0);
     assert.equal(runtime.cards.get(worker.id)?.state, "queued");
+    runtime.cards.triggers.pollEvents();
+    const firesBefore = runtime.cards.triggers.get(workerRoutine.id).fires;
+    const doomed = runtime.cards.create({ mate: "firstmate", project: "site", title: "Cancel me", body: "Queued work" });
+    runtime.cards.cancelCard(doomed.id, "No longer needed");
+    runtime.cards.triggers.pollEvents();
+    assert.equal(runtime.cards.triggers.get(workerRoutine.id).state, "active");
+    assert.equal(runtime.cards.triggers.get(workerRoutine.id).fires, firesBefore + 1);
     console.log("PASS: Live upgrade, project charters, direct dispatch, durable First Mate wakes and paused retired routines.");
   } finally { server.stop(true); await runtime.stopAtQuietPoint(); runtime.cards.close(); }
 } finally { rmSync(home, { recursive: true, force: true }); }

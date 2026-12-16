@@ -66,7 +66,7 @@ try {
     assert.equal(report.exitCode, 0, report.stdout);
     await expectText(eventRow, "1 / 0");
     await page.clickSelector(`${eventRow} summary`);
-    await expectText(eventRow, "Fired (woke First Mate)");
+    await expectText(eventRow, "Fired (woke mate)");
     if (shots) await page.screenshot(join(shots, "routines-desktop.png"));
     await page.clickSelector('button[aria-label="Close sidebar"]');
     await page.clickSelector('main button[aria-label="Open sidebar"]');

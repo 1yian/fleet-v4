@@ -62,23 +62,31 @@ export class ConfigStore {
   }
 
   private migrateCharters(lanes: unknown, repos: RepoConfig[]) {
+    const single = new Map<string, { id: string; text: string }[]>(), review: { id: string; text: string }[] = [];
     for (const lane of legacyLanes.parse(lanes)) {
       const text = this.getCharter(lane.id);
       if (!text.trim()) continue;
       const [only] = lane.allowedRepos;
-      if (lane.allowedRepos.length === 1 && repos.some(r => r.id === only) && this.createProjectCharter(only!, text)) continue;
-      const marker = `## Legacy lane charter: ${lane.id}`, current = this.getCharter("firstmate");
+      if (lane.allowedRepos.length === 1 && repos.some(r => r.id === only)) single.set(only!, [...single.get(only!) ?? [], { id: lane.id, text }]);
+      else review.push({ id: lane.id, text });
+    }
+    for (const [project, group] of single) {
+      if (group.length === 1 && this.createProjectCharter(project, group[0]!.text)) continue;
+      review.push(...group);
+    }
+    for (const { id, text } of review) {
+      const marker = `## Legacy lane charter: ${id}`, current = this.getCharter("firstmate");
       if (!current.includes(marker)) this.saveCharter("firstmate", `${current.trimEnd()}\n\n${marker}\nReview this retired lane guidance and move project-specific rules into project charters.\n\n${text.trim()}\n`.trimStart());
     }
   }
 
-  private parseDisk(): FleetConfig {
+  private parseDisk(startup = false): FleetConfig {
     const raw = parseYaml(readFileSync(this.configPath, "utf8")) ?? {};
     const parsed = this.schema.parse(raw), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
     if (raw.lanes) this.migrateCharters(raw.lanes, cfg.repos);
     const upgradeRepos = cfg.repos.some(r => r.cloneHostId === undefined);
     if (upgradeRepos) cfg.repos = cfg.repos.map(r => r.cloneHostId !== undefined ? r : { ...r, cloneHostId: r.hostId, hostId: ["fleet-v4", "cleo"].includes(r.id) ? "" : r.hostId });
-    const folded = foldLegacyBackgroundTiers(cfg.tiers);
+    const folded = startup ? foldLegacyBackgroundTiers(cfg.tiers) : null;
     if (folded) {
       cfg.tiers = folded.tiers;
       this.migratedTiers = { from: folded.legacy };
@@ -89,7 +97,7 @@ export class ConfigStore {
   }
 
   private loadOrInit(): FleetConfig {
-    if (existsSync(this.configPath)) { this.lastMtimeMs = statSync(this.configPath).mtimeMs; return this.parseDisk(); }
+    if (existsSync(this.configPath)) { this.lastMtimeMs = statSync(this.configPath).mtimeMs; return this.parseDisk(true); }
     const initial = this.schema.parse({ dataDir: this.fleetHome, hosts: [this.defaultLocalHost()], repos: [] });
     this.writeConfig(initial);
     this.ensureCharter("firstmate", "# First Mate Charter\n\nYou are First Mate, the captain's top-level orchestrator across engineering, infrastructure, and personal operations.\n- Keep Fleet healthy: proactively notice unconfigured repos, broken credentials, or unreachable machines, and offer or apply fixes.\n- Handle quick reads, diagnostics, configuration, and small bounded edits inline.\n- Dispatch parallel isolated Workers across local and remote SSH machines for repo changes and heavy verification.\n- Interrupt the captain only for real decisions, irreversible external actions, or milestone proof.\n");

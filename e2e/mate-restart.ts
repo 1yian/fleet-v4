@@ -1,9 +1,11 @@
 import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { serveFleet } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import type { Card } from "../src/board/types.ts";
@@ -18,7 +20,7 @@ if (import.meta.main) {
   await serveFleet(home, "127.0.0.1", 0, {
     restartGraceMs: Number(process.env.PROOF_GRACE),
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
-      scenario(text, round) {
+      scenario(text, round, ctx) {
         if (text.includes("Use the captain's correction")) return fauxAssistantMessage("Verification resumed with the captain's correction.");
         if (text.includes("Check the host")) return round || text.includes("Continuing:") ? fauxAssistantMessage("Host verification finished.") : fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${process.env.PROOF_GATE}` })], { stopReason: "toolUse" });
         if (text.includes("Drain worker tool across restart")) {
@@ -26,6 +28,7 @@ if (import.meta.main) {
           return fauxAssistantMessage("Unexpected extra round before restart.");
         }
         if (text.includes("Fleet restarted cleanly after your previous tool finished")) {
+          if (round === 0) writeFileSync(join(process.env.FLEET_HOME!, "worker-system.txt"), ctx.systemText);
           return round === 0
             ? fauxAssistantMessage([fauxToolCall("bash", { command: 'test "$FLEET_BRANCH" = feat/drain-tools && test "$(git branch --show-current)" = "$FLEET_BRANCH" && test "$(cat tool-output.txt)" = "Verified" && test "$(tail -n +2 README.md)" = edited && test "$(cat draft.txt)" = pending && test "$(git ls-files --others --exclude-standard draft.txt)" = draft.txt && ! git diff --quiet -- README.md && fleet-worker report --status merged --summary "Worker resumed after tool drain"' })], { stopReason: "toolUse" })
             : fauxAssistantMessage("Done.");
@@ -127,7 +130,17 @@ export async function verifyMateRestart(root: string) {
     assert.equal(child.exitCode, null, "SIGTERM must wait for in-flight worker tool call to finish");
     release.resolve();
     assert.equal(await child.exited, 0);
-    const config = new ConfigStore(join(root, "restart-home")), owner = config.getLocalHost();
+    const homeDir = join(root, "restart-home"), yamlPath = join(homeDir, "fleet.yaml");
+    const legacyDb = new Database(join(homeDir, "board", "fleet.db"));
+    legacyDb.query("UPDATE cards SET mate = 'legacy-lane' WHERE id = ?").run(workerCard.id);
+    legacyDb.close();
+    writeFileSync(yamlPath, stringifyYaml({ ...parseYaml(readFileSync(yamlPath, "utf8")), lanes: [{ id: "legacy-lane", allowedRepos: ["drain-repo"] }, { id: "ops-lane", allowedRepos: [] }] }));
+    writeFileSync(join(homeDir, "charters", "legacy-lane.md"), "DRAIN-LANE-POLICY\n");
+    writeFileSync(join(homeDir, "charters", "ops-lane.md"), "OPS-ONLY-GUIDANCE\n");
+    writeFileSync(join(homeDir, "charters", "firstmate.md"), "FIRST-MATE-ONLY-GUIDANCE\n");
+    const config = new ConfigStore(homeDir), owner = config.getLocalHost();
+    config.upsertRepo({ id: "other-repo", name: "Other Repo", source: workerRepo, path: join(root, "other-repo"), hostId: "", baseBranch: "main", cowPaths: [], startupScript: "" });
+    config.saveProjectCharter("other-repo", "OTHER-PROJECT-POLICY\n");
     config.upsertHost({ ...owner, maxConcurrentWorkers: 1 });
     config.upsertHost({ ...owner, id: "idle-peer", label: "Idle peer" });
     child = start();
@@ -140,8 +153,12 @@ export async function verifyMateRestart(root: string) {
         assert.equal(detail.card.worktreePath, before.worktreePath);
         assert.equal(detail.card.conversationId, before.conversationId);
         assert.equal(detail.card.epoch, before.epoch);
+        assert.equal(detail.card.mate, "firstmate");
+        const workerSystem = readFileSync(join(homeDir, "worker-system.txt"), "utf8");
+        assert(workerSystem.includes("DRAIN-LANE-POLICY"), "Resumed worker must receive its project's migrated charter");
+        for (const hidden of ["OPS-ONLY-GUIDANCE", "FIRST-MATE-ONLY-GUIDANCE", "OTHER-PROJECT-POLICY"]) assert(!workerSystem.includes(hidden), `Worker prompt leaked ${hidden}`);
         assert(detail.card.result?.includes("Worker resumed after tool drain"), `Unexpected worker result: ${detail.card.result}`);
-        console.log("Mate & worker restart proof passed: same host, worktree, conversation and epoch with an idle peer; tracked and untracked worker edits survived SIGTERM.");
+        console.log("Mate & worker restart proof passed: a lane-owned pinned worker resumed at startup under First Mate on the same host, worktree, conversation and epoch with only its project charter; tracked and untracked worker edits survived SIGTERM.");
         return;
       }
       assert(detail.card.state !== "canceled", "Worker card must not be canceled");

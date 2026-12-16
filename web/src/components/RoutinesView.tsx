@@ -98,7 +98,7 @@ export function RoutinesView({ routines }: { routines: TriggerSummary[] }) {
           </summary>
           {runs.length === 0 ? <p className="px-3.5 pb-3 text-[var(--text-muted)] sm:px-5">No runs recorded yet.</p> : <ul className="space-y-1 px-3.5 pb-3 sm:px-5">
             {runs.map(({ occurrence, time, result }) => <li key={occurrence} className="flex flex-wrap items-baseline justify-between gap-x-3 rounded-md bg-[var(--bg-canvas)] px-2.5 py-1.5">
-              <span className="wrap-anywhere text-[var(--text-secondary)]">{result === "wake" ? "Fired (woke First Mate)" : result}</span>
+              <span className="wrap-anywhere text-[var(--text-secondary)]">{result === "wake" ? "Fired (woke mate)" : result}</span>
               <time dateTime={new Date(time).toISOString()} className="text-[12px] tabular-nums text-[var(--text-muted)]">{absolute.format(time)}</time>
             </li>)}
           </ul>}
