@@ -17,26 +17,32 @@ function canSwipe(target: EventTarget | null, drawer: HTMLDialogElement | null) 
 export function useMobileDrawer() {
   const trigger = useRef<HTMLButtonElement>(null), dialog = useRef<HTMLDialogElement>(null);
   const swipe = useRef<AbortController | null>(null);
-  const [state, setState] = useState<"closed" | "dragging" | "open" | "closing">("closed");
-  const mounted = state !== "closed";
-  const close = useCallback(() => setState((current) => current === "closed" ? current : "closing"), []);
+  const [state, setState] = useState<"closed" | "previewing" | "retracting" | "open" | "dragging" | "closing">("closed");
+  const modal = state === "open" || state === "dragging" || state === "closing";
+  const close = useCallback(() => {
+    swipe.current?.abort();
+    setState((current) => {
+      if (current === "closed") return current;
+      if (current === "previewing" || current === "retracting") return "retracting";
+      return "closing";
+    });
+  }, []);
 
   useLayoutEffect(() => {
     const drawer = dialog.current;
-    if (!drawer) return;
+    if (!modal || !drawer) return;
     drawer.showModal();
     drawer.querySelector<HTMLButtonElement>('[aria-label="Close navigation"]')?.focus({ preventScroll: true });
     return () => {
       drawer.close();
       if (!matchMedia(desktop).matches) trigger.current?.focus({ preventScroll: true });
     };
-  }, [mounted]);
+  }, [modal]);
 
   useLayoutEffect(() => {
-    if (state !== "closing") return;
-    swipe.current?.abort();
+    if (state !== "closing" && state !== "retracting") return;
     const slide = dialog.current!.querySelector("aside")!.getAnimations()[0];
-    const finish = () => setState("closed");
+    const finish = () => setState((current) => current === state ? "closed" : current);
     if (slide) void slide.finished.then(finish, finish);
     else finish();
   }, [state]);
@@ -50,7 +56,7 @@ export function useMobileDrawer() {
     const start = (event: TouchEvent) => {
       if (wide.matches || !trigger.current || event.touches.length !== 1) return;
       const { clientX: x, clientY: y } = event.touches[0]!, drawer = dialog.current;
-      if (x <= 20 || drawer?.dataset.state === "closing" || !canSwipe(event.target, drawer)) return;
+      if (x <= 20 || (drawer && (!drawer.open || drawer.dataset.state === "closing")) || !canSwipe(event.target, drawer)) return;
 
       const gesture = new AbortController();
       swipe.current = gesture;
@@ -63,7 +69,7 @@ export function useMobileDrawer() {
           const dy = Math.abs(touch.clientY - y);
           if (Math.max(Math.abs(dx), dy) < 12) return;
           if (dx <= dy * 1.4 || window.getSelection()?.isCollapsed === false) return gesture.abort();
-          flushSync(() => setState("dragging"));
+          flushSync(() => setState(drawer ? "dragging" : "previewing"));
           width = dialog.current!.querySelector("aside")!.offsetWidth;
         }
         if (e.cancelable) e.preventDefault();
@@ -79,8 +85,7 @@ export function useMobileDrawer() {
         if (e.type === "touchend" && e.cancelable) e.preventDefault();
         const flick = e.timeStamp - time < 100 && velocity > 0.5 && distance > 30;
         const commit = e.type === "touchend" && (distance > width * 0.35 || flick);
-        const open = drawer ? !commit : commit;
-        setState(open ? "open" : "closing");
+        setState(drawer ? (commit ? "closing" : "open") : (commit ? "open" : "retracting"));
       };
       window.addEventListener("touchmove", move, { signal, passive: false });
       window.addEventListener("touchend", finish, { signal, passive: false });
@@ -96,5 +101,9 @@ export function useMobileDrawer() {
     };
   }, []);
 
-  return { trigger, dialog, state, mounted, open: () => setState("open"), close, closeImmediately: () => setState("closed") };
+  const stopSwipeAndSet = (next: "open" | "closed") => {
+    swipe.current?.abort();
+    setState(next);
+  };
+  return { trigger, dialog, state, modal, open: () => stopSwipeAndSet("open"), close, closeImmediately: () => stopSwipeAndSet("closed") };
 }

@@ -32,23 +32,32 @@ try {
       await touch("touchEnd");
     };
     const drawer = page.getByRole("dialog", { name: "Navigation" });
+    const surface = page.locator('dialog[aria-label="Navigation"]');
     const trigger = page.getByRole("button", { name: "Open navigation" });
     const close = drawer.getByRole("button", { name: "Close navigation" });
+    const composer = page.getByRole("textbox", { name: "Message First Mate" });
     const opened = () => page.waitForFunction(() => document.querySelector("dialog[open] aside")?.getBoundingClientRect().left === 0);
     const openFromButton = async () => { await trigger.tap(); await opened(); };
-    const closed = () => drawer.waitFor({ state: "hidden" });
-    const edge = () => drawer.locator("aside").evaluate((panel) => Math.round(panel.getBoundingClientRect().right));
+    const closed = () => surface.waitFor({ state: "detached" });
+    const edge = () => surface.locator("aside").evaluate((panel) => Math.round(panel.getBoundingClientRect().right));
+    const composerKeepsFocus = async () => {
+      assert.equal(await composer.evaluate((el) => el === document.activeElement), true, "The preview must not blur the composer");
+      assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+      assert.equal(await drawer.count(), 0, "An uncommitted drawer is not interactive navigation");
+    };
     await page.goto(server.url.href);
     const table = page.locator(".fleet-table-wrap");
     await table.waitFor();
     await page.evaluate(() => document.fonts.ready);
 
+    await composer.focus();
     await touch("touchStart", { x: 128, y: 280 });
     await touch("touchMove", { x: 193, y: 284 });
     assert.equal(await edge(), 65, "The drawer follows the first part of a rightward drag");
     await touch("touchMove", { x: 258, y: 284 });
     assert.equal(await edge(), 130);
-    assert.equal(await drawer.evaluate((el) => getComputedStyle(el, "::before").opacity), "0.5", "Backdrop is half dimmed at half travel");
+    assert.equal(await surface.evaluate((el) => getComputedStyle(el, "::before").opacity), "0.5", "Backdrop is half dimmed at half travel");
+    await composerKeepsFocus();
     await touch("touchEnd");
     await opened();
     assert.equal(await close.evaluate((el) => el.matches(":focus")), true);
@@ -59,17 +68,23 @@ try {
     await closed();
     assert.equal(await trigger.evaluate((el) => el.matches(":focus")), true);
 
+    await composer.focus();
     await touch("touchStart", { x: 34, y: 280 });
     await touch("touchMove", { x: 174, y: 280 });
     assert.equal(await edge(), 140);
+    await composerKeepsFocus();
     await touch("touchCancel");
     await closed();
+    await composerKeepsFocus();
     await touch("touchStart", { x: 92, y: 280 });
     await touch("touchMove", { x: 136, y: 280 });
     assert.equal(await edge(), 44);
+    await composerKeepsFocus();
     await page.waitForTimeout(160);
     await touch("touchEnd");
     await closed();
+    await composerKeepsFocus();
+    await composer.blur();
     await swipe(10, 194, 280);
     assert.equal(await drawer.isVisible(), false, "Leave the native back gesture alone");
     await touch("touchStart", { x: 70, y: 280 }, { x: 70, y: 370 });
@@ -81,7 +96,6 @@ try {
     await swipe(85, 245, 280);
     assert.equal(await drawer.isVisible(), false, "Leave selected text alone");
     await page.evaluate(() => window.getSelection()!.removeAllRanges());
-    const composer = page.getByRole("textbox", { name: "Message First Mate" });
     const box = (await composer.boundingBox())!;
     await swipe(box.x + 20, box.x + 190, box.y + box.height / 2);
     assert.equal(await drawer.isVisible(), false, "Do not swipe over the composer");
