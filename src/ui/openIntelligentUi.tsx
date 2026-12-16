@@ -178,7 +178,7 @@ const evaluatedRoot = (parsed: Parsed, state: Record<string, unknown>): ElementN
   }
 };
 
-export function openUiText(code: string, state: Record<string, unknown> = {}): string {
+const uiText = (code: string, state: Record<string, unknown>, plan: boolean): string => {
   const parts: string[] = [];
   const collect = (value: unknown) => {
     if (typeof value === "string" || typeof value === "number") {
@@ -188,14 +188,25 @@ export function openUiText(code: string, state: Record<string, unknown> = {}): s
     } else if (value && typeof value === "object" && (value as ElementNode).type === "element") {
       const { props, typeName } = value as ElementNode;
       if (typeName === "CardEmbed") { parts.push(String(props.id)); return; }
+      if (plan && typeName === "Table") {
+        const cellText = (cell: unknown) => { const start = parts.length; collect(cell); return parts.splice(start).join(" "); };
+        for (const row of [props.columns, ...(Array.isArray(props.rows) ? props.rows : [])]) {
+          const cells = (Array.isArray(row) ? row : [row]).map(cellText);
+          if (cells.some(Boolean)) parts.push(cells.join(" | "));
+        }
+        return;
+      }
       for (const [key, prop] of Object.entries(props)) {
-        if (/^(children|content|text|title|subtitle|label|caption|alt|headers|columns|rows|items|options|code|hunks|filename)$/u.test(key)) collect(prop);
+        if (/^(children|content|text|title|subtitle|label|caption|alt|headers|columns|rows|items|options|code|hunks|filename)$/u.test(key) || (plan && key === "src")) collect(prop);
       }
     }
   };
   collect(evaluatedRoot(parseOpenUi(code), state));
   return parts.join("\n");
-}
+};
+
+export const openUiText = (code: string, state: Record<string, unknown> = {}): string => uiText(code, state, false);
+export const openUiPlanText = (code: string, state: Record<string, unknown>): string => uiText(code, state, true);
 
 export const generateFleetOpenUiPrompt = () => generateSystemPrompt({
   library: fleetOpenUiLibrary.toSpec(),

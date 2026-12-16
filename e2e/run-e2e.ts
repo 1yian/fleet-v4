@@ -327,7 +327,7 @@ async function verifyJarvisCore() {
   const directAnswer = "Use the rollback script from the release branch.";
   const directAck = "I have your release branch decision.";
   const queuedLegacyTitle = "Legacy queued rollout worker", queuedLegacyAnswer = "Captain answered (original-rollout - Rollout region): Deploy in Dublin";
-  let queuedLegacyPrompt = "";
+  let queuedLegacyPrompt = "", exportPrompt = "";
   const dreamerCharterText = "Monitor Core Repo nightly; never track personal medical notes.";
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000, wakeCoalesceMs: 5, minWakeGapMs: 5, optchatBudget: 350, staleCardThresholdMs: 600_000,
@@ -352,6 +352,17 @@ async function verifyJarvisCore() {
               dreamerSelfZoom = ctx.lastToolResult;
               return fauxAssistantMessage("# Heartbeat | Run 2\n\n## Summary\n- Confirmed prior run trail via zoom.");
             }
+          }
+          if (user.includes("Investigate export formats first.")) {
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status needs-decision --summary "**Findings:** Rows are available.\n**Options:** CSV for editing or PDF for print.\n**Trade-off:** PDF drops cell formulas.\n**Evidence:** bench/export-pdf-48ms.txt\n**Recommendation:** CSV.\n**Files:** app.txt" --needs "Which format?"' })], { stopReason: "toolUse" });
+          }
+          if (user.includes("Add a retry.")) {
+            exportPrompt = user;
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status needs-decision --summary "Review finding: retries need a limit" --needs "Which limit?"' })], { stopReason: "toolUse" });
+          }
+          if (user.includes("Use the approved export format.") || user.includes("Apply the fix.")) {
+            exportPrompt = user;
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Received the export plan"' })], { stopReason: "toolUse" });
           }
           if (user === exactCaptainPhrase) return fauxAssistantMessage(dispatchAck);
           if (user === unrelatedMessage) return fauxAssistantMessage(unrelatedAck);
@@ -628,6 +639,53 @@ async function verifyJarvisCore() {
     assert(dispatchBrowse.includes(`Dispatch anchor: #${captainId}\n`), `Legacy browse did not show the corrected dispatch anchor: ${dispatchBrowse}`);
     assert(runtime.cards.get(legacyCard.id)?.captainMsgId === captainId + 1, "Reading the legacy dispatch anchor must not rewrite it");
     runtime.cards.cancelCard(legacyCard.id, "Cleanup", "captain");
+
+    const exportPlan = 'root = Col([RadioGroup($f, ["csv", "pdf"], "File type", "pills"), Markdown($f == "pdf" ? "Send a print-ready document" : "Export editable rows"), Table(["Option", "Trade-off", "Evidence"], [["CSV", "Keeps editable cells", "Benchmark 12ms"], ["PDF", "Drops cell formulas", "bench/export-pdf-48ms.txt"]]), Image("/api/attachments/review/bench.png", "Benchmark chart"), Button("Build", @ToAssistant("Build my export"))])\n$f = "csv"';
+    for (const route of ["dispatch", "return"]) {
+      const start = route === "dispatch" ? ["--ask", "--openui", exportPlan] : ["--dispatch", "--body", "Investigate export formats first."];
+      const created = await runtime.executeAxi(opTok, ["card", "create", "--project", repo.id, "--title", "Export orders", ...start]);
+      const id = created.action?.cardId;
+      assert(id, created.stdout);
+      if (route === "return") {
+        await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
+        const report = await runtime.executeAxi(opTok, ["card", "get", id, "--full"]);
+        assert(report.stdout.includes("needs-decision") && report.stdout.includes("**Files:** app.txt") && report.stdout.includes("PDF drops cell formulas") && report.stdout.includes("bench/export-pdf-48ms.txt"), report.stdout);
+        const ask = await runtime.executeAxi(opTok, ["card", "ask", id, "--openui", exportPlan]);
+        assert(ask.exitCode === 0, ask.stdout);
+      }
+      const plan = runtime.cards.get(id)!;
+      assert((await post(`/api/cards/${id}/resolve`, { promptId: plan.cardUi?.promptId, reply: "Build my export", uiState: { $f: "pdf" } })).ok, "Captain could not approve export plan");
+      const build = await runtime.executeAxi(opTok, route === "dispatch" ? ["card", "dispatch", id, "--body", "Use the approved export format."] : ["card", "return", id, "--build-plan", "--summary", "Use the approved export format."]);
+      assert(build.exitCode === 0, build.stdout);
+      const update = await runtime.executeAxi(opTok, ["card", "update", id, "--openui", 'root = Title("Later review")']);
+      assert(update.exitCode === 0, update.stdout);
+      exportPrompt = "";
+      await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
+      assert(exportPrompt.includes("File type") && exportPrompt.includes("Send a print-ready document") && exportPrompt.includes('"$f":"pdf"'), `Missing approved plan on ${route}: ${exportPrompt}`);
+      assert(exportPrompt.includes("PDF | Drops cell formulas | bench/export-pdf-48ms.txt") && exportPrompt.includes("/api/attachments/review/bench.png"), `Missing trade-off row or evidence reference on ${route}: ${exportPrompt}`);
+      assert(!/Export editable rows|Later review|RadioGroup\(/u.test(exportPrompt), `Expected only the approved, evaluated plan on ${route}: ${exportPrompt}`);
+      const built = runtime.cards.get(id)!;
+      assert(built.state === "held" && built.holder === "firstmate", `Expected the worker report to hold the card for First Mate on ${route}: ${built.state}/${built.holder}`);
+      exportPrompt = "";
+      const followUp = await runtime.executeAxi(opTok, ["card", "return", id, "--summary", "Add a retry."]);
+      assert(followUp.exitCode === 0, followUp.stdout);
+      await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
+      assert(exportPrompt.includes("Add a retry.") && !/Approved plan|Later review|Drops cell formulas/u.test(exportPrompt), `Ordinary return must not replay a plan on ${route}: ${exportPrompt}`);
+      const reviewPlan = 'root = Col([RadioGroup($r, ["three", "five"], "Retry limit", "pills"), Button("Decide", @ToAssistant("Decide review"))])\n$r = "three"';
+      const reviewAsk = await runtime.executeAxi(opTok, ["card", "ask", id, "--openui", reviewPlan]);
+      assert(reviewAsk.exitCode === 0, reviewAsk.stdout);
+      const review = runtime.cards.get(id)!;
+      assert((await post(`/api/cards/${id}/resolve`, { promptId: review.cardUi?.promptId, reply: "Decide review", uiState: { $r: "five" } })).ok, "Captain could not answer the review question");
+      exportPrompt = "";
+      const reviewReturn = await runtime.executeAxi(opTok, ["card", "return", id, "--summary", "Apply the fix."]);
+      assert(reviewReturn.exitCode === 0, reviewReturn.stdout);
+      await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
+      assert(exportPrompt.includes("Apply the fix.") && !/Approved plan|Retry limit|Later review|Drops cell formulas/u.test(exportPrompt), `A review return must not replay or replace the build plan on ${route}: ${exportPrompt}`);
+      const locked = runtime.cards.get(id)!.plan;
+      assert(locked?.uiState["$f"] === "pdf" && locked.openui === exportPlan && !locked.pending, `Review decision or later visual must not replace the approved plan on ${route}`);
+      if (route === "return") assert(built.conversationId === plan.conversationId && built.worktreePath === plan.worktreePath, "Plan approval must resume the investigating worker");
+      console.log(`  Plan ${route}: worker received the selected print-ready label and PDF state, not the default or later review`);
+    }
 
     const badCharter = await fetch(`${jarvisUrl}/api/charters/nonexistent`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: "nope" }) });
     assert(badCharter.status === 404, `Expected 404 for unknown charter PUT, got ${badCharter.status}`);

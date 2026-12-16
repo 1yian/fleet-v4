@@ -22,7 +22,7 @@ import {
   type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type Entry, type EventBus, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
-import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
+import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -513,9 +513,10 @@ export class FleetRuntime {
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
       addNeeds: (cardId, needs) => { try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs, message: `Updated ${u.id} dependencies: needs=[${u.needs.join(", ")}] (state=${u.state}).` }; } catch (err) { return fail(`Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}`); } },
       routeHold: async (id, mate, command, summary, opts) => {
-        const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
-        if (command !== "return" && (approve || resumeWatch)) throw new Error("Only return accepts --approve or --resume-watch.");
+        const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true, buildPlan = opts?.buildPlan === true;
+        if (command !== "return" && (approve || resumeWatch || buildPlan)) throw new Error("Only return accepts --approve, --resume-watch or --build-plan.");
         if (approve && resumeWatch) throw new Error("Cannot combine --approve and --resume-watch.");
+        if (buildPlan && (approve || resumeWatch)) throw new Error("Cannot combine --build-plan with --approve or --resume-watch.");
         const card = this.cards.get(id);
         if (card?.state !== "held" || card.holder !== mate) throw new Error("Only the current holder may route this hold.");
         const anchor = () => {
@@ -540,7 +541,7 @@ export class FleetRuntime {
             return this.cards.hold(id, card.mate, { by: mate, reason: stamped })!;
           }
           if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
-          const snapshotPlan = !approve && !resumeWatch ? this.buildPlanSnapshot(card) : null;
+          const snapshotPlan = buildPlan ? this.buildPlanSnapshot(card) : null;
           return this.cards.returnWorker(id, mate, stamped, { approve, resumeWatch, snapshotPlan });
         }
         const parent = this.cards.parentMate(mate);
@@ -1331,19 +1332,11 @@ export class FleetRuntime {
   }
 
   private buildPlanSnapshot(card: Card): CardPlanSnapshot | null {
-    const ui = card.cardUi;
-    let uiState: Record<string, unknown> = { ...ui?.uiState };
-    if (!Object.keys(uiState).length) {
-      const latestDecision = this.cards.listEntries(card.id, false).findLast((e) => e.by === "captain" && e.kind === "decision");
-      const snap = latestDecision ? this.cards.decisionSnapshot(latestDecision.id).state : undefined;
-      if (snap && Object.keys(snap).length) uiState = { ...snap };
-    }
-    const openui = ui?.openui;
+    const decision = this.workerHandoff(card.id).findLast((e) => e.by === "captain" && e.kind === "decision");
+    const { openui, state } = decision ? this.cards.decisionSnapshot(decision.id) : {};
+    const uiState = { ...state };
     if (!openui && !Object.keys(uiState).length) return null;
-    if (card.plan && card.plan.openui === openui && JSON.stringify(card.plan.uiState) === JSON.stringify(uiState)) {
-      return null;
-    }
-    return { ...(openui !== undefined ? { openui } : {}), uiState, approvedAt: Date.now() };
+    return { openui, uiState, approvedAt: Date.now(), pending: true };
   }
 
   private validateRepoAccess(targetMate: string, project?: string): string | null {
@@ -2296,27 +2289,32 @@ export class FleetRuntime {
       stopMonitor = monitorWorker(async () => `${await progressSignature(host, worktreePath)}:${latestWorkerReport(this.cards.listEntries(card.id), card.epoch)?.entry.id ?? ""}`, () => {
         if (stillRunning()) this.cards.enqueueSystemWake(card.mate, "worker.no_progress", `${card.id}: no observed file changes, commits or reports for 30 minutes. Worker is still running.`, { cardId: card.id }, { terminal: false });
       });
+      const planLines: string[] = [];
+      const pendingPlan = card.plan?.pending && !card.watch ? card.plan : null;
+      if (pendingPlan) {
+        const { openui, uiState } = pendingPlan;
+        const text = openui && openUiPlanText(openui, uiState);
+        planLines.push(text ? `Approved plan:\n${this.scrub(text)}` : "The captain approved the plan for this card.");
+        if (Object.keys(uiState).length) planLines.push(`Approved plan selections: ${this.scrub(JSON.stringify(uiState))}`);
+      }
+      const planText = planLines.join("\n\n");
       const readPrompt = () => {
         const handoff = this.workerHandoff(card.id);
         const chat = !step && !resumeMessage ? handoff.filter((entry) => entry.meta?.cardChat === true) : [];
         const source = chat.at(-1)?.id;
         const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff, chat);
+        const plan = step ? "" : planText;
         if (prompt === null) {
-          const planLines: string[] = [];
-          if (card.plan) {
-            planLines.push("The captain approved the plan for this card.");
-            if (Object.keys(card.plan.uiState).length) planLines.push(`Approved plan selections: ${JSON.stringify(card.plan.uiState)}`);
-          }
-          return { text: [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), ...planLines, `Task:\n${card.body}`].join("\n\n"), source };
+          return { text: [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n"), plan, source };
         }
-        if (source) return { text: prompt, source };
+        if (source) return { text: prompt, plan, source };
         const archive = this.captainArchive();
         const anchor = this.cardAnswerAnchor(handoff, archive) ?? this.captainAnchorId(archive);
-        return { text: anchor === null ? prompt : (step ? prompt : this.stampAnchor(prompt, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`, source };
+        return { text: anchor === null ? prompt : (step ? prompt : this.stampAnchor(prompt, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`, plan, source };
       };
       while (stillRunning()) {
         const startedAt = Date.now(), pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
-        let content = workerNudge, source: string | undefined;
+        let content = workerNudge, source: string | undefined, sentPlan: CardPlanSnapshot | undefined;
         if (!pending && (!step || step === restartResumeStep)) {
           let current = readPrompt();
           while (true) {
@@ -2324,10 +2322,11 @@ export class FleetRuntime {
             const staged = await remoteAttachmentRefs(host, prepared.text).then((content) => ({ content }), (error: unknown) => ({ error }));
             if (!stillRunning()) return;
             current = readPrompt();
-            if (current.text !== prepared.text || current.source !== prepared.source) continue;
+            if (current.text !== prepared.text || current.plan !== prepared.plan || current.source !== prepared.source) continue;
             if ("error" in staged) throw staged.error;
-            content = staged.content;
+            content = [staged.content, prepared.plan].filter(Boolean).join("\n\n");
             source = prepared.source;
+            if (prepared.plan && pendingPlan) sentPlan = pendingPlan;
             break;
           }
         }
@@ -2335,6 +2334,8 @@ export class FleetRuntime {
         if (!step || step === restartResumeStep) this.cards.markWorkerPromptSubmitted(card);
         if (!pending) this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
         const primary = pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId, ...(source ? { entry: { kind: "fleet.card-chat", data: source } } : {}) }, BACKGROUND_CONTEXT);
+        const delivered = sentPlan && this.cards.get(card.id)?.plan;
+        if (sentPlan && delivered?.approvedAt === sentPlan.approvedAt) this.cards.updateCard(card.id, { plan: { ...delivered, pending: false } });
         const steering = new Set<Promise<void>>();
         const submit = async (text: string, attachments?: Attachment[], clientId?: string) => {
           const input = await remoteAttachmentRefs(host, text);
