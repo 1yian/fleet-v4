@@ -1,4 +1,4 @@
-import { useContext, createContext, useId, useState, type ReactNode } from "react";
+import { useContext, createContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { library, additionalRules, examples } from "@openuidev/intelligent-ui-library";
 import { createParser, evaluateRoot, generateSystemPrompt, type ElementNode, type EvalContext } from "@openuidev/lang-core";
@@ -15,14 +15,18 @@ export const FleetOpenUiHost = createContext<{
 }>({});
 
 const Image = library.components.Image!;
+const attachmentImagePath = /^\/api\/attachments\/[\w-]+(?:\/[\w-][\w.-]*)?$/u;
 const FleetImage: typeof Image = {
   ...Image,
   component: (input) => {
     const { src } = input.props;
-    if (typeof src !== "string" || !/^\/api\/attachments\/[\w-]+(?:\/[\w-][\w.-]*)?(?:[?#].*)?$/u.test(src) || !globalThis.location?.origin) {
-      return <Image.component {...input} />;
-    }
-    return <Image.component {...input} props={{ ...input.props, src: new URL(src, location.origin).href }} />;
+    const ref = useRef<HTMLDivElement>(null);
+    const local = typeof src === "string" && attachmentImagePath.test(src) && !!globalThis.location?.origin;
+    useLayoutEffect(() => {
+      if (local) ref.current?.querySelectorAll("img").forEach((img) => { img.referrerPolicy = "same-origin"; });
+    });
+    if (!local) return <Image.component {...input} />;
+    return <div ref={ref} style={{ display: "contents" }}><Image.component {...input} props={{ ...input.props, src: new URL(src, location.origin).href }} /></div>;
   },
 };
 

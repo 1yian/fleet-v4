@@ -72,14 +72,6 @@ try {
     try { await done.promise; } finally { clearTimeout(timeout); unsubscribe(); }
   };
   const token = runtime.getOperatorToken();
-  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Image("/api/attachments/review/icon.png", "Fleet logo", 2, null, "contain"), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
-  const sourcePath = join(home, "release.oui");
-  writeFileSync(sourcePath, cardProgram);
-  runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
-  const emitted = await runtime.executeAxi(token, ["card", "create", "--title", "Release decision", "--ask", "--file", sourcePath]);
-  assert.equal(emitted.exitCode, 0, emitted.stdout);
-  const card = runtime.cards.listInbox("active").find((c) => c.title === "Release decision");
-  assert(card, emitted.stdout); cardId = card.id;
   mkdirSync(join(runtime.configStore.attachmentsDir, "review"), { recursive: true });
   const icon = Bun.file(join(import.meta.dirname, "../web/public/icon-512.png"));
   await Bun.write(join(runtime.configStore.attachmentsDir, "review", "icon.png"), icon);
@@ -88,7 +80,8 @@ try {
     headers: { Origin: url }, multipart: { file: { name: "icon.png", mimeType: "image/png", buffer } },
   });
   assert.equal(upload.status(), 201);
-  for (const path of ["review/icon.png", (await upload.json()).id]) {
+  const uploadId = (await upload.json()).id as string;
+  for (const path of ["review/icon.png", uploadId]) {
     const endpoint = `${url}/api/attachments/${path}`;
     const headers = { Referer: `${url}/` };
     const head = await context.request.head(endpoint, { headers });
@@ -97,6 +90,14 @@ try {
     assert.equal(head.headers()["content-length"], String(icon.size));
     assert.deepEqual(await (await context.request.get(endpoint, { headers })).body(), buffer);
   }
+  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Image("/api/attachments/review/icon.png", "Fleet logo", 2, null, "contain"), Image("/api/attachments/${uploadId}", "Uploaded logo", 2, null, "contain"), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
+  const sourcePath = join(home, "release.oui");
+  writeFileSync(sourcePath, cardProgram);
+  runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
+  const emitted = await runtime.executeAxi(token, ["card", "create", "--title", "Release decision", "--ask", "--file", sourcePath]);
+  assert.equal(emitted.exitCode, 0, emitted.stdout);
+  const card = runtime.cards.listInbox("active").find((c) => c.title === "Release decision");
+  assert(card, emitted.stdout); cardId = card.id;
   await Bun.write(join(runtime.configStore.attachmentsDir, "review", "sample.webm"), Bun.file(join(import.meta.dirname, "fixtures", "sample-clip.webm")));
   runtime.getChatHistory("firstmate").push({ id: "legacy-plain", mateId: "firstmate", role: "assistant", ts: Date.now() - 1000, text: "Historical **Markdown** message." });
   await page.goto(url);
@@ -141,8 +142,12 @@ try {
   const review = page.getByRole("article", { name: "Release decision" });
   await review.getByText("Release preview", { exact: true }).waitFor();
   const logo = review.getByRole("img", { name: "Fleet logo" });
-  await logo.waitFor();
-  assert.equal(await logo.evaluate(async (img: HTMLImageElement) => { await img.decode(); return img.naturalWidth; }), 512);
+  const uploaded = review.getByRole("img", { name: "Uploaded logo" });
+  for (const image of [logo, uploaded]) {
+    await image.waitFor();
+    await image.scrollIntoViewIfNeeded();
+    assert.equal(await image.evaluate(async (img: HTMLImageElement) => { await img.decode(); return img.naturalWidth; }), 512);
+  }
   const video = review.locator("video");
   await video.evaluate(async (el: HTMLVideoElement) => { el.muted = true; await el.play(); });
   await page.waitForFunction(() => ((document.querySelector("article video") as HTMLVideoElement | null)?.currentTime ?? 0) > 0);
@@ -155,7 +160,7 @@ try {
       await page.evaluate((theme) => localStorage.setItem("fleet-theme", theme), theme);
       await page.reload();
       await review.getByText("Release preview", { exact: true }).waitFor();
-      await logo.evaluate((img: HTMLImageElement) => img.decode());
+      for (const image of [logo, uploaded]) await image.evaluate((img: HTMLImageElement) => img.decode());
       await page.waitForFunction(() => (document.querySelector("article video") as HTMLVideoElement | null)?.readyState === 4);
       await page.mouse.move(width / 2, 500);
       await page.mouse.wheel(0, -500);
