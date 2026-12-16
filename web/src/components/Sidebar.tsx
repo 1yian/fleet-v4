@@ -5,7 +5,7 @@ import { useMateStream } from "../liveStream.ts";
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
-import { Collapsible, FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
+import { FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
 
 export type NavView =
   | { kind: "inbox" } | { kind: "browser" } | { kind: "routines" } | { kind: "project"; projectId: string }

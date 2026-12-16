@@ -7,14 +7,14 @@ import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import { usePresence } from "./ui.tsx";
 import type { NavView } from "./Sidebar.tsx";
 
-interface Props { open: boolean; onClose: () => void; lanes: LaneConfig[]; cards: Card[]; theme: "dark" | "light"; onSelect: (view: NavView) => void; onToggleTheme: () => void; }
+interface Props { open: boolean; onClose: () => void; repos: RepoConfig[]; cards: Card[]; theme: "dark" | "light"; onSelect: (view: NavView) => void; onToggleTheme: () => void; }
 export function CommandPalette(props: Props) {
   const { mounted } = usePresence(props.open);
   return mounted ? <PaletteDialog {...props} /> : null;
 }
 
-function PaletteDialog({ open, onClose, lanes, cards, theme, onSelect, onToggleTheme }: Props) {
-  const statusOf = useContext(BoardCardStatus), [query, setQuery] = useState(""), [index, setIndex] = useState(0);
+function PaletteDialog({ open, onClose, repos, cards, theme, onSelect, onToggleTheme }: Props) {
+  const [query, setQuery] = useState(""), [index, setIndex] = useState(0);
   const dialogRef = useRef<HTMLDialogElement>(null), inputRef = useRef<HTMLInputElement>(null), activeRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!open) return;
@@ -25,6 +25,8 @@ function PaletteDialog({ open, onClose, lanes, cards, theme, onSelect, onToggleT
     return () => dialog.close();
   }, [open]);
 
+  const q = query.trim().toLowerCase(), key = cardKey(q);
+  const matches = (label: string, meta: string) => !q || label.toLowerCase().includes(q) || meta.toLowerCase().includes(q);
   const ic = "h-3.5 w-3.5";
   const items = [
     { id: "home", label: "Home", meta: "Chat", icon: <House className={ic} />, run: () => onSelect({ kind: "chat", mateId: "firstmate" }) },
@@ -65,9 +67,9 @@ function PaletteDialog({ open, onClose, lanes, cards, theme, onSelect, onToggleT
         {filtered.length === 0 && <p role="status" className="py-6 text-center text-[14px] text-[var(--text-secondary)]">No matching commands</p>}
         <div id="fleet-palette-results" role="listbox" aria-label="Commands" className="min-h-0 max-h-[380px] overflow-y-auto p-2">
           {filtered.map((item, idx) => (
-            <button key={item.id} id={`fleet-command-${item.id}`} ref={idx === clamped ? activeRef : undefined} type="button" role="option" aria-selected={idx === clamped} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => { item.run(); onClose(); }} className={`fleet-press w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-[14px] cursor-pointer ${idx === clamped ? "bg-[var(--bg-active)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}>
-              <span className="flex items-center gap-3 min-w-0"><span className="text-[var(--text-muted)] shrink-0">{item.icon}</span><span className="truncate">{item.label}</span></span>
-              <span className="text-[12px] text-[var(--text-muted)] shrink-0 ml-3">{item.meta}</span>
+            <button key={item.id} id={`fleet-command-${item.id}`} ref={idx === clamped ? activeRef : undefined} type="button" role="option" aria-selected={idx === clamped} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => { item.run(); onClose(); }} className={`fleet-press w-full flex flex-col items-start sm:flex-row sm:items-center sm:justify-between rounded-xl px-3.5 py-2.5 text-left text-[14px] cursor-pointer ${idx === clamped ? "bg-[var(--bg-active)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}>
+              <span className="flex items-center gap-3 min-w-0 max-w-full"><span className="text-[var(--text-muted)] shrink-0">{item.icon}</span><span className="truncate">{item.label}</span></span>
+              <span className="text-[12px] text-[var(--text-muted)] max-w-full truncate pl-[26px] sm:pl-3 sm:max-w-[55%] sm:shrink-0">{item.meta}</span>
             </button>
           ))}
         </div>

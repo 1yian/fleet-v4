@@ -87,7 +87,7 @@ const provisionalComponents: StreamdownProps["components"] = {
 
 const wordReveal = { duration: 155, stagger: 16, maxBacklogMs: 80 };
 const MarkdownProse = memo(function MarkdownProse({ text, streaming = false, provisional = false }: { text: string; streaming?: boolean; provisional?: boolean }) {
-  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} animated={streaming && wordReveal} parseIncompleteMarkdown={streaming}>{text}</Streamdown>;
+  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} animated={streaming && wordReveal} parseIncompleteMarkdown={streaming}>{displayCardRefs(text)}</Streamdown>;
 });
 
 function ToolDetails({ tool }: { tool: ChatToolTrace }) {
