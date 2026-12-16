@@ -127,6 +127,7 @@ try {
   const lateLines = await page.eval<string>(`document.querySelector('${expanded}').innerText`);
   assert(lateLines.includes(late) && lateLines.includes(`$ ${lateCommand}`), `Expected the late wake details: ${lateLines}`);
   await page.clickText(labels, "Thinking · 1 step");
+  await page.waitFor(`!document.querySelector('main').innerText.includes(${JSON.stringify(late)})`, "late wake details hidden after collapse");
   await verifyCollapsed();
   await expandWakes();
   await page.clickText(`${expanded} summary`, "Skipped");
