@@ -163,7 +163,7 @@ export class FleetRuntime {
     this.dreamEveryNTurns = deps.dreamEveryNTurns ?? DREAM_EVERY_N_TURNS; this.dreamEveryNCards = deps.dreamEveryNCards ?? DREAM_EVERY_N_CARDS;
     this.staleCardThresholdMs = deps.staleCardThresholdMs ?? STALE_CARD_SWEEP_MS;
     this.bashPolicy = deps.bashPolicy; this.workerToolLeaseMs = deps.workerToolLeaseMs ?? WORKER_TOOL_LEASE_MS;
-    this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs);
+    this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs, this.shutdown.signal);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatManager(deps.configStore.fleetHome, deps.router, deps.scrubber, deps.optchatBudget ?? OPTCHAT_DEFAULT_BUDGET);
     this.chatLogDir = join(deps.configStore.fleetHome, "harness", "chats");

@@ -471,7 +471,7 @@ async function verifyJarvisCore() {
     await runtime["tick"]();
     await until(() => events.some((e) => e.type === "wake.screened_ignored"), "Jev wake screening ignore event");
     const staleCard = runtime.cards.create({ mate: "firstmate", title: "Forgotten held card", body: "Should be resurfaced by Jev stale sweep", state: "held", holder: "firstmate", createdBy: "captain" });
-    for (let b = runtime.cards.dequeueWakes("firstmate"); b; b = runtime.cards.dequeueWakes("firstmate")) runtime.cards.ackWakes("firstmate", b.batchId, b.notes);
+    for (let b = runtime.cards.dequeueWakes("firstmate"); b; b = runtime.cards.dequeueWakes("firstmate")) runtime.cards.ackWakes("firstmate", b.batchId);
     await Bun.sleep(20);
     const resurfaced = await runtime.sweepStaleHeldCards(5);
     const resurfacedBatch = runtime.cards.dequeueWakes("firstmate");

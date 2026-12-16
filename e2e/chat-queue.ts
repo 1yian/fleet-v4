@@ -45,6 +45,7 @@ try {
   const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], dreamEveryNTurns: 0, pollIntervalMs: 25, wakeCoalesceMs: 10, minWakeGapMs: 250,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
       scenario(text, round, { messages }) {
+        if (text.startsWith("Fleet inbox") && text.includes("Review delayed handoffs") && !round) return pause("handoffs");
         if (text.startsWith("Fleet inbox") && text.includes("Review release checks")) {
           if (!round) return pause("wake");
           if (round === 1) return fauxAssistantMessage([fauxToolCall("bash", { command: `fleet card close ${releaseCard} --result 'Release verified'` })], { stopReason: "toolUse" });
@@ -107,6 +108,27 @@ try {
     assert.doesNotMatch(JSON.stringify(history().slice(history().indexOf(quiet!) + 1)), /Release verified|\/wake\b|"yield"/u);
     if (shots) await page.screenshot(join(shots, "visible-reply.png"));
     console.log("PASS: Normal chat waits for a hidden card wake to finish, streams separately and accepts visible steers.");
+
+    const { cards } = runtime, handoffs = waitForGate("handoffs");
+    const hold = (title: string) => cards.create({ mate: "firstmate", createdBy: "worker:release", initiativeSource: "manual", title, body: "Review the release." }).id;
+    const untouched = hold("Pending rollout"), touched = hold("Reviewed rollout"), moved = hold("Needs approval"), snoozed = hold("Deferred rollout"), later = hold("Vendor check");
+    cards.enqueueSystemWake("firstmate", "release.review", "Review delayed handoffs", { cardId: untouched }, { terminal: true });
+    await handoffs.wait();
+    cards.addEntry(touched, { by: "firstmate", kind: "status", text: "Waiting on the vendor." });
+    cards.hold(moved, "captain", { by: "firstmate" });
+    cards.snooze(snoozed, Date.now() + 60_000);
+    handoffs.release();
+    const waitForRollouts = (count: number) => page!.waitFor(`(async () => (await (await fetch('/api/wakes')).json()).wakes.filter(w => w.notes.some(n => n.includes('Pending rollout'))).length >= ${count})()`, `rollout wake ${count}`, 5_000);
+    await waitForRollouts(2);
+    cards.addEntry(later, { by: "firstmate", kind: "status", text: "Vendor confirmed during backoff." });
+    await waitForRollouts(3);
+    const rolloutWakes = () => cards.listRecentWakes().reverse().filter((w) => w.notes.some((n) => n.includes("Pending rollout")));
+    const [initial, retry, last] = rolloutWakes();
+    const ids = (notes: readonly string[]) => notes.flatMap((n) => n.match(/c-\d+/gu) ?? []);
+    assert.deepEqual(ids(initial!.notes), [untouched, touched, moved, snoozed, later]);
+    assert.deepEqual(ids(retry!.notes), [untouched, later]);
+    assert.deepEqual(ids(last!.notes), [untouched]);
+    assert(retry!.deliveredAt - initial!.deliveredAt >= 250 && last!.deliveredAt - retry!.deliveredAt >= 1000, "Second retry backs off beyond the usual 250ms wake gap");
 
     for (const [viewport, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]] as const) {
       for (const mode of ["steer", "followUp"] as const) {
@@ -182,6 +204,8 @@ try {
         assert.equal(turns() - before, mode === "steer" ? 1 : 2, `${busyName}: one turn counted per run`);
       }
     }
+    assert.equal(rolloutWakes().length, 3, "An untouched card stops after two retries");
+    console.log("PASS: Only the untouched held card wakes again, once per retry with bounded backoff.");
     assert.deepEqual(page.errors, []);
   } finally {
     for (const gate of gates.values()) gate.release.resolve();

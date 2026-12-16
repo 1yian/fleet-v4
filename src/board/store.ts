@@ -11,6 +11,15 @@ import {
 } from "./types.ts";
 
 type Row = Record<string, unknown>;
+export interface WakeBatch {
+  readonly batchId: number; readonly notes: readonly string[]; readonly terminal: boolean; readonly cardIds: readonly string[];
+}
+type WakeSnapshot = { retry: number; card_updated_at: number | null; card_entries: number | null };
+type WakeRow = WakeSnapshot & { seq: number; note: string; quiet: number; terminal: number; type: string; card_id: string | null };
+const WAKE_SELECT = "SELECT m.*, e.type, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq";
+const heldBy = (card: Card, mate: string) => card.state === "held" && card.holder === mate && (card.snoozeUntil ?? 0) <= Date.now();
+const untouched = (card: Card, mate: string, row: WakeSnapshot) => heldBy(card, mate) && card.updatedAt === row.card_updated_at && card.entryCount === row.card_entries;
+export const DEFAULT_WAKE_GAP_MS = 15_000;
 export const WORKER_ACTIVE_LEASE_MS = 3 * 60_000, WORKER_TOOL_LEASE_MS = 15 * 60_000, MAX_WORKER_ATTEMPTS = 3;
 
 interface CreateCardInput {
@@ -104,6 +113,10 @@ export class CardStore {
     this.db.run("CREATE INDEX IF NOT EXISTS idx_pending_decision_delivery ON entries(created_at) WHERE pending_decision_delivery = 1");
     addCol("mate_inbox", "quiet", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "terminal", "INTEGER NOT NULL DEFAULT 0");
+    addCol("mate_inbox", "retry", "INTEGER NOT NULL DEFAULT 0");
+    addCol("mate_inbox", "retry_at", "INTEGER NOT NULL DEFAULT 0");
+    addCol("mate_inbox", "card_updated_at", "INTEGER");
+    addCol("mate_inbox", "card_entries", "INTEGER");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_cards_initiative ON cards(initiative_id)");
     this.db.transaction(() => {
       if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 1) { this.pruneUndersizedInitiatives(); this.db.run("PRAGMA user_version = 1"); }
@@ -139,6 +152,7 @@ export class CardStore {
     }
     const card = payload.card as Card | undefined;
     this.bus.publish(type, { cardId, ...payload, ...(cardId && !card ? { card: this.get(cardId) } : {}) });
+    return lastInsertRowid;
   }
 
   enqueueSystemWake(mate: string, type: string, note: string, payload: Record<string, unknown> = {}, opts?: { readonly coalesce?: boolean; readonly terminal?: boolean }) {
@@ -147,45 +161,60 @@ export class CardStore {
     this.emit(type, cardId, payload, { mate, note, coalesceKind: coalesce && !cardId ? type : undefined, terminal: opts?.terminal ?? false });
   }
 
-  pendingWakesByMate = () => (this.db.query("SELECT m.mate, MIN(e.created_at) AS earliest_at, MAX(CASE WHEN m.batch IS NOT NULL THEN 1 ELSE 0 END) AS has_batch FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.quiet = 0 OR m.batch IS NOT NULL GROUP BY m.mate").all() as Array<{ mate: string; earliest_at: number; has_batch: number }>).map((r) => ({ mate: r.mate, earliestAt: r.earliest_at, hasBatch: r.has_batch === 1 }));
+  pendingWakesByMate = () => (this.db.query("SELECT m.mate, MIN(e.created_at) AS earliest_at, MAX(CASE WHEN m.batch IS NOT NULL THEN 1 ELSE 0 END) AS has_batch FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE (m.quiet = 0 AND m.retry_at <= ?) OR m.batch IS NOT NULL GROUP BY m.mate").all(Date.now()) as Array<{ mate: string; earliest_at: number; has_batch: number }>).map((r) => ({ mate: r.mate, earliestAt: r.earliest_at, hasBatch: r.has_batch === 1 }));
 
-  private keepWake(mate: string, seq: number): boolean {
-    const ev = this.db.query("SELECT type, card_id FROM events WHERE seq = ?").get(seq) as { type: string; card_id: string | null } | null;
-    if (!ev?.card_id) return true;
+  private prepareWake(mate: string, ev: WakeRow): boolean {
+    if (!ev.card_id) return true;
     const c = this.get(ev.card_id);
     if (!c) return false;
+    if (ev.retry) return untouched(c, mate, ev);
+    if (heldBy(c, mate)) { ev.card_updated_at = c.updatedAt; ev.card_entries = c.entryCount; }
     if (ev.type === "card.done" || ev.type === "card.canceled" || ev.type === "card.entry") return true;
     if (ev.type === "card.held" || ev.type === "card.unsnoozed") return c.state === "held" && c.holder === mate;
     if (ev.type === "worker.no_progress") return c.state === "running";
     return c.state !== "done" && c.state !== "canceled";
   }
 
-  dequeueWakes(mate: string, maxItems = 20): { readonly batchId: number; readonly notes: readonly string[]; readonly terminal: boolean } | null {
+  dequeueWakes(mate: string, maxItems = 20): WakeBatch | null {
     return this.db.transaction(() => {
       const existing = this.db.query("SELECT DISTINCT batch FROM mate_inbox WHERE mate = ? AND batch IS NOT NULL ORDER BY batch ASC LIMIT 1").get(mate) as { batch: number } | null;
-      let rows: Array<{ seq: number; note: string; terminal: number }>, batchId: number;
+      let rows: WakeRow[], batchId: number;
       if (existing) {
         batchId = existing.batch;
-        rows = this.db.query("SELECT seq, note, terminal FROM mate_inbox WHERE mate = ? AND batch = ? ORDER BY seq ASC").all(mate, batchId) as Array<{ seq: number; note: string; terminal: number }>;
+        rows = this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND m.batch = ? ORDER BY m.seq`).all(mate, batchId) as WakeRow[];
       } else {
-        const queued = this.db.query("SELECT seq, note, quiet, terminal FROM mate_inbox WHERE mate = ? AND batch IS NULL ORDER BY seq ASC LIMIT ?").all(mate, maxItems) as Array<{ seq: number; note: string; quiet: number; terminal: number }>;
-        if (!queued.length) return null;
-        const stale: number[] = [], keep: Array<{ seq: number; note: string; quiet: number; terminal: number }> = [];
-        for (const r of queued) { if (this.keepWake(mate, r.seq)) keep.push(r); else stale.push(r.seq); }
+        const queued = this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND m.batch IS NULL AND m.retry_at <= ? ORDER BY m.quiet, m.seq LIMIT ?`).all(mate, Date.now(), maxItems) as WakeRow[];
+        const stale: number[] = [], keep: WakeRow[] = [];
+        for (const r of queued) { if (this.prepareWake(mate, r)) keep.push(r); else stale.push(r.seq); }
         if (stale.length) this.db.query(`DELETE FROM mate_inbox WHERE seq IN (${stale.map(() => "?").join(",")})`).run(...stale);
         if (!keep.some((r) => r.quiet === 0)) return null;
+        keep.sort((a, b) => a.seq - b.seq);
         batchId = keep[0]!.seq;
-        this.db.query(`UPDATE mate_inbox SET batch = ? WHERE seq IN (${keep.map(() => "?").join(",")})`).run(batchId, ...keep.map((r) => r.seq));
+        const claim = this.db.query("UPDATE mate_inbox SET batch = ?, card_updated_at = ?, card_entries = ? WHERE seq = ?");
+        for (const r of keep) claim.run(batchId, r.card_updated_at, r.card_entries, r.seq);
         rows = keep;
       }
-      return { batchId, notes: rows.map((r) => r.note), terminal: rows.some((r) => r.terminal === 1) };
+      const cardIds = [...new Set(rows.flatMap((r) => r.card_id ? [r.card_id] : []))];
+      return { batchId, notes: rows.map((r) => r.note), terminal: rows.some((r) => r.terminal === 1), cardIds };
     })();
   }
 
-  ackWakes(mate: string, batchId: number, notes: readonly string[] = []) {
+  ackWakes(mate: string, batchId: number, notes: readonly string[] = [], retryGapMs = DEFAULT_WAKE_GAP_MS) {
     this.db.transaction(() => {
-      this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch = ?").run(mate, batchId);
-      if (notes.length) this.db.query("INSERT INTO wake_log (mate, batch_id, notes_json, delivered_at) VALUES (?, ?, ?, ?)").run(mate, batchId, JSON.stringify(notes), Date.now());
+      const snapshots = this.db.query(`SELECT e.card_id, m.card_updated_at, m.card_entries, MAX(m.retry) AS retry
+        FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE m.mate = ? AND m.batch = ? AND m.card_updated_at IS NOT NULL
+        GROUP BY e.card_id`).all(mate, batchId) as Array<WakeSnapshot & { card_id: string }>;
+      if (!this.db.query("DELETE FROM mate_inbox WHERE mate = ? AND batch = ?").run(mate, batchId).changes || !notes.length) return;
+      const now = Date.now();
+      this.db.query("INSERT INTO wake_log (mate, batch_id, notes_json, delivered_at) VALUES (?, ?, ?, ?)").run(mate, batchId, JSON.stringify(notes), now);
+      for (const row of snapshots) {
+        const card = this.get(row.card_id);
+        if (row.retry >= 2 || !card || !untouched(card, mate, row)) continue;
+        if (this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND e.card_id = ? AND m.retry > 0 AND m.card_updated_at = ?`).get(mate, card.id, card.updatedAt)) continue;
+        const retryAt = now + retryGapMs * 4 ** row.retry;
+        const seq = this.emit("wake.untouched", card.id, { retry: row.retry + 1, retryAt }, { mate, note: `${card.id} ${card.title} - still in your court after the last wake. Review and handle this card.`, terminal: true });
+        this.db.query("UPDATE mate_inbox SET retry = ?, retry_at = ?, card_updated_at = ?, card_entries = ? WHERE seq = ?").run(row.retry + 1, retryAt, card.updatedAt, card.entryCount, seq);
+      }
     })();
   }
 
