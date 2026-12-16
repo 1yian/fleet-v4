@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties } from "react";
-import { Check, Ellipsis, House, Inbox, Moon, Plus, Repeat, Search, Settings, Sun, X } from "lucide-react";
+import { Check, Ellipsis, Globe, House, Inbox, Moon, Plus, Repeat, Search, Settings, Sun, X } from "lucide-react";
 import { BoardCardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, LaneConfig, RepoConfig } from "../types.ts";
@@ -8,7 +8,7 @@ import type { SettingsTab } from "./SettingsView.tsx";
 import { Collapsible, FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
 
 export type NavView =
-  | { kind: "inbox" } | { kind: "routines" } | { kind: "project"; projectId: string; mateId: string }
+  | { kind: "inbox" } | { kind: "browser" } | { kind: "routines" } | { kind: "project"; projectId: string; mateId: string }
   | { kind: "chat"; mateId: string } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
 
 interface Props {
@@ -139,6 +139,10 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
         </button>
         <button type="button" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn(view.kind === "routines")}>
           <span className="flex items-center gap-2.5"><Repeat aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Routines</span>
+        </button>
+        <button type="button" aria-current={view.kind === "browser" ? "page" : undefined} onClick={() => onSelect({ kind: "browser" })} className={navBtn(view.kind === "browser")}>
+          <span className="flex items-center gap-2.5"><Globe aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Browser</span>
+          {cards.some((c) => c.state === "held" && c.cardUi?.browserHandoff) && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">Needs you</span>}
         </button>
       </nav>
 

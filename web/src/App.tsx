@@ -15,6 +15,7 @@ import { publishStream, retireStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { errorMessage, FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/ui.tsx";
 
+const BrowserView = lazy(() => import("./components/BrowserView.tsx"));
 const SettingsView = lazy(() => import("./components/SettingsView.tsx").then((m) => ({ default: m.SettingsView })));
 const upsert = <T extends { id: string; updatedAt: number }>(rows: T[], changed: T) =>
   [...rows.filter((r) => r.id !== changed.id), changed].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
@@ -37,7 +38,7 @@ function patchBoard(data: BootstrapPayload, event: LiveBusEvent & { pulse?: Flee
 
 export function App() {
   const [data, setData] = useState<BootstrapPayload | null>(null), [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<NavView>({ kind: "chat", mateId: "firstmate" });
+  const [view, setView] = useState<NavView>(() => location.hash === "#browser" ? { kind: "browser" } : { kind: "chat", mateId: "firstmate" });
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("fleet-theme") === "light" ? "light" : "dark"));
   const [paletteOpen, setPaletteOpen] = useState(false), [mobileNavOpen, setMobileNavOpen] = useState(false);
   const sidebarToggle = useSidebarToggle(theme);
@@ -190,7 +191,18 @@ export function App() {
       }
     } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
-  const selectView = useCallback((next: NavView) => { setView(next); setMobileNavOpen(false); }, []);
+  const selectView = useCallback((next: NavView) => {
+    if (next.kind === "browser" || location.hash === "#browser") history.replaceState(null, "", next.kind === "browser" ? "#browser" : location.pathname + location.search);
+    setView(next); setMobileNavOpen(false);
+  }, []);
+  useEffect(() => {
+    const onHash = () => {
+      if (location.hash === "#browser") selectView({ kind: "browser" });
+      else if (activeView.current.kind === "browser") selectView({ kind: "chat", mateId: "firstmate" });
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [selectView]);
   const returnHome = useCallback(() => {
     const current = activeView.current;
     if (current.kind !== "chat" || current.mateId !== "firstmate") selectView({ kind: "chat", mateId: "firstmate" });
@@ -256,6 +268,7 @@ export function App() {
               {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onCardRefresh={refreshBootstrap} onExpandedResolve={returnHome} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
               {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} updatedAt={boardUpdatedAt} refreshFailed={boardRefreshFailed} onRefresh={refreshBootstrap} onExpandedResolve={returnHome} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
+              {view.kind === "browser" && <Suspense fallback={null}><BrowserView /></Suspense>}
               {view.kind === "routines" && <RoutinesView routines={data.triggers} lanes={data.config.lanes} />}
               {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} cardId={view.cardId} refreshTick={refreshTick} onBack={returnHome} onOpenCard={openCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onOpenLane={(laneId) => selectView({ kind: "chat", mateId: laneId })} onToggleTheme={setTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}

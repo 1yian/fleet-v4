@@ -89,7 +89,8 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     if (custom) { void custom.then((ok) => setError(ok ? undefined : "Could not copy to clipboard."), () => setError("Could not copy to clipboard.")); return; }
     if (event.type === BuiltinActionType.OpenUrl) {
       const url = (event.params as { url?: unknown }).url;
-      if (typeof url === "string" && /^https?:\/\//iu.test(url) && URL.canParse(url)) window.open(url, "_blank", "noopener,noreferrer");
+      if (url === "#browser") window.location.hash = "browser";
+      else if (typeof url === "string" && /^https?:\/\//iu.test(url) && URL.canParse(url)) window.open(url, "_blank", "noopener,noreferrer");
       return;
     }
     if (event.type === BuiltinActionType.ContinueConversation) send(event.humanFriendlyMessage, (event.params as { context?: unknown }).context, event.formState);

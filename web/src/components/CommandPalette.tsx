@@ -1,5 +1,5 @@
 import { useContext, useLayoutEffect, useRef, useState } from "react";
-import { Cpu, FolderGit2, House, Inbox, Layers, Moon, Repeat, Search, Server, Settings, Sun } from "lucide-react";
+import { Cpu, FolderGit2, Globe, House, Inbox, Layers, Moon, Repeat, Search, Server, Settings, Sun } from "lucide-react";
 import type { Card, LaneConfig } from "../types.ts";
 import { BoardCardStatus, CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
@@ -18,6 +18,7 @@ function PaletteDialog({ onClose, lanes, cards, theme, onSelect, onToggleTheme }
     { id: "home", label: "Home", meta: "Chat", icon: <House className={ic} />, run: () => onSelect({ kind: "chat", mateId: "firstmate" }) },
     { id: "inbox", label: "Inbox", meta: "Decisions", icon: <Inbox className={ic} />, run: () => onSelect({ kind: "inbox" }) },
     { id: "routines", label: "Routines", meta: "Triggers", icon: <Repeat className={ic} />, run: () => onSelect({ kind: "routines" }) },
+    { id: "browser", label: "Browser", meta: "First Mate", icon: <Globe className={ic} />, run: () => onSelect({ kind: "browser" }) },
     ...lanes.map((l) => ({ id: `lane:${l.id}`, label: l.name, meta: "Lane", icon: <Layers className={ic} />, run: () => onSelect({ kind: "chat", mateId: l.id }) })),
     { id: "s-general", label: "Settings: General & Health", meta: "Settings", icon: <Settings className={ic} />, run: () => onSelect({ kind: "settings", tab: "general" }) },
     { id: "s-projects", label: "Settings: Projects & Secrets", meta: "Settings", icon: <FolderGit2 className={ic} />, run: () => onSelect({ kind: "settings", tab: "projects" }) },

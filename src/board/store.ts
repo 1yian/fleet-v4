@@ -822,13 +822,14 @@ export class CardStore {
     return unlocked;
   }
 
-  closeCard(id: string, result: string, by = "firstmate") {
+  closeCard(id: string, result: string, by = "firstmate", wake?: { readonly mate: string; readonly type: string; readonly note: string }) {
     return this.db.transaction(() => {
       if (!this.get(id)) return null;
       this.patchCard(id, { state: "done", result, worker_status: null, claim_by: null, lease_until: null, snooze_until: null });
       if (result) this.addEntry(id, { by, kind: "status", text: result });
       const card = this.get(id)!;
       this.emit("card.done", id, { card, result });
+      if (wake) this.enqueueSystemWake(wake.mate, wake.type, wake.note, { handoffId: id }, { terminal: true, coalesce: false });
       const unlocked = this.unlockDependents(id);
       return { card, unlocked };
     })();
