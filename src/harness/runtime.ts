@@ -12,6 +12,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { encode as encodeToon } from "@toon-format/toon";
 import { attachedText, type Attachment } from "../attachments.ts";
+import { BrowserService } from "../server/browser.ts";
 import { runAxi, type ActionReply, type AskCardAxiArgs, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type CreateCardAxiArgs, type DispatchCardAxiArgs, type UpdateCardAxiArgs } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor, type Skill } from "../axi/skills.ts";
@@ -286,6 +287,13 @@ export class FleetRuntime {
     return host;
   }
 
+  private browserService?: BrowserService;
+  get browser() { return this.browserService ??= new BrowserService(this); }
+  isFirstMateToken(token: string) {
+    const principal = this.axiTokens.get(token);
+    return principal?.role === "mate" && principal.mateId === "firstmate";
+  }
+
   private resolveConversationBashContext(convKey: string, fallbackCwd?: string): BashExecutionContext {
     const m = this.conversationMeta.get(convKey), axiToken = this.convAxiToken.get(convKey) ?? "";
     const baseEnv = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string"));
@@ -308,7 +316,7 @@ export class FleetRuntime {
     }
     return {
       cwd: fallbackCwd ?? homedir(),
-      env: { ...baseEnv, PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken },
+      env: { ...baseEnv, ...(m?.role === "mate" && m.mateId === "firstmate" ? this.browser.env : {}), PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken },
     };
   }
 
@@ -391,7 +399,7 @@ export class FleetRuntime {
             ? createRemoteWorkerExecutionEnv({ host, worktreePath: m.worktreePath, extraEnv })
             : createLocalWorkerExecutionEnv({ worktreePath: m.worktreePath, shimsDir: this.configStore.shimsDir, extraEnv });
         }
-        return new NodeExecutionEnv({ cwd: cwd ?? homedir(), shellEnv: { ...process.env, PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken } });
+        return new NodeExecutionEnv({ cwd: cwd ?? homedir(), shellEnv: this.resolveConversationBashContext(convKey, cwd).env });
       },
       settings: { afterFailedRun: "continue", steeringMode: "all", followUpMode: "all", stream: { timeoutMs: 120_000 }, retry: { maxRetries: 2 }, progress: { partialIntervalMs: 40, outputIntervalMs: 40, persistWithinMs: 1_000 }, toolExecution: "parallel" },
     }, BACKGROUND_CONTEXT);
@@ -652,6 +660,7 @@ export class FleetRuntime {
     if (this.stopped) return;
     this.stopped = true;
     this.shutdown.abort();
+    this.browserService?.stop();
     for (const [mateId, history] of this.chatMessages) {
       const tools = this.getLiveStream(mateId).activeTools.filter((t) => t.status === "running").map((t) => t.summary);
       for (const saved of history.filter((m) => m.awaitingReply)) {

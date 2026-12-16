@@ -323,6 +323,20 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     async fetch(req, listener) {
       const url = new URL(req.url), attachments = /^\/api\/attachments(?:\/([^/]+))?$/u.exec(url.pathname);
       if (url.pathname === "/api/service-check") listener.timeout(req, 0);
+      if (url.pathname.startsWith("/api/browser/")) {
+        const path = url.pathname.slice("/api/browser/".length);
+        if (path === "handoff") {
+          const token = /^Bearer (.+)$/iu.exec(req.headers.get("authorization") ?? "")?.[1];
+          if (!token || !runtime.isFirstMateToken(token)) return Response.json({ error: "First Mate required" }, { status: 403 });
+        } else {
+          let origin = req.headers.get("origin");
+          if (!origin && req.method === "GET") try { origin = new URL(req.headers.get("referer") ?? "").origin; } catch {}
+          if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
+        }
+        if (req.method === "POST" && req.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
+        if (path === "stream") listener.timeout(req, 0);
+        return runtime.browser.handle(req, path);
+      }
       const voiceRoute = /^\/api\/voice(?:\/|$)/u.test(url.pathname);
       if (voiceRoute && req.method !== "GET") {
         const origin = req.headers.get("origin");

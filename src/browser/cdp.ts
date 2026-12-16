@@ -1,0 +1,53 @@
+export interface TargetInfo { targetId: string; title: string; url: string; type: string; subtype?: string }
+export type CdpEvent =
+  | { method: "Target.targetCreated" | "Target.targetInfoChanged"; params: { targetInfo: TargetInfo } }
+  | { method: "Target.targetDestroyed"; params: { targetId: string } }
+  | { method: "Page.screencastFrame"; sessionId: string; params: { data: string; sessionId: number; metadata: { deviceWidth: number; deviceHeight: number } } };
+
+type Reply = { id: number; result: unknown; error?: { message: string } };
+
+export class ChromeConnection {
+  private nextId = 0;
+  private readonly pending = new Map<number, (reply: Partial<Reply>) => void>();
+  private readonly ws: WebSocket;
+  constructor(readonly base: string, url: string, onEvent: (evt: CdpEvent) => void, onClose: () => void) {
+    const ws = this.ws = new WebSocket(url);
+    ws.onmessage = ({ data }) => {
+      const msg = JSON.parse(String(data)) as Reply | CdpEvent;
+      if ("id" in msg) this.pending.get(msg.id)?.(msg);
+      else onEvent(msg);
+    };
+    ws.onclose = () => {
+      for (const reject of this.pending.values()) reject({ error: { message: "Chrome disconnected" } });
+      onClose();
+    };
+  }
+
+  async open() {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(Error("Timed out connecting to Chrome")), 8_000);
+      this.ws.onopen = () => { clearTimeout(timeout); resolve(); };
+      this.ws.onerror = () => { clearTimeout(timeout); reject(Error("Could not connect to Chrome")); };
+    });
+  }
+
+  send<T = void>(method: string, params: object = {}, sessionId?: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      if (this.ws.readyState !== WebSocket.OPEN) return reject(Error("Chrome disconnected"));
+      const id = ++this.nextId;
+      const timeout = setTimeout(() => {
+        this.pending.delete(id);
+        reject(Error(`Chrome timed out: ${method}`));
+      }, 10_000);
+      this.pending.set(id, ({ error, result }) => {
+        clearTimeout(timeout);
+        this.pending.delete(id);
+        if (error) reject(Error(error.message));
+        else resolve(result as T);
+      });
+      this.ws.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+  }
+
+  close() { this.ws.close(); }
+}
