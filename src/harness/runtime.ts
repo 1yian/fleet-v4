@@ -532,7 +532,8 @@ export class FleetRuntime {
             return this.cards.hold(id, card.mate, { by: mate, reason: stamped })!;
           }
           if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
-          const snapshotPlan = !approve && !resumeWatch ? this.buildPlanSnapshot(card) : null;
+          const planPause = latestWorkerReport(this.cards.listEntries(id, false), card.epoch)?.report.status === "needs-decision";
+          const snapshotPlan = !approve && !resumeWatch && planPause ? this.buildPlanSnapshot(card) : null;
           return this.cards.returnWorker(id, mate, stamped, { approve, resumeWatch, snapshotPlan });
         }
         const parent = this.cards.parentMate(mate);
@@ -1323,11 +1324,10 @@ export class FleetRuntime {
   }
 
   private buildPlanSnapshot(card: Card): CardPlanSnapshot | null {
-    const decision = this.cards.listEntries(card.id, false).findLast((e) => e.by === "captain" && e.kind === "decision");
+    const decision = this.workerHandoff(card.id).findLast((e) => e.by === "captain" && e.kind === "decision");
     const { openui, state } = decision ? this.cards.decisionSnapshot(decision.id) : {};
     const uiState = { ...state };
     if (!openui && !Object.keys(uiState).length) return null;
-    if (card.plan && card.plan.openui === openui && JSON.stringify(card.plan.uiState) === JSON.stringify(uiState)) return null;
     return { openui, uiState, approvedAt: Date.now() };
   }
 
@@ -2282,9 +2282,10 @@ export class FleetRuntime {
         if (stillRunning()) this.cards.enqueueSystemWake(card.mate, "worker.no_progress", `${card.id}: no observed file changes, commits or reports for 30 minutes. Worker is still running.`, { cardId: card.id }, { terminal: false });
       });
       const planLines: string[] = [];
-      if (card.plan && !card.watch) {
-        const { openui, uiState } = card.plan;
-        const text = openui && openUiText(openui, uiState);
+      const pendingPlan = card.plan && !card.watch && !this.cards.planDelivered(card, card.plan) ? card.plan : null;
+      if (pendingPlan) {
+        const { openui, uiState } = pendingPlan;
+        const text = openui && openUiText(openui, uiState, true);
         planLines.push(text ? `Approved plan:\n${this.scrub(text)}` : "The captain approved the plan for this card.");
         if (Object.keys(uiState).length) planLines.push(`Approved plan selections: ${this.scrub(JSON.stringify(uiState))}`);
       }
@@ -2294,8 +2295,7 @@ export class FleetRuntime {
         const chat = !step && !resumeMessage ? handoff.filter((entry) => entry.meta?.cardChat === true) : [];
         const source = chat.at(-1)?.id;
         const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff, chat);
-        const approvedReturn = !step && !chat.length && handoff.findLast((entry) => entry.by === card.mate)?.meta?.planApproved === true;
-        const plan = prompt === null || approvedReturn ? planText : "";
+        const plan = step ? "" : planText;
         if (prompt === null) {
           return { text: [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n"), plan, source };
         }
@@ -2322,7 +2322,7 @@ export class FleetRuntime {
           }
         }
         if (!stillRunning()) return;
-        if (!step || step === restartResumeStep) this.cards.markWorkerPromptSubmitted(card);
+        if (!step || step === restartResumeStep) this.cards.markWorkerPromptSubmitted(card, pendingPlan && !step ? pendingPlan.approvedAt : undefined);
         if (!pending) this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
         const primary = pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId, ...(source ? { entry: { kind: "fleet.card-chat", data: source } } : {}) }, BACKGROUND_CONTEXT);
         const steering = new Set<Promise<void>>();

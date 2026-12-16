@@ -178,7 +178,7 @@ const evaluatedRoot = (parsed: Parsed, state: Record<string, unknown>): ElementN
   }
 };
 
-export function openUiText(code: string, state: Record<string, unknown> = {}): string {
+export function openUiText(code: string, state: Record<string, unknown> = {}, media = false): string {
   const parts: string[] = [];
   const collect = (value: unknown) => {
     if (typeof value === "string" || typeof value === "number") {
@@ -197,7 +197,7 @@ export function openUiText(code: string, state: Record<string, unknown> = {}): s
         return;
       }
       for (const [key, prop] of Object.entries(props)) {
-        if (/^(children|content|text|title|subtitle|label|caption|alt|src|headers|columns|rows|items|options|code|hunks|filename)$/u.test(key)) collect(prop);
+        if (/^(children|content|text|title|subtitle|label|caption|alt|headers|columns|rows|items|options|code|hunks|filename)$/u.test(key) || (media && key === "src")) collect(prop);
       }
     }
   };

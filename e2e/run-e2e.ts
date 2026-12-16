@@ -354,7 +354,7 @@ async function verifyJarvisCore() {
             }
           }
           if (user.includes("Investigate export formats first.")) {
-            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status needs-decision --summary "**Findings:** Rows are available.\n**Options:** CSV for editing or PDF for print.\n**Recommendation:** CSV.\n**Files:** app.txt" --needs "Which format?"' })], { stopReason: "toolUse" });
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status needs-decision --summary "**Findings:** Rows are available.\n**Options:** CSV for editing or PDF for print.\n**Trade-off:** PDF drops cell formulas.\n**Evidence:** bench/export-pdf-48ms.txt\n**Recommendation:** CSV.\n**Files:** app.txt" --needs "Which format?"' })], { stopReason: "toolUse" });
           }
           if (user.includes("Use the approved export format.") || user.includes("Add a retry.")) {
             exportPrompt = user;
@@ -636,7 +636,7 @@ async function verifyJarvisCore() {
     assert(runtime.cards.get(legacyCard.id)?.captainMsgId === captainId + 1, "Reading the legacy dispatch anchor must not rewrite it");
     runtime.cards.cancelCard(legacyCard.id, "Cleanup", "captain");
 
-    const exportPlan = 'root = Col([RadioGroup($f, ["csv", "pdf"], "File type", "pills"), Markdown($f == "pdf" ? "Send a print-ready document" : "Export editable rows"), Table(["Option", "Trade-off", "Evidence"], [["CSV", "Keeps editable cells", "Benchmark 12ms"], ["PDF", "Drops cell formulas", "Benchmark 48ms"]]), Image("/api/attachments/review/bench.png", "Benchmark chart"), Button("Build", @ToAssistant("Build my export"))])\n$f = "csv"';
+    const exportPlan = 'root = Col([RadioGroup($f, ["csv", "pdf"], "File type", "pills"), Markdown($f == "pdf" ? "Send a print-ready document" : "Export editable rows"), Table(["Option", "Trade-off", "Evidence"], [["CSV", "Keeps editable cells", "Benchmark 12ms"], ["PDF", "Drops cell formulas", "bench/export-pdf-48ms.txt"]]), Image("/api/attachments/review/bench.png", "Benchmark chart"), Button("Build", @ToAssistant("Build my export"))])\n$f = "csv"';
     for (const route of ["dispatch", "return"]) {
       const start = route === "dispatch" ? ["--ask", "--openui", exportPlan] : ["--dispatch", "--body", "Investigate export formats first."];
       const created = await runtime.executeAxi(opTok, ["card", "create", "--project", repo.id, "--title", "Export orders", ...start]);
@@ -645,7 +645,7 @@ async function verifyJarvisCore() {
       if (route === "return") {
         await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
         const report = await runtime.executeAxi(opTok, ["card", "get", id, "--full"]);
-        assert(report.stdout.includes("needs-decision") && report.stdout.includes("**Files:** app.txt"), report.stdout);
+        assert(report.stdout.includes("needs-decision") && report.stdout.includes("**Files:** app.txt") && report.stdout.includes("PDF drops cell formulas") && report.stdout.includes("bench/export-pdf-48ms.txt"), report.stdout);
         const ask = await runtime.executeAxi(opTok, ["card", "ask", id, "--openui", exportPlan]);
         assert(ask.exitCode === 0, ask.stdout);
       }
@@ -658,7 +658,7 @@ async function verifyJarvisCore() {
       exportPrompt = "";
       await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
       assert(exportPrompt.includes("File type") && exportPrompt.includes("Send a print-ready document") && exportPrompt.includes('"$f":"pdf"'), `Missing approved plan on ${route}: ${exportPrompt}`);
-      assert(exportPrompt.includes("PDF | Drops cell formulas | Benchmark 48ms") && exportPrompt.includes("/api/attachments/review/bench.png"), `Missing trade-off row or evidence reference on ${route}: ${exportPrompt}`);
+      assert(exportPrompt.includes("PDF | Drops cell formulas | bench/export-pdf-48ms.txt") && exportPrompt.includes("/api/attachments/review/bench.png"), `Missing trade-off row or evidence reference on ${route}: ${exportPrompt}`);
       assert(!/Export editable rows|Later review|RadioGroup\(/u.test(exportPrompt), `Expected only the approved, evaluated plan on ${route}: ${exportPrompt}`);
       const built = runtime.cards.get(id)!;
       assert(built.state === "held" && built.holder === "firstmate", `Expected the worker report to hold the card for First Mate on ${route}: ${built.state}/${built.holder}`);

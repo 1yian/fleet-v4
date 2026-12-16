@@ -533,8 +533,12 @@ export class CardStore {
     return Boolean(this.db.query("SELECT 1 FROM entries WHERE card_id = ? AND internal = 1 AND json_extract(meta_json, '$.workerPromptEpoch') = ? LIMIT 1").get(card.id, card.epoch));
   }
 
-  markWorkerPromptSubmitted(card: Card) {
-    if (!this.hasSubmittedWorkerPrompt(card)) this.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: "Worker prompt submitted.", meta: { workerPromptEpoch: card.epoch } });
+  markWorkerPromptSubmitted(card: Card, planApprovedAt?: number) {
+    if (!this.hasSubmittedWorkerPrompt(card)) this.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: "Worker prompt submitted.", meta: { workerPromptEpoch: card.epoch, ...(planApprovedAt !== undefined ? { planApprovedAt } : {}) } });
+  }
+
+  planDelivered(card: Card, plan: CardPlanSnapshot): boolean {
+    return Boolean(this.db.query("SELECT 1 FROM entries WHERE card_id = ? AND internal = 1 AND json_extract(meta_json, '$.planApprovedAt') = ? LIMIT 1").get(card.id, plan.approvedAt));
   }
 
   bindRecoveredAnswer(entryId: string, answerAnchor: number) {
@@ -695,7 +699,7 @@ export class CardStore {
         this.emit("card.watching", id, { card: updated, result: summary });
         return updated;
       }
-      this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary, ...(opts?.snapshotPlan && latest === "needs-decision" ? { meta: { planApproved: true } } : {}) }, null);
+      this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary }, null);
       if (opts?.snapshotPlan) this.patchCard(id, { plan_json: JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan)) });
       return this.queue(id, { resetAttempts: true, holder: "worker" })!;
     })();
