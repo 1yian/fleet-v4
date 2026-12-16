@@ -297,8 +297,6 @@ export class FleetRuntime {
     return principal?.role === "mate" && principal.mateId === "firstmate";
   }
 
-  private readonly callLeases = new Map<string, () => void>();
-
   private sourceEnv = () => this.secretStore.getSourceEnv(this.configStore.get().sources.flatMap((s) => s.secrets));
 
   private workerSecrets(m: ConversationMeta) {
@@ -306,7 +304,7 @@ export class FleetRuntime {
     return { ...(repo && this.secretStore.getEnvForScope("global")), ...this.sourceEnv(), ...(repo && this.secretStore.getEnvForScope(repo.id)) };
   }
 
-  private workerEnv(m: ConversationMeta, host: HostConfig, axiToken: string, secrets = this.workerSecrets(m)) {
+  private workerEnv(m: ConversationMeta, host: HostConfig, axiToken: string, secrets: Record<string, string>) {
     return {
       ...secrets,
       FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath ?? "", FLEET_BRANCH: m.branchName ?? "",
@@ -322,13 +320,14 @@ export class FleetRuntime {
       const host = this.workerHost(m), secrets = this.workerSecrets(m), extraEnv = this.workerEnv(m, host, axiToken, secrets);
       const remainingLeaseMs = card?.leaseUntil !== null && card?.leaseUntil !== undefined ? Math.max(0, card.leaseUntil - Date.now()) : undefined;
       const onProgress = m.cardId ? () => this.workerLeaseRenewers.get(m.cardId!)?.(this.workerToolLeaseMs) : undefined;
-      if (host.sshTarget) return { cwd: m.worktreePath, env: extraEnv, sshHost: host, remainingLeaseMs, onProgress, secrets };
-      return { cwd: m.worktreePath, env: { ...baseEnv, PATH: `${roleShimsDir(this.configStore.shimsDir, "worker")}:${process.env["PATH"] ?? ""}`, ...extraEnv }, remainingLeaseMs, onProgress, secrets };
+      if (host.sshTarget) return { cwd: m.worktreePath, env: extraEnv, sshHost: host, remainingLeaseMs, onProgress, scrub: this.scrub, holdSecrets: () => this.secretStore.lease(secrets) };
+      return { cwd: m.worktreePath, env: { ...baseEnv, PATH: `${roleShimsDir(this.configStore.shimsDir, "worker")}:${process.env["PATH"] ?? ""}`, ...extraEnv }, remainingLeaseMs, onProgress, scrub: this.scrub, holdSecrets: () => this.secretStore.lease(secrets) };
     }
     const secrets = this.sourceEnv();
     return {
       cwd: fallbackCwd ?? homedir(),
-      secrets,
+      scrub: this.scrub,
+      holdSecrets: () => this.secretStore.lease(secrets),
       env: { ...baseEnv, ...secrets, ...(!this.stopped && m?.role === "mate" && m.mateId === "firstmate" ? this.browser.env : {}), PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken },
     };
   }
@@ -370,7 +369,6 @@ export class FleetRuntime {
           updateTools(convId, (map) => { const shell = info.name === "bash" && typeof info.args.command === "string" ? this.scrub(info.args.command) : undefined; map.set(info.id, { id: info.id, name: info.name, parentCallId: info.parentCallId, status: "running", summary: summarizeToolCall(info.name, info.args, this.scrub), input: shell ?? this.scrub(JSON.stringify(info.args, null, 2)).slice(0, 4000), output: "", startedAt: Date.now() }); });
         },
         onToolEnd: (convId, info) => {
-          this.callLeases.get(info.id)?.(); this.callLeases.delete(info.id);
           const m = this.conversationMeta.get(convId);
           if (m?.role === "worker" && m.cardId) { const set = this.inFlightWorkerTools.get(m.cardId); set?.delete(info.id); if (set && set.size === 0) this.inFlightWorkerTools.delete(m.cardId); }
           renewIfWorker(convId, WORKER_ACTIVE_LEASE_MS);
@@ -385,7 +383,7 @@ export class FleetRuntime {
         isDraining: () => this.draining,
       },
     });
-    const bashTool = createFleetBashTool({ jobs: this.shellJobs, resolveContext: (convId, api) => this.resolveConversationBashContext(convId, api.env?.cwd), holdSecrets: (callId, secrets) => { this.callLeases.get(callId)?.(); this.callLeases.set(callId, this.secretStore.lease(secrets)); }, policy: this.bashPolicy });
+    const bashTool = createFleetBashTool({ jobs: this.shellJobs, resolveContext: (convId, api) => this.resolveConversationBashContext(convId, api.env?.cwd), policy: this.bashPolicy });
     const codingExt = defineExtension({ name: "coding-tools", tools: [createReadTool(images ? { images } : undefined), createWriteTool(), createEditTool(), bashTool] });
     const webExt = createWebFetchExtension(this.scrubber);
     const historyExt = createHistoryExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id) });
@@ -407,7 +405,7 @@ export class FleetRuntime {
       env: ({ conversationId, cwd }) => {
         const convKey = String(conversationId), m = this.conversationMeta.get(convKey), axiToken = this.convAxiToken.get(convKey) ?? "";
         if (m?.role === "worker" && m.worktreePath) {
-          const host = this.workerHost(m), extraEnv = this.workerEnv(m, host, axiToken);
+          const host = this.workerHost(m), repo = m.repoId ? this.configStore.getRepo(m.repoId) : undefined, extraEnv = this.workerEnv(m, host, axiToken, repo ? this.secretStore.getEnvForRepo(repo.id) : {});
           return host.sshTarget
             ? createRemoteWorkerExecutionEnv({ host, worktreePath: m.worktreePath, extraEnv })
             : createLocalWorkerExecutionEnv({ worktreePath: m.worktreePath, shimsDir: this.configStore.shimsDir, extraEnv });

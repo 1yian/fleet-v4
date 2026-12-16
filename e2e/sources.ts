@@ -7,7 +7,7 @@ import { findChromeBinary } from "./cdp.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { HostConfigSchema } from "../src/config/schema.ts";
 import { ConfigStore } from "../src/config/store.ts";
-import { ShellJobManager } from "../src/harness/bashTool.ts";
+import { createFleetBashTool, ShellJobManager } from "../src/harness/bashTool.ts";
 import { runOnHost } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
@@ -18,21 +18,45 @@ const executablePath = findChromeBinary();
 mkdirSync("artifacts", { recursive: true });
 const git = createGitFixture(resolve("artifacts")), home = join(git.root, "fleet"), bin = join(git.root, "bin");
 installReviewFixture(bin);
-const sshLog = join(git.root, "ssh-argv.log");
-writeFileSync(join(bin, "ssh"), `#!/bin/sh\nfor a; do last="$a"; done\nprintf '%s\\n' "$@" >> ${JSON.stringify(sshLog)}\n[ -z "$FAKE_SSH_BREAK_BASE64" ] || last=$(printf %s "$last" | sed 's/base64 -d/false/')\nexec /bin/sh -c "$last"\n`);
+const sshLog = join(git.root, "ssh-argv.log"), procLog = join(git.root, "remote-proc-argv.log"), wrap = join(git.root, "wrap");
+mkdirSync(wrap);
+for (const [name, real] of [["sh", "/bin/sh"], ["base64", "/usr/bin/base64"]] as const) {
+  writeFileSync(join(wrap, name), `#!/bin/sh\nprintf '${name} %s\\n' "$@" >> ${JSON.stringify(procLog)}\nexec ${real} "$@"\n`);
+  chmodSync(join(wrap, name), 0o755);
+}
+writeFileSync(join(bin, "ssh"), `#!/bin/sh
+for a; do last="$a"; done
+printf '%s\\n' "$@" >> ${JSON.stringify(sshLog)}
+last=$(printf %s "$last" | sed -e 's#^/bin/sh -lc#${wrap}/sh -lc#' -e 's#base64 -d#${wrap}/base64 -d#g')
+[ -z "$FAKE_SSH_BREAK_BASE64" ] || last=$(printf %s "$last" | sed 's#${wrap}/base64 -d#false#g')
+exec /bin/sh -c "$last"
+`);
 chmodSync(join(bin, "ssh"), 0o755);
 Object.assign(process.env, { HOME: git.root, REVIEW_HOME: git.root, PATH: `${bin}:${process.env.PATH}` });
 new ConfigStore(home).update({ piAuthPath: join(home, "auth.json"), piTiersPath: join(home, "tiers.json") });
 const value = crypto.randomUUID() + "1234", notes = "Read my personal inbox with mailctl.\nAsk before sending a reply.";
 const observations = new Map<string, { prompt: string; output: string }>();
 const projectOnly = crypto.randomUUID().slice(0, 12);
-const liveReady = join(git.root, "live-ready"), liveGo = join(git.root, "live-go");
+const liveReady = join(git.root, "live-ready"), liveGo = join(git.root, "live-go"), gapGo = join(git.root, "gap-go");
+const gapValue = crypto.randomUUID() + "5678";
+let gapRedacted = "";
 const runtime = await createFleetInstance({
   fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 600_000,
   beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
     scenario(text, round, { systemText, lastToolResult }) {
       const role = systemText.includes("Proactive Dreamer") ? "dreamer" : text.match(/SOURCE_CHECK_(\w+)/u)?.[1];
       if (!role || !systemText.includes("<role>")) return;
+      if (role === "gap") {
+        if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `echo "$GAP_KEY start"; while [ ! -e ${gapGo} ]; do sleep 0.1; done; seq 1 3000; echo "$GAP_KEY Continue?"`, wait: 0 })], { stopReason: "toolUse" });
+        if (round === 1) {
+          runtime.secretStore.deleteSource("GAP_KEY"); runtime.configStore.deleteSource("gap");
+          gapRedacted = runtime.scrubber.scrubText(gapValue);
+          writeFileSync(gapGo, "");
+          return fauxAssistantMessage([fauxToolCall("bash", { jobId: lastToolResult.match(/bg-\d+/u)![0], wait: 30 })], { stopReason: "toolUse" });
+        }
+        observations.set(role, { prompt: systemText, output: lastToolResult });
+        return fauxAssistantMessage("Checked sources.");
+      }
       const command = role === "live" ? `touch ${liveReady}; while [ ! -e ${liveGo} ]; do sleep 0.1; done; echo "$MAIL_KEY after"` : `${role === "chat" ? "" : "seq 1 3000; "}echo "lengths=\${#MAIL_KEY},\${#BOOK_KEY},\${#PROJ_ONLY},\${#ORPHAN_KEY}"; echo "$MAIL_KEY Continue?"`;
       if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" });
       if (round === 1) observations.set(role, { prompt: systemText, output: lastToolResult });
@@ -88,7 +112,8 @@ try {
     const spill = seen.output.match(/\/\S*fleet-bash-[0-9a-f-]+\.log/u)?.[0];
     assert(spill && existsSync(spill), `${role} output spill path`);
     assert.equal(statSync(spill).mode & 0o077, 0, `${role} spill is private`);
-    assert(readFileSync(spill, "utf8").includes(value), `${role} spill holds the raw output`);
+    const spilled = readFileSync(spill, "utf8");
+    assert(!spilled.includes(value) && spilled.includes("[REDACTED:MAIL_KEY]"), `${role} spill is redacted once the job ends`);
     assert(seen.output.includes("[REDACTED:MAIL_KEY] Continue?"));
     assert(seen.output.includes("interactive prompt"));
     console.log(`PASS: ${role} sees current source notes and secret names, bash applies scope precedence, echoed value is masked.`);
@@ -112,6 +137,26 @@ try {
   assert.equal(lone.status, 400);
   assert.deepEqual((await request("bootstrap")).config.sources.map((s: { name: string }) => s.name), ["Reading list"]);
   assert.equal(runtime.scrubber.scrubText("plain text"), "plain text");
+  for (const name of ["FLEET_API_URL", "PATH"]) {
+    const reserved = await fetch(`${base}/api/sources`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Reserved", newSecret: { name, value: crypto.randomUUID() } }) });
+    assert.equal(reserved.status, 400, `${name} is reserved`);
+  }
+  await request("sources", { name: "Gap", newSecret: { name: "GAP_KEY", value: gapValue } });
+  await runtime.sendChatMessage("firstmate", "SOURCE_CHECK_gap");
+  assert.equal(gapRedacted, "[REDACTED:GAP_KEY]", "a yielded job keeps its credential redacted between polls");
+  const gapSeen = observations.get("gap")!.output;
+  assert(!gapSeen.includes(gapValue) && gapSeen.includes("[REDACTED:GAP_KEY] Continue?"));
+  const gapSpill = gapSeen.match(/\/\S*fleet-bash-[0-9a-f-]+\.log/u)?.[0];
+  assert(gapSpill && !readFileSync(gapSpill, "utf8").includes(gapValue) && readFileSync(gapSpill, "utf8").includes("[REDACTED:GAP_KEY] start"), "retired credential is not recoverable from the spill");
+  assert.equal(runtime.scrubber.scrubText(gapValue), gapValue, "redaction ends with the job");
+  const directValue = `${crypto.randomUUID()}-direct`, directEcho: string[] = [];
+  const directTool = createFleetBashTool({
+    jobs: new ShellJobManager(),
+    resolveContext: () => ({ cwd: git.root, env: { ...process.env, DIRECT_KEY: directValue } as Record<string, string>, scrub: runtime.scrubber.scrubText, holdSecrets: () => runtime.secretStore.lease({ DIRECT_KEY: directValue }) }),
+  });
+  const direct = await directTool.execute({ command: 'echo "$DIRECT_KEY Continue?"' }, { conversationId: "direct", callId: "direct", agent: async () => undefined, output: (chunk: string | Uint8Array) => { directEcho.push(String(chunk)); }, retainedOutput: () => ({ text: directEcho.join(""), truncated: false }), diagnostic() {} } as never, {} as never) as { structuredOutput: { output: string; stdinHint?: string } };
+  assert(!JSON.stringify(direct).includes(directValue), "structured output and prompt hint omit the credential");
+  assert(direct.structuredOutput.output.includes("[REDACTED:DIRECT_KEY] Continue?") && direct.structuredOutput.stdinHint?.includes("[REDACTED:DIRECT_KEY]"));
   await request("sources/reading-list/secrets/BOOK_KEY", undefined, "DELETE");
   assert.deepEqual((await request("sources")).sources, [{ id: "reading-list", name: "Reading list", notes: "", secrets: [] }]);
   await request("sources/reading-list", undefined, "DELETE");
@@ -119,11 +164,32 @@ try {
   await runtime.sendChatMessage("firstmate", "SOURCE_CHECK_gone");
   assert(observations.get("gone")!.output.includes("lengths=0,0,0,0"), "deleted source secrets leave new shells");
   assert(!observations.get("gone")!.output.includes(value));
+  if (process.getuid?.() !== 0) {
+    const post = (body: object) => fetch(`${base}/api/sources`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const sourcesFile = join(runtime.secretStore.secretsDir, "sources.json");
+    chmodSync(runtime.secretStore.secretsDir, 0o500);
+    const failedWrite = await post({ name: "Failing", newSecret: { name: "FAIL_KEY", value: crypto.randomUUID() } });
+    chmodSync(runtime.secretStore.secretsDir, 0o700);
+    assert.equal(failedWrite.status, 500);
+    assert.deepEqual((await request("bootstrap")).sourceSecrets, []);
+    assert.deepEqual((await request("sources")).sources, []);
+    assert.deepEqual(JSON.parse(readFileSync(sourcesFile, "utf8")), {});
+    await request("sources", { name: "Retry", newSecret: { name: "RETRY_KEY", value: crypto.randomUUID() } });
+    chmodSync(runtime.secretStore.secretsDir, 0o500);
+    const failedDelete = await fetch(`${base}/api/sources/retry`, { method: "DELETE" });
+    chmodSync(runtime.secretStore.secretsDir, 0o700);
+    assert.equal(failedDelete.status, 500);
+    assert.deepEqual((await request("sources")).sources.map((x: { secrets: string[] }) => x.secrets), [["RETRY_KEY"]]);
+    assert.deepEqual((await request("bootstrap")).sourceSecrets.map((x: { name: string }) => x.name), ["RETRY_KEY"]);
+    await request("sources/retry", undefined, "DELETE");
+    assert.deepEqual((await request("bootstrap")).sourceSecrets, []);
+    assert.deepEqual((await request("sources")).sources, []);
+  }
   const remote = HostConfigSchema.parse({ id: "remote", label: "Remote", sshTarget: "fake-host" });
   const psFile = join(git.root, "remote-ps.log"), ranFile = join(git.root, "remote-ran");
   const probe = `printf %s "$MAIL_KEY|$_fleet_env|$FLEET_ENV_B64"; cat; ps -ww -eo args= > ${psFile}`;
   const sshVia = async (kind: "host" | "bash", secret: string, command = probe) => {
-    writeFileSync(sshLog, ""); rmSync(psFile, { force: true });
+    writeFileSync(sshLog, ""); writeFileSync(procLog, ""); rmSync(psFile, { force: true });
     const env = { MAIL_KEY: secret, _fleet_env: "scratch-ok", FLEET_ENV_B64: "legacy-ok" };
     let out: string, ok: boolean;
     if (kind === "host") {
@@ -134,7 +200,7 @@ try {
       await job.waitForSlice({ waitSliceSeconds: 20, waitSliceReason: "wait_slice", idleYieldSeconds: null } as never, { output() {} } as never);
       out = job.recentOutput; ok = job.exitCode === 0;
     }
-    return { out, ok, argv: readFileSync(sshLog, "utf8"), ps: existsSync(psFile) ? readFileSync(psFile, "utf8") : "" };
+    return { out, ok, argv: readFileSync(sshLog, "utf8"), procs: readFileSync(procLog, "utf8"), ps: existsSync(psFile) ? readFileSync(psFile, "utf8") : "" };
   };
   const secretA = `${crypto.randomUUID()}-alpha`, secretB = `${crypto.randomUUID()}-bravo`;
   for (const kind of ["host", "bash"] as const) {
@@ -143,9 +209,11 @@ try {
     assert.equal(first.out.split("\n")[0], `${secretA}|scratch-ok|legacy-ok${piped}`, `${kind} SSH env arrives intact`);
     assert.equal(second.out.split("\n")[0], `${secretB}|scratch-ok|legacy-ok${piped}`);
     assert.equal(first.argv, second.argv, `${kind} SSH client argv does not depend on the secret`);
+    assert(first.procs.includes("sh -lc") && first.procs.includes("base64 -d"), `${kind} loader processes captured`);
+    assert.equal(first.procs, second.procs, `${kind} loader process argv does not depend on the secret`);
     for (const [secret, seen] of [[secretA, first], [secretB, second]] as const) {
       for (const needle of [secret, Buffer.from(secret).toString("base64"), Buffer.from(`export MAIL_KEY='${secret}'`).toString("base64").slice(0, 24)]) {
-        assert(!seen.argv.includes(needle) && !seen.ps.includes(needle), `${kind} SSH argv and remote process list omit secret-derived bytes`);
+        assert(!seen.argv.includes(needle) && !seen.procs.includes(needle) && !seen.ps.includes(needle), `${kind} SSH argv and remote process list omit secret-derived bytes`);
       }
     }
     assert(first.ps.length > 0, `${kind} remote process list captured`);

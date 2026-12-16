@@ -23,6 +23,19 @@ export function parseSecretHttpUrl(raw: string): string | null {
   }
 }
 
+export class SecretInputError extends Error {}
+const RESERVED_ENV_NAME = /^(?:PATH|FLEET_.*)$/u;
+function writeAtomic(path: string, content: string) {
+  const staged = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(staged, content, { mode: 0o600 });
+    chmodSync(staged, 0o600);
+    renameSync(staged, path);
+  } catch (error) {
+    rmSync(staged, { force: true });
+    throw error;
+  }
+}
 const LONE_SURROGATE = /\p{Surrogate}/u;
 const own = <T>(record: Record<string, T>, key: string): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
 const put = <T>(record: Record<string, T>, key: string, value: T) => { Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true }); };
@@ -60,14 +73,11 @@ export class SecretStore {
     }
   }
 
-  private persist() {
-    writeFileSync(this.vaultPath, JSON.stringify(this.vault, null, 2), { mode: 0o600 });
-    try { chmodSync(this.vaultPath, 0o600); } catch {}
-  }
+  private persist() { writeAtomic(this.vaultPath, JSON.stringify(this.vault, null, 2)); }
 
-  private persistSources() {
-    writeFileSync(this.sourcesPath, JSON.stringify(Object.fromEntries(this.sourceVault), null, 2), { mode: 0o600 });
-    try { chmodSync(this.sourcesPath, 0o600); } catch {}
+  private commitSources(next: Map<string, SecretEntry>) {
+    writeAtomic(this.sourcesPath, JSON.stringify(Object.fromEntries(next), null, 2));
+    this.sourceVault = next;
   }
 
   lease(env: Record<string, string>): () => void {
@@ -78,22 +88,24 @@ export class SecretStore {
 
   setSource(name: string, value: string): SecretMeta {
     const cleanName = name.trim();
-    if (!SECRET_NAME_RE.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
-    if (value.trim().length < 6 || value.includes("\0")) throw new Error("Use at least 6 characters for a source secret so Fleet can redact it.");
-    if (LONE_SURROGATE.test(value)) throw new Error("Secret values must be valid Unicode text.");
+    if (!SECRET_NAME_RE.test(cleanName)) throw new SecretInputError(`Invalid secret name: ${cleanName}`);
+    if (RESERVED_ENV_NAME.test(cleanName)) throw new SecretInputError(`${cleanName} is reserved by Fleet. Choose a different name.`);
+    if (value.trim().length < 6 || value.includes("\0")) throw new SecretInputError("Use at least 6 characters for a source secret so Fleet can redact it.");
+    if (LONE_SURROGATE.test(value)) throw new SecretInputError("Secret values must be valid Unicode text.");
     const updatedAt = Date.now();
-    this.sourceVault.set(cleanName, { value, updatedAt });
-    this.persistSources();
+    this.commitSources(new Map(this.sourceVault).set(cleanName, { value, updatedAt }));
     return { scope: "sources", name: cleanName, masked: maskSecret(value), updatedAt };
   }
 
   deleteSource(name: string): boolean {
-    if (!this.sourceVault.delete(name)) return false;
-    this.persistSources();
+    if (!this.sourceVault.has(name)) return false;
+    const next = new Map(this.sourceVault);
+    next.delete(name);
+    this.commitSources(next);
     return true;
   }
 
-  listSourceMeta = (): SecretMeta[] => [...this.sourceVault].map(([name, e]) => ({ scope: "sources", name, masked: maskSecret(e.value), updatedAt: e.updatedAt })).sort((a, b) => a.name.localeCompare(b.name));
+  listSourceMeta = (linked: readonly string[]): SecretMeta[] => [...this.sourceVault].filter(([name]) => linked.includes(name)).map(([name, e]) => ({ scope: "sources", name, masked: maskSecret(e.value), updatedAt: e.updatedAt })).sort((a, b) => a.name.localeCompare(b.name));
 
   getSourceEnv = (linked: readonly string[]): Record<string, string> => Object.fromEntries(linked.flatMap((name) => { const entry = this.sourceVault.get(name); return entry ? [[name, entry.value]] : []; }));
 
