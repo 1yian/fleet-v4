@@ -68,7 +68,7 @@ try {
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
   await page.waitForText(captain);
   await page.waitFor(`document.querySelector('main').innerText.includes('OK') && !document.querySelector('button[aria-label="Stop"]')`, "captain turn settled");
-  const card = cards.create({ mate: "firstmate", title: delivered, body: "Verify the release checks", state: "running", holder: "worker:release" });
+  const card = cards.create({ mate: "firstmate", title: delivered, body: "Verify the release checks", state: "running", holder: "worker" });
   cardId = card.id;
   cards.hold(card.id, "firstmate", { by: "worker:release", reason: "All checks passed. Ready for First Mate review." });
   await page.waitForText(firstReply);

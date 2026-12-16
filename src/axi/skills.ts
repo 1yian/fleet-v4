@@ -4,7 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 
 const root = resolve(import.meta.dirname, "../../prompts/skills");
-const roles = ["firstmate", "lane", "worker", "reviewer"] as const;
+const roles = ["firstmate", "worker", "reviewer"] as const;
 export type SkillRole = typeof roles[number];
 const header = z.object({
   name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),

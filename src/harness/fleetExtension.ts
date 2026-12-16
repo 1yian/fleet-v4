@@ -55,7 +55,7 @@ const PI_PREAMBLE = "You are an autonomous agent inside Fleet. Be direct, accura
 const FULL_RULES = "Use bash for git, tests, and Fleet CLI commands. Use read/edit/write for files. Prefer focused, verified changes.";
 const READONLY_RULES = "This session is read-only. Never modify files or state directly.";
 const ROLE_TOOLS: Record<"mate" | "worker" | "dreamer", string> = {
-  mate: "bash, read, write, edit, codemode, web_fetch, zoom, date, yield (and captain_zoom/captain_date for lane mates). Use `fleet` CLI via bash for cards, dispatches and setup.",
+  mate: "bash, read, write, edit, codemode, web_fetch, zoom, date, yield. Use `fleet` CLI via bash for cards, dispatches and setup.",
   worker: "bash, read, write, edit, codemode, web_fetch, captain_zoom, captain_date. Use `fleet-worker` CLI via bash for status reports and handoffs.",
   dreamer: "bash (read-only), read, codemode, web_fetch, zoom, date, captain_zoom, captain_date. Use `fleet-dreamer` CLI via bash to inspect state and emit alerts.",
 };
@@ -64,7 +64,6 @@ export interface ConversationMeta {
   readonly role: "mate" | "worker" | "dreamer";
   readonly skills?: readonly Skill[];
   readonly mateId: string;
-  readonly parentId: string;
   readonly charter: string;
   readonly memorySummary: string;
   readonly cardId?: string;
@@ -119,7 +118,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
       section("tools", (i) => ROLE_TOOLS[metaOf(i)?.role ?? "mate"]),
       section("rules", (i) => (metaOf(i)?.role === "dreamer" ? READONLY_RULES : FULL_RULES)),
       section("cwd", (i) => (metaOf(i)?.worktreePath ?? homedir()).replaceAll("\\", "/")),
-      section("role", (i) => { const m = metaOf(i); return !m ? opts.matePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : opts.matePrompt.replaceAll("$FLEET_MATE", m.mateId).replaceAll("$FLEET_PARENT", m.parentId); }),
+      section("role", (i) => { const m = metaOf(i); return !m ? opts.matePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : opts.matePrompt; }),
       section("browser", (i) => { const m = metaOf(i); return m?.role === "mate" && m.mateId === "firstmate" ? opts.browserPrompt : undefined; }),
       section("sources", () => {
         const sources = callbacks.getSources();
@@ -138,7 +137,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         return [g && `Global instructions (${globalPath}):\n${g}`, r && `Repository instructions (${repoPath}):\n${r}`].filter(Boolean).join("\n\n") || undefined;
       }),
       section("ecosystem", (i) => { if (metaOf(i)?.role !== "mate") return undefined; const snap = callbacks.getEcosystemSnapshot().trim(); return snap ? `Live Fleet Ecosystem:\n${snap}` : undefined; }),
-      section("charter", (i) => { const m = metaOf(i); return m?.role === "mate" || m?.role === "dreamer" ? m.charter.trim() || undefined : undefined; }),
+      section("charter", (i) => { const m = metaOf(i); return m?.charter ? scrubber.scrubText(m.charter) : undefined; }),
       section("memory", (i) => { const m = metaOf(i); return m?.role === "mate" ? m.memorySummary.trim() || undefined : undefined; }),
     ],
     hooks: [

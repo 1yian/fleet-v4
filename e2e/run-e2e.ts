@@ -6,7 +6,6 @@ import { skillsFor } from "../src/axi/skills.ts";
 import { readReport, type Entry } from "../src/board/types.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
-import { MateTurns } from "../src/harness/turnState.ts";
 import { shellQuote } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
@@ -120,7 +119,7 @@ async function verifyFluidPlacement() {
     runtime.secretStore.set(repo.id, "REMOTE_TEST_SECRET", "ssh-secret-ok");
     runtime.configStore.upsertHost({ id: "offline", label: "Offline", sshTarget: "offline.test", fleetHome: join(dir, "offline"), enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     const runPlaced = async (title: string, extra?: { branchFrom?: string }) => {
-      const card = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title, body: title, branchFrom: extra?.branchFrom ?? null });
+      const card = await runtime.dispatchCard({ project: repo.id, title, body: title, branchFrom: extra?.branchFrom ?? null });
       const claimed = runtime.cards.claimCard(card.id);
       assert(claimed, `Expected a queued card for ${title}, got ${runtime.cards.get(card.id)?.state}`);
       await runtime.runWorkerCard(claimed); return runtime.cards.get(card.id)!;
@@ -450,9 +449,9 @@ async function verifyJarvisCore() {
     const dated = runtime.optchat.date("firstmate", captainId);
     assert(dated.includes("T") && dated.endsWith("Z"), `Expected ISO date for message ${captainId}: ${dated}`);
 
-    const cardA = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Jarvis worker task", body: "Verify captain_zoom and ready-to-merge" });
+    const cardA = await runtime.dispatchCard({ project: repo.id, title: "Jarvis worker task", body: "Verify captain_zoom and ready-to-merge" });
     assert(cardA.captainMsgId === captainId, `Expected auto-stamped captainMsgId=${captainId}, got ${cardA.captainMsgId}`);
-    const depCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Dependent task", body: "Runs after cardA merges", needs: [cardA.id] });
+    const depCard = await runtime.dispatchCard({ project: repo.id, title: "Dependent task", body: "Runs after cardA merges", needs: [cardA.id] });
     assert(depCard.state === "waiting", "Dependent card must wait until cardA merges");
 
     const tok1 = runtime.mintAxiToken({ role: "worker", cardId: cardA.id, mateId: "firstmate", convId: "conv-a", epoch: cardA.epoch });
@@ -610,7 +609,7 @@ async function verifyJarvisCore() {
     assert(runtime.cards.get(blockCard.id)?.state === "done", "Worker did not finish after the independent return");
     console.log(`  Held reply #${ordinaryId}, queued reply #${queuedId}, and claimed reply #${claimedId} are used once; independent return reads captain correction #${laterId}`);
 
-    const directCard = await runtime.dispatchCard({ mate: "firstmate", project: repo.id, title: "Direct answer resume test", body: "Verify return resumes worker" });
+    const directCard = await runtime.dispatchCard({ project: repo.id, title: "Direct answer resume test", body: "Verify return resumes worker" });
     await runtime.runWorkerCard(runtime.cards.claimCard(directCard.id)!);
     runtime.cards.hold(directCard.id, "captain", { by: "firstmate", reason: "Which branch has the rollback script?" });
     assert((await post(`/api/cards/${directCard.id}/resolve`, { promptId: runtime.cards.get(directCard.id)?.cardUi?.promptId, reply: directAnswer })).ok, "Captain card reply for direct resume failed");
@@ -798,13 +797,11 @@ async function run() {
       mate: "firstmate", title: "Connect remote build machine?", body: "Detected build-box on Tailscale with 16 cores. Connect it as an SSH worker host?", state: "held", holder: "captain",
       cardUi: { summary: "build-box is online on Tailscale and has spare cores for heavy builds.", openui: 'root = Col([Markdown("Connect build-box and keep the laptop for iOS work."), Button("Connect build-box", @ToAssistant("Connect build-box")), Button("Stay local only", @ToAssistant("Stay local only"))])', uiState: {} },
     });
-    const lanesReadyPromise = apiJson("/api/lanes", { method: "POST", body: JSON.stringify({ id: "engineering", name: "Engineering", parentMateId: "firstmate", description: "Core product engineering lane", allowedRepos: ["demo-app"], charter: "# Engineering\n\nShip clean, verified code in **demo-app**." }) })
-      .then(() => apiJson("/api/lanes", { method: "POST", body: JSON.stringify({ id: "quality", name: "Quality", parentMateId: "engineering", description: "Verification & release lane", allowedRepos: ["demo-app"], charter: "# Quality\n\nVerify builds before landing." }) }));
-    const codemodePromise = lanesReadyPromise.then(async () => {
-      const cmReply = await runtime.sendChatMessage("engineering", 'Call the codemode tool once with JS that runs `const r = await tools.bash({ command: "fleet card list" }); return { exitCode: r.exitCode, len: r.output.length };` and reply with the result.');
+    const codemodePromise = (async () => {
+      const cmReply = await runtime.sendChatMessage("firstmate", 'Call the codemode tool once with JS that runs `const r = await tools.bash({ command: "fleet card list" }); return { exitCode: r.exitCode, len: r.output.length };` and reply with the result.');
       assert((cmReply.tools ?? []).some((t) => t.name === "codemode" && t.status === "done") && cmReply.text.length > 0, "Expected Mate to execute codemode tool");
       console.log("   PASS: QuickJS codemode verified.");
-    });
+    })();
 
     const repoReadyPromise = (async () => {
       const [repoRes, peersRes] = await Promise.all([
@@ -919,29 +916,19 @@ async function run() {
     console.log("   PASS: First Mate chat, structured actions & Generative UI verified.");
 
     const mateWakePromise = (async () => {
-      const wakeCard = runtime.cards.create({ mate: "firstmate", title: "Verify wake delivery", body: "Confirm First Mate wakes up automatically when a card lands in its court.", state: "running", holder: "worker:wake", createdBy: "firstmate" });
-      runtime.cards.hold(wakeCard.id, "firstmate", { reason: "Worker handed off wake test card. Reply with a brief acknowledgment and close it.", by: "worker:wake" });
+      const wakeCard = runtime.cards.create({ mate: "firstmate", title: "Verify wake delivery", body: "Confirm First Mate wakes up automatically when a card lands in its court.", state: "running", holder: "worker", createdBy: "firstmate" });
+      const other = runtime.cards.create({ mate: "firstmate", title: "Verify burst delivery", body: "Coalesce with the next wake", state: "held", createdBy: "captain" });
+      runtime.cards.hold(wakeCard.id, "firstmate", { reason: "Worker handed off wake test card. Reply with a brief acknowledgment and close it.", by: "worker" });
       const d = Date.now() + (LIVE ? 90_000 : 15_000);
       let wakes: Array<{ mate: string; notes: readonly string[] }> = [];
       while (Date.now() < d) { wakes = runtime.cards.listRecentWakes(40); if (wakes.some((w) => w.mate === "firstmate" && w.notes.some((n) => n.includes(wakeCard.id)))) break; await Bun.sleep(LIVE ? 1_000 : 5); }
       assert(wakes.some((w) => w.mate === "firstmate" && w.notes.some((n) => n.includes(wakeCard.id))), "First Mate MUST wake and record wake_log");
-      console.log("   PASS: Durable Mate wake-up verified.");
+      assert(wakes.some(w => w.notes.some(n => n.includes(wakeCard.id)) && w.notes.some(n => n.includes(other.id))), "Expected one coalesced burst");
+      runtime.cards.cancelCard(other.id, "Cleanup", "captain");
+      console.log("   PASS: Durable First Mate wake-up and coalescing verified.");
     })();
 
-    const coalescePromise = (async () => {
-      const coalesceMate = "coalesce-lane", c1 = runtime.cards.create({ mate: coalesceMate, title: "Burst A", body: "A", state: "held", holder: coalesceMate, createdBy: "captain" }), c2 = runtime.cards.create({ mate: coalesceMate, title: "Burst B", body: "B", state: "held", holder: coalesceMate, createdBy: "captain" });
-      const batches: (readonly string[])[] = [], batchCount = () => batches.length, testTurns = new MateTurns(1_000, 10);
-      testTurns.poll(runtime.cards, new Set([coalesceMate]), async (_m, b) => { batches.push(b.notes); return true; }, () => {});
-      assert(batchCount() === 0, "Coalesce window failed");
-      await Bun.sleep(15);
-      testTurns.poll(runtime.cards, new Set([coalesceMate]), async (_m, b) => { batches.push(b.notes); return true; }, () => {});
-      await Bun.sleep(5);
-      assert(batchCount() === 1 && batches[0]!.length === 2, "Expected 1 coalesced batch of 2 notes");
-      runtime.cards.cancelCard(c1.id, "Cleanup", "captain"); runtime.cards.cancelCard(c2.id, "Cleanup", "captain");
-    })();
-
-    const [, workerCardId] = await Promise.all([dagAndInitiativesPromise, repoAndWorkerPromise, lanesReadyPromise]);
-    await page.clickText("aside button", "Engineering"); await page.waitFor('document.querySelector("main header h1")?.textContent === "Engineering"', "Engineering lane chat"); await page.waitForSelector('textarea[placeholder="Message Engineering..."]'); await page.screenshot(join(SHOTS_DIR, "02c-lane-view.png"));
+    const [, workerCardId] = await Promise.all([dagAndInitiativesPromise, repoAndWorkerPromise]);
     await page.waitForText("OAuth rollout verification");
     await page.clickText("aside button", "OAuth rollout verification");
     await page.waitFor('document.querySelector("main header h1")?.textContent === "OAuth rollout verification"', "Card chat view");
@@ -957,13 +944,13 @@ async function run() {
     await page.clickText("button", "Save changes"); await page.waitForText("Project updated.");
     await screenshotWithFixturePaths(page, "05-settings-projects.png");
     await page.clickText("nav button", "Machines"); await page.waitForText("Connected machines"); await page.screenshot(join(SHOTS_DIR, "06-settings-machines.png"));
-    await page.clickText("nav button", "Lanes & Memory"); await page.waitForText("New lane name"); await page.waitForText("Dreamer instructions");
+    await page.clickText("nav button", "Memory"); await page.waitForText("Dreamer instructions");
     await page.clickText("main button", "Edit instructions");
     await page.fill('textarea[aria-label="Dreamer instructions"]', "Focus on Demo App PRs and CI; never track personal finances.");
     await page.clickText("main button", "Save instructions");
     await page.waitForText("Instructions saved.");
     await page.waitForText("Focus on Demo App PRs and CI");
-    if (SHOTS) await page.screenshot(join(SHOTS_DIR, "06b-settings-lanes.png"));
+    if (SHOTS) await page.screenshot(join(SHOTS_DIR, "06b-settings-memory.png"));
     await page.clickText("nav button", "Models"); await page.waitForText("Connected model accounts"); await page.waitForText("Fast classifier (Jev)"); await page.screenshot(join(SHOTS_DIR, "07-settings-models.png"));
     if (!LIVE) {
       const firstMateCard = 'article[data-tier="orchestrator"]';
@@ -1183,8 +1170,8 @@ async function run() {
     await page.waitForSelector(`${mobileNav}:focus[aria-expanded="false"]`);
     assert(page.errors.length === 0, `Browser page errors encountered: ${page.errors.join("; ")}`);
     pageClosePromise = page.close(); browserPage = null;
-    await Promise.all([axiAndDreamerPromise, mateWakePromise, codemodePromise, coalescePromise]);
-    console.log("   PASS: Full UI flow (Trace, Lane, Initiatives, Inbox/Snooze, Settings, Light/Mobile) zero errors.");
+    await Promise.all([axiAndDreamerPromise, mateWakePromise, codemodePromise]);
+    console.log("   PASS: Full UI flow (Trace, Projects, Initiatives, Inbox/Snooze, Settings, Light/Mobile) zero errors.");
 
     runtime.cards.enqueueSystemWake("firstmate", "dream.alert", "Alert v1", {}, { terminal: true });
     runtime.cards.enqueueSystemWake("firstmate", "dream.alert", "Alert v2", {}, { terminal: true });
@@ -1223,16 +1210,14 @@ async function run() {
         const migStatus = await migratedRt.routingStatus();
         assert(!migCfg["compact"] && !migCfg["dreaming"] && !migCfg["decisions"], `Legacy tier keys must be removed after migration: ${JSON.stringify(migCfg)}`);
         assert(JSON.stringify(migCfg["background"]?.chain) === JSON.stringify(["anthropic/claude-haiku-4-5:low", "openai-codex/gpt-6.2-sol:medium"]) && migCfg["background"]?.useTypeSafe === false, `Unexpected migrated background tier: ${JSON.stringify(migCfg["background"])}`);
-        assert(migratedRt.configStore.get().lanes.find((l) => l.id === "memory-lane")?.tier === "background" && migStatus.migration?.lanes === 1, `Lane on a retired tier must move to background: ${JSON.stringify(migratedRt.configStore.get().lanes)}`);
-        assert(migratedRt.configStore.upsertLane({ id: "late-lane", name: "Late lane", parentMateId: "firstmate", description: "", allowedRepos: [], tier: "titles" }).tier === "background" && migratedRt.configStore.get().lanes.find((l) => l.id === "late-lane")?.tier === "background", "Lane writes on a retired tier must persist as background");
         assert(migStatus.migration?.from.includes("compact") && migStatus.migration.from.includes("dreaming") && migStatus.classifier.enabled === false, `Expected migration notice and disabled classifier: ${JSON.stringify(migStatus.migration)}`);
       } finally { await migratedRt.stop(); migratedRt.cards.close(); }
       const chatBeforeWakes = autoRt.getChatHistory("firstmate").length, autoMateToken = autoRt.mintAxiToken({ role: "mate", mateId: "firstmate" });
       assert((await autoRt.executeAxi(autoMateToken, ["wait", "c-1", "--on", "captain"])).exitCode === 2, "Removed wait command must fail");
-      const directEscCard = autoRt.cards.create({ mate: "firstmate", title: "Direct escalate card", body: "Needs captain input", project: "demo-app", state: "held", holder: "firstmate" });
-      const escRes = await autoRt.executeAxi(autoMateToken, ["card", "escalate", directEscCard.id, "--summary", "Which option should we ship?"]);
-      assert(escRes.exitCode === 0 && escRes.stdout.includes("holder: captain") && autoRt.cards.listInbox("active").some((c) => c.id === directEscCard.id) && autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Direct escalate failed");
-      autoRt.cards.cancelCard(directEscCard.id, "Cleanup", "captain");
+      const askCard = autoRt.cards.create({ mate: "firstmate", title: "Direct ask card", body: "Needs captain input", project: "demo-app", state: "held", holder: "firstmate" });
+      const askResult = await autoRt.executeAxi(autoMateToken, ["card", "ask", askCard.id, "--force-ask", "--summary", "Which option should we ship?"]);
+      assert(askResult.exitCode === 0 && askResult.stdout.includes("holder: captain") && autoRt.cards.listInbox("active").some((c) => c.id === askCard.id) && autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Direct ask failed");
+      autoRt.cards.cancelCard(askCard.id, "Cleanup", "captain");
       const blockedA = autoRt.cards.create({ mate: "firstmate", title: "Blocked task A", body: "Needs dealership", project: "demo-app", state: "held", holder: "firstmate" });
       const blockedB = autoRt.cards.create({ mate: "firstmate", title: "Blocked task B", body: "Also needs dealership", project: "demo-app", state: "held", holder: "firstmate" });
       const sharedEmit = await autoRt.executeAxi(autoMateToken, ["card", "create", "--ask", "--blocks", `${blockedA.id},${blockedB.id}`, "--title", "Which dealership?", "--summary", "Both seller tasks need the dealership name.", "--force-ask"]);

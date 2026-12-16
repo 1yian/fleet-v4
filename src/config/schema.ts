@@ -12,7 +12,7 @@ export const RepoConfigSchema = z.object({
   id: z.string().min(1), name: z.string().min(1), source: z.string().default(""), path: z.string().min(1),
   hostId: z.string().default(""), cloneHostId: z.string().optional(), baseBranch: z.string().default("main"),
   cowPaths: z.array(z.string()).default(["node_modules", ".venv", "target"]),
-  startupScript: z.string().default(""),
+  startupScript: z.string().default(""), mergePolicy: z.enum(["ask_always", "auto"]).optional(),
   deploy: DeploySchema.optional(),
   lastSync: z.object({ at: z.number(), state: z.string() }).optional(),
 });
@@ -24,13 +24,6 @@ export const SourceConfigSchema = z.object({
   secrets: z.array(z.string().regex(SECRET_NAME_RE)).default([]),
 });
 export type SourceConfig = z.infer<typeof SourceConfigSchema>;
-
-export const LaneConfigSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/u).refine((id) => id !== "captain" && id !== "firstmate" && id !== "dreamer", "Reserved mate id"),
-  name: z.string().min(1), parentMateId: z.string().min(1).default("firstmate"),
-  description: z.string().default(""), allowedRepos: z.array(z.string()).default([]), tier: z.string().default("orchestrator"),
-});
-export type LaneConfig = z.infer<typeof LaneConfigSchema>;
 
 export const HostConfigSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/iu), label: z.string().min(1), sshTarget: z.string().nullable().default(null),
@@ -53,7 +46,7 @@ const FleetConfigInputSchema = z.object({
   dataDir: z.string().default(""), host: z.string().default("127.0.0.1"), port: z.number().int().positive().default(4100),
   piAuthPath: z.string().default("~/.pi/agent/auth.json"), piTiersPath: z.string().default("~/.pi/agent/tiers.json"),
   jevModel: z.string().default("jev-latest"), jevThreshold: z.number().min(0).max(1).default(0.6),
-  hosts: z.array(HostConfigSchema).default([]), lanes: z.array(LaneConfigSchema).default([]),
+  hosts: z.array(HostConfigSchema).default([]),
   repos: z.array(RepoConfigSchema).default([]), tiers: z.record(z.string(), RoutingTierSchema).superRefine((tiers, ctx) => {
     for (const [key, tier] of Object.entries(tiers)) if (!tier.chain && !((key === "background" || key === "decisions") && tier.useTypeSafe !== undefined)) ctx.addIssue({ code: "custom", path: [key, "chain"], message: "chain is required" });
   }).default({}),

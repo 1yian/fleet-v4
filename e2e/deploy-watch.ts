@@ -233,43 +233,33 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     }
 
     await mate("setup", "update-repo", "--id", repo.id, "--deploy", "null");
-    app.runtime.configStore.upsertLane({ id: "release-lane", name: "Release Lane", parentMateId: "firstmate", description: "Owns releases", allowedRepos: [repo.id], tier: "orchestrator" });
-    const laneToken = app.runtime.mintAxiToken({ role: "mate", mateId: "release-lane" });
+    const mateToken = app.runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
 
-    const escalated = app.runtime.cards.create({ title: "Escalated approval", body: "Stage release escalated", project: repo.id, mate: "release-lane", state: "queued" });
-    const escReady = await run(escalated.id);
+    const directApproval = app.runtime.cards.create({ title: "Direct approval", body: "Stage release directApproval", project: repo.id, mate: "firstmate", state: "queued" });
+    const escReady = await run(directApproval.id);
     assert.equal(escReady.workerStatus, "ready-to-merge");
-    const badResumeReady = await axiHttp(laneToken, ["card", "return", escalated.id, "--resume-watch", "--summary", "Not watching"]);
+    const badResumeReady = await axiHttp(mateToken, ["card", "return", directApproval.id, "--resume-watch", "--summary", "Not watching"]);
     assert.equal(badResumeReady.status, 422, badResumeReady.text);
-    const escUp = await axiHttp(laneToken, ["card", "escalate", escalated.id, "--summary", "Please double-check"]);
-    assert.equal(escUp.status, 200, escUp.text);
-    const parentApprove = await axiHttp(app.runtime.getOperatorToken(), ["card", "return", escalated.id, "--approve", "--summary", "Parent cannot approve"]);
-    assert.equal(parentApprove.status, 422, parentApprove.text);
-    const parentResume = await axiHttp(app.runtime.getOperatorToken(), ["card", "return", escalated.id, "--resume-watch", "--summary", "Parent cannot resume watch"]);
-    assert.equal(parentResume.status, 422, parentResume.text);
-    const parentReturn = await axiHttp(app.runtime.getOperatorToken(), ["card", "return", escalated.id, "--summary", "Looks good to ship"]);
-    assert.equal(parentReturn.status, 200, parentReturn.text);
-    assert.equal(app.runtime.cards.get(escalated.id)?.workerStatus, null);
-    const laneApprove = await axiHttp(laneToken, ["card", "return", escalated.id, "--approve", "--summary", "Ship approved release"]);
-    assert.equal(laneApprove.status, 200, laneApprove.text);
-    const firstClaim = app.runtime.cards.claimCard(escalated.id)!;
-    app.runtime.cards.queue(escalated.id);
-    const retryClaim = app.runtime.cards.claimCard(escalated.id)!;
+    const mateApprove = await axiHttp(mateToken, ["card", "return", directApproval.id, "--approve", "--summary", "Ship approved release"]);
+    assert.equal(mateApprove.status, 200, mateApprove.text);
+    const firstClaim = app.runtime.cards.claimCard(directApproval.id)!;
+    app.runtime.cards.queue(directApproval.id);
+    const retryClaim = app.runtime.cards.claimCard(directApproval.id)!;
     assert.equal(retryClaim.epoch, firstClaim.epoch + 1);
     await app.runtime.runWorkerCard(retryClaim);
-    assert.equal(app.runtime.cards.get(escalated.id)?.state, "done");
+    assert.equal(app.runtime.cards.get(directApproval.id)?.state, "done");
 
-    const stale = app.runtime.cards.create({ title: "Stale approval check", body: "Stage release stale", project: repo.id, mate: "release-lane", state: "queued" });
+    const stale = app.runtime.cards.create({ title: "Stale approval check", body: "Stage release stale", project: repo.id, mate: "firstmate", state: "queued" });
     await run(stale.id);
-    const approveOnce = await axiHttp(laneToken, ["card", "return", stale.id, "--approve", "--summary", "Initial approval"]);
+    const approveOnce = await axiHttp(mateToken, ["card", "return", stale.id, "--approve", "--summary", "Initial approval"]);
     assert.equal(approveOnce.status, 200, approveOnce.text);
     const staleClaim = app.runtime.cards.claimCard(stale.id)!;
     const staleWorkerTok = app.runtime.mintAxiToken({ role: "worker", cardId: staleClaim.id, mateId: staleClaim.mate, convId: staleClaim.conversationId!, epoch: staleClaim.epoch });
     const blockRes = await axiHttp(staleWorkerTok, ["report", "--status", "blocked", "--summary", "Hit conflict"]);
     assert.equal(blockRes.status, 200, blockRes.text);
-    const staleApprove = await axiHttp(laneToken, ["card", "return", stale.id, "--approve", "--summary", "Should reject stale report"]);
+    const staleApprove = await axiHttp(mateToken, ["card", "return", stale.id, "--approve", "--summary", "Should reject stale report"]);
     assert.equal(staleApprove.status, 422, staleApprove.text);
-    const plainReturn = await axiHttp(laneToken, ["card", "return", stale.id, "--summary", "Resolve conflict without approval"]);
+    const plainReturn = await axiHttp(mateToken, ["card", "return", stale.id, "--summary", "Resolve conflict without approval"]);
     assert.equal(plainReturn.status, 200, plainReturn.text);
     const afterHoldClaim = app.runtime.cards.claimCard(stale.id)!;
     const afterHoldTok = app.runtime.mintAxiToken({ role: "worker", cardId: afterHoldClaim.id, mateId: afterHoldClaim.mate, convId: afterHoldClaim.conversationId!, epoch: afterHoldClaim.epoch });

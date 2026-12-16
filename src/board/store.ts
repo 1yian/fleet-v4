@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS wake_log (id INTEGER PRIMARY KEY AUTOINCREMENT, mate 
 CREATE INDEX IF NOT EXISTS idx_wake_log_delivered ON wake_log(delivered_at DESC);
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);`;
 
-const SYSTEM_ACTORS = new Set(["system:runner", "system:lease", "system:board", "board"]);
 const CARD_SELECT = "SELECT c.*, (SELECT COUNT(*) FROM entries e WHERE e.card_id = c.id) AS entry_count FROM cards c";
 const NEEDS_MET = "NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done' AND dep.watch_json IS NULL)";
 const parseJson = <T>(raw: unknown, fb: T): T => { if (typeof raw !== "string" || !raw) return fb; try { return JSON.parse(raw) as T; } catch { return fb; } };
@@ -70,7 +69,7 @@ export class CardStore {
   private readonly db: Database;
   private counter = 0;
 
-  constructor(fleetHome: string, private readonly bus: EventBus, private readonly laneParent: (mate: string) => string = () => "firstmate", validateProject: (owner: string, project: string) => void, scrub: (text: string) => string) {
+  constructor(fleetHome: string, private readonly bus: EventBus, validateProject: (project: string) => void, scrub: (text: string) => string) {
     this.dbPath = join(fleetHome, "board", "fleet.db");
     this.db = new Database(this.dbPath, { create: true });
     this.db.run("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
@@ -84,7 +83,7 @@ export class CardStore {
       const { spec, owner, id } = trigger, note = render(spec.note);
       let cardId: string | undefined;
       if (spec.do === "dispatch") {
-        validateProject(owner, spec.project!);
+        validateProject(spec.project!);
         cardId = this.create({ mate: owner, title: note, body: render(spec.body!), project: spec.project, createdBy: `trigger:${id}` }).id;
       }
       this.emit("trigger.fired", null, { id, mate: owner }, { mate: owner, note: cardId ? `${note} (dispatched ${cardId})` : note, terminal: true });
@@ -128,6 +127,19 @@ export class CardStore {
       if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 3) {
         this.db.run("DROP INDEX IF EXISTS idx_captain_decisions_time; DROP INDEX IF EXISTS idx_captain_decisions_card; PRAGMA user_version = 3");
       }
+      const inherited = this.db.query(`SELECT c.id, c.title FROM cards c
+        WHERE c.state = 'held' AND c.holder NOT IN ('captain', 'worker', 'firstmate')
+          AND c.snooze_until IS NULL AND ${NEEDS_MET}
+          AND NOT EXISTS (SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE e.card_id = c.id AND m.quiet = 0)`).all() as { id: string; title: string }[];
+      this.db.run(`
+        UPDATE cards SET mate = 'firstmate',
+          holder = CASE WHEN holder IN ('worker', 'captain') THEN holder ELSE 'firstmate' END
+          WHERE state NOT IN ('done', 'canceled') AND (mate != 'firstmate' OR holder NOT IN ('firstmate', 'worker', 'captain'));
+        UPDATE initiatives SET mate = 'firstmate' WHERE mate != 'firstmate';
+        UPDATE triggers SET owner = 'firstmate' WHERE owner != 'firstmate';
+        UPDATE mate_inbox SET mate = 'firstmate', batch = NULL WHERE mate != 'firstmate';
+      `);
+      for (const card of inherited) this.enqueueSystemWake("firstmate", "card.reassigned", `${card.id} ${card.title} - inherited hold. Review this card.`, { cardId: card.id }, { terminal: true });
     }).immediate();
     this.counter = (this.db.query("SELECT COUNT(*) as c FROM cards").get() as { c: number } | null)?.c ?? 0;
   }
@@ -162,7 +174,10 @@ export class CardStore {
     this.emit(type, cardId, payload, { mate, note, coalesceKind: coalesce && !cardId ? type : undefined, terminal: opts?.terminal ?? false });
   }
 
-  pendingWakesByMate = () => (this.db.query("SELECT m.mate, MIN(e.created_at) AS earliest_at, MAX(CASE WHEN m.batch IS NOT NULL THEN 1 ELSE 0 END) AS has_batch FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE (m.quiet = 0 AND m.retry_at <= ?) OR m.batch IS NOT NULL GROUP BY m.mate").all(Date.now()) as Array<{ mate: string; earliest_at: number; has_batch: number }>).map((r) => ({ mate: r.mate, earliestAt: r.earliest_at, hasBatch: r.has_batch === 1 }));
+  pendingWake() {
+    const row = this.db.query("SELECT MIN(e.created_at) AS earliest_at, MAX(m.batch IS NOT NULL) AS has_batch FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE (m.quiet = 0 AND m.retry_at <= ?) OR m.batch IS NOT NULL").get(Date.now()) as { earliest_at: number | null; has_batch: number };
+    return row.earliest_at === null ? null : { earliestAt: row.earliest_at, hasBatch: row.has_batch === 1 };
+  }
 
   private prepareWake(mate: string, ev: WakeRow): boolean {
     if (!ev.card_id) return true;
@@ -289,7 +304,7 @@ export class CardStore {
     return this.db.transaction(() => {
       const removed: string[] = [];
       for (const init of this.listInitiatives(mate)) {
-        const cards = this.list({ mate: init.mate, initiativeId: init.id });
+        const cards = this.list({ initiativeId: init.id });
         if (cards.length < 2 && cards.every((c) => c.initiativeSource !== "manual")) {
           if (cards.length) this.db.query("UPDATE cards SET initiative_id = NULL, updated_at = MAX(?, updated_at + 1) WHERE initiative_id = ?").run(Date.now(), init.id);
           this.db.query("DELETE FROM initiatives WHERE id = ?").run(init.id);
@@ -336,11 +351,12 @@ export class CardStore {
 
   create(input: CreateCardInput): Card {
     return this.db.transaction(() => {
+      if (input.mate !== "firstmate" || (input.holder && !["firstmate", "captain", "worker"].includes(input.holder))) throw new Error("Only First Mate can own cards.");
       const now = Date.now(), id = input.id?.trim() || this.nextId(), needs = this.assertValidNeeds(id, input.needs ?? []), unmet = this.unmetNeeds(needs);
       const state: CardState = input.state ?? (unmet.length ? "waiting" : input.project ? "queued" : "held");
       const holder = input.holder ?? (state === "waiting" || state === "queued" ? "worker" : input.mate);
       const by = input.createdBy ?? input.mate;
-      if (state === "held" && holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may emit to the captain; escalate it one level at a time.");
+      if (state === "held" && holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may emit to the captain.");
       const title = input.title.trim() || "Untitled card", searchDescription = (input.searchDescription ?? input.body.slice(0, 140)).trim().slice(0, 140);
       this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
         .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.cardUi || (state === "held" && holder === "captain") ? uiJson(input.cardUi ?? undefined) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
@@ -419,23 +435,21 @@ export class CardStore {
     })();
   }
 
-  dispatchExisting(id: string, opts: { readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly mate?: string; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null }): Card {
+  dispatchExisting(id: string, opts: { readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null }): Card {
     return this.db.transaction(() => {
       const card = this.get(id);
       if (!card) throw new Error(`Card ${id} not found.`);
       if (card.state === "done" || card.state === "canceled") throw new Error(`Card ${id} is already ${card.state}.`);
       if (card.state === "running" || card.state === "watching") throw new Error(`Card ${id} is already ${card.state}.`);
       const nextProject = opts.project !== undefined ? opts.project : card.project;
-      const nextMate = opts.mate ?? card.mate;
       const mergedNeeds = opts.needs?.length ? this.assertValidNeeds(id, [...card.needs, ...opts.needs]) : card.needs;
       const nextBody = opts.body !== undefined ? opts.body : card.body;
       const nextTitle = opts.title?.trim() || card.title;
       const nextSearch = (opts.searchDescription ?? nextBody.slice(0, 140)).trim().slice(0, 140);
       const nextState: CardState = this.unmetNeeds(mergedNeeds).length ? "waiting" : nextProject ? "queued" : "held";
-      const nextHolder = nextState === "waiting" || nextState === "queued" ? "worker" : nextMate;
+      const nextHolder = nextState === "waiting" || nextState === "queued" ? "worker" : "firstmate";
       const cleanedUi = card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, uiState: {}, rowIcon: undefined }) : null;
       const cols: Record<string, string | number | null> = {
-        mate: nextMate,
         title: nextTitle,
         search_description: nextSearch,
         body: nextBody,
@@ -513,9 +527,6 @@ export class CardStore {
     this.db.query("INSERT INTO entries (id, card_id, by, kind, text, internal, meta_json, repeat_question_json, created_at, pending_decision_delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, cardId, input.by, input.kind, input.text, input.internal ? 1 : 0, meta ? JSON.stringify(meta) : null, input.repeatQuestion ? JSON.stringify(input.repeatQuestion) : null, now, targetMate ? 1 : null);
     this.db.query("UPDATE cards SET updated_at = MAX(?, updated_at + 1) WHERE id = ?").run(now, cardId);
     let entry: Entry = { id, cardId, by: input.by, kind: input.kind, text: input.text, internal: Boolean(input.internal), meta, createdAt: now };
-    const autoWake = captainCard && targetMate && targetMate !== "firstmate"
-      ? { mate: targetMate, note: `${captainCard.id} ${captainCard.title} - captain ${entry.kind}: ${entry.text.slice(0, 200)}`, terminal: true }
-      : wake ?? undefined;
     try {
       const answerAnchor = captainCard ? this.onCaptainReply?.(captainCard, entry, Boolean(targetMate)) : undefined;
       if (answerAnchor !== undefined) {
@@ -524,7 +535,7 @@ export class CardStore {
         entry = { ...entry, meta };
       }
     } finally {
-      this.emit("card.entry", cardId, { entry }, autoWake);
+      this.emit("card.entry", cardId, { entry }, wake ?? undefined);
     }
     return entry;
   }
@@ -639,14 +650,6 @@ export class CardStore {
     return card;
   }
 
-  parentMate = (mate: string) => (mate === "firstmate" ? null : this.laneParent(mate));
-
-  private requireClimb(mate: string, current: string, target: string, by: string) {
-    if (target === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may emit to the captain; escalate it one level at a time.");
-    if ((target === mate && by === current) || current === target || (current === "firstmate" && target === "captain") || (current !== "captain" && target !== "captain" && this.parentMate(current) === target)) return;
-    throw new Error("A hold climbs one level, never down; escalate it one level at a time.");
-  }
-
   private mergeApproval(id: string): number | null {
     return (this.db.query("SELECT merge_approval FROM cards WHERE id = ?").get(id) as { merge_approval: number | null } | null)?.merge_approval ?? null;
   }
@@ -656,8 +659,9 @@ export class CardStore {
       const existing = this.get(id);
       if (!existing) return null;
       const by = opts?.by ?? "system:board";
-      const ownerReturn = (holder === existing.mate || (holder === "firstmate" && by === "captain")) && (SYSTEM_ACTORS.has(by) || by === `worker:${id}` || by === "captain");
-      if (holder === "captain" || !ownerReturn) this.requireClimb(existing.mate, existing.state === "held" ? existing.holder : existing.mate, holder, by);
+      if (holder !== "firstmate" && holder !== "captain") throw new Error("Only First Mate or the captain may hold a card.");
+      if (holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may ask the captain.");
+      if (existing.holder === "captain" && holder !== "captain" && by !== "captain") throw new Error("Waiting for the captain's decision.");
       if (existing.state !== "held" && holder !== existing.mate) throw new Error("Hold with the card's mate first.");
       if (opts?.cardUi && existing.state === "held" && existing.holder === "captain") this.addEntry(id, { by, kind: "status", text: `Superseded pending captain decision: ${existing.cardUi?.summary ?? existing.title}` });
       const clearApproval = this.mergeApproval(id) === 1;
@@ -671,22 +675,25 @@ export class CardStore {
     })();
   }
 
-  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
+  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly requireDecision?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
     return this.db.transaction(() => {
       const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
       if (approve && resumeWatch) throw Error("Cannot combine --approve and --resume-watch");
       const card = this.get(id);
       if (!card || card.state !== "held" || card.holder !== by || card.mate !== by) throw Error("Not the owning mate's hold");
       if (this.unmetNeeds(card.needs).length) throw new Error("Card still has unmet dependencies.");
-      const latest = latestWorkerReport(this.listEntries(id), card.epoch)?.report.status;
+      const entries = this.listEntries(id), latest = latestWorkerReport(entries, card.epoch);
       if (approve) {
-        if (latest !== "ready-to-merge" && latest !== "regressed") throw Error("Only a reviewed merge or revert may be approved");
+        if (latest?.report.status !== "ready-to-merge" && latest?.report.status !== "regressed") throw Error("Only a reviewed merge or revert may be approved");
+        if (opts?.requireDecision && !entries.slice(entries.indexOf(latest.entry) + 1).some(entry => entry.by === "captain" && entry.kind === "decision")) {
+          throw Error("This project requires a captain decision on the reviewed PR. Use fleet card ask first.");
+        }
         this.patchCard(id, { merge_approval: 1 });
       } else if (this.mergeApproval(id) === 1) {
         this.patchCard(id, { merge_approval: -1 });
       }
       if (resumeWatch) {
-        if (!card.watch || card.watch.reason !== "timeout" || card.watch.endsAt !== null || latest !== "blocked") {
+        if (!card.watch || card.watch.reason !== "timeout" || card.watch.endsAt !== null || latest?.report.status !== "blocked") {
           throw Error("Only a timeout-blocked deployment watch may use --resume-watch");
         }
         const watch: DeployWatch = { ...card.watch, live: null, endsAt: null, reason: "pending", timeoutAt: Date.now() + card.watch.config.timeoutMinutes * 60_000, evidence: "" };
@@ -721,7 +728,7 @@ export class CardStore {
     })();
   }
 
-  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { synthetic?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string } }): { readonly card: Card; readonly unlocked: readonly Card[]; readonly startedDeployWatch: boolean } | null {
+  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { synthetic?: boolean; requireApproval?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string } }): { readonly card: Card; readonly unlocked: readonly Card[]; readonly startedDeployWatch: boolean } | null {
     return this.db.transaction(() => {
       const live = this.get(id);
       if (!live || live.state !== "running" || live.epoch !== epoch) return null;
@@ -730,7 +737,7 @@ export class CardStore {
       let startedDeployWatch = false;
       const approval = this.mergeApproval(id);
       if (input.status === "ready-to-merge" && approval !== null) patch.merge_approval = -1;
-      if (input.status === "merged" && approval !== null && (opts?.deploy || approval !== 0 || live.watch)) {
+      if (input.status === "merged" && (opts?.requireApproval || (approval !== null && (opts?.deploy || approval !== 0 || live.watch)))) {
         if (approval !== 1 || !input.commit) throw Error("Report the full merge commit after an explicit mate approval");
         patch.merge_approval = -1;
         const config = opts?.deploy ?? live.watch?.config;

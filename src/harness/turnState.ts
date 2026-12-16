@@ -100,34 +100,33 @@ export class ChatTurnActivity {
 export const WAKE_COALESCE_MS = 3_000;
 
 export class MateTurns {
-  private readonly tails = new Map<string, Promise<void>>();
-  private readonly scheduled = new Set<string>();
-  private readonly retryAfter = new Map<string, number>();
-  private readonly lastWakeAt = new Map<string, number>();
+  private tail?: Promise<void>;
+  private scheduled = false;
+  private retryAfter = 0;
+  private lastWakeAt = 0;
   constructor(private readonly minWakeGapMs = DEFAULT_WAKE_GAP_MS, private readonly coalesceMs = WAKE_COALESCE_MS, private readonly shutdown?: AbortSignal) {}
-  async drain() { while (this.tails.size) await Promise.all(this.tails.values()); }
-  run<T>(mate: string, turn: () => Promise<T>): Promise<T> {
-    const result = (this.tails.get(mate) ?? Promise.resolve()).then(turn), tail = result.then(() => {}, () => {}).finally(() => { if (this.tails.get(mate) === tail) this.tails.delete(mate); });
-    this.tails.set(mate, tail); return result;
+  async drain() { while (this.tail) await this.tail; }
+  run<T>(turn: () => Promise<T>): Promise<T> {
+    const result = (this.tail ?? Promise.resolve()).then(turn);
+    const tail = result.then(() => {}, () => {}).finally(() => { if (this.tail === tail) this.tail = undefined; });
+    this.tail = tail;
+    return result;
   }
-  poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, batch: WakeBatch) => Promise<boolean>, onError: (mate: string, err: unknown) => void) {
+  poll(store: CardStore, deliver: (batch: WakeBatch) => Promise<boolean>, onError: (err: unknown) => void) {
     const now = Date.now();
-    for (const { mate, earliestAt, hasBatch } of store.pendingWakesByMate()) {
-      if (!mates.has(mate) || this.scheduled.has(mate) || (this.retryAfter.get(mate) ?? 0) > now) continue;
-      if (!hasBatch && now - earliestAt < this.coalesceMs) continue;
-      const last = this.lastWakeAt.get(mate); if (last !== undefined && now - last < this.minWakeGapMs) continue;
-      this.scheduled.add(mate);
-      void this.run(mate, async () => {
-        if (this.shutdown?.aborted) return;
-        const batch = store.dequeueWakes(mate);
-        if (!batch) return;
-        const delivered = await deliver(mate, batch);
-        if (this.shutdown?.aborted) return;
-        store.ackWakes(mate, batch.batchId, delivered ? batch.notes : [], this.minWakeGapMs);
-        if (delivered) this.lastWakeAt.set(mate, Date.now());
-        this.retryAfter.delete(mate);
-      }).catch((err: unknown) => { this.retryAfter.set(mate, Date.now() + 60_000); onError(mate, err); }).finally(() => this.scheduled.delete(mate));
-    }
+    if (this.scheduled || this.retryAfter > now || now - this.lastWakeAt < this.minWakeGapMs) return;
+    const pending = store.pendingWake();
+    if (!pending || (!pending.hasBatch && now - pending.earliestAt < this.coalesceMs)) return;
+    this.scheduled = true;
+    void this.run(async () => {
+      if (this.shutdown?.aborted) return;
+      const batch = store.dequeueWakes("firstmate");
+      if (!batch) return;
+      const delivered = await deliver(batch);
+      if (this.shutdown?.aborted) return;
+      store.ackWakes("firstmate", batch.batchId, delivered ? batch.notes : [], this.minWakeGapMs);
+      if (delivered) this.lastWakeAt = Date.now();
+    }).catch((err: unknown) => { this.retryAfter = Date.now() + 60_000; onError(err); }).finally(() => { this.scheduled = false; });
   }
 }
 

@@ -17,7 +17,7 @@ export class EventBus {
 
 export interface StructuredAction {
   readonly kind: string; readonly text: string; readonly cardId?: string;
-  readonly settings?: "general" | "projects" | "machines" | "lanes" | "models";
+  readonly settings?: "general" | "projects" | "machines" | "models";
   readonly targetId?: string; readonly tone?: "neutral" | "error" | "quiet";
 }
 
