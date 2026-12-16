@@ -44,7 +44,7 @@ export function cleanupAttachments(now = Date.now(), root = attachmentRoot) {
 export async function attachmentRoute(req: Request, id?: string, root = attachmentRoot) {
   const site = req.headers.get('Sec-Fetch-Site');
   if (site && site !== 'same-origin' && site !== 'none') return new Response('Forbidden', {status:403});
-  if (req.method === 'GET' && id) {
+  if ((req.method === 'GET' || req.method === 'HEAD') && id) {
     try {
       const f = lookupAttachment(id, root);
       return new Response(Bun.file(f.path), { headers: { 'Content-Type': imagePreview(f.type) ? f.type : 'application/octet-stream', 'Content-Disposition': `${imagePreview(f.type) ? 'inline' : 'attachment'}; filename="${f.name}"`, 'Content-Security-Policy': "sandbox; default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' } });

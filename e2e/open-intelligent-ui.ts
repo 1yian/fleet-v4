@@ -72,7 +72,25 @@ try {
     try { await done.promise; } finally { clearTimeout(timeout); unsubscribe(); }
   };
   const token = runtime.getOperatorToken();
-  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
+  mkdirSync(join(runtime.configStore.attachmentsDir, "review"), { recursive: true });
+  const icon = Bun.file(join(import.meta.dirname, "../web/public/icon-512.png"));
+  await Bun.write(join(runtime.configStore.attachmentsDir, "review", "icon.png"), icon);
+  const buffer = Buffer.from(await icon.bytes());
+  const upload = await context.request.post(`${url}/api/attachments`, {
+    headers: { Origin: url }, multipart: { file: { name: "icon.png", mimeType: "image/png", buffer } },
+  });
+  assert.equal(upload.status(), 201);
+  const uploadId = (await upload.json()).id as string;
+  for (const path of ["review/icon.png", uploadId]) {
+    const endpoint = `${url}/api/attachments/${path}`;
+    const headers = { Referer: `${url}/` };
+    const head = await context.request.head(endpoint, { headers });
+    assert.equal(head.status(), 200);
+    assert.equal(head.headers()["content-type"], "image/png");
+    assert.equal(head.headers()["content-length"], String(icon.size));
+    assert.deepEqual(await (await context.request.get(endpoint, { headers })).body(), buffer);
+  }
+  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Row([Image("/api/attachments/review/icon.png", "Fleet logo"), Markdown("Fleet logo details")]), Row([Image("/api/attachments/${uploadId}", "Uploaded logo"), Markdown("Uploaded logo details")]), Row([Image("${url}/api/attachments/review/icon.png", "Absolute logo"), Image("${url}/api/attachments/review/icon.png?probe", "Uncached absolute logo")]), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
   const sourcePath = join(home, "release.oui");
   writeFileSync(sourcePath, cardProgram);
   runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
@@ -80,7 +98,6 @@ try {
   assert.equal(emitted.exitCode, 0, emitted.stdout);
   const card = runtime.cards.listInbox("active").find((c) => c.title === "Release decision");
   assert(card, emitted.stdout); cardId = card.id;
-  mkdirSync(join(runtime.configStore.attachmentsDir, "review"), { recursive: true });
   await Bun.write(join(runtime.configStore.attachmentsDir, "review", "sample.webm"), Bun.file(join(import.meta.dirname, "fixtures", "sample-clip.webm")));
   runtime.getChatHistory("firstmate").push({ id: "legacy-plain", mateId: "firstmate", role: "assistant", ts: Date.now() - 1000, text: "Historical **Markdown** message." });
   await page.goto(url);
@@ -121,9 +138,29 @@ try {
     assert.equal((await runtime.executeAxi(worker, args)).exitCode, 2, `Worker should reject ${args[0]} visual authoring`);
   }
 
+  const imageRequest = (path: string) => page.waitForRequest((request) => request.resourceType() === "image" && request.url() === `${url}/api/attachments/${path}`);
+  const requests = Promise.all([imageRequest("review/icon.png"), imageRequest(uploadId), imageRequest("review/icon.png?probe")]);
   await send("Show the release review");
   const review = page.getByRole("article", { name: "Release decision" });
   await review.getByText("Release preview", { exact: true }).waitFor();
+  const logo = review.getByRole("img", { name: "Fleet logo" });
+  const uploaded = review.getByRole("img", { name: "Uploaded logo" });
+  for (const image of [logo, uploaded]) {
+    await image.waitFor();
+    await image.scrollIntoViewIfNeeded();
+    assert.equal(await image.evaluate(async (img: HTMLImageElement) => { await img.decode(); return img.naturalWidth; }), 512);
+  }
+  for (const image of [logo, uploaded]) {
+    const photo = await image.evaluate((img) => { const root = img.parentElement!, box = root.getBoundingClientRect(); return { width: box.width, height: box.height, top: box.top, textTop: root.nextElementSibling!.getBoundingClientRect().top }; });
+    assert(photo.width >= 120 && photo.width <= 200, "An attachment image in a media row keeps the library's 120-200px width");
+    assert(Math.abs(photo.width / photo.height - 4 / 3) < 0.02, "An attachment image in a media row keeps the library's 4:3 ratio");
+    assert(Math.abs(photo.textTop - photo.top) < 2, "Media row text starts at the image's top edge");
+  }
+  const absolute = review.getByRole("img", { name: "Absolute logo", exact: true });
+  await absolute.scrollIntoViewIfNeeded();
+  assert.equal(await absolute.evaluate((img: HTMLImageElement) => img.referrerPolicy), "no-referrer");
+  const referers = await Promise.all((await requests).map((request) => request.headerValue("referer")));
+  assert.deepEqual(referers, [`${url}/`, `${url}/`, null], "Only relative attachments send the Fleet referrer");
   const video = review.locator("video");
   await video.evaluate(async (el: HTMLVideoElement) => { el.muted = true; await el.play(); });
   await page.waitForFunction(() => ((document.querySelector("article video") as HTMLVideoElement | null)?.currentTime ?? 0) > 0);
@@ -136,8 +173,12 @@ try {
       await page.evaluate((theme) => localStorage.setItem("fleet-theme", theme), theme);
       await page.reload();
       await review.getByText("Release preview", { exact: true }).waitFor();
-      await review.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      for (const image of [logo, uploaded]) await image.evaluate((img: HTMLImageElement) => img.decode());
       await page.waitForFunction(() => (document.querySelector("article video") as HTMLVideoElement | null)?.readyState === 4);
+      await page.mouse.move(width / 2, 500);
+      await page.mouse.wheel(0, -500);
+      await logo.hover();
+      await logo.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
       await page.screenshot({ path: join(shots, `openui-${theme}-${width}.png`), animations: "disabled" });
       assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
       if (width === 390) {
@@ -315,7 +356,7 @@ try {
   const fromBare = await runtime.executeAxi(token, ["card", "create", "--title", "Extensionless program", "--ask", "--file", bare]);
   assert.equal(fromBare.exitCode, 0, "A readable program file is validated by content, not by its suffix");
   assert.deepEqual(errors, []);
-  console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, video, diff, annotations and the same card across all three surfaces.");
+  console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, attachment images, video, diff, annotations and the same card across all three surfaces.");
 } catch (error) {
   console.error(error);
   throw error;
