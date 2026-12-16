@@ -320,8 +320,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const { id, name, notes, newSecret } = parsed.data;
       const linked = [...(runtime.configStore.get().sources.find((s) => s.id === id)?.secrets ?? [])];
       if (newSecret) {
-        if (runtime.secretStore.hasSource(newSecret.name)) return json({ error: "That source secret already exists. Choose a different name." }, 409);
-        runtime.secretStore.setSource(newSecret.name, newSecret.value);
+        if (runtime.configStore.get().sources.some((s) => s.secrets.includes(newSecret.name))) return json({ error: "That source secret already exists. Choose a different name." }, 409);
+        try { runtime.secretStore.setSource(newSecret.name, newSecret.value); }
+        catch (err) { return json({ error: err instanceof Error ? err.message : String(err) }, 400); }
         linked.push(newSecret.name);
       }
       let source;

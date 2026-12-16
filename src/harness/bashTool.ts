@@ -50,6 +50,7 @@ export interface BashExecutionContext {
   readonly sshHost?: HostConfig;
   readonly remainingLeaseMs?: number;
   readonly onProgress?: () => void;
+  readonly secrets?: Record<string, string>;
 }
 
 const NON_INTERACTIVE_ENV_DEFAULTS: Readonly<Record<string, string>> = {
@@ -220,9 +221,11 @@ class ShellJob {
   private spillLines = 0;
   private readonly exit = Promise.withResolvers<void>();
   onProgress?: () => void;
+  readonly secrets: Record<string, string>;
 
   constructor(readonly id: string, command: string, ctx: BashExecutionContext, hardTimeoutSeconds: number) {
     const { sshHost, cwd } = ctx;
+    this.secrets = ctx.secrets ?? {};
     this.isRemote = Boolean(sshHost?.sshTarget);
     this.hardDeadlineAt = this.startedAt + Math.round(hardTimeoutSeconds * 1000);
     this.onProgress = ctx.onProgress;
@@ -557,6 +560,7 @@ function shellResult(job: ShellJob, api: ToolExecutionApi, reason: BashYieldReas
 export function createFleetBashTool(opts: {
   readonly jobs: ShellJobManager;
   readonly resolveContext: (convId: string, api: ToolExecutionApi) => BashExecutionContext;
+  readonly holdSecrets?: (callId: string, secrets: Record<string, string>) => void;
   readonly policy?: Partial<BashPolicyConfig>;
 }): ToolRegistration<typeof bashSchema> {
   const cfg: BashPolicyConfig = { ...DEFAULT_BASH_POLICY, ...opts.policy };
@@ -597,6 +601,7 @@ export function createFleetBashTool(opts: {
         job = opts.jobs.start(convId, command, execCtx, plan.hardTimeoutSeconds);
       }
 
+      opts.holdSecrets?.(api.callId, job.secrets);
       const result = await job.waitForSlice(jobId ? { ...plan, idleYieldSeconds: null } : plan, api, context.abortSignal);
       if (result === "aborted" || result === "settled") opts.jobs.delete(convId, job.id);
       if (result === "aborted") {

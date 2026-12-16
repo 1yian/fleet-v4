@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { chromium } from "playwright";
@@ -7,6 +7,7 @@ import { findChromeBinary } from "./cdp.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { HostConfigSchema } from "../src/config/schema.ts";
 import { ConfigStore } from "../src/config/store.ts";
+import { ShellJobManager } from "../src/harness/bashTool.ts";
 import { runOnHost } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
@@ -18,20 +19,22 @@ mkdirSync("artifacts", { recursive: true });
 const git = createGitFixture(resolve("artifacts")), home = join(git.root, "fleet"), bin = join(git.root, "bin");
 installReviewFixture(bin);
 const sshLog = join(git.root, "ssh-argv.log");
-writeFileSync(join(bin, "ssh"), `#!/bin/sh\nfor a; do last="$a"; done\nprintf '%s\\n' "$@" >> ${JSON.stringify(sshLog)}\nexec /bin/sh -c "$last"\n`);
+writeFileSync(join(bin, "ssh"), `#!/bin/sh\nfor a; do last="$a"; done\nprintf '%s\\n' "$@" >> ${JSON.stringify(sshLog)}\n[ -z "$FAKE_SSH_BREAK_BASE64" ] || last=$(printf %s "$last" | sed 's/base64 -d/false/')\nexec /bin/sh -c "$last"\n`);
 chmodSync(join(bin, "ssh"), 0o755);
 Object.assign(process.env, { HOME: git.root, REVIEW_HOME: git.root, PATH: `${bin}:${process.env.PATH}` });
 new ConfigStore(home).update({ piAuthPath: join(home, "auth.json"), piTiersPath: join(home, "tiers.json") });
 const value = crypto.randomUUID() + "1234", notes = "Read my personal inbox with mailctl.\nAsk before sending a reply.";
 const observations = new Map<string, { prompt: string; output: string }>();
 const projectOnly = crypto.randomUUID().slice(0, 12);
+const liveReady = join(git.root, "live-ready"), liveGo = join(git.root, "live-go");
 const runtime = await createFleetInstance({
   fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 600_000,
   beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
     scenario(text, round, { systemText, lastToolResult }) {
       const role = systemText.includes("Proactive Dreamer") ? "dreamer" : text.match(/SOURCE_CHECK_(\w+)/u)?.[1];
       if (!role || !systemText.includes("<role>")) return;
-      if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `${role === "chat" ? "" : "seq 1 3000; "}echo "lengths=\${#MAIL_KEY},\${#BOOK_KEY},\${#PROJ_ONLY}"; echo "$MAIL_KEY Continue?"` })], { stopReason: "toolUse" });
+      const command = role === "live" ? `touch ${liveReady}; while [ ! -e ${liveGo} ]; do sleep 0.1; done; echo "$MAIL_KEY after"` : `${role === "chat" ? "" : "seq 1 3000; "}echo "lengths=\${#MAIL_KEY},\${#BOOK_KEY},\${#PROJ_ONLY},\${#ORPHAN_KEY}"; echo "$MAIL_KEY Continue?"`;
+      if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" });
       if (round === 1) observations.set(role, { prompt: systemText, output: lastToolResult });
       if (role === "worker" && round === 1) return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Source check complete"' })], { stopReason: "toolUse" });
       return fauxAssistantMessage("Checked sources.");
@@ -72,6 +75,7 @@ try {
   const repo = join(git.root, "demo");
   mkdirSync(repo); git.init(repo); git.git(repo, "commit", "--allow-empty", "-m", "init");
   await runtime.addOrCloneRepo({ id: "demo", name: "Demo", source: repo, useDirectPath: true });
+  runtime.secretStore.setSource("ORPHAN_KEY", crypto.randomUUID());
   const card = runtime.cards.create({ title: "Source check", body: "SOURCE_CHECK_worker", mate: "firstmate", project: "demo", state: "queued" });
   await runtime.runWorkerCard(runtime.cards.claimCard(card.id)!);
   for (const role of ["firstmate", "dreamer", "worker"]) {
@@ -80,7 +84,7 @@ try {
     const section = seen.prompt.split("<sources>")[1]?.split("</sources>")[0];
     assert(section?.includes("Personal mail") && section.includes("MAIL_KEY") && section.includes("Ask before sending a reply."));
     assert(!seen.prompt.includes(value) && !seen.output.includes(value));
-    assert(seen.output.includes(role === "worker" ? "lengths=40,20,0" : "lengths=40,36,0"), `${role} bash precedence and project scope`);
+    assert(seen.output.includes(role === "worker" ? "lengths=40,20,0,0" : "lengths=40,36,0,0"), `${role} bash precedence, project scope and unlinked credentials`);
     const spill = seen.output.match(/\/\S*fleet-bash-[0-9a-f-]+\.log/u)?.[0];
     assert(spill && existsSync(spill), `${role} output spill path`);
     assert.equal(statSync(spill).mode & 0o077, 0, `${role} spill is private`);
@@ -93,23 +97,66 @@ try {
   assert(JSON.stringify(await request("chats/firstmate")).includes("[REDACTED:MAIL_KEY]"));
   await request("bootstrap");
   for (const file of readdirSync(join(home, "harness"))) if (file.startsWith("durable.db")) assert(!readFileSync(join(home, "harness", file)).includes(value), `Unmasked tool output in ${file}`);
+  runtime.secretStore.deleteSource("ORPHAN_KEY");
+  const live = runtime.sendChatMessage("firstmate", "SOURCE_CHECK_live");
+  for (let i = 0; !existsSync(liveReady); i++) { assert(i < 200, "live job never started"); await Bun.sleep(50); }
   await request("sources/personal-mail", undefined, "DELETE");
+  assert.equal(runtime.scrubber.scrubText(value), "[REDACTED:MAIL_KEY]", "running job keeps its credential redacted after deletion");
+  writeFileSync(liveGo, "");
+  await live;
+  assert(observations.get("live")!.output.includes("[REDACTED:MAIL_KEY] after") && !observations.get("live")!.output.includes(value));
+  assert.equal(runtime.scrubber.scrubText(value), value, "redaction ends with the running job");
   assert(!readFileSync(join(runtime.secretStore.secretsDir, "sources.json"), "utf8").includes(value));
   assert(!readFileSync(runtime.secretStore.vaultPath, "utf8").includes(value));
-  assert.equal(runtime.scrubber.scrubText(`${value} Continue?`), "[REDACTED:MAIL_KEY] Continue?");
+  const lone = await fetch(`${base}/api/sources`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Broken", newSecret: { name: "BROKEN_KEY", value: "abc\uD800def" } }) });
+  assert.equal(lone.status, 400);
+  assert.deepEqual((await request("bootstrap")).config.sources.map((s: { name: string }) => s.name), ["Reading list"]);
+  assert.equal(runtime.scrubber.scrubText("plain text"), "plain text");
   await request("sources/reading-list/secrets/BOOK_KEY", undefined, "DELETE");
   assert.deepEqual((await request("sources")).sources, [{ id: "reading-list", name: "Reading list", notes: "", secrets: [] }]);
   await request("sources/reading-list", undefined, "DELETE");
   assert.deepEqual((await request("bootstrap")).sourceSecrets, []);
   await runtime.sendChatMessage("firstmate", "SOURCE_CHECK_gone");
-  assert(observations.get("gone")!.output.includes("lengths=0,0,0"), "deleted source secrets leave new shells");
+  assert(observations.get("gone")!.output.includes("lengths=0,0,0,0"), "deleted source secrets leave new shells");
   assert(!observations.get("gone")!.output.includes(value));
   const remote = HostConfigSchema.parse({ id: "remote", label: "Remote", sshTarget: "fake-host" });
-  const awkward = `${value} with 'quote' and $dollar\nsecond line`;
-  const viaSsh = await runOnHost(remote, 'printf %s "$MAIL_KEY"; cat', { cwd: git.root, env: { MAIL_KEY: awkward }, stdin: new Blob(["piped input"]) });
-  assert.equal(viaSsh.stdout, `${awkward}piped input`);
-  assert(!readFileSync(sshLog, "utf8").includes(value), "SSH argv carries no secret values");
-  console.log("PASS: slug collision, persisted config, per-source secrets, project scope isolation, private spill, SSH env off argv, redaction after removal, write-only API and transcript.");
+  const psFile = join(git.root, "remote-ps.log"), ranFile = join(git.root, "remote-ran");
+  const probe = `printf %s "$MAIL_KEY|$_fleet_env|$FLEET_ENV_B64"; cat; ps -ww -eo args= > ${psFile}`;
+  const sshVia = async (kind: "host" | "bash", secret: string, command = probe) => {
+    writeFileSync(sshLog, ""); rmSync(psFile, { force: true });
+    const env = { MAIL_KEY: secret, _fleet_env: "scratch-ok", FLEET_ENV_B64: "legacy-ok" };
+    let out: string, ok: boolean;
+    if (kind === "host") {
+      const result = await runOnHost(remote, command, { cwd: git.root, env, stdin: new Blob(["piped input"]) });
+      out = result.stdout; ok = result.ok;
+    } else {
+      const job = new ShellJobManager().start(`ssh-${secret}`, command, { cwd: git.root, env, sshHost: remote }, 20);
+      await job.waitForSlice({ waitSliceSeconds: 20, waitSliceReason: "wait_slice", idleYieldSeconds: null } as never, { output() {} } as never);
+      out = job.recentOutput; ok = job.exitCode === 0;
+    }
+    return { out, ok, argv: readFileSync(sshLog, "utf8"), ps: existsSync(psFile) ? readFileSync(psFile, "utf8") : "" };
+  };
+  const secretA = `${crypto.randomUUID()}-alpha`, secretB = `${crypto.randomUUID()}-bravo`;
+  for (const kind of ["host", "bash"] as const) {
+    const [first, second] = [await sshVia(kind, secretA), await sshVia(kind, secretB)];
+    const piped = kind === "host" ? "piped input" : "";
+    assert.equal(first.out.split("\n")[0], `${secretA}|scratch-ok|legacy-ok${piped}`, `${kind} SSH env arrives intact`);
+    assert.equal(second.out.split("\n")[0], `${secretB}|scratch-ok|legacy-ok${piped}`);
+    assert.equal(first.argv, second.argv, `${kind} SSH client argv does not depend on the secret`);
+    for (const [secret, seen] of [[secretA, first], [secretB, second]] as const) {
+      for (const needle of [secret, Buffer.from(secret).toString("base64"), Buffer.from(`export MAIL_KEY='${secret}'`).toString("base64").slice(0, 24)]) {
+        assert(!seen.argv.includes(needle) && !seen.ps.includes(needle), `${kind} SSH argv and remote process list omit secret-derived bytes`);
+      }
+    }
+    assert(first.ps.length > 0, `${kind} remote process list captured`);
+  }
+  process.env.FAKE_SSH_BREAK_BASE64 = "1";
+  for (const kind of ["host", "bash"] as const) {
+    const failed = await sshVia(kind, secretA, `touch ${ranFile}`);
+    assert(!failed.ok && !existsSync(ranFile), `${kind} SSH command does not run when credential setup fails`);
+  }
+  delete process.env.FAKE_SSH_BREAK_BASE64;
+  console.log("PASS: slug collision, persisted config, per-source secrets, project scope isolation, private spill, SSH env off argv, running-job redaction, unlinked credentials, write-only API and transcript.");
   const browser = await chromium.launch({ executablePath });
   try {
     const desktop = { width: 1440, height: 900 }, phone = { width: 390, height: 844 };

@@ -23,6 +23,7 @@ export function parseSecretHttpUrl(raw: string): string | null {
   }
 }
 
+const LONE_SURROGATE = /\p{Surrogate}/u;
 const own = <T>(record: Record<string, T>, key: string): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
 const put = <T>(record: Record<string, T>, key: string, value: T) => { Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true }); };
 
@@ -33,7 +34,7 @@ export class SecretStore {
   private readonly groqKeyPath: string;
   private vault: SecretVault = {};
   private sourceVault = new Map<string, SecretEntry>();
-  private readonly retired = new Map<string, string>();
+  private readonly leases = new Set<ReadonlyArray<{ readonly name: string; readonly value: string }>>();
   private groqKey: string | undefined;
   private revision = 0;
   private readonly epoch = crypto.randomUUID();
@@ -69,33 +70,32 @@ export class SecretStore {
     try { chmodSync(this.sourcesPath, 0o600); } catch {}
   }
 
-  private retire(name: string, value: string) { this.retired.set(value, name); }
+  lease(env: Record<string, string>): () => void {
+    const pairs = Object.entries(env).map(([name, value]) => ({ name, value }));
+    this.leases.add(pairs);
+    return () => { this.leases.delete(pairs); };
+  }
 
   setSource(name: string, value: string): SecretMeta {
     const cleanName = name.trim();
     if (!SECRET_NAME_RE.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
     if (value.trim().length < 6 || value.includes("\0")) throw new Error("Use at least 6 characters for a source secret so Fleet can redact it.");
-    const previous = this.sourceVault.get(cleanName), updatedAt = Date.now();
-    if (previous && previous.value !== value) this.retire(cleanName, previous.value);
+    if (LONE_SURROGATE.test(value)) throw new Error("Secret values must be valid Unicode text.");
+    const updatedAt = Date.now();
     this.sourceVault.set(cleanName, { value, updatedAt });
     this.persistSources();
     return { scope: "sources", name: cleanName, masked: maskSecret(value), updatedAt };
   }
 
-  hasSource = (name: string) => this.sourceVault.has(name);
-
   deleteSource(name: string): boolean {
-    const previous = this.sourceVault.get(name);
-    if (!previous) return false;
-    this.retire(name, previous.value);
-    this.sourceVault.delete(name);
+    if (!this.sourceVault.delete(name)) return false;
     this.persistSources();
     return true;
   }
 
   listSourceMeta = (): SecretMeta[] => [...this.sourceVault].map(([name, e]) => ({ scope: "sources", name, masked: maskSecret(e.value), updatedAt: e.updatedAt })).sort((a, b) => a.name.localeCompare(b.name));
 
-  getSourceEnv = (): Record<string, string> => Object.fromEntries([...this.sourceVault].map(([name, e]) => [name, e.value]));
+  getSourceEnv = (linked: readonly string[]): Record<string, string> => Object.fromEntries(linked.flatMap((name) => { const entry = this.sourceVault.get(name); return entry ? [[name, entry.value]] : []; }));
 
   setGroqKey(value: string | undefined) {
     if (value !== undefined && !isGroqKey(value)) throw Error("Enter a valid Groq API key beginning with gsk_.");
@@ -119,10 +119,9 @@ export class SecretStore {
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
     if (!SECRET_NAME_RE.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
+    if (LONE_SURROGATE.test(value)) throw new Error("Secret values must be valid Unicode text.");
     const updatedAt = Date.now();
     const bucket = own(this.vault, cleanScope) ?? {};
-    const previous = own(bucket, cleanName);
-    if (previous && previous.value !== value) this.retire(cleanName, previous.value);
     put(bucket, cleanName, { value, updatedAt });
     put(this.vault, cleanScope, bucket);
     this.persist();
@@ -137,7 +136,6 @@ export class SecretStore {
   delete(scope: string, name: string): boolean {
     const bucket = own(this.vault, scope);
     if (!bucket || !Object.hasOwn(bucket, name)) return false;
-    this.retire(name, bucket[name]!.value);
     delete bucket[name];
     this.persist();
     return true;
@@ -156,7 +154,7 @@ export class SecretStore {
   getAllRegisteredPairs = () => [
     ...Object.values(this.vault).flatMap((b) => Object.entries(b).filter(([, e]) => e.value.length >= 4).map(([name, e]) => ({ name, value: e.value }))),
     ...[...this.sourceVault].map(([name, e]) => ({ name, value: e.value })),
-    ...[...this.retired].filter(([value]) => value.length >= 4).map(([value, name]) => ({ name, value })),
+    ...[...this.leases].flat().filter(({ value }) => value.length >= 4),
     ...(this.groqKey ? [{ name: "GROQ_API_KEY", value: this.groqKey }] : []),
   ]
     .sort((a, b) => b.value.length - a.value.length);

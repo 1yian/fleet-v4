@@ -64,7 +64,9 @@ export function buildHostShellInvocation(host: HostConfig, command: string, opts
   if (host.sshTarget) {
     const envEntries = opts?.env ? Object.entries(opts.env).filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(k)) : [];
     const stdin = envEntries.length ? `${Buffer.from(envEntries.map(([k, v]) => `export ${k}=${shellQuote(v)}`).join("\n"), "utf8").toString("base64")}\n` : undefined;
-    const envLoad = stdin ? 'IFS= read -r FLEET_ENV_B64 && eval "$(printf %s "$FLEET_ENV_B64" | base64 -d)"; unset FLEET_ENV_B64; ' : "";
+    let scratch = "_fleet_env";
+    while (envEntries.some(([k]) => k === scratch)) scratch += "_";
+    const envLoad = stdin ? `IFS= read -r ${scratch} && ${scratch}=$(printf %s "$${scratch}" | base64 -d) && eval "$${scratch}" && unset ${scratch} || exit 125; ` : "";
     const cd = opts?.cwd ? `cd ${resolveRemotePathExpr(opts.cwd)} && ` : "";
     const fullCmd = cd ? `${cd}{ ${envLoad}${command}\n}` : `${envLoad}${command}`;
     return { argv: ["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -lc ${shellQuote(fullCmd)}`], cwd: undefined, env: process.env, stdin };
