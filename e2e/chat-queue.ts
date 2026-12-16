@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import type { ChatMessage } from "../src/harness/runtime.ts";
@@ -25,6 +25,9 @@ const pause = (gate: string) => fauxAssistantMessage([fauxToolCall("bash", { com
 const composer = 'main textarea[placeholder*="Message First Mate"]';
 const queuedNotes = ["Include the API status", "Include the iOS status", "Include the Android status"];
 const priorReply = "Initial status check complete.";
+const question = "How is the rollout going?", correction = "Focus on iOS", answer = "The iOS rollout is complete.";
+const progress = "Checking the rollout now.";
+let releaseCard: string;
 let failBatch = false;
 const waitForGate = (gate: string) => {
   const entered = Promise.withResolvers<void>();
@@ -39,9 +42,17 @@ const waitForGate = (gate: string) => {
 
 try {
   new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
-  const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], dreamEveryNTurns: 0,
+  const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], dreamEveryNTurns: 0, pollIntervalMs: 25, wakeCoalesceMs: 10, minWakeGapMs: 250,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
       scenario(text, round, { messages }) {
+        if (text.startsWith("Fleet inbox") && text.includes("Review delayed handoffs") && !round) return pause("handoffs");
+        if (text.startsWith("Fleet inbox") && text.includes("Review release checks")) {
+          if (!round) return pause("wake");
+          if (round === 1) return fauxAssistantMessage([fauxToolCall("bash", { command: `fleet card close ${releaseCard} --result 'Release verified'` })], { stopReason: "toolUse" });
+          return fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" });
+        }
+        if (text === question && !round) return fauxAssistantMessage([fauxText(progress), fauxToolCall("bash", { command: `curl -fsS ${gateServer.url.href}visible` })], { stopReason: "toolUse" });
+        if (text === correction) return fauxAssistantMessage(answer);
         if (text.startsWith("Check initial status for ")) {
           return round === 0 ? pause(text.slice("Check initial status for ".length)) : fauxAssistantMessage(priorReply);
         }
@@ -66,6 +77,59 @@ try {
       await page!.fill(composer, text);
       await page!.clickSelector('button[aria-label="Send message"]:not(:disabled)');
     };
+    await page.goto(url);
+    const wake = waitForGate("wake"), visible = waitForGate("visible");
+    releaseCard = runtime.cards.create({ mate: "firstmate", createdBy: "worker:release", title: "Review release checks", body: "Close after verification." }).id;
+    await wake.wait();
+    await send(question);
+    await page.waitForSelector("main small button");
+    const history = () => runtime.getChatHistory("firstmate");
+    assert.equal(history().find((m) => m.text === question)?.delivery, "followUp");
+    await page.waitForText("Queued · after this turn");
+    if (shots) await page.screenshot(join(shots, "background-queued.png"));
+    wake.release();
+    await visible.wait();
+    await page.waitForText(progress);
+    assert.equal(runtime.cards.get(releaseCard)?.result, "Release verified");
+    const quiet = history().find((m) => m.fleetWake?.status === "quiet");
+    assert.deepEqual(quiet?.tools?.map((tool) => tool.name), ["bash", "bash", "yield"]);
+    assert.equal(history().at(-1)?.delivery, undefined);
+    assert.equal(history().at(-1)?.text, question);
+    assert.deepEqual(runtime.getLiveStream("firstmate").activeTools.map((t) => t.name), ["bash"]);
+    await send(correction);
+    await page.waitForText("Steering · delivered at next step");
+    if (shots) await page.screenshot(join(shots, "visible-steer.png"));
+    visible.release();
+    await page.waitForText(answer);
+    await page.reload();
+    await page.waitForText(answer);
+    const timeline = await page.eval<string>("document.querySelector('main').innerText");
+    assert(timeline.includes(question) && timeline.indexOf(question) < timeline.indexOf(progress) && timeline.indexOf(progress) < timeline.indexOf(correction) && timeline.indexOf(correction) < timeline.indexOf(answer), timeline);
+    assert.doesNotMatch(JSON.stringify(history().slice(history().indexOf(quiet!) + 1)), /Release verified|\/wake\b|"yield"/u);
+    if (shots) await page.screenshot(join(shots, "visible-reply.png"));
+    console.log("PASS: Normal chat waits for a hidden card wake to finish, streams separately and accepts visible steers.");
+
+    const { cards } = runtime, handoffs = waitForGate("handoffs");
+    const hold = (title: string) => cards.create({ mate: "firstmate", createdBy: "worker:release", initiativeSource: "manual", title, body: "Review the release." }).id;
+    const untouched = hold("Pending rollout"), touched = hold("Reviewed rollout"), moved = hold("Needs approval"), snoozed = hold("Deferred rollout"), later = hold("Vendor check");
+    cards.enqueueSystemWake("firstmate", "release.review", "Review delayed handoffs", { cardId: untouched }, { terminal: true });
+    await handoffs.wait();
+    cards.addEntry(touched, { by: "firstmate", kind: "status", text: "Waiting on the vendor." });
+    cards.hold(moved, "captain", { by: "firstmate" });
+    cards.snooze(snoozed, Date.now() + 60_000);
+    handoffs.release();
+    const waitForRollouts = (count: number) => page!.waitFor(`(async () => (await (await fetch('/api/wakes')).json()).wakes.filter(w => w.notes.some(n => n.includes('Pending rollout'))).length >= ${count})()`, `rollout wake ${count}`, 5_000);
+    await waitForRollouts(2);
+    cards.addEntry(later, { by: "firstmate", kind: "status", text: "Vendor confirmed during backoff." });
+    await waitForRollouts(3);
+    const rolloutWakes = () => cards.listRecentWakes().reverse().filter((w) => w.notes.some((n) => n.includes("Pending rollout")));
+    const [initial, retry, last] = rolloutWakes();
+    const ids = (notes: readonly string[]) => notes.flatMap((n) => n.match(/c-\d+/gu) ?? []);
+    assert.deepEqual(ids(initial!.notes), [untouched, touched, moved, snoozed, later]);
+    assert.deepEqual(ids(retry!.notes), [untouched, later]);
+    assert.deepEqual(ids(last!.notes), [untouched]);
+    assert(retry!.deliveredAt - initial!.deliveredAt >= 250 && last!.deliveredAt - retry!.deliveredAt >= 1000, "Second retry backs off beyond the usual 250ms wake gap");
+
     for (const [viewport, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]] as const) {
       for (const mode of ["steer", "followUp"] as const) {
         const key = `${viewport}-${mode}`, busyName = `busy-${key}`;
@@ -140,6 +204,8 @@ try {
         assert.equal(turns() - before, mode === "steer" ? 1 : 2, `${busyName}: one turn counted per run`);
       }
     }
+    assert.equal(rolloutWakes().length, 3, "An untouched card stops after two retries");
+    console.log("PASS: Only the untouched held card wakes again, once per retry with bounded backoff.");
     assert.deepEqual(page.errors, []);
   } finally {
     for (const gate of gates.values()) gate.release.resolve();

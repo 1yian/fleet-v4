@@ -471,7 +471,7 @@ async function verifyJarvisCore() {
     await runtime["tick"]();
     await until(() => events.some((e) => e.type === "wake.screened_ignored"), "Jev wake screening ignore event");
     const staleCard = runtime.cards.create({ mate: "firstmate", title: "Forgotten held card", body: "Should be resurfaced by Jev stale sweep", state: "held", holder: "firstmate", createdBy: "captain" });
-    for (let b = runtime.cards.dequeueWakes("firstmate"); b; b = runtime.cards.dequeueWakes("firstmate")) runtime.cards.ackWakes("firstmate", b.batchId, b.notes);
+    for (let b = runtime.cards.dequeueWakes("firstmate"); b; b = runtime.cards.dequeueWakes("firstmate")) runtime.cards.ackWakes("firstmate", b.batchId);
     await Bun.sleep(20);
     const resurfaced = await runtime.sweepStaleHeldCards(5);
     const resurfacedBatch = runtime.cards.dequeueWakes("firstmate");
@@ -479,6 +479,20 @@ async function verifyJarvisCore() {
     assert((await runtime.sweepStaleHeldCards(5)) === 0, "Pending stale wake should not double-enqueue");
     if (resurfacedBatch) runtime.cards.ackWakes("firstmate", resurfacedBatch.batchId, resurfacedBatch.notes);
     runtime.cards.cancelCard(staleCard.id, "Cleanup", "captain");
+
+    const quietCard = runtime.cards.create({ mate: "firstmate", title: "Quiet progress source", body: "Emits routine progress notes", createdBy: "captain" });
+    for (let b = runtime.cards.dequeueWakes("firstmate"); b; b = runtime.cards.dequeueWakes("firstmate")) runtime.cards.ackWakes("firstmate", b.batchId);
+    const quietNotes = Array.from({ length: 22 }, (_, i) => `Quiet progress ${String(i).padStart(2, "0")}`);
+    for (const note of quietNotes) runtime.cards.addEntry(quietCard.id, { by: "worker", kind: "status", text: note }, { mate: "firstmate", note, quiet: true });
+    runtime.cards.enqueueSystemWake("firstmate", "routine.trigger", "Ordinary trigger behind quiet progress", {}, { terminal: true });
+    const mixedBatch = runtime.cards.dequeueWakes("firstmate");
+    assert(JSON.stringify(mixedBatch?.notes) === JSON.stringify([...quietNotes.slice(0, 19), "Ordinary trigger behind quiet progress"]), `A quiet prefix must not block the oldest ordinary wake, and notes stay in sequence order: ${JSON.stringify(mixedBatch?.notes)}`);
+    runtime.cards.ackWakes("firstmate", mixedBatch!.batchId);
+    runtime.cards.enqueueSystemWake("firstmate", "routine.trigger.drain", "Drain trigger", {}, { terminal: true });
+    const drainBatch = runtime.cards.dequeueWakes("firstmate");
+    assert(JSON.stringify(drainBatch?.notes) === JSON.stringify([...quietNotes.slice(19), "Drain trigger"]), "Remaining quiet notes ride along with the next ordinary wake");
+    runtime.cards.ackWakes("firstmate", drainBatch!.batchId);
+    runtime.cards.cancelCard(quietCard.id, "Cleanup", "captain");
 
     const chipRes = await runtime.executeAxi(opTok, ["card", "create", "--dispatch", "--title", "Chip proof", "--body", "Verify structured action"]);
     assert(chipRes.exitCode === 0 && chipRes.action?.kind === "dispatch" && Boolean(chipRes.action.cardId), `Expected structured action chip: ${JSON.stringify(chipRes.action)}`);

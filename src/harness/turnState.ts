@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, type Conversation, type ConversationView, type EntryId, type EntryRecord, type LiveState } from "@earendil-works/pi-durable";
-import type { CardStore } from "../board/store.ts";
+import { type CardStore, DEFAULT_WAKE_GAP_MS, type WakeBatch } from "../board/store.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -104,13 +104,13 @@ export class MateTurns {
   private readonly scheduled = new Set<string>();
   private readonly retryAfter = new Map<string, number>();
   private readonly lastWakeAt = new Map<string, number>();
-  constructor(private readonly minWakeGapMs = 15_000, private readonly coalesceMs = WAKE_COALESCE_MS) {}
+  constructor(private readonly minWakeGapMs = DEFAULT_WAKE_GAP_MS, private readonly coalesceMs = WAKE_COALESCE_MS, private readonly shutdown?: AbortSignal) {}
   async drain() { while (this.tails.size) await Promise.all(this.tails.values()); }
   run<T>(mate: string, turn: () => Promise<T>): Promise<T> {
     const result = (this.tails.get(mate) ?? Promise.resolve()).then(turn), tail = result.then(() => {}, () => {}).finally(() => { if (this.tails.get(mate) === tail) this.tails.delete(mate); });
     this.tails.set(mate, tail); return result;
   }
-  poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, batch: { readonly batchId: number; readonly notes: readonly string[]; readonly terminal: boolean }) => Promise<boolean>, onError: (mate: string, err: unknown) => void) {
+  poll(store: CardStore, mates: ReadonlySet<string>, deliver: (mate: string, batch: WakeBatch) => Promise<boolean>, onError: (mate: string, err: unknown) => void) {
     const now = Date.now();
     for (const { mate, earliestAt, hasBatch } of store.pendingWakesByMate()) {
       if (!mates.has(mate) || this.scheduled.has(mate) || (this.retryAfter.get(mate) ?? 0) > now) continue;
@@ -118,10 +118,12 @@ export class MateTurns {
       const last = this.lastWakeAt.get(mate); if (last !== undefined && now - last < this.minWakeGapMs) continue;
       this.scheduled.add(mate);
       void this.run(mate, async () => {
+        if (this.shutdown?.aborted) return;
         const batch = store.dequeueWakes(mate);
         if (!batch) return;
         const delivered = await deliver(mate, batch);
-        store.ackWakes(mate, batch.batchId, delivered ? batch.notes : []);
+        if (this.shutdown?.aborted) return;
+        store.ackWakes(mate, batch.batchId, delivered ? batch.notes : [], this.minWakeGapMs);
         if (delivered) this.lastWakeAt.set(mate, Date.now());
         this.retryAfter.delete(mate);
       }).catch((err: unknown) => { this.retryAfter.set(mate, Date.now() + 60_000); onError(mate, err); }).finally(() => this.scheduled.delete(mate));
