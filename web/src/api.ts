@@ -1,4 +1,4 @@
-import type { BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LaneConfig, LiveStreamState, MemoryScope, RepoConfig, SecretMeta } from "./types.ts";
+import type { BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LaneConfig, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SourceConfig } from "./types.ts";
 
 class HttpError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -95,6 +95,8 @@ export const api = {
   cloneRepo: (repoId: string) => send<{ repo: RepoConfig; freshlyCloned: boolean }>("POST", `/api/repos/${enc(repoId)}/clone`),
   deleteRepo: (repoId: string) => send<{ ok: boolean }>("DELETE", `/api/repos/${enc(repoId)}`),
   testRepoStartup: (repoId: string) => send<{ result: { ok: boolean; exitCode: number; durationMs: number; scrubbedOutput: string; redactionCount: number } }>("POST", `/api/repos/${enc(repoId)}/test-startup`),
+  saveSource: (source: { id?: string; name: string; notes: string; newSecret?: { name: string; value: string } }) => send<{ source: SourceConfig }>("POST", "/api/sources", source),
+  deleteSource: (id: string) => send<{ ok: boolean }>("DELETE", `/api/sources/${enc(id)}`),
   setSecret: (scope: string, name: string, value: string) => send<{ secret: SecretMeta }>("POST", "/api/secrets", { scope, name, value }),
   saveCardSecret: (cardId: string, promptId: string, scope: string, name: string, value: string) => send<{ secret: SecretMeta }>("POST", `/api/cards/${enc(cardId)}/secrets/${enc(scope)}/${enc(name)}`, { promptId, value }),
   cardSecretLink: (cardId: string, promptId: string, scope: string, name: string) => `/api/cards/${enc(cardId)}/secrets/${enc(scope)}/${enc(name)}/open-link?prompt=${enc(promptId)}`,

@@ -1,7 +1,7 @@
 export type {
   VisualAnnotation, Card, CardState, CardUiPayload, Entry as EntryRecord, FleetPulse, InboxRowIcon, Initiative, LiveBusEvent, StructuredAction,
 } from "../../src/board/types.ts";
-export type { FleetConfig, HostConfig, LaneConfig, RepoConfig } from "../../src/config/schema.ts";
+export type { FleetConfig, HostConfig, LaneConfig, RepoConfig, SourceConfig } from "../../src/config/schema.ts";
 export type { DecisionStats } from "../../src/decisions/decide.ts";
 export type { ChatMessage, ChatToolTrace, LiveStreamState } from "../../src/harness/runtime.ts";
 export type { ChatTurnBlock } from "../../src/harness/turnState.ts";

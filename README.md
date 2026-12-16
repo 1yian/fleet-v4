@@ -31,6 +31,10 @@ bun run src/cli.ts lock --slots 2 -- <heavy command>
 
 Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `lane`, and `worker`. The bundled `principles` skill is available to mates and workers, who can read it via `fleet skill principles [file]`. SSH hosts use rsync to make the bundled files available to remote worker tools.
 
+## Personal sources
+
+In **Settings > Sources**, give a source a name and describe the account, CLI command, browser site, or any limits in your own words. Use **Add secret** for write-only values, not the notes field. Fleet shares the notes and linked secret names with all agents. Values are available as `$ENV_VAR` in bash. For Workers, project secrets override source secrets, which override global secrets.
+
 ## Captain decisions
 
 Decision answers are saved on the card and sent to First Mate. If chat storage or model access is unavailable when Fleet accepts an answer, restore access and restart Fleet to resume delivery. Fleet retries a rejected provider request only when the durable record shows it was not processed.

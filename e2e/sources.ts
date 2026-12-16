@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { chromium } from "playwright";
+import { findChromeBinary } from "./cdp.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
@@ -9,6 +11,7 @@ import { createGitFixture } from "../test-support/gitFixture.ts";
 import { installReviewFixture } from "../test-support/reviewFixture.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
+const executablePath = findChromeBinary();
 mkdirSync("artifacts", { recursive: true });
 const git = createGitFixture(resolve("artifacts")), home = join(git.root, "fleet"), bin = join(git.root, "bin");
 installReviewFixture(bin);
@@ -80,6 +83,68 @@ try {
   assert.deepEqual((await request("sources")).sources, [{ id: "reading-list", name: "Reading list", notes: "", secrets: [] }]);
   await request("sources/reading-list", undefined, "DELETE");
   console.log("PASS: slug collision, persisted config, shared secret retention, secret and source cleanup, write-only API and transcript.");
+  const browser = await chromium.launch({ executablePath });
+  try {
+    const desktop = { width: 1440, height: 900 }, phone = { width: 390, height: 844 };
+    const page = await browser.newPage({ viewport: desktop, reducedMotion: "reduce" });
+    page.setDefaultTimeout(10_000);
+    page.on("dialog", (dialog) => dialog.accept());
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const open = async () => { await page.goto(base); await button("Settings").click(); await button("Sources").click(); };
+    const capture = async (state: string) => {
+      await page.mouse.move(1, 1);
+      for (const viewport of [phone, desktop]) {
+        await page.setViewportSize(viewport);
+        assert(await page.locator("section").evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+        if (!process.argv.includes("--shots")) continue;
+        for (const theme of ["light", "dark"]) {
+          if (viewport === phone) await button("Open navigation").click();
+          await page.getByTitle(`Switch to ${theme} mode`).filter({ visible: true }).click();
+          if (viewport === phone) await button("Close navigation").click();
+          await page.mouse.move(1, 1);
+          await page.screenshot({ path: `artifacts/sources/${state}-${viewport.width}-${theme}.png`, animations: "disabled" });
+        }
+      }
+    };
+    await open();
+    await page.getByText("No sources yet").waitFor();
+    await capture("empty");
+    await button("Add source").click();
+    await page.getByLabel("Name", { exact: true }).fill("Mail");
+    await page.getByLabel("Notes").fill("Check my inbox.");
+    await button("Save").click();
+    await button("Edit Mail").click();
+    await page.getByLabel("Name", { exact: true }).fill("Personal mail");
+    await page.getByLabel("Notes").fill(notes);
+    await button("Add secret").click();
+    await page.getByLabel("Secret name").fill("MAIL_KEY");
+    await capture("new-secret");
+    await page.locator('input[type="password"]').fill(value);
+    const response = page.waitForResponse((r) => r.url().endsWith("/api/sources") && r.request().method() === "POST");
+    await button("Save").click();
+    assert(!(await (await response).text()).includes(value));
+    await page.getByText("••••1234").waitFor();
+    await button("Add source").click();
+    await page.getByLabel("Name", { exact: true }).fill("Household calendar");
+    await page.getByLabel("Notes").fill("Open the calendar in the browser. Check for conflicts before booking anything.");
+    await button("Save").click();
+    await button("Edit Household calendar").waitFor();
+    await open();
+    await page.getByText("••••1234").waitFor();
+    assert(!(await page.content()).includes(value));
+    await capture("populated");
+    await button("Edit Personal mail").click();
+    assert.equal(await page.getByLabel("Notes").inputValue(), notes);
+    await capture("editing");
+    await button("Delete secret MAIL_KEY").click();
+    await page.getByText("••••1234").waitFor({ state: "detached" });
+    assert.equal((await request("secrets?scope=sources")).secrets.length, 0);
+    await button("Delete source").click();
+    await button("Edit Household calendar").click();
+    await button("Delete source").click();
+    await page.getByText("No sources yet").waitFor();
+    console.log("PASS: Settings > Sources create, edit, masked secret, reload, delete secret and sources on an ephemeral Fleet server.");
+  } finally { await browser.close(); }
 } finally {
   await server.stop(true);
   await runtime.stop(); runtime.cards.close(); git.close();
