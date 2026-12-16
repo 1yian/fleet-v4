@@ -183,12 +183,11 @@ export class CardStore {
         batchId = existing.batch;
         rows = this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND m.batch = ? ORDER BY m.seq`).all(mate, batchId) as WakeRow[];
       } else {
-        const queued = this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND m.batch IS NULL AND m.retry_at <= ? ORDER BY m.quiet, m.seq LIMIT ?`).all(mate, Date.now(), maxItems) as WakeRow[];
+        const queued = this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND m.batch IS NULL AND m.retry_at <= ? ORDER BY m.seq LIMIT ?`).all(mate, Date.now(), maxItems) as WakeRow[];
         const stale: number[] = [], keep: WakeRow[] = [];
         for (const r of queued) { if (this.prepareWake(mate, r)) keep.push(r); else stale.push(r.seq); }
         if (stale.length) this.db.query(`DELETE FROM mate_inbox WHERE seq IN (${stale.map(() => "?").join(",")})`).run(...stale);
         if (!keep.some((r) => r.quiet === 0)) return null;
-        keep.sort((a, b) => a.seq - b.seq);
         batchId = keep[0]!.seq;
         const claim = this.db.query("UPDATE mate_inbox SET batch = ?, card_updated_at = ?, card_entries = ? WHERE seq = ?");
         for (const r of keep) claim.run(batchId, r.card_updated_at, r.card_entries, r.seq);

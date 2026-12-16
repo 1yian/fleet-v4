@@ -5,7 +5,7 @@ import { webkit } from "playwright";
 import { findChromeBinary } from "./cdp.ts";
 import { installReviewFixture } from "../test-support/reviewFixture.ts";
 
-const scripts = ["e2e/open-intelligent-ui.ts", "e2e/account-sign-in.ts", "e2e/pi-model-catalog.ts", "e2e/card-header.ts", "e2e/chat-header.ts", "e2e/chat-wakes.ts", "e2e/chat-scroll.ts", "e2e/chat-optimistic.ts", "e2e/card-replies.ts", "e2e/inbox-redesign.ts", "e2e/chat-steer.ts", "e2e/chat-queue.ts", "e2e/chat-send-restart.ts", "e2e/crewmate-lane-chat.ts", "e2e/voice-gestures.ts", "e2e/sidebar-dependencies.ts", "e2e/sidebar-lanes.ts", "e2e/sidebar-scroll.ts", "e2e/sidebar-toggle.ts", "e2e/inbox-routines.ts", "e2e/chat-timer.ts", "e2e/repeat-decisions.ts", "e2e/managed-upstream.ts", "e2e/review-install.ts"];
+const scripts = ["e2e/open-intelligent-ui.ts", "e2e/account-sign-in.ts", "e2e/pi-model-catalog.ts", "e2e/card-header.ts", "e2e/chat-header.ts", "e2e/chat-wakes.ts", "e2e/chat-scroll.ts", "e2e/chat-optimistic.ts", "e2e/card-replies.ts", "e2e/inbox-redesign.ts", "e2e/chat-steer.ts", "e2e/chat-queue.ts", "e2e/chat-wake-restart.ts", "e2e/chat-send-restart.ts", "e2e/crewmate-lane-chat.ts", "e2e/voice-gestures.ts", "e2e/sidebar-dependencies.ts", "e2e/sidebar-lanes.ts", "e2e/sidebar-scroll.ts", "e2e/sidebar-toggle.ts", "e2e/inbox-routines.ts", "e2e/chat-timer.ts", "e2e/repeat-decisions.ts", "e2e/managed-upstream.ts", "e2e/review-install.ts"];
 const args = process.argv.slice(2), live = args.includes("--live") || process.env["FLEET_E2E_LIVE"] === "1";
 const root = realpathSync(mkdtempSync(join(tmpdir(), "fleet-suite-"))), home = join(root, "home"), bin = join(root, "bin");
 mkdirSync(home); installReviewFixture(bin);

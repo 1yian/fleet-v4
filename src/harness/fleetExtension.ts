@@ -33,7 +33,7 @@ export class CaptainInbox {
   fail(error: unknown) { this.ready.reject(error); }
   stop = () => this.ready.promise.then((conv) => conv.abort(BACKGROUND_CONTEXT));
   submit(id: string, text: string, whenBusy: BusyMode) {
-    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content: text, requestId: id, whenBusy, entry: { kind: "fleet.captain", data: id } }, BACKGROUND_CONTEXT));
+    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content: text, requestId: id, whenBusy: this.hiddenWake ? "followUp" : whenBusy, entry: { kind: "fleet.captain", data: id } }, BACKGROUND_CONTEXT));
     this.pending.set(id, handle); this.arrivals.push({ id, handle }); return handle;
   }
   placed = (id: string) => this.pending.delete(id);
