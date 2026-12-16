@@ -255,14 +255,16 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
 
   const list = tab === "active" ? inbox : snoozed;
   const openId = reader?.id ?? null;
-  const ordered = reader ? [...reader.order.flatMap((id) => list.find((card) => card.id === id) ?? []), ...list.filter((card) => !reader.order.includes(card.id))] : [];
+  const admitted = reader ? list.filter((card) => !reader.order.includes(card.id)).map((card) => card.id) : [];
+  const ordered = reader ? [...reader.order, ...admitted].flatMap((id) => list.find((card) => card.id === id) ?? []) : [];
   const index = ordered.findIndex((card) => card.id === openId), openCard = ordered[index];
   useEffect(() => {
     if (openId && !openCard) setReader(null);
+    else if (admitted.length) setReader((current) => current && { ...current, order: [...current.order, ...admitted.filter((id) => !current.order.includes(id))] });
     if (openPopover && (collapsed || !list.some((c) => c.id === openPopover.cardId && promptKey(c) === openPopover.promptKey))) {
       setOpenPopover(null);
     }
-  }, [list, openId, openCard, collapsed, openPopover]);
+  }, [list, openId, openCard, admitted.join(), collapsed, openPopover]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 30_000);
