@@ -139,8 +139,8 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
         <button type="button" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn}>
           <span className="flex items-center gap-2.5"><Repeat aria-hidden className="size-[17px]" /> Routines</span>
         </button>
-        <button type="button" aria-current={view.kind === "browser" ? "page" : undefined} onClick={() => onSelect({ kind: "browser" })} className={navBtn(view.kind === "browser")}>
-          <span className="flex items-center gap-2.5"><Globe aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Browser</span>
+        <button type="button" aria-current={view.kind === "browser" ? "page" : undefined} onClick={() => onSelect({ kind: "browser" })} className={navBtn}>
+          <span className="flex items-center gap-2.5"><Globe aria-hidden className="size-[17px]" /> Browser</span>
           {cards.some((c) => c.state === "held" && c.cardUi?.browserHandoff) && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">Needs you</span>}
         </button>
       </nav>

@@ -151,13 +151,14 @@ code, pre, .font-mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Me
 
 .fleet-nav { position: relative; isolation: isolate; }
 .fleet-nav::before {
-  content: ""; position: absolute; z-index: -1; inset: 0 0 auto; height: calc(100% / 3); border-radius: 12px;
+  content: ""; position: absolute; z-index: -1; inset: 0; grid-row: 1 / 2; border-radius: 12px;
   background: var(--bg-active); box-shadow: inset 0 0 0 1px var(--brand-soft); opacity: 0;
   transition: translate 280ms var(--ease-enter), opacity var(--dur-fast) ease;
 }
 .fleet-nav:has([aria-current])::before { opacity: 1; }
 .fleet-nav:has(> button:nth-child(2)[aria-current])::before { translate: 0 100%; }
 .fleet-nav:has(> button:nth-child(3)[aria-current])::before { translate: 0 200%; }
+.fleet-nav:has(> button:nth-child(4)[aria-current])::before { translate: 0 300%; }
 .fleet-nav-item { color: var(--text-secondary); }
 .fleet-nav-item[aria-current] { color: var(--brand); font-weight: 600; }
 .fleet-nav-item:not([aria-current]):hover { background: var(--bg-hover); color: var(--text-primary); }
