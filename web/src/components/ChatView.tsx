@@ -3,7 +3,7 @@ import { Fragment, memo, createContext, useContext, useCallback, useEffect, useI
 import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAui, useExternalStoreRuntime, type AppendMessage, type QueueItemState, type ThreadMessageLike } from "@assistant-ui/react";
 import { Streamdown, type StreamdownProps } from "streamdown/core";
 import { useStickToBottom } from "use-stick-to-bottom";
-import { ArrowDown, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
+import { Activity, ArrowDown, ArrowUpRight, Check, ChevronRight, Compass, Copy, FolderPlus, History, Radio, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
 import { api, newChatClientId, UnconfirmedChatSend } from "../api.ts";
 import { attachedText, displayText, type Attachment } from "../../../src/attachments.ts";
@@ -12,9 +12,9 @@ import { ChatComposer } from "./ChatComposer.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
 import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
-import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi, openUiText } from "../../../src/ui/openIntelligentUi.tsx";
-import { CardHeading, DecisionCardSurface } from "./DecisionCardSurface.tsx";
-import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
+import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
+import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
+import { Chevron, Collapsible, FleetMark, ShimmerText, SidebarOpenButton, StatusDot, useSidebarToggleContext, WorkingSignal } from "./ui.tsx";
 import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
 
 interface ChatProps {
@@ -85,8 +85,9 @@ const provisionalComponents: StreamdownProps["components"] = {
   img: ({ node: _node, alt }) => alt ? <span className="text-[var(--text-muted)]">{alt}</span> : null,
 };
 
+const wordReveal = { duration: 155, stagger: 16, maxBacklogMs: 80 };
 const MarkdownProse = memo(function MarkdownProse({ text, streaming = false, provisional = false }: { text: string; streaming?: boolean; provisional?: boolean }) {
-  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} parseIncompleteMarkdown={streaming}>{displayCardRefs(text)}</Streamdown>;
+  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} animated={streaming && wordReveal} parseIncompleteMarkdown={streaming}>{text}</Streamdown>;
 });
 
 function ToolDetails({ tool }: { tool: ChatToolTrace }) {
@@ -180,7 +181,7 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
   });
   return <div data-activity-drawer={live ? "live" : "history"} className={trace ? "mb-2.5" : undefined}>
     <button type="button" onClick={toggle} aria-expanded={open} className={`fleet-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-left text-[13.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer ${time ? "w-[calc(100%+1.25rem)]" : "max-w-full"}`}>
-      {live ? <StatusDot tone="brand" pulse /> : <Chevron open={open} />}
+      {live ? <WorkingSignal /> : <Chevron open={open} />}
       <ShimmerText active={Boolean(live)} className="truncate">{label}</ShimmerText>
       {live && <Chevron open={open} />}
       {time && <span className="ml-auto max-w-[52%] shrink-0 truncate pl-1.5 text-[11.5px] font-normal tabular-nums">{time}</span>}
@@ -357,6 +358,23 @@ function MateReply({ live: s, background, thinkingSince, sendId, onSend, worker,
 
 const sendFailureMessage = (err: unknown, rejected: string) => err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : rejected;
 
+function WelcomeCompass() {
+  const theme = useSidebarToggleContext()?.theme ?? "dark";
+  return <div aria-hidden className="fleet-bearing">
+    <svg viewBox="0 0 360 110" fill="none" stroke="currentColor">
+      <path className="fleet-course" pathLength="1" d="M2 79C48 14 89 113 144 73M216 37C273 -3 312 96 358 31" />
+      <g className="fleet-dial">
+        <circle cx="180" cy="55" r="46" strokeDasharray="1 5.02" strokeWidth="4" opacity=".48" />
+        <path d="M180 4v8m0 86v8M129 55h8m86 0h8" />
+      </g>
+      <circle cx="180" cy="55" r="38" fill="var(--bg-surface)" stroke="var(--brand-border)" />
+      <circle cx="51" cy="58" r="3" fill="var(--bg-canvas)" />
+      <circle cx="309" cy="52" r="3" fill="currentColor" />
+    </svg>
+    <FleetMark theme={theme} className="absolute w-[14%]" />
+  </div>;
+}
+
 export function ChatView(p: ChatProps) {
   const streamKey = p.streamKey ?? p.mateId, composerKey = p.composerKey ?? `chat:${p.mateId}`;
   const mateStream = useMateStream(streamKey, liveSnapshot);
@@ -468,11 +486,29 @@ export function ChatView(p: ChatProps) {
   const isFirstMate = p.mateId === "firstmate" && !p.header;
   const issues = (p.diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
   const projectCount = p.projectCount ?? 0, machineCount = p.machineCount ?? 0;
-  const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
+  const prompts = projectCount === 0 ? [
+    { Icon: Activity, text: "Check Fleet health and connected machines" },
+    { Icon: FolderPlus, text: "Help me connect my first project" },
+    { Icon: Compass, text: "Show what you can do" },
+  ] : [
+    { Icon: Radio, text: "What's the current Fleet status?" },
+    { Icon: History, text: "Summarize recent work and open cards" },
+    { Icon: Activity, text: "Check project and machine health" },
+  ];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
   const [sendError, setSendError] = useState<string>();
   const { onSend, retryClientId } = p;
+  const dock = useRef<HTMLDivElement>(null), launchTop = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const top = launchTop.current;
+    launchTop.current = undefined;
+    const form = dock.current?.querySelector("form");
+    if (!form || top === undefined || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const offset = top - form.getBoundingClientRect().top;
+    form.animate([{ translate: `0 ${offset}px` }, { translate: "0 0" }], { duration: 360, easing: "cubic-bezier(.22,.8,.2,1)" });
+  }, [isEmpty]);
   const submit = useCallback<SubmitChat>(async (text, attachments) => {
+    if (isEmpty) launchTop.current = dock.current?.querySelector("form")?.getBoundingClientRect().top;
     jumpToLatest();
     const clientId = retryClientId?.(text, attachments?.map((file) => file.id)) ?? newChatClientId(), started = performance.now();
     const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts: Date.now() } as const;
@@ -485,7 +521,7 @@ export function ChatView(p: ChatProps) {
       setOptimistic((prev) => prev.filter((send) => send.message.clientId !== clientId));
       throw error;
     }
-  }, [mateId, onSend, retryClientId, p.streamKey, jumpToLatest]);
+  }, [mateId, onSend, retryClientId, p.streamKey, jumpToLatest, isEmpty]);
   const draftComposer = useComposerDraft(composerKey);
   const submitDraft = (text: string) => {
     const sent = draftComposer.getSnapshot();
@@ -543,22 +579,23 @@ export function ChatView(p: ChatProps) {
         )}
       </header>
     )}
-    <div className={`flex min-h-0 flex-1 flex-col ${isEmpty ? "fleet-view-enter items-center justify-center gap-6 overflow-y-auto px-5 pb-14 sm:px-7" : ""}`}>
+    <div className={`flex min-h-0 flex-1 flex-col ${isEmpty ? "fleet-welcome items-center gap-5 overflow-y-auto overflow-x-hidden px-5 pt-4 pb-8 sm:px-7 sm:pb-14" : ""}`}>
       {isEmpty ? (
         p.emptyState !== undefined ? p.emptyState : (
-          <div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center">
-            <h2 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[var(--text-primary)]">{isFirstMate ? "What are we working on, captain?" : p.mateName}</h2>
+          <div className="w-full max-w-[var(--chat-max-w)] space-y-3 text-center">
+            <WelcomeCompass />
+            <h2 className="text-[clamp(27px,5cqw,36px)] leading-[1.15] font-semibold tracking-[-0.045em] text-balance [overflow-wrap:anywhere]">{isFirstMate ? "What are we working on, captain?" : p.mateName}</h2>
             {isFirstMate ? (
               projectCount === 0
-                ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">No projects connected yet. Tell me a repo name or URL to clone one in, or <button type="button" onClick={() => p.onOpenSettings?.("projects")} className="text-[var(--text-primary)] underline underline-offset-4 hover:text-[var(--brand)] transition-colors cursor-pointer">configure in Settings</button>.</p>
+                ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">Tell me a repository name or URL to get started, or <button type="button" onClick={() => p.onOpenSettings?.("projects")} className="text-[var(--brand)] underline underline-offset-4 hover:text-[var(--text-primary)] transition-colors cursor-pointer">connect a project in Settings</button>.</p>
                 : <p className="text-[14.5px] text-[var(--text-muted)]">{projectLabel} across {machineLabel}.</p>
             ) : (
-              <p className="text-[14.5px] text-[var(--text-muted)]">Start a conversation with {p.mateName}.</p>
+              <p className="text-[14.5px] text-[var(--text-muted)] [overflow-wrap:anywhere]">Start a conversation with {p.mateName}.</p>
             )}
           </div>
         )
       ) : <ThreadPrimitive.Viewport ref={scrollRef} autoScroll={false} scrollToBottomOnRunStart={false} scrollToBottomOnInitialize={false} scrollToBottomOnThreadSwitch={false} onScroll={(e) => onTranscriptScroll(e.currentTarget)} style={{ overflowAnchor: stick.isAtBottom ? "none" : "auto" }} tabIndex={0} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
-        <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-12 space-y-5">
+        <div ref={contentRef} className="fleet-transcript mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-12 space-y-5">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
             <ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root data-transcript-row className="empty:hidden">{rowById.get(message.id)?.element}</MessagePrimitive.Root>}</ThreadPrimitive.Messages>
@@ -569,10 +606,19 @@ export function ChatView(p: ChatProps) {
           <button type="button" onClick={jumpToLatest} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
         </div>
       </ThreadPrimitive.Viewport>}
-      <div className="relative w-full shrink-0">
+      <div ref={dock} className="relative w-full shrink-0">
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>
-      {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
+      {isEmpty && isFirstMate && <div className="fleet-prompts grid w-full max-w-[var(--chat-max-w)] gap-2 @min-[40rem]:grid-cols-3">
+        {prompts.map(({ Icon, text }) => <button key={text} type="button" onClick={() => {
+          setSendError(undefined);
+          void submit(text).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again.")));
+        }} className="fleet-press flex items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-left text-[13px] font-medium leading-[1.45] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--brand-border)] cursor-pointer">
+          <Icon aria-hidden className="size-[17px] shrink-0 text-[var(--brand)]" />
+          <span className="flex-1 text-balance">{text}</span>
+          <ArrowUpRight aria-hidden className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+        </button>)}
+      </div>}
     </div>
   </ThreadPrimitive.Root></FleetOpenUiHost.Provider>
     {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <DecisionCardSurface card={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={onCardRefresh} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}

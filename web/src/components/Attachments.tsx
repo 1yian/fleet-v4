@@ -41,6 +41,6 @@ export function ReplyField({composer, label, placeholder}: {composer: Composer; 
 export function AttachmentPicker({composer}: {composer: Composer}) {
   const input = useRef<HTMLInputElement>(null);
   return <><input hidden ref={input} type="file" multiple onChange={e => { void composer.upload([...e.target.files ?? []]); e.target.value = ''; }}/>
-    <button type="button" className="rounded p-1 hover:bg-[var(--bg-hover)]" aria-label="Attach files" title="Attach files" onClick={() => input.current?.click()}><Paperclip size={17}/></button>
+    <button type="button" className="fleet-press fleet-attach inline-grid place-items-center rounded-full p-1 hover:bg-[var(--bg-hover)] cursor-pointer" aria-label="Attach files" title="Attach files" onClick={() => input.current?.click()}><Paperclip size={17}/></button>
     {!!composer.draft.uploading && <small role="status">Uploading…</small>}{composer.draft.error && <small role="alert">{composer.draft.error}</small>}</>;
 }

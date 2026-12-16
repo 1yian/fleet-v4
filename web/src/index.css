@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
+@import "streamdown/styles.css";
 
 :root {
   color-scheme: light;
@@ -204,6 +205,41 @@ code, pre, .font-mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Me
 .fleet-scroll-btn[data-visible="true"] { opacity: 1; transform: translate(-50%, 0) scale(1); pointer-events: auto; }
 
 .fleet-chat { background: var(--bg-canvas); color: var(--text-primary); }
+.fleet-chat > header { background: linear-gradient(var(--bg-surface), transparent); }
+.fleet-chat [data-activity-drawer="live"] .fleet-signal { color: var(--brand); }
+.fleet-chat .fleet-transcript { animation: fleet-fade-in 240ms var(--ease-enter); }
+
+@keyframes fleet-fade-in { from { opacity: 0; } }
+@keyframes fleet-plot { from { stroke-dashoffset: 1; } }
+@keyframes fleet-bearing { from { rotate: -105deg; scale: .55; } 70% { rotate: 9deg; scale: 1.05; } }
+@keyframes fleet-dial { from { rotate: 75deg; opacity: 0; } }
+.fleet-welcome { background: radial-gradient(ellipse 65% 56% at 50% 35%, var(--brand-soft), transparent); }
+.fleet-welcome > * { flex-shrink: 0; }
+.fleet-welcome > :first-child { margin-top: auto; animation: fleet-view-in 420ms var(--ease-enter) 60ms backwards; }
+.fleet-welcome > :last-child { margin-bottom: auto; }
+.fleet-welcome .fleet-composer { animation: fleet-view-in 400ms var(--ease-enter) 100ms backwards; }
+.fleet-bearing {
+  position: relative; display: grid; place-items: center; width: min(360px, 100%);
+  margin: 0 auto 20px; color: var(--brand);
+}
+.fleet-bearing::before {
+  content: ""; position: absolute; inset: -60% -30%; pointer-events: none;
+  background: radial-gradient(var(--brand-border) .8px, transparent 1px) center / 16px 16px;
+  mask-image: radial-gradient(ellipse closest-side, black, transparent);
+}
+.fleet-bearing > svg { z-index: 1; }
+.fleet-dial { transform-origin: center; animation: fleet-dial 900ms var(--ease-enter) backwards; }
+.fleet-course { stroke-dasharray: 1; opacity: .5; animation: fleet-plot 850ms var(--ease-enter) 100ms backwards; mask-image: linear-gradient(to right, transparent, black 18% 82%, transparent); }
+.fleet-bearing .fleet-mark-needle { animation: fleet-bearing 800ms var(--ease-enter) 80ms backwards; }
+.fleet-prompts button { animation: fleet-view-in 360ms var(--ease-enter) 150ms backwards; }
+.fleet-prompts button:nth-child(2) { animation-delay: 185ms; }
+.fleet-prompts button:nth-child(3) { animation-delay: 220ms; }
+.fleet-prompts svg { transition: translate 240ms var(--ease-enter), color 160ms ease; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .fleet-prompts button:hover { translate: 0 -2px; box-shadow: var(--shadow-floating); }
+  .fleet-prompts button:hover svg:last-child { color: var(--brand); translate: 2px -2px; }
+}
+@media (max-height: 600px) { .fleet-bearing { display: none; } }
 .fleet-composer-fade { background: linear-gradient(to top, var(--bg-canvas) 62%, color-mix(in srgb, var(--bg-canvas) 82%, transparent) 84%, transparent 100%); }
 .fleet-composer {
   display: flex; flex-direction: column; gap: 8px; padding: 13px 13px 11px;
@@ -211,6 +247,12 @@ code, pre, .font-mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Me
   box-shadow: var(--shadow-composer);
   transition: border-color 180ms ease, box-shadow 260ms var(--ease-enter), background-color 180ms ease;
 }
+.fleet-composer .fleet-attach { width: 34px; height: 34px; background: var(--bg-hover); }
+.fleet-composer .fleet-attach:hover { background: var(--bg-active); color: var(--brand); }
+@media (max-width: 40rem) { .fleet-composer .fleet-attach { width: 44px; height: 44px; } }
+@keyframes fleet-send-ready { from { translate: 0 5px; scale: .65; opacity: 0; } }
+.fleet-send:enabled { box-shadow: 0 3px 10px var(--brand-soft), inset 0 1px #ffffff33; }
+.fleet-send:enabled > * { animation: fleet-send-ready 280ms var(--ease-spring); }
 .fleet-composer textarea { padding-inline: 5px; caret-color: var(--brand); }
 .fleet-composer:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft), var(--shadow-composer); }
 .fleet-user-message { background: var(--chat-bubble); border-radius: 20px 20px 6px 20px; padding: 10px 17px; }
@@ -250,7 +292,7 @@ code, pre, .font-mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Me
   .fleet-dialog::backdrop { backdrop-filter: none; background: #080b1aa6; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after, dialog::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  *, *::before, *::after, *::marker, dialog::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .fleet-shimmer { animation: none; background: none; -webkit-text-fill-color: currentColor; }
   .fleet-sidebar-toggle:hover .fleet-mark-needle, .fleet-sidebar-toggle:hover .fleet-mark-fins { transform: none; }
   .fleet-sidebar-shell[data-collapsed="true"] .fleet-brand-wordmark { transform: none; }
