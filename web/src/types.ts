@@ -24,7 +24,7 @@ export interface BootstrapPayload {
   triggers: TriggerSummary[];
   config: FleetConfig; pulse: FleetPulse; cards: Card[]; initiatives: Initiative[]; inbox: Card[]; snoozed: Card[];
   accounts: AccountStatus[]; jev: DecisionStats;
-  scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; voiceRevision: number; diagnostics: DiagnosticsReport; recentEvents: LiveBusEvent[];
+  scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; sourceSecrets: SecretMeta[]; voiceRevision: number; diagnostics: DiagnosticsReport; recentEvents: LiveBusEvent[];
 }
 
 export interface CaptainAnswer { promptId?: string; clientId?: string; context?: unknown; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; annotations?: VisualAnnotation[]; mode?: "iterate" | "resolve"; }

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { chromium } from "playwright";
 import { findChromeBinary } from "./cdp.ts";
 import { createFleetInstance } from "../src/cli.ts";
+import { HostConfigSchema } from "../src/config/schema.ts";
 import { ConfigStore } from "../src/config/store.ts";
+import { runOnHost } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { installReviewFixture } from "../test-support/reviewFixture.ts";
@@ -15,17 +17,21 @@ const executablePath = findChromeBinary();
 mkdirSync("artifacts", { recursive: true });
 const git = createGitFixture(resolve("artifacts")), home = join(git.root, "fleet"), bin = join(git.root, "bin");
 installReviewFixture(bin);
+const sshLog = join(git.root, "ssh-argv.log");
+writeFileSync(join(bin, "ssh"), `#!/bin/sh\nfor a; do last="$a"; done\nprintf '%s\\n' "$@" >> ${JSON.stringify(sshLog)}\nexec /bin/sh -c "$last"\n`);
+chmodSync(join(bin, "ssh"), 0o755);
 Object.assign(process.env, { HOME: git.root, REVIEW_HOME: git.root, PATH: `${bin}:${process.env.PATH}` });
 new ConfigStore(home).update({ piAuthPath: join(home, "auth.json"), piTiersPath: join(home, "tiers.json") });
 const value = crypto.randomUUID() + "1234", notes = "Read my personal inbox with mailctl.\nAsk before sending a reply.";
 const observations = new Map<string, { prompt: string; output: string }>();
+const projectOnly = crypto.randomUUID().slice(0, 12);
 const runtime = await createFleetInstance({
   fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 600_000,
   beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
     scenario(text, round, { systemText, lastToolResult }) {
       const role = systemText.includes("Proactive Dreamer") ? "dreamer" : text.match(/SOURCE_CHECK_(\w+)/u)?.[1];
       if (!role || !systemText.includes("<role>")) return;
-      if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: 'echo "lengths=${#MAIL_KEY},${#BOOK_KEY}"; echo "$MAIL_KEY Continue?"' })], { stopReason: "toolUse" });
+      if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: `${role === "chat" ? "" : "seq 1 3000; "}echo "lengths=\${#MAIL_KEY},\${#BOOK_KEY},\${#PROJ_ONLY}"; echo "$MAIL_KEY Continue?"` })], { stopReason: "toolUse" });
       if (round === 1) observations.set(role, { prompt: systemText, output: lastToolResult });
       if (role === "worker" && round === 1) return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Source check complete"' })], { stopReason: "toolUse" });
       return fauxAssistantMessage("Checked sources.");
@@ -49,9 +55,14 @@ try {
   assert.equal(source.id, "personal-mail");
   const second = await request("sources", { name: "Personal mail", secrets: ["MAIL_KEY"] });
   assert.equal(second.source.id, "personal-mail-2");
+  assert.deepEqual(second.source.secrets, []);
   await request("sources/personal-mail-2", undefined, "DELETE");
-  assert.equal((await request("secrets?scope=sources")).secrets[0].masked, "••••1234");
+  assert.equal((await request("bootstrap")).sourceSecrets[0].masked, "••••1234");
+  assert.equal((await fetch(`${base}/api/sources`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Dup", newSecret: { name: "MAIL_KEY", value: crypto.randomUUID() } }) })).status, 409);
   assert(!readFileSync(runtime.configStore.configPath, "utf8").includes(value));
+  await request("secrets", { scope: "sources", name: "PROJ_ONLY", value: projectOnly });
+  assert.deepEqual((await request("bootstrap")).sourceSecrets.map((s: { name: string }) => s.name), ["MAIL_KEY"]);
+  assert.deepEqual((await request("secrets?scope=sources")).secrets.map((s: { name: string }) => s.name), ["PROJ_ONLY"]);
   assert.equal(new ConfigStore(home).get().sources[0]?.notes, notes);
   await request("sources", { name: "Reading list", newSecret: { name: "BOOK_KEY", value: crypto.randomUUID() } });
   for (const name of ["MAIL_KEY", "BOOK_KEY"]) await request("secrets", { scope: "global", name, value: crypto.randomUUID().slice(0, 10) });
@@ -69,20 +80,36 @@ try {
     const section = seen.prompt.split("<sources>")[1]?.split("</sources>")[0];
     assert(section?.includes("Personal mail") && section.includes("MAIL_KEY") && section.includes("Ask before sending a reply."));
     assert(!seen.prompt.includes(value) && !seen.output.includes(value));
-    assert(seen.output.includes(role === "worker" ? "lengths=40,20" : "lengths=40,36"), `${role} bash precedence`);
+    assert(seen.output.includes(role === "worker" ? "lengths=40,20,0" : "lengths=40,36,0"), `${role} bash precedence and project scope`);
+    const spill = seen.output.match(/\/\S*fleet-bash-[0-9a-f-]+\.log/u)?.[0];
+    assert(spill && existsSync(spill), `${role} output spill path`);
+    assert.equal(statSync(spill).mode & 0o077, 0, `${role} spill is private`);
+    assert(readFileSync(spill, "utf8").includes(value), `${role} spill holds the raw output`);
     assert(seen.output.includes("[REDACTED:MAIL_KEY] Continue?"));
     assert(seen.output.includes("interactive prompt"));
     console.log(`PASS: ${role} sees current source notes and secret names, bash applies scope precedence, echoed value is masked.`);
   }
+  await runtime.sendChatMessage("firstmate", "SOURCE_CHECK_chat");
   assert(JSON.stringify(await request("chats/firstmate")).includes("[REDACTED:MAIL_KEY]"));
   await request("bootstrap");
   for (const file of readdirSync(join(home, "harness"))) if (file.startsWith("durable.db")) assert(!readFileSync(join(home, "harness", file)).includes(value), `Unmasked tool output in ${file}`);
   await request("sources/personal-mail", undefined, "DELETE");
+  assert(!readFileSync(join(runtime.secretStore.secretsDir, "sources.json"), "utf8").includes(value));
   assert(!readFileSync(runtime.secretStore.vaultPath, "utf8").includes(value));
-  await request("secrets/sources/BOOK_KEY", undefined, "DELETE");
+  assert.equal(runtime.scrubber.scrubText(`${value} Continue?`), "[REDACTED:MAIL_KEY] Continue?");
+  await request("sources/reading-list/secrets/BOOK_KEY", undefined, "DELETE");
   assert.deepEqual((await request("sources")).sources, [{ id: "reading-list", name: "Reading list", notes: "", secrets: [] }]);
   await request("sources/reading-list", undefined, "DELETE");
-  console.log("PASS: slug collision, persisted config, shared secret retention, secret and source cleanup, write-only API and transcript.");
+  assert.deepEqual((await request("bootstrap")).sourceSecrets, []);
+  await runtime.sendChatMessage("firstmate", "SOURCE_CHECK_gone");
+  assert(observations.get("gone")!.output.includes("lengths=0,0,0"), "deleted source secrets leave new shells");
+  assert(!observations.get("gone")!.output.includes(value));
+  const remote = HostConfigSchema.parse({ id: "remote", label: "Remote", sshTarget: "fake-host" });
+  const awkward = `${value} with 'quote' and $dollar\nsecond line`;
+  const viaSsh = await runOnHost(remote, 'printf %s "$MAIL_KEY"; cat', { cwd: git.root, env: { MAIL_KEY: awkward }, stdin: new Blob(["piped input"]) });
+  assert.equal(viaSsh.stdout, `${awkward}piped input`);
+  assert(!readFileSync(sshLog, "utf8").includes(value), "SSH argv carries no secret values");
+  console.log("PASS: slug collision, persisted config, per-source secrets, project scope isolation, private spill, SSH env off argv, redaction after removal, write-only API and transcript.");
   const browser = await chromium.launch({ executablePath });
   try {
     const desktop = { width: 1440, height: 900 }, phone = { width: 390, height: 844 };
@@ -138,7 +165,7 @@ try {
     await capture("editing");
     await button("Delete secret MAIL_KEY").click();
     await page.getByText("••••1234").waitFor({ state: "detached" });
-    assert.equal((await request("secrets?scope=sources")).secrets.length, 0);
+    assert.deepEqual((await request("bootstrap")).sourceSecrets, []);
     await button("Delete source").click();
     await button("Edit Household calendar").click();
     await button("Delete source").click();

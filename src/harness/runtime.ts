@@ -301,7 +301,7 @@ export class FleetRuntime {
     const repo = m.repoId && this.configStore.getRepo(m.repoId);
     return {
       ...(repo && this.secretStore.getEnvForScope("global")),
-      ...this.secretStore.getEnvForScope("sources"),
+      ...this.secretStore.getSourceEnv(),
       ...(repo && this.secretStore.getEnvForScope(repo.id)),
       FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath ?? "", FLEET_BRANCH: m.branchName ?? "",
       FLEET_API_URL: host.sshTarget ? this.diagnostics.getRemoteApiUrl() : this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken,
@@ -321,7 +321,7 @@ export class FleetRuntime {
     }
     return {
       cwd: fallbackCwd ?? homedir(),
-      env: { ...baseEnv, ...this.secretStore.getEnvForScope("sources"), ...(!this.stopped && m?.role === "mate" && m.mateId === "firstmate" ? this.browser.env : {}), PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken },
+      env: { ...baseEnv, ...this.secretStore.getSourceEnv(), ...(!this.stopped && m?.role === "mate" && m.mateId === "firstmate" ? this.browser.env : {}), PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken },
     };
   }
 

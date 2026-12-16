@@ -37,7 +37,7 @@ export function SettingsView(props: Props) {
         {tab === "lanes" && <LanesMemorySection {...props} />}
         {tab === "voice" && <VoiceSettings data={data} />}
         {tab === "accounts" && <AccountsView />}
-        {tab === "sources" && <SourcesView sources={data.config.sources} secrets={data.secrets} onRefresh={props.onRefresh} />}
+        {tab === "sources" && <SourcesView sources={data.config.sources} sourceSecrets={data.sourceSecrets} onRefresh={props.onRefresh} />}
         {tab === "models" && <ModelsSafetySection data={data} />}
       </div>
     </div></div>

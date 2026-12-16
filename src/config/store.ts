@@ -118,11 +118,6 @@ export class ConfigStore {
     return true;
   }
 
-  unlinkSourceSecret(name: string) {
-    const { sources } = this.get();
-    if (sources.some((s) => s.secrets.includes(name))) this.update({ sources: sources.map((s) => ({ ...s, secrets: s.secrets.filter((key) => key !== name) })) });
-  }
-
   upsertLane(lane: LaneConfig, charterText?: string): LaneConfig {
     if (lane.id === "firstmate" || lane.id === "dreamer") throw new Error(`${lane.id} is not a lane`);
     lane = withBackgroundLanes([lane])[0]!;

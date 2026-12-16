@@ -15,9 +15,8 @@ import { parseSecretHttpUrl } from "../security/secretStore.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
 import { voiceService } from "./voice.ts";
 
-const SourceInputSchema = SourceConfigSchema.extend({
+const SourceInputSchema = SourceConfigSchema.omit({ secrets: true }).extend({
   id: SourceConfigSchema.shape.id.optional(),
-  secrets: SourceConfigSchema.shape.secrets.unwrap().optional(),
   newSecret: z.object({ name: SourceConfigSchema.shape.secrets.unwrap().element, value: z.string().min(1) }).optional(),
 });
 const CHAT_PAGE_SIZE = 16;
@@ -82,11 +81,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   const webDistDir = opts?.webDistDir ?? resolve(import.meta.dirname, "../../web/dist"), cfg = runtime.configStore.get();
   const hostname = opts?.host ?? cfg.host ?? "127.0.0.1", port = opts?.port ?? cfg.port ?? 4100;
   const notifyCfg = async (kind: string, id?: string) => { await runtime.runDiagnostics(); runtime.bus.publish("config.updated", id ? { kind, id } : { kind }); };
-  const sourceChanged = (id: string, previous: readonly string[]) => {
-    const { sources } = runtime.configStore.get();
-    for (const name of previous) if (!sources.some((s) => s.secrets.includes(name))) runtime.secretStore.delete("sources", name);
-    runtime.bus.publish("config.updated", { kind: "source", id });
-  };
+  const sourceChanged = (id: string) => runtime.bus.publish("config.updated", { kind: "source", id });
   const signIn = new AccountSignIn(runtime.router, runtime.scrubber.scrubText);
 
   const voice = voiceService(runtime);
@@ -152,7 +147,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.current()]);
       const inboxNow = Date.now(), cards = runtime.cards.list();
-      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
+      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), sourceSecrets: runtime.secretStore.listSourceMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
     }],
     ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
     ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
@@ -322,25 +317,33 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/sources$/u, async ({ req }) => {
       const parsed = SourceInputSchema.safeParse(await req.json());
       if (!parsed.success) return json({ error: "Invalid source name, ID or secret name." }, 400);
-      const { id, name, notes, secrets, newSecret } = parsed.data;
-      const previous = runtime.configStore.get().sources.find((s) => s.id === id)?.secrets ?? [];
-      const linked = new Set(secrets ?? previous);
+      const { id, name, notes, newSecret } = parsed.data;
+      const linked = [...(runtime.configStore.get().sources.find((s) => s.id === id)?.secrets ?? [])];
       if (newSecret) {
-        if (runtime.secretStore.get("sources", newSecret.name) !== undefined) return json({ error: "That source secret already exists. Choose a different name." }, 409);
-        runtime.secretStore.set("sources", newSecret.name, newSecret.value);
-        linked.add(newSecret.name);
+        if (runtime.secretStore.hasSource(newSecret.name)) return json({ error: "That source secret already exists. Choose a different name." }, 409);
+        runtime.secretStore.setSource(newSecret.name, newSecret.value);
+        linked.push(newSecret.name);
       }
       let source;
-      try { source = runtime.configStore.upsertSource({ id, name, notes, secrets: [...linked] }); }
-      catch (err) { if (newSecret) runtime.secretStore.delete("sources", newSecret.name); throw err; }
-      sourceChanged(source.id, previous);
+      try { source = runtime.configStore.upsertSource({ id, name, notes, secrets: linked }); }
+      catch (err) { if (newSecret) runtime.secretStore.deleteSource(newSecret.name); throw err; }
+      sourceChanged(source.id);
       return json({ source }, 201);
     }],
     ["DELETE", /^\/api\/sources\/([^/]+)$/u, ({ m }) => {
       const id = dec(m), previous = runtime.configStore.get().sources.find((s) => s.id === id);
       const ok = runtime.configStore.deleteSource(id);
-      if (previous) sourceChanged(id, previous.secrets);
+      for (const name of previous?.secrets ?? []) runtime.secretStore.deleteSource(name);
+      if (previous) sourceChanged(id);
       return json({ ok });
+    }],
+    ["DELETE", /^\/api\/sources\/([^/]+)\/secrets\/([^/]+)$/u, ({ m }) => {
+      const id = dec(m), name = dec(m, 2), source = runtime.configStore.get().sources.find((s) => s.id === id);
+      if (!source?.secrets.includes(name)) return json({ ok: false });
+      runtime.configStore.upsertSource({ ...source, secrets: source.secrets.filter((key) => key !== name) });
+      runtime.secretStore.deleteSource(name);
+      sourceChanged(id);
+      return json({ ok: true });
     }],
     ["GET", /^\/api\/secrets$/u, ({ url }) => json({ secrets: runtime.secretStore.listMeta(url.searchParams.get("scope") ?? undefined) })],
     ["POST", /^\/api\/secrets$/u, async ({ req }) => {
@@ -350,13 +353,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       runtime.bus.publish("config.updated", { kind: "secret", scope: secret.scope });
       return json({ secret }, 201);
     }],
-    ["DELETE", /^\/api\/secrets\/([^/]+)\/([^/]+)$/u, ({ m }) => {
-      const scope = dec(m), name = dec(m, 2);
-      if (scope === "sources") runtime.configStore.unlinkSourceSecret(name);
-      const ok = runtime.secretStore.delete(scope, name);
-      runtime.bus.publish("config.updated", { kind: "secret", scope });
-      return json({ ok });
-    }],
+    ["DELETE", /^\/api\/secrets\/([^/]+)\/([^/]+)$/u, ({ m }) => { const ok = runtime.secretStore.delete(dec(m, 1), dec(m, 2)); runtime.bus.publish("config.updated", { kind: "secret" }); return json({ ok }); }],
     ["GET", /^\/api\/memory$/u, () => json({ scopes: ["global", ...runtime.configStore.get().lanes.map((l) => l.id)].map((s) => runtime.dreaming.readScope(s)), checkpoints: runtime.dreaming.listCheckpoints(14) })],
     ["POST", /^\/api\/memory\/override$/u, async ({ req }) => { const b = await readJson<{ scope?: string; mode: "remember" | "forget"; text?: string }>(req); return json({ memory: runtime.dreaming.writeManualOverride(b.scope ?? "global", b.text ?? "", b.mode) }); }],
     ["POST", /^\/api\/dreamer\/run$/u, async ({ req }) => json({ checkpoint: await runtime.runProactiveDreamer((await readJson<{ kind?: "heartbeat" | "daily" }>(req)).kind ?? "heartbeat") })],

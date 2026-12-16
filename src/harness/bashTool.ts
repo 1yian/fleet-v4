@@ -228,7 +228,7 @@ class ShellJob {
     this.onProgress = ctx.onProgress;
 
     const env = { ...NON_INTERACTIVE_ENV_DEFAULTS, ...ctx.env };
-    const inv = sshHost?.sshTarget
+    const inv: { argv: string[]; cwd?: string; env: NodeJS.ProcessEnv; stdin?: string } = sshHost?.sshTarget
       ? buildHostShellInvocation(sshHost, `export PATH=${resolveRemotePathExpr(sshHost.fleetHome)}/shims/worker:"$PATH"; ${command}`, { cwd, env })
       : { argv: [resolveLocalBash(), "-c", command], cwd, env };
 
@@ -237,7 +237,7 @@ class ShellJob {
         cwd: inv.cwd,
         env: inv.env,
         detached: process.platform !== "win32",
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [inv.stdin ? "pipe" : "ignore", "pipe", "pipe"],
         windowsHide: true,
       });
     } catch (error) {
@@ -246,6 +246,10 @@ class ShellJob {
       return;
     }
 
+    if (inv.stdin) {
+      this.child.stdin?.on("error", () => {});
+      this.child.stdin?.end(inv.stdin);
+    }
     this.armHardTimer();
 
     const onData = (buf: Buffer) => {
@@ -338,7 +342,7 @@ class ShellJob {
       return;
     }
     this.spillPath = join(tmpdir(), `fleet-bash-${randomUUID()}.log`);
-    this.spillStream = createWriteStream(this.spillPath, { flags: "a" });
+    this.spillStream = createWriteStream(this.spillPath, { flags: "a", mode: 0o600 });
     this.spillStream.on("error", () => {});
     for (const prefix of this.spillPrefix) this.spillStream.write(prefix);
     this.spillPrefix.length = 0;

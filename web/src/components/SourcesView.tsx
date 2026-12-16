@@ -5,12 +5,12 @@ import { api } from "../api.ts";
 import type { SecretMeta, SourceConfig } from "../types.ts";
 import { Button, errorMessage, Input, SettingSection, Textarea } from "./ui.tsx";
 
-interface Props { sources: SourceConfig[]; secrets: SecretMeta[]; onRefresh: () => Promise<void> }
+interface Props { sources: SourceConfig[]; sourceSecrets: SecretMeta[]; onRefresh: () => Promise<void> }
 
-export function SourcesView({ sources, secrets, onRefresh }: Props) {
+export function SourcesView({ sources, sourceSecrets, onRefresh }: Props) {
   const [editing, setEditing] = useState<string | null>(null);
   useEffect(() => { if (editing && !sources.some((s) => s.id === editing)) setEditing(null); }, [editing, sources]);
-  const masks = new Map(secrets.filter((s) => s.scope === "sources").map((s) => [s.name, s.masked]));
+  const masks = new Map(sourceSecrets.map((s) => [s.name, s.masked]));
   const add = <Button variant="primary" onClick={() => setEditing("")}><Plus className="size-4" /> Add source</Button>;
   const editor = { masks, onRefresh, close: () => setEditing(null) };
   return <SettingSection title="Sources" description="All Fleet agents can read these notes and use linked secrets in bash." action={sources.length > 0 && editing === null && add}>
@@ -66,7 +66,7 @@ function SourceEditor({ source, masks, onRefresh, close }: { source?: SourceConf
         {source?.secrets.map((key) => <div key={key} className="flex items-center justify-between gap-2">
           <SecretLabel name={key} mask={masks.get(key)} />
           <Button size="xs" variant="ghost" aria-label={`Delete secret ${key}`} onClick={() => {
-            if (window.confirm(`Delete ${key} from the vault and all linked sources?`)) void run(() => api.deleteSecret("sources", key), false);
+            if (window.confirm(`Delete ${key} from ${source.name}?`)) void run(() => api.deleteSourceSecret(source.id, key), false);
           }}><Trash2 className="size-3.5" /></Button>
         </div>)}
         {secret && <div className="grid gap-2 sm:grid-cols-2">
@@ -77,7 +77,7 @@ function SourceEditor({ source, masks, onRefresh, close }: { source?: SourceConf
       {error && <p role="alert" className="text-[var(--danger)]">{error}</p>}
       <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-4">
         {source && <Button variant="danger" aria-label="Delete source" onClick={() => {
-          if (window.confirm(`Delete ${source.name} and any secrets used only by this source?`)) void run(() => api.deleteSource(source.id));
+          if (window.confirm(`Delete ${source.name} and its secrets?`)) void run(() => api.deleteSource(source.id));
         }}><Trash2 className="size-3.5" /> Delete</Button>}
         <Button variant="ghost" className="ml-auto" onClick={close}>Cancel</Button>
         <Button variant="primary" type="submit" disabled={!name.trim()}>Save</Button>
