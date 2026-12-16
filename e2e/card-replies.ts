@@ -653,7 +653,7 @@ try {
   assert.deepEqual(fixture.runtime.cards.listEntries(detailCard.id).filter((e) => e.by === "captain").map(({ kind, text }) => ({ kind, text })), [{ kind: "decision", text: detailAnswer }]);
   const detailEntry = fixture.runtime.cards.listEntries(detailCard.id).find((entry) => entry.kind === "decision")!;
   const receipt = await fetch(`${fixture.url}/api/cards/${detailCard.id}/messages/receipt/${detailEntry.meta?.chatClientId}`);
-  assert.deepEqual(await receipt.json(), { stored: true });
+  assert.deepEqual(await receipt.json(), { stored: true, outcome: "decision" });
   for (const path of ["", "/summary"]) {
     const publicBody = await (await fetch(`${fixture.url}/api/cards/${detailCard.id}${path}`)).text();
     assert(!publicBody.includes(formDraft), `Saved-only form state is absent from card${path || " detail"} JSON`);

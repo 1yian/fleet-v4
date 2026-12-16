@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
-import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
+import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
 import { api, UnconfirmedChatSend } from "../api.ts";
 import { syncServerClock } from "../liveStream.ts";
@@ -14,7 +14,6 @@ import { SidebarOpenButton } from "./ui.tsx";
 interface Props {
   cardId: string; initialCard?: Card; refreshTick: number;
   onBack: () => void;
-  onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
   onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
@@ -169,7 +168,7 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
   );
 }
 
-export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
+export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const streamKey = `card:${cardId}`;
   const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]);
   const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamStatus, setStreamStatus] = useState<"loading" | "connected" | "reconnecting" | "unavailable">("loading");
@@ -234,7 +233,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     }
     unconfirmed.current = undefined;
     if (promptId) clearDecisionDraft((current) => unsubmittedPinsAndEdits(current, sent));
-    if (res) setCard(res.card);
+    if (res?.card) setCard(res.card);
     await onRefresh();
   }, [cardId, card, onRefresh, isCaptainHeld, promptId, decisionDraft.getSnapshot, clearDecisionDraft]);
   const retryClientId = (text: string, attachments?: string[]) => {
@@ -292,7 +291,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     });
   }
   if (isCaptainHeld || (card.cardUi?.openui && (!showApprovedPlan || !planMatchesCurrentUi))) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onRefresh={onRefresh} onExpandedResolve={onBack} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   }
 
   return (

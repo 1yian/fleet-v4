@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
@@ -9,7 +10,11 @@ import { findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 const home = mkdtempSync(join(tmpdir(), "fleet-inbox-openui-"));
-const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models) });
+const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10, beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
+  scenario(text) {
+    if (text.includes("Build the release")) return fauxAssistantMessage('root = Markdown("Release decision received.")');
+  },
+}) });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const browser = await chromium.launch({ executablePath: findChromeBinary(), args: ["--no-sandbox"] });
 try {
@@ -49,6 +54,108 @@ try {
   assert.deepEqual(runtime.cards.listEntries(card.id).filter((entry) => entry.kind === "decision").map((entry) => entry.text), ["Use canary\nWait for the canary results."]);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   console.log("PASS: Inbox keeps drafts across collapse and snooze, and an explicit OpenUI action submits the decision on mobile.");
+
+  const createDecision = async (title: string, openui: string) => {
+    const result = await runtime.executeAxi(token, ["card", "create", "--title", title, "--ask", "--openui", openui]);
+    assert.equal(result.exitCode, 0, result.stdout);
+    const created = runtime.cards.listInbox("active").find((candidate) => candidate.title === title);
+    assert(created, result.stdout);
+    return created;
+  };
+  const release = await createDecision("Release checklist", 'root = Col([Markdown("Review the release checklist."), Button("Build selected (5)", @ToAssistant("Build the release"))])');
+  runtime.getChatHistory("firstmate").push({ id: "embedded-release", mateId: "firstmate", role: "assistant", ts: Date.now(), text: `root = Col([Markdown("Here is the checklist."), CardEmbed(${JSON.stringify(release.id)})])` });
+  await page.setViewportSize({ width: 1200, height: 820 });
+  await page.reload();
+  const homeComposer = page.getByRole("textbox", { name: "Message First Mate" });
+  await page.getByRole("article", { name: release.title }).getByRole("button", { name: "Expand", exact: true }).click();
+  const releaseDialog = page.getByRole("dialog", { name: release.title });
+  await releaseDialog.getByRole("button", { name: "Build selected (5)", exact: true }).click();
+  await releaseDialog.waitFor({ state: "hidden" });
+  await homeComposer.waitFor();
+  await page.getByText("Release decision received.", { exact: true }).waitFor();
+
+  const timing = await createDecision("Choose release timing", 'root = Markdown("Choose when the release should go live.")');
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
+  const timingItem = page.getByRole("article", { name: timing.title }).first();
+  await timingItem.getByRole("button", { name: "Open", exact: true }).click();
+  await timingItem.getByRole("button", { name: "Expand", exact: true }).click();
+  const timingDialog = page.getByRole("dialog", { name: timing.title });
+  const timingReply = timingDialog.getByRole("textbox", { name: "Decision reply" });
+  const timingSend = timingDialog.getByRole("button", { name: "Send", exact: true });
+  await timingDialog.getByRole("switch", { name: "Annotate" }).click();
+  await timingDialog.getByText("Choose when the release should go live.", { exact: true }).click();
+  await page.getByRole("textbox", { name: "Annotation comment" }).fill("Include a rollback window.");
+  await page.getByRole("button", { name: "Add pin" }).click();
+  await timingSend.click();
+  await timingDialog.waitFor({ state: "hidden" });
+  await page.getByRole("heading", { name: "Inbox", exact: true }).waitFor();
+  assert.equal(runtime.cards.get(timing.id)?.holder, "captain");
+  assert(runtime.cards.listEntries(timing.id).some((entry) => entry.kind === "reply" && entry.text.includes("Include a rollback window.")));
+  await timingItem.getByRole("button", { name: "Expand", exact: true }).click();
+  const resolveUrl = `**/api/cards/${timing.id}/resolve`;
+  await page.route(resolveUrl, (route) => route.fulfill({ status: 409, json: { error: "Could not save release timing." } }), { times: 1 });
+  await timingReply.fill("Release on Tuesday morning.");
+  await timingSend.click();
+  await timingDialog.getByRole("alert").filter({ hasText: "Could not save release timing." }).waitFor();
+  assert.equal(await timingReply.inputValue(), "Release on Tuesday morning.");
+  await page.route(resolveUrl, async (route) => {
+    const committed = await route.fetch();
+    assert.equal(committed.status(), 200);
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  const receiptPromise = page.waitForResponse(`**/api/cards/${timing.id}/messages/receipt/*`);
+  await timingSend.click();
+  const decisionReceipt = await receiptPromise;
+  assert.deepEqual(await decisionReceipt.json(), { stored: true, outcome: "decision" });
+  await timingDialog.waitFor({ state: "hidden" });
+  await homeComposer.waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Inbox", exact: true }).count(), 0);
+  assert.deepEqual(runtime.cards.listEntries(timing.id).filter((entry) => entry.kind === "decision").map((entry) => entry.text), ["Release on Tuesday morning."]);
+  console.log("PASS: Expanded decisions return to First Mate, even when the committed reply's POST response is lost. Annotation feedback stays in Inbox, and a rejected reply keeps its draft and error.");
+
+  const request = await createDecision("Request deployment token", 'root = Col([Markdown("Paste the test deployment token."), SecretInput("global", "EXPANDED_CARD_TOKEN", "Deployment token")])');
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
+  const secretItem = page.getByRole("article", { name: request.title }).first();
+  await secretItem.getByRole("button", { name: "Open", exact: true }).click();
+  const expandSecret = secretItem.getByRole("button", { name: "Expand", exact: true });
+  await expandSecret.click();
+  const secretDialog = page.getByRole("dialog", { name: request.title });
+  const help = "Where do I find the deployment token?";
+  await secretDialog.getByRole("textbox", { name: "Decision reply" }).fill(help);
+  const helpResponsePromise = page.waitForResponse(`**/api/cards/${request.id}/resolve`);
+  await secretDialog.getByRole("button", { name: "Send", exact: true }).click();
+  const helpResponse = await helpResponsePromise;
+  assert.equal((await helpResponse.json()).outcome, "reply");
+  await secretDialog.waitFor({ state: "hidden" });
+  await page.getByRole("heading", { name: "Inbox", exact: true }).waitFor();
+  assert.equal(runtime.cards.get(request.id)?.holder, "captain");
+  assert.deepEqual(runtime.cards.listEntries(request.id).filter((entry) => entry.by === "captain").map(({ kind, text }) => ({ kind, text })), [{ kind: "reply", text: help }]);
+
+  await expandSecret.click();
+  const tokenFixture = "test-deployment-token-not-for-chat";
+  await secretDialog.getByLabel("Deployment token", { exact: true }).fill(tokenFixture);
+  const saveResponsePromise = page.waitForResponse(`**/api/cards/${request.id}/secrets/global/EXPANDED_CARD_TOKEN`);
+  await secretDialog.getByRole("button", { name: "Save secret" }).click();
+  const saveResponse = await saveResponsePromise;
+  assert.equal(saveResponse.status(), 201);
+  const saveBody = await saveResponse.text();
+  assert.deepEqual(Object.keys(JSON.parse(saveBody)), ["secret"]);
+  assert(!saveBody.includes(tokenFixture));
+  await secretDialog.waitFor({ state: "hidden" });
+  await homeComposer.waitFor();
+  assert.equal(runtime.secretStore.get("global", "EXPANDED_CARD_TOKEN"), tokenFixture);
+  assert.equal(runtime.cards.get(request.id)?.holder, "firstmate");
+  assert.deepEqual(runtime.cards.listEntries(request.id).filter((entry) => entry.kind === "decision").map((entry) => entry.text), ["Saved secret global/EXPANDED_CARD_TOKEN."]);
+  const helpPayload = helpResponse.request().postDataJSON() as { clientId: string };
+  const replay = await page.request.post(helpResponse.url(), { data: helpPayload, headers: { Origin: new URL(page.url()).origin } });
+  assert.equal(replay.status(), 200);
+  const replayBody = await replay.json();
+  assert.equal(replayBody.card.holder, "firstmate");
+  assert.equal(replayBody.outcome, "reply");
+  const helpReceipt = await page.request.get(new URL(`/api/cards/${request.id}/messages/receipt/${helpPayload.clientId}`, page.url()).href);
+  assert.deepEqual(await helpReceipt.json(), { stored: true, outcome: "reply" });
+  assert.equal(runtime.cards.listEntries(request.id).filter((entry) => entry.kind === "reply" && entry.by === "captain").length, 1);
+  console.log("PASS: Fullscreen secret save returns home and responds with metadata only. A help replay still reports feedback after the card has been resolved.");
 } finally {
   await browser.close();
   server.stop(true);

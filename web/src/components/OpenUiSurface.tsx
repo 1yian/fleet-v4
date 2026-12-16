@@ -16,10 +16,11 @@ const noState: UiState = {};
 const themeMode = () => document.documentElement.classList.contains("dark") ? "dark" as const : "light" as const;
 const iconButton = "fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]";
 
-export function OpenUiSurface({ response, isStreaming, inert, uiState = noState, onStateChange, onReply, title, toolbar = false, hidden, footer, managedState, pins: controlledPins }: {
+export function OpenUiSurface({ response, isStreaming, inert, uiState = noState, onStateChange, onReply, title, toolbar = false, hidden, footer, expansion, managedState, pins: controlledPins }: {
   response: string; isStreaming?: boolean; inert?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
   onReply?: (reply: OpenUiReply) => Promise<void>; title?: string; toolbar?: boolean | "visual"; hidden?: boolean;
   footer?: (pins: VisualAnnotation[], snapshot: () => UiState) => ReactNode;
+  expansion?: { expanded: boolean; setExpanded: (expanded: boolean) => void };
   managedState?: boolean;
   pins?: { pins: VisualAnnotation[]; onChange: (pins: VisualAnnotation[]) => void };
 }) {
@@ -51,6 +52,8 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     if (!managedState) setEdits((prev) => ({ ...prev, ...patch }));
     onStateChange?.(patch);
   };
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const { expanded, setExpanded } = expansion ?? { expanded: localExpanded, setExpanded: setLocalExpanded };
   const review = useReview(controlledPins);
   const mediaSurface = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -58,8 +61,8 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     const pause = () => media?.forEach((el) => el.pause());
     if (hidden) pause();
     return pause;
-  }, [hidden, review.expanded]);
-  const { pins, setPins, annotateMode, setAnnotateMode, expanded, setExpanded } = review;
+  }, [hidden, expanded]);
+  const { pins, setPins, annotateMode, setAnnotateMode } = review;
   const { composer, requestPin, cancelPin } = usePinComposer(review);
   const canAnnotate = showTools && Boolean(onReply);
   const active = canAnnotate && annotateMode && !hidden;

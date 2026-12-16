@@ -168,6 +168,8 @@ try {
   await page.getByRole("textbox", { name: "Annotation comment" }).fill("Match the release title to the deployment.");
   await page.getByRole("button", { name: "Add pin" }).click();
   await expanded.getByRole("button", { name: "Confirm release" }).click();
+  await expanded.waitFor({ state: "hidden" });
+  await page.getByRole("textbox", { name: "Message First Mate" }).waitFor();
   await waitFor(() => seen.some((text) => text.startsWith(`Captain message from card ${cardId} `) && text.includes('"$region":"production"') && text.includes('"source":"review"') && text.includes("Match the release title to the deployment.")), "First Mate received the answer, pin, action context and persisted selection");
   assert.equal(runtime.cards.get(cardId)?.holder, "firstmate");
   const dispatch = await runtime.executeAxi(token, ["card", "dispatch", cardId, "--body", "Use the approved release region."]);
@@ -219,7 +221,8 @@ try {
     assert.equal(help.status, 200);
   }
   assert.equal(runtime.cards.listEntries(secretCard.id).filter((entry) => entry.meta?.chatClientId === clientId).length, 1, "A resent help reply is recorded once");
-  assert(await runtime.hasCardChatReceipt(secretCard.id, clientId), "A help reply on a secret card has a delivery receipt");
+  const helpReceipt = await fetch(`${url}/api/cards/${secretCard.id}/messages/receipt/${clientId}`);
+  assert.deepEqual(await helpReceipt.json(), { stored: true, outcome: "reply" }, "A help reply has a receipt that identifies it as feedback");
   assert.equal(runtime.cards.get(secretCard.id)?.holder, "captain", "A reply without a saved secret leaves the request open");
   await nav.getByRole("button", { name: /^Inbox\b/u }).click();
   const request = page.getByRole("article", { name: "Deployment token" });

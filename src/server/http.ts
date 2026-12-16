@@ -206,7 +206,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const diff = card.worktreePath ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", runtime.configStore.getHost(card.host ?? repo?.cloneHostId)) : null;
       return m[2] === "diff" ? json({ diff }) : json({ ...sum(), workerLogs: runtime.getWorkerLogs(id), diff });
     }],
-    ["GET", /^\/api\/cards\/([^/]+)\/messages\/receipt\/([0-9a-f]{32})$/u, async ({ m }) => json({ stored: await runtime.hasCardChatReceipt(dec(m), m[2]!) })],
+    ["GET", /^\/api\/cards\/([^/]+)\/messages\/receipt\/([0-9a-f]{32})$/u, async ({ m }) => json(await runtime.getCardChatReceipt(dec(m), m[2]!))],
     ["POST", /^\/api\/cards\/([^/]+)\/messages$/u, async ({ req, m }) => {
       const id = dec(m); if (!runtime.cards.get(id)) return notFound("Card not found");
       const { text, attachments, clientId } = await readJson<{ text?: string; attachments?: string[]; clientId?: string }>(req);
@@ -224,8 +224,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/cards\/([^/]+)\/resolve$/u, async ({ req, m }) => {
       const input = await readJson<Parameters<FleetRuntime["resolveCaptainCard"]>[1]>(req);
       if (input.clientId !== undefined && !validChatClientId(input.clientId)) return json({ error: "Invalid chat client ID" }, 400);
-      const card = runtime.resolveCaptainCard(dec(m), input);
-      return card ? json({ card }) : notFound("Card not found");
+      const result = runtime.resolveCaptainCard(dec(m), input);
+      return result ? json(result) : notFound("Card not found");
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/secrets\/([^/]+)\/([^/]+)$/u, async ({ req, m }) => {
       const { promptId, value } = await readJson<{ promptId?: unknown; value?: unknown }>(req);

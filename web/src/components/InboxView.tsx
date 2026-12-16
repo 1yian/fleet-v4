@@ -36,7 +36,7 @@ function formatUpdatedAgo(updatedAt: number, now: number): string {
 }
 
 type InboxActions = Required<Pick<ComponentProps<typeof DecisionCardSurface>,
-  "onResolve" | "onSnooze" | "onUnsnooze" | "onUiStateChange" | "onOpenCard"
+  "onRefresh" | "onExpandedResolve" | "onSnooze" | "onUnsnooze" | "onUiStateChange" | "onOpenCard"
 >>;
 type Popover = "snooze" | "menu";
 const promptKey = (card: Card) => card.cardUi?.promptId ?? card.id;
@@ -279,12 +279,11 @@ function InboxRow({ card, snoozedTab, visible, first, last, isExpanded, openPopo
   );
 }
 
-export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, onRefresh, ...actions }: InboxActions & {
+export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions }: InboxActions & {
   inbox: Card[];
   snoozed: Card[];
   updatedAt: number;
   refreshFailed: boolean;
-  onRefresh: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<"active" | "snoozed">("active");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -317,7 +316,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, onRefresh,
     if (refreshing) return;
     setRefreshing(true);
     try {
-      await onRefresh();
+      await actions.onRefresh();
       setNow(Date.now());
     } finally {
       setRefreshing(false);
