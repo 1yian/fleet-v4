@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { Card } from "../board/types.ts";
 import { attachedText } from "../attachments.ts";
@@ -269,7 +269,12 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const c = runtime.cards.addAttachment(id, { id: `att-${Date.now().toString(36)}`, name, mimeType, url: `/api/attachments/${id}/${safe}`, size: bytes.length, createdAt: Date.now() });
       return c ? json({ card: c }) : notFound("Card not found");
     }],
-    ["GET", /^\/api\/attachments\/([^/]+)\/([^/]+)$/u, ({ m }) => { const full = resolve(runtime.configStore.attachmentsDir, dec(m, 1), dec(m, 2)); return !full.startsWith(runtime.configStore.attachmentsDir) || !existsSync(full) ? new Response("Not found", { status: 404 }) : new Response(Bun.file(full)); }],
+    ["GET", /^\/api\/attachments\/([^/]+)\/([^/]+)$/u, ({ m }) => {
+      const full = resolve(runtime.configStore.attachmentsDir, dec(m, 1), dec(m, 2));
+      if (!full.startsWith(runtime.configStore.attachmentsDir + sep) || !existsSync(full)) return new Response("Not found", { status: 404 });
+      const file = Bun.file(full);
+      return new Response(file, { headers: { "Content-Type": file.type } });
+    }],
     ["GET", /^\/api\/lanes$/u, () => json({ lanes: runtime.configStore.get().lanes.map((l) => ({ ...l, charter: runtime.configStore.getCharter(l.id) })), firstmateCharter: runtime.configStore.getCharter("firstmate") })],
     ["POST", /^\/api\/lanes$/u, async ({ req }) => { const b = await readJson<Record<string, unknown>>(req), lane = runtime.configStore.upsertLane(LaneConfigSchema.parse(b), typeof b["charter"] === "string" ? b["charter"] : undefined); await notifyCfg("lane", lane.id); return json({ lane, charter: runtime.configStore.getCharter(lane.id) }); }],
     ["DELETE", /^\/api\/lanes\/([^/]+)$/u, async ({ m }) => { const ok = runtime.configStore.deleteLane(dec(m)); await notifyCfg("lane"); return json({ ok }); }],
@@ -341,9 +346,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
       }
       const privateRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
+      const routeMethod = req.method === "HEAD" && url.pathname.startsWith("/api/attachments/") ? "GET" : req.method;
       if (privateRoute || attachments) {
         let origin = req.headers.get("origin");
-        if (origin === null && req.method === "GET") try { origin = new URL(req.headers.get("referer") ?? "").origin; } catch {}
+        if (origin === null && routeMethod === "GET") try { origin = new URL(req.headers.get("referer") ?? "").origin; } catch {}
         if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (req.method === "OPTIONS") return new Response(null, { status: 204 });
         if (attachments) return attachmentRoute(req, attachments[1]);
@@ -352,7 +358,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
       try {
         for (const [method, re, handler] of routes) {
-          if (req.method !== method) continue;
+          if (routeMethod !== method) continue;
           const m = re.exec(url.pathname);
           if (m) {
             const response = await handler({ req, url, m });

@@ -14,6 +14,18 @@ export const FleetOpenUiHost = createContext<{
   secretLink?: (scope: string, name: string) => string | undefined;
 }>({});
 
+const Image = library.components.Image!;
+const FleetImage: typeof Image = {
+  ...Image,
+  component: (input) => {
+    const { src } = input.props;
+    if (typeof src !== "string" || !/^\/api\/attachments\/[\w-]+(?:\/[\w-][\w.-]*)?(?:[?#].*)?$/u.test(src) || !globalThis.location?.origin) {
+      return <Image.component {...input} />;
+    }
+    return <Image.component {...input} props={{ ...input.props, src: new URL(src, location.origin).href }} />;
+  },
+};
+
 const Video = defineComponent({
   name: "Video", description: "Playable Fleet attachment video (.webm or .mp4) with native controls.",
   props: z.object({ src: z.string(), caption: z.string().optional() }),
@@ -70,7 +82,7 @@ const SecretLink = defineComponent({
 });
 
 export const fleetOpenUiLibrary = library.extend({
-  components: { add: [Video, Diff, CardEmbed, SecretInput, SecretLink] },
+  components: { add: [Video, Diff, CardEmbed, SecretInput, SecretLink], override: [FleetImage] },
   actions: { add: actions },
 });
 
