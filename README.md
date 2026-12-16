@@ -72,6 +72,7 @@ See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
 - **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, OpenCode, xAI, TypeSafe, Google Vertex) with sticky cache routing, Jev full-context wake screening (with OpenCode Google/OpenAI and routed LLM fallbacks), stale-held-card resurfacing, and repeat-decision bounce screening.
 - **Worktrees, SSH Placement & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, local and SSH multi-machine worker placement with host-pinned worktree resume, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
 - **Memory & Dreaming (`src/memory/`)**: Global and per-Lane `memory_summary.md` + `MEMORY.md` handbooks, immediate captain remember/forget overrides, and First Mate read-only proactive Dreamer checkpoints (14-day rolling).
+- **Browser (`src/browser/`)**: First Mate drives a persistent signed-in Chrome through a CDP proxy (browser-use). The captain can take over live from the Fleet Browser view for captchas and sign-ins, then hand back; agent commands stay blocked while the captain holds control.
 - **Web App (`web/`)**: Three-pane Linear/ChatGPT React 19 + Tailwind v4 UI with one [Open Intelligent UI](docs/openui.md) renderer for streamed mate chat, embedded cards, and Inbox reviews with persistent `ui_state`, `Cmd+K` palette, dark/light themes, and mobile slide-over drawer.
 
 ## End-to-End Verification
@@ -81,6 +82,7 @@ The suite requires Chrome or Chromium. On macOS, run `bunx playwright install we
 ```bash
 bun run e2e        # builds the web bundle; runs fixture models and browser checks
 bun run e2e:shots  # regenerate the demo screenshots in e2e/screenshots/
+bun run e2e:browser # standalone Browser takeover and handback check
 bun run e2e:live   # opt in to real model accounts and local discovery
 ```
 
