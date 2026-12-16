@@ -884,17 +884,17 @@ async function run() {
       const runShim = (role: "mate" | "worker" | "dreamer", bin: string, args: string[], token: string) => runCmd([join(runtime.configStore.shimsDir, role, bin), ...args], undefined, { ...process.env, FLEET_API_URL: baseUrl, FLEET_AXI_TOKEN: token, FLEET_HOME: E2E_HOME });
       const opTok = runtime.getOperatorToken(), axiWorkerCard = runtime.cards.create({ mate: "firstmate", title: "AXI worker scope check", body: "Verify worker AXI token isolation.", state: "running", holder: "worker", createdBy: "firstmate" });
       const workerTok = runtime.mintAxiToken({ role: "worker", cardId: axiWorkerCard.id, mateId: "firstmate", convId: "axi-test-conv", epoch: axiWorkerCard.epoch }), dreamerTok = runtime.mintAxiToken({ role: "dreamer", convId: "axi-dreamer-conv" });
-      const [verMate, mateHome, badFlag, retiredUi, cardHelp, wHome, wEscalate, wUi, dHome, dMut, dreamRes] = await Promise.all([
+      const [verMate, mateHome, badFlag, retiredUi, cardHelp, wHome, wModels, wUi, dHome, dMut, dreamRes] = await Promise.all([
         runShim("mate", "fleet", ["--version"], ""), runShim("mate", "fleet", [], opTok), runShim("mate", "fleet", ["card", "list", "--bogus"], opTok),
         runShim("mate", "fleet", ["ui"], opTok), runShim("mate", "fleet", ["card", "create", "--help"], opTok),
-        runShim("worker", "fleet-worker", [], workerTok), runShim("mate", "fleet", ["lane", "list"], workerTok),
+        runShim("worker", "fleet-worker", [], workerTok), runShim("mate", "fleet", ["models"], workerTok),
         runShim("worker", "fleet-worker", ["ui", "--openui", 'root = Col([Metrics([Metric("AXI", "OK", null, "good")])])'], workerTok),
         runShim("dreamer", "fleet-dreamer", [], dreamerTok), runShim("dreamer", "fleet-dreamer", ["card", "create", "--body", "nope"], dreamerTok), runtime.runProactiveDreamer("heartbeat"),
       ]);
       assert(verMate.exitCode === 0 && verMate.stdout.trim() === "0.2.0" && mateHome.exitCode === 0 && mateHome.stdout.includes("pulse:") && mateHome.stdout.includes("bin:"), "Mate AXI failed");
       assert(retiredUi.exitCode === 2 && cardHelp.stdout.includes("--openui"), "OpenUI must be authored through card commands");
       assert(badFlag.exitCode === 2 && badFlag.stdout.includes("unknown flag --bogus") && badFlag.stdout.includes("usage:"), "Bad flag help failed");
-      assert(wHome.exitCode === 0 && wHome.stdout.includes(axiWorkerCard.id) && wEscalate.exitCode === 2 && wEscalate.stdout.includes("unknown command") && wUi.exitCode === 2 && !runtime.cards.get(axiWorkerCard.id)?.cardUi?.openui, "Worker AXI failed");
+      assert(wHome.exitCode === 0 && wHome.stdout.includes(axiWorkerCard.id) && wModels.exitCode === 2 && wModels.stdout.includes("unknown command") && wUi.exitCode === 2 && !runtime.cards.get(axiWorkerCard.id)?.cardUi?.openui, "Worker AXI failed");
       assert(dHome.exitCode === 0 && dMut.exitCode === 2 && dreamRes.checkpoint.content.includes("Heartbeat Checkpoint"), "Dreamer AXI/run failed");
       runtime.cards.cancelCard(axiWorkerCard.id, "Cleanup", "captain");
       console.log("   PASS: Role-scoped AXI, registered tools (including captain_zoom) & Proactive Dreamer verified.");
@@ -1111,7 +1111,7 @@ async function run() {
 
     const history = (project: string) => Array.from({ length: 11 }, (_, i) => runtime.cards.create({ mate: "firstmate", project, title: `${project} closed ${i}`, body: "Sidebar history fixture", state: i % 2 ? "canceled" : "done" }));
     const primaryProject = "sidebar-primary", primaryHistory = history(primaryProject), secondaryHistory = history("sidebar-secondary");
-    const projectButton = (id: string) => `button[data-project-id="${id}"][data-mate-id="firstmate"]`, projectGroup = (id: string) => `aside li:has(> div > ${projectButton(id)})`;
+    const projectButton = (id: string) => `button[data-project-id="${id}"]`, projectGroup = (id: string) => `aside li:has(> div > ${projectButton(id)})`;
     const showOlder = (p: CdpPage, id: string) => p.clickText(`${projectGroup(id)} li > button:not([inert] *)`, /^\s*Show older…\s*$/);
     const satisfied = primaryHistory[0]!, blockedBy = primaryHistory[1]!;
     const open = runtime.cards.create({ mate: "firstmate", project: blockedBy.project, title: "Sidebar open task", body: "Sidebar dependency fixture", state: "held", needs: [satisfied.id, blockedBy.id] });
@@ -1143,7 +1143,7 @@ async function run() {
     await page.waitFor(`${primary}.length === 10`, "closed cards visible again");
     const demoProject = projectButton("demo-app"), demoGroup = projectGroup("demo-app");
     const traceButton = cardButton(`${demoGroup} ${cardRow(workerCardId)}`), hasTrace = `Boolean(document.querySelector(${JSON.stringify(traceButton)}))`;
-    const demoHistoryCount = runtime.cards.list().filter((c) => c.mate === "firstmate" && c.project === "demo-app" && (c.state === "done" || c.state === "canceled")).length;
+    const demoHistoryCount = runtime.cards.list().filter((c) => c.project === "demo-app" && (c.state === "done" || c.state === "canceled")).length;
     for (let shown = 10; shown < demoHistoryCount && !(await page.eval<boolean>(hasTrace)); shown += 10) await showOlder(page, "demo-app");
     await page.clickSelector(traceButton); await page.waitForSelector(`${traceButton}[aria-current="page"]`);
     await page.waitForSelector('main .fleet-user-message');
@@ -1232,7 +1232,7 @@ async function run() {
       autoRt.cards.closeCard(landedCard.id, "Merged cleanly", "system:landing");
       assert(autoRt.cards.dequeueWakes("firstmate") === null, "Routine landing close must be quiet");
       await autoRt.stop();
-      console.log("   PASS: Auto-compaction, continuous Dreaming, unified inbox escalation & quiet routine landing verified.");
+      console.log("   PASS: Auto-compaction, continuous Dreaming, direct Inbox decisions & quiet routine landing verified.");
     }
 
     const remoteCard = runtime.cards.create({ mate: "firstmate", title: "Remote host task", body: "Runs on build-box", project: "demo-app", host: "build-box", state: "queued" });

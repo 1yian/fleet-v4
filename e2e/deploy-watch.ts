@@ -236,8 +236,8 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     const mateToken = app.runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
 
     const directApproval = app.runtime.cards.create({ title: "Direct approval", body: "Stage release directApproval", project: repo.id, mate: "firstmate", state: "queued" });
-    const escReady = await run(directApproval.id);
-    assert.equal(escReady.workerStatus, "ready-to-merge");
+    const ready = await run(directApproval.id);
+    assert.equal(ready.workerStatus, "ready-to-merge");
     const badResumeReady = await axiHttp(mateToken, ["card", "return", directApproval.id, "--resume-watch", "--summary", "Not watching"]);
     assert.equal(badResumeReady.status, 422, badResumeReady.text);
     const mateApprove = await axiHttp(mateToken, ["card", "return", directApproval.id, "--approve", "--summary", "Ship approved release"]);
@@ -266,7 +266,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     const unapprovedMerge = await axiHttp(afterHoldTok, ["report", "--status", "merged", "--commit", fixture.git(repo.path, "rev-parse", "main"), "--summary", "Unapproved merge"]);
     assert.equal(unapprovedMerge.status, 422, unapprovedMerge.text);
 
-    console.log("PASS: Approved worker merges, escalation/retry approvals, pre-landing no-wake, transient recovery, timeout resume, restart, regression/revert review, structured AXI errors, and no-deploy completion");
+    console.log("PASS: Approved worker merges, direct and retried approvals, pre-landing no-wake, transient recovery, timeout resume, restart, regression/revert review, structured AXI errors, and no-deploy completion");
 
     const maverick = app.runtime.configStore.getLocalHost();
     const bin = join(fixture.root, "bin"), path = process.env["PATH"] ?? "", deployedFile = join(fixture.root, "live-version");
