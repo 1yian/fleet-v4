@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { fleetConfigSchema, type FleetConfig, type HostConfig, type LaneConfig, type RepoConfig } from "./schema.ts";
+import { fleetConfigSchema, type FleetConfig, type HostConfig, type LaneConfig, type RepoConfig, type SourceConfig } from "./schema.ts";
 
 export const expandHome = (raw: string) => (raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : resolve(raw));
 export const resolveFleetHome = (explicitHome?: string) => expandHome(explicitHome ?? process.env["FLEET_HOME"] ?? "~/.fleet-v4");
@@ -97,6 +97,26 @@ export class ConfigStore {
   }
   deleteRepo(repoId: string): boolean { const next = this.current.repos.filter((r) => r.id !== repoId); if (next.length === this.current.repos.length) return false; this.update({ repos: next }); return true; }
   getRepo = (repoId: string) => this.get().repos.find((r) => r.id === repoId);
+
+  upsertSource(input: Omit<SourceConfig, "id"> & { id?: string }): SourceConfig {
+    const { sources } = this.get();
+    let id = input.id;
+    if (!id) {
+      const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/gu, "-").slice(0, 54).replace(/^-|-$/gu, "") || "source";
+      id = slug;
+      for (let n = 2; sources.some((s) => s.id === id); n++) id = `${slug}-${n}`;
+    }
+    const source = { ...input, id };
+    this.update({ sources: upsertById(sources, source) });
+    return source;
+  }
+
+  deleteSource(id: string): boolean {
+    const { sources } = this.get(), next = sources.filter((s) => s.id !== id);
+    if (next.length === sources.length) return false;
+    this.update({ sources: next });
+    return true;
+  }
 
   upsertLane(lane: LaneConfig, charterText?: string): LaneConfig {
     if (lane.id === "firstmate" || lane.id === "dreamer") throw new Error(`${lane.id} is not a lane`);

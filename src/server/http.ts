@@ -4,17 +4,21 @@ import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { Card } from "../board/types.ts";
 import { attachedText } from "../attachments.ts";
-import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema } from "../config/schema.ts";
+import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema, SourceConfigSchema } from "../config/schema.ts";
 import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
 import { TIERS, type TierId } from "../router/modelRouter.ts";
 import { PiTiersError } from "../router/piTiers.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
-import { parseSecretHttpUrl } from "../security/secretStore.ts";
+import { parseSecretHttpUrl, SecretInputError } from "../security/secretStore.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
 import { voiceService } from "./voice.ts";
 
+const SourceInputSchema = SourceConfigSchema.omit({ secrets: true }).extend({
+  id: SourceConfigSchema.shape.id.optional(),
+  newSecret: z.object({ name: SourceConfigSchema.shape.secrets.unwrap().element, value: z.string().min(1) }).optional(),
+});
 const CHAT_PAGE_SIZE = 16;
 const validChatClientId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{32}$/u.test(id);
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
@@ -77,6 +81,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   const webDistDir = opts?.webDistDir ?? resolve(import.meta.dirname, "../../web/dist"), cfg = runtime.configStore.get();
   const hostname = opts?.host ?? cfg.host ?? "127.0.0.1", port = opts?.port ?? cfg.port ?? 4100;
   const notifyCfg = async (kind: string, id?: string) => { await runtime.runDiagnostics(); runtime.bus.publish("config.updated", id ? { kind, id } : { kind }); };
+  const sourceChanged = (id: string) => runtime.bus.publish("config.updated", { kind: "source", id });
   const signIn = new AccountSignIn(runtime.router, runtime.scrubber.scrubText);
 
   const voice = voiceService(runtime);
@@ -142,7 +147,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/bootstrap$/u, async () => {
       const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.current()]);
       const inboxNow = Date.now(), cards = runtime.cards.list();
-      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
+      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), sourceSecrets: runtime.secretStore.listSourceMeta(runtime.configStore.get().sources.flatMap((s) => s.secrets)), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
     }],
     ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
     ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
@@ -308,6 +313,39 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       try { return json({ result: await runStartupScript(scratch, repo, runtime.secretStore, runtime.scrubber, 45_000) }); } finally { rmSync(scratch, { recursive: true, force: true }); }
     }],
     ["DELETE", /^\/api\/repos\/([^/]+)$/u, async ({ m }) => { const ok = runtime.configStore.deleteRepo(dec(m)); await notifyCfg("repo"); return json({ ok }); }],
+    ["GET", /^\/api\/sources$/u, () => json({ sources: runtime.configStore.get().sources })],
+    ["POST", /^\/api\/sources$/u, async ({ req }) => {
+      const parsed = SourceInputSchema.safeParse(await req.json());
+      if (!parsed.success) return json({ error: "Invalid source name, ID or secret name." }, 400);
+      const { id, name, notes, newSecret } = parsed.data;
+      const linked = [...(runtime.configStore.get().sources.find((s) => s.id === id)?.secrets ?? [])];
+      if (newSecret) {
+        if (runtime.configStore.get().sources.some((s) => s.secrets.includes(newSecret.name))) return json({ error: "That source secret already exists. Choose a different name." }, 409);
+        try { runtime.secretStore.setSource(newSecret.name, newSecret.value); }
+        catch (err) { if (err instanceof SecretInputError) return json({ error: err.message }, 400); throw err; }
+        linked.push(newSecret.name);
+      }
+      let source;
+      try { source = runtime.configStore.upsertSource({ id, name, notes, secrets: linked }); }
+      catch (err) { if (newSecret) runtime.secretStore.deleteSource(newSecret.name); throw err; }
+      sourceChanged(source.id);
+      return json({ source }, 201);
+    }],
+    ["DELETE", /^\/api\/sources\/([^/]+)$/u, ({ m }) => {
+      const id = dec(m), previous = runtime.configStore.get().sources.find((s) => s.id === id);
+      for (const name of previous?.secrets ?? []) runtime.secretStore.deleteSource(name);
+      const ok = runtime.configStore.deleteSource(id);
+      if (previous) sourceChanged(id);
+      return json({ ok });
+    }],
+    ["DELETE", /^\/api\/sources\/([^/]+)\/secrets\/([^/]+)$/u, ({ m }) => {
+      const id = dec(m), name = dec(m, 2), source = runtime.configStore.get().sources.find((s) => s.id === id);
+      if (!source?.secrets.includes(name)) return json({ ok: false });
+      runtime.secretStore.deleteSource(name);
+      runtime.configStore.upsertSource({ ...source, secrets: source.secrets.filter((key) => key !== name) });
+      sourceChanged(id);
+      return json({ ok: true });
+    }],
     ["GET", /^\/api\/secrets$/u, ({ url }) => json({ secrets: runtime.secretStore.listMeta(url.searchParams.get("scope") ?? undefined) })],
     ["POST", /^\/api\/secrets$/u, async ({ req }) => {
       const { scope, name, value } = await readJson<Record<string, unknown>>(req);

@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { SECRET_NAME_RE } from "./secretName.ts";
 
 export interface SecretMeta { readonly scope: string; readonly name: string; readonly masked: string; readonly updatedAt: number; }
-type SecretVault = Record<string, Record<string, { readonly value: string; readonly updatedAt: number }>>;
+type SecretEntry = { readonly value: string; readonly updatedAt: number };
+type SecretVault = Record<string, Record<string, SecretEntry>>;
 const maskSecret = (v: string) => (v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
 const isGroqKey = (value: unknown): value is string => typeof value === "string" && value.length <= 512 && /^gsk_[A-Za-z0-9._~+/-]+=*$/u.test(value);
 
@@ -22,14 +23,31 @@ export function parseSecretHttpUrl(raw: string): string | null {
   }
 }
 
+export class SecretInputError extends Error {}
+const RESERVED_ENV_NAME = /^(?:PATH|FLEET_.*)$/u;
+function writeAtomic(path: string, content: string) {
+  const staged = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(staged, content, { mode: 0o600 });
+    chmodSync(staged, 0o600);
+    renameSync(staged, path);
+  } catch (error) {
+    rmSync(staged, { force: true });
+    throw error;
+  }
+}
+const LONE_SURROGATE = /\p{Surrogate}/u;
 const own = <T>(record: Record<string, T>, key: string): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
 const put = <T>(record: Record<string, T>, key: string, value: T) => { Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true }); };
 
 export class SecretStore {
   readonly secretsDir: string;
   readonly vaultPath: string;
+  private readonly sourcesPath: string;
   private readonly groqKeyPath: string;
   private vault: SecretVault = {};
+  private sourceVault = new Map<string, SecretEntry>();
+  private readonly leases = new Set<ReadonlyArray<{ readonly name: string; readonly value: string }>>();
   private groqKey: string | undefined;
   private revision = 0;
   private readonly epoch = crypto.randomUUID();
@@ -37,11 +55,15 @@ export class SecretStore {
   constructor(fleetHome: string) {
     this.secretsDir = join(fleetHome, "secrets");
     this.vaultPath = join(this.secretsDir, "vault.json");
+    this.sourcesPath = join(this.secretsDir, "sources.json");
     this.groqKeyPath = join(this.secretsDir, "services.json");
     mkdirSync(this.secretsDir, { recursive: true, mode: 0o700 });
     try { chmodSync(this.secretsDir, 0o700); } catch {}
     if (existsSync(this.vaultPath)) {
       try { const parsed = JSON.parse(readFileSync(this.vaultPath, "utf8")) as SecretVault; if (parsed && typeof parsed === "object") this.vault = parsed; } catch {}
+    }
+    if (existsSync(this.sourcesPath)) {
+      try { const parsed = JSON.parse(readFileSync(this.sourcesPath, "utf8")) as Record<string, SecretEntry>; if (parsed && typeof parsed === "object") this.sourceVault = new Map(Object.entries(parsed)); } catch {}
     }
     if (existsSync(this.groqKeyPath)) {
       try {
@@ -51,10 +73,41 @@ export class SecretStore {
     }
   }
 
-  private persist() {
-    writeFileSync(this.vaultPath, JSON.stringify(this.vault, null, 2), { mode: 0o600 });
-    try { chmodSync(this.vaultPath, 0o600); } catch {}
+  private persist() { writeAtomic(this.vaultPath, JSON.stringify(this.vault, null, 2)); }
+
+  private commitSources(next: Map<string, SecretEntry>) {
+    writeAtomic(this.sourcesPath, JSON.stringify(Object.fromEntries(next), null, 2));
+    this.sourceVault = next;
   }
+
+  lease(env: Record<string, string>): () => void {
+    const pairs = Object.entries(env).map(([name, value]) => ({ name, value }));
+    this.leases.add(pairs);
+    return () => { this.leases.delete(pairs); };
+  }
+
+  setSource(name: string, value: string): SecretMeta {
+    const cleanName = name.trim();
+    if (!SECRET_NAME_RE.test(cleanName)) throw new SecretInputError(`Invalid secret name: ${cleanName}`);
+    if (RESERVED_ENV_NAME.test(cleanName)) throw new SecretInputError(`${cleanName} is reserved by Fleet. Choose a different name.`);
+    if (value.trim().length < 6 || value.includes("\0")) throw new SecretInputError("Use at least 6 characters for a source secret so Fleet can redact it.");
+    if (LONE_SURROGATE.test(value)) throw new SecretInputError("Secret values must be valid Unicode text.");
+    const updatedAt = Date.now();
+    this.commitSources(new Map(this.sourceVault).set(cleanName, { value, updatedAt }));
+    return { scope: "sources", name: cleanName, masked: maskSecret(value), updatedAt };
+  }
+
+  deleteSource(name: string): boolean {
+    if (!this.sourceVault.has(name)) return false;
+    const next = new Map(this.sourceVault);
+    next.delete(name);
+    this.commitSources(next);
+    return true;
+  }
+
+  listSourceMeta = (linked: readonly string[]): SecretMeta[] => [...this.sourceVault].filter(([name]) => linked.includes(name)).map(([name, e]) => ({ scope: "sources", name, masked: maskSecret(e.value), updatedAt: e.updatedAt })).sort((a, b) => a.name.localeCompare(b.name));
+
+  getSourceEnv = (linked: readonly string[]): Record<string, string> => Object.fromEntries(linked.flatMap((name) => { const entry = this.sourceVault.get(name); return entry ? [[name, entry.value]] : []; }));
 
   setGroqKey(value: string | undefined) {
     if (value !== undefined && !isGroqKey(value)) throw Error("Enter a valid Groq API key beginning with gsk_.");
@@ -78,6 +131,7 @@ export class SecretStore {
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
     if (!SECRET_NAME_RE.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
+    if (LONE_SURROGATE.test(value)) throw new Error("Secret values must be valid Unicode text.");
     const updatedAt = Date.now();
     const bucket = own(this.vault, cleanScope) ?? {};
     put(bucket, cleanName, { value, updatedAt });
@@ -103,14 +157,16 @@ export class SecretStore {
     .flatMap((s) => Object.entries(own(this.vault, s) ?? {}).map(([name, e]) => ({ scope: s, name, masked: maskSecret(e.value), updatedAt: e.updatedAt })))
     .sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name));
 
-  getEnvForRepo(repoId: string): Record<string, string> {
-    const env: Record<string, string> = {};
-    for (const bucket of [own(this.vault, "global"), own(this.vault, repoId)]) for (const [name, e] of Object.entries(bucket ?? {})) put(env, name, e.value);
-    return env;
+  getEnvForScope(scope: string): Record<string, string> {
+    return Object.fromEntries(Object.entries(own(this.vault, scope) ?? {}).map(([name, entry]) => [name, entry.value]));
   }
+
+  getEnvForRepo = (repoId: string): Record<string, string> => ({ ...this.getEnvForScope("global"), ...this.getEnvForScope(repoId) });
 
   getAllRegisteredPairs = () => [
     ...Object.values(this.vault).flatMap((b) => Object.entries(b).filter(([, e]) => e.value.length >= 4).map(([name, e]) => ({ name, value: e.value }))),
+    ...[...this.sourceVault].map(([name, e]) => ({ name, value: e.value })),
+    ...[...this.leases].flat().filter(({ value }) => value.length >= 4),
     ...(this.groqKey ? [{ name: "GROQ_API_KEY", value: this.groqKey }] : []),
   ]
     .sort((a, b) => b.value.length - a.value.length);

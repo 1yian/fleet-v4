@@ -60,13 +60,16 @@ export async function runHostCheck(host: HostConfig, command: string, timeout: n
   } finally {clearTimeout(timer);}
 }
 
-export function buildHostShellInvocation(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string> }): { readonly argv: string[]; readonly cwd?: string; readonly env: NodeJS.ProcessEnv } {
+export function buildHostShellInvocation(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string> }): { readonly argv: string[]; readonly cwd?: string; readonly env: NodeJS.ProcessEnv; readonly stdin?: string } {
   if (host.sshTarget) {
     const envEntries = opts?.env ? Object.entries(opts.env).filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(k)) : [];
-    const envExport = envEntries.length ? `export ${envEntries.map(([k, v]) => `${k}=${shellQuote(v)}`).join(" ")}; ` : "";
+    const stdin = envEntries.length ? `${Buffer.from(envEntries.map(([k, v]) => `export ${k}=${shellQuote(v)}`).join("\n"), "utf8").toString("base64")}\n` : undefined;
+    let scratch = "_fleet_env";
+    while (envEntries.some(([k]) => k === scratch)) scratch += "_";
+    const envLoad = stdin ? `IFS= read -r ${scratch} && ${scratch}=$(printf %s "$${scratch}" | base64 -d) && eval "$${scratch}" && unset ${scratch} || exit 125; ` : "";
     const cd = opts?.cwd ? `cd ${resolveRemotePathExpr(opts.cwd)} && ` : "";
-    const fullCmd = cd ? `${cd}{ ${envExport}${command}\n}` : `${envExport}${command}`;
-    return { argv: ["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -lc ${shellQuote(fullCmd)}`], cwd: undefined, env: process.env };
+    const fullCmd = cd ? `${cd}{ ${envLoad}${command}\n}` : `${envLoad}${command}`;
+    return { argv: ["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -lc ${shellQuote(fullCmd)}`], cwd: undefined, env: process.env, stdin };
   }
   return { argv: ["/bin/sh", "-lc", command], cwd: opts?.cwd ? expandHome(opts.cwd) : undefined, env: { ...process.env, ...opts?.env } };
 }
@@ -75,7 +78,7 @@ export async function runOnHost(host: HostConfig, command: string, opts?: { read
   const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
   const inv = buildHostShellInvocation(host, command, opts);
   try {
-    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin, opts?.stdin ?? ""]) : opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
     const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     return { ok: exitCode === 0, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - startedAt };
   } catch (error) {
@@ -296,7 +299,7 @@ export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig
       const cmdText = typeof command === "string" ? command : command.map(shellQuote).join(" ");
       const inv = buildHostShellInvocation(opts.host, `export PATH=${shimsDirExpr}:"$PATH"; ${cmdText}`, { cwd: options?.cwd ?? opts.worktreePath, env: { ...opts.extraEnv, ...options?.env } });
       const timeoutSec = options?.timeout ?? 120;
-      const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
+      const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin]) : "ignore", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
       let timedOut = false, aborted = false;
       const killTree = () => { try { process.kill(-proc.pid, "SIGKILL"); } catch { try { proc.kill("SIGKILL"); } catch {} } };
       const timer = setTimeout(() => { timedOut = true; killTree(); }, Math.max(1, Math.round(timeoutSec * 1000)));

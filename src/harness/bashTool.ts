@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createWriteStream, existsSync, type WriteStream } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -50,6 +50,8 @@ export interface BashExecutionContext {
   readonly sshHost?: HostConfig;
   readonly remainingLeaseMs?: number;
   readonly onProgress?: () => void;
+  readonly holdSecrets?: () => () => void;
+  readonly scrub?: (text: string) => string;
 }
 
 const NON_INTERACTIVE_ENV_DEFAULTS: Readonly<Record<string, string>> = {
@@ -215,20 +217,24 @@ class ShellJob {
   private readonly unread = new TailBuffer();
   private readonly recentTail = new TailBuffer();
   private readonly spillPrefix: Buffer[] = [];
-  private spillStream: WriteStream | null = null;
+  private spillFd: number | null = null;
   private spillBytes = 0;
   private spillLines = 0;
   private readonly exit = Promise.withResolvers<void>();
   onProgress?: () => void;
+  readonly scrub: (text: string) => string;
+  private releaseSecrets?: () => void;
 
   constructor(readonly id: string, command: string, ctx: BashExecutionContext, hardTimeoutSeconds: number) {
     const { sshHost, cwd } = ctx;
+    this.scrub = ctx.scrub ?? ((text) => text);
+    this.releaseSecrets = ctx.holdSecrets?.();
     this.isRemote = Boolean(sshHost?.sshTarget);
     this.hardDeadlineAt = this.startedAt + Math.round(hardTimeoutSeconds * 1000);
     this.onProgress = ctx.onProgress;
 
     const env = { ...NON_INTERACTIVE_ENV_DEFAULTS, ...ctx.env };
-    const inv = sshHost?.sshTarget
+    const inv: { argv: string[]; cwd?: string; env: NodeJS.ProcessEnv; stdin?: string } = sshHost?.sshTarget
       ? buildHostShellInvocation(sshHost, `export PATH=${resolveRemotePathExpr(sshHost.fleetHome)}/shims/worker:"$PATH"; ${command}`, { cwd, env })
       : { argv: [resolveLocalBash(), "-c", command], cwd, env };
 
@@ -237,7 +243,7 @@ class ShellJob {
         cwd: inv.cwd,
         env: inv.env,
         detached: process.platform !== "win32",
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [inv.stdin ? "pipe" : "ignore", "pipe", "pipe"],
         windowsHide: true,
       });
     } catch (error) {
@@ -246,6 +252,10 @@ class ShellJob {
       return;
     }
 
+    if (inv.stdin) {
+      this.child.stdin?.on("error", () => {});
+      this.child.stdin?.end(inv.stdin);
+    }
     this.armHardTimer();
 
     const onData = (buf: Buffer) => {
@@ -326,9 +336,25 @@ class ShellJob {
     }, delayMs);
   }
 
+  dispose(): void {
+    this.releaseSecrets?.();
+    this.releaseSecrets = undefined;
+  }
+
+  private writeSpill(buf: Buffer): void {
+    try { if (this.spillFd !== null) writeSync(this.spillFd, buf); } catch {}
+  }
+
+  private redactSpill(): void {
+    try {
+      const raw = readFileSync(this.spillPath!, "utf8"), clean = this.scrub(raw);
+      if (clean !== raw) writeFileSync(this.spillPath!, clean, { mode: 0o600 });
+    } catch {}
+  }
+
   private recordSpill(buf: Buffer): void {
-    if (this.spillStream) {
-      this.spillStream.write(buf);
+    if (this.spillFd !== null) {
+      this.writeSpill(buf);
       return;
     }
     this.spillBytes += buf.byteLength;
@@ -337,21 +363,22 @@ class ShellJob {
       this.spillPrefix.push(buf);
       return;
     }
-    this.spillPath = join(tmpdir(), `fleet-bash-${randomUUID()}.log`);
-    this.spillStream = createWriteStream(this.spillPath, { flags: "a" });
-    this.spillStream.on("error", () => {});
-    for (const prefix of this.spillPrefix) this.spillStream.write(prefix);
+    const path = join(tmpdir(), `fleet-bash-${randomUUID()}.log`);
+    try { this.spillFd = openSync(path, "a", 0o600); } catch { return; }
+    this.spillPath = path;
+    for (const prefix of this.spillPrefix) this.writeSpill(prefix);
     this.spillPrefix.length = 0;
-    this.spillStream.write(buf);
+    this.writeSpill(buf);
   }
 
   private finishProcess(code: number | null, signal: NodeJS.Signals | null): void {
     if (this.settled) return;
     clearTimeout(this.hardTimer);
     clearTimeout(this.exitGraceTimer);
-    if (this.spillStream) {
-      try { this.spillStream.end(); } catch {}
-      this.spillStream = null;
+    if (this.spillFd !== null) {
+      try { closeSync(this.spillFd); } catch {}
+      this.spillFd = null;
+      this.redactSpill();
     }
     this.exitedAt = Date.now();
     this.exitCode = code ?? (signal ? 128 + (osConstants.signals[signal] ?? 0) : 1);
@@ -370,7 +397,7 @@ class ShellJob {
 
   async waitForSlice(plan: ResolvedBashPlan, api: ToolExecutionApi, signal?: AbortSignal): Promise<SliceResult> {
     const buffered = this.unread.drain();
-    if (buffered) api.output(buffered);
+    if (buffered) api.output(this.scrub(buffered));
     if (this.settled) return "settled";
     if (signal?.aborted) {
       await this.kill("aborted");
@@ -397,7 +424,7 @@ class ShellJob {
         if (plan.idleYieldSeconds !== null) idleTimer = after(plan.idleYieldSeconds, "idle");
       };
       this.waiter = {
-        onChunk: (text) => { api.output(text); resetIdle(); },
+        onChunk: (text) => { api.output(this.scrub(text)); resetIdle(); },
         onExit: () => finish("settled"),
       };
       const sliceTimer = after(plan.waitSliceSeconds, plan.waitSliceReason);
@@ -420,7 +447,7 @@ export class ShellJobManager {
     }
     const now = Date.now();
     for (const [id, job] of map) {
-      if (job.exitedAt !== null && now - job.exitedAt > EXITED_JOB_TTL_MS) map.delete(id);
+      if (job.exitedAt !== null && now - job.exitedAt > EXITED_JOB_TTL_MS) { job.dispose(); map.delete(id); }
     }
     return map;
   }
@@ -445,6 +472,7 @@ export class ShellJobManager {
   delete(convId: string, jobId: string): void {
     const map = this.byConv.get(convId);
     if (!map) return;
+    map.get(jobId)?.dispose();
     map.delete(jobId);
     if (map.size === 0) this.byConv.delete(convId);
   }
@@ -455,6 +483,7 @@ export class ShellJobManager {
     const jobs = [...map.values()];
     this.byConv.delete(convId);
     await Promise.allSettled(jobs.map((j) => j.kill("aborted")));
+    for (const job of jobs) job.dispose();
   }
 
   async killAll(): Promise<void> {
@@ -505,10 +534,11 @@ function shellResult(job: ShellJob, api: ToolExecutionApi, reason: BashYieldReas
     if (job.spawnError) throw job.spawnError;
   }
 
-  const { text, truncated } = api.retainedOutput();
+  const retained = api.retainedOutput(), text = job.scrub(retained.text), truncated = retained.truncated;
+  const shown = text ? { output: [{ type: "text" as const, text }] } : {};
   const output = { output: text, truncated, ...(job.spillPath ? { fullOutputPath: job.spillPath } : {}) };
   const elapsedSeconds = Math.round(job.elapsedSeconds * 10) / 10;
-  const stdinHint = computeStdinHint(job, text || job.recentOutput, reason === "idle");
+  const stdinHint = computeStdinHint(job, text || job.scrub(job.recentOutput), reason === "idle");
   const hint = stdinHint && { stdinHint };
   const diagnostics: Array<{ severity: "info" | "warn" | "error"; code: string; message: string }> = [];
   if (stdinHint) diagnostics.push({ severity: "warn", code: "stdin_prompt", message: stdinHint });
@@ -525,9 +555,9 @@ function shellResult(job: ShellJob, api: ToolExecutionApi, reason: BashYieldReas
       diagnostics.push({ severity: "info", code: "job_killed", message: `Terminated job ${job.id} after ${elapsedSeconds}s (exit code ${exitCode}).` });
     } else if (exitCode !== 0) {
       diagnostics.push({ severity: "error", code: "exit_code", message: `Command exited with code ${exitCode}` });
-      return { structuredOutput, isError: true, diagnostics };
+      return { ...shown, structuredOutput, isError: true, diagnostics };
     }
-    return diagnostics.length ? { structuredOutput, diagnostics } : { structuredOutput };
+    return diagnostics.length ? { ...shown, structuredOutput, diagnostics } : { ...shown, structuredOutput };
   }
 
   const remainingTimeoutSeconds = Math.round(job.remainingTimeoutSeconds * 10) / 10;
@@ -545,6 +575,7 @@ function shellResult(job: ShellJob, api: ToolExecutionApi, reason: BashYieldReas
   });
 
   return {
+    ...shown,
     structuredOutput: { ...output, status: "running", jobId: job.id, yieldReason: reason, elapsedSeconds, remainingTimeoutSeconds, clampedByLease, ...hint },
     diagnostics,
   };
@@ -594,12 +625,15 @@ export function createFleetBashTool(opts: {
       }
 
       const result = await job.waitForSlice(jobId ? { ...plan, idleYieldSeconds: null } : plan, api, context.abortSignal);
-      if (result === "aborted" || result === "settled") opts.jobs.delete(convId, job.id);
-      if (result === "aborted") {
-        if (context.abortSignal?.aborted) throw new ExecutionError("aborted", "Command aborted");
-        throw new Error("Command aborted");
+      try {
+        if (result === "aborted") {
+          if (context.abortSignal?.aborted) throw new ExecutionError("aborted", "Command aborted");
+          throw new Error("Command aborted");
+        }
+        return shellResult(job, api, result, plan.clampedByLease);
+      } finally {
+        if (result === "aborted" || result === "settled") opts.jobs.delete(convId, job.id);
       }
-      return shellResult(job, api, result, plan.clampedByLease);
     },
   });
 }
