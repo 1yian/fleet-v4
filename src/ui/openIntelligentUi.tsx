@@ -1,4 +1,4 @@
-import { useContext, createContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, createContext, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { library, additionalRules, examples } from "@openuidev/intelligent-ui-library";
 import { createParser, evaluateRoot, generateSystemPrompt, type ElementNode, type EvalContext } from "@openuidev/lang-core";
@@ -20,13 +20,11 @@ const FleetImage: typeof Image = {
   ...Image,
   component: (input) => {
     const { src } = input.props;
-    const ref = useRef<HTMLDivElement>(null);
-    const local = typeof src === "string" && attachmentImagePath.test(src) && !!globalThis.location?.origin;
+    const href = typeof src === "string" && attachmentImagePath.test(src) && globalThis.location?.origin ? new URL(src, location.origin).href : null;
     useLayoutEffect(() => {
-      if (local) ref.current?.querySelectorAll("img").forEach((img) => { img.referrerPolicy = "same-origin"; });
+      if (href) document.querySelectorAll("img").forEach((img) => { if (img.src === href) img.referrerPolicy = "same-origin"; });
     });
-    if (!local) return <Image.component {...input} />;
-    return <div ref={ref} style={{ display: "contents" }}><Image.component {...input} props={{ ...input.props, src: new URL(src, location.origin).href }} /></div>;
+    return <Image.component {...input} props={href ? { ...input.props, src: href } : input.props} />;
   },
 };
 
