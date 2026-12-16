@@ -587,7 +587,7 @@ export function ChatView(p: ChatProps) {
             <h2 className="text-[clamp(27px,5cqw,36px)] leading-[1.15] font-semibold tracking-[-0.045em] text-balance [overflow-wrap:anywhere]">{isFirstMate ? "What are we working on, captain?" : p.mateName}</h2>
             {isFirstMate ? (
               projectCount === 0
-                ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">Tell me a repository name or URL to get started, or <button type="button" onClick={() => p.onOpenSettings?.("projects")} className="text-[var(--brand)] underline underline-offset-4 hover:text-[var(--text-primary)] transition-colors cursor-pointer">connect a project in Settings</button>.</p>
+                ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">Tell me a repository name or URL to get started, or <button type="button" onClick={() => p.onOpenSettings?.("projects")} className="text-[var(--brand)] underline underline-offset-4 hover:text-[var(--text-primary)] transition-colors cursor-pointer">configure in Settings</button>.</p>
                 : <p className="text-[14.5px] text-[var(--text-muted)]">{projectLabel} across {machineLabel}.</p>
             ) : (
               <p className="text-[14.5px] text-[var(--text-muted)] [overflow-wrap:anywhere]">Start a conversation with {p.mateName}.</p>
