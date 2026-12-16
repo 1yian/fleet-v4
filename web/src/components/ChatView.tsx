@@ -25,6 +25,7 @@ interface ChatProps {
   retryClientId?: (text: string, attachments?: string[]) => string | undefined;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onResolveCard?: (cardId: string, payload: CaptainAnswer) => Promise<void>;
+  onExpandedResolve?: () => void;
   onSnoozeCard?: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnoozeCard?: (cardId: string) => Promise<void>;
   onCardUiState?: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
@@ -362,7 +363,7 @@ export function ChatView(p: ChatProps) {
   const live = p.liveStream ? liveSnapshot(p.liveStream) : mateStream, streamStartedAt = live?.startedAt, liveInput = live?.input, loadingEarlier = useRef(false);
   const chatRef = useRef<HTMLDivElement>(null), initialTail = useRef<string | undefined>(undefined);
   const [optimistic, setOptimistic] = useState<OptimisticSend[]>([]), sentFiles = useRef(new Map<string, Attachment[]>());
-  const { messages, mateId, cards, inlineItems, onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
+  const { messages, mateId, cards, inlineItems, onResolveCard, onExpandedResolve, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
   const { delivered, pending, confirmed, replied } = useMemo(() => {
     const delivered: ChatMessage[] = [], pending: ChatMessage[] = [], confirmed = new Map<string, ChatMessage>(), replied = new Set<string>();
     for (const msg of messages) {
@@ -393,9 +394,9 @@ export function ChatView(p: ChatProps) {
     card: (id: string) => {
       const card = cards?.find((candidate) => candidate.id === id);
       return card && onResolveCard && onSnoozeCard && onCardUiState
-        ? <DecisionCardSurface key={id} card={card} onResolve={onResolveCard} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} /> : null;
+        ? <DecisionCardSurface key={id} card={card} onResolve={onResolveCard} onExpandedResolve={onExpandedResolve} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} /> : null;
     },
-  }), [cards, onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
+  }), [cards, onResolveCard, onExpandedResolve, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
   const isEmpty = delivered.length === 0 && pending.length === 0 && !busy && thinkingSince === undefined && !p.hasEarlier && decisions.length === 0;
   initialTail.current ??= messages.findLast((msg) => !isPendingDelivery(msg))?.id;
   const { hasEarlier, onEarlier, historyHead } = p;

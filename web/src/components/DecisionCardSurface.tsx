@@ -15,6 +15,7 @@ interface Props {
   card: Card; embedded?: boolean; onResolve: (cardId: string, payload: CaptainAnswer) => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
+  onExpandedResolve?: () => void;
   onOpenCard?: (cardId: string) => void;
   hidden?: boolean;
   deferBusy?: boolean;
@@ -38,14 +39,15 @@ export function DecisionCardSurface(props: Props) {
   return <CardPrompt key={decisionDraftKey(props.card.id, props.card.cardUi?.promptId)} {...props} />;
 }
 
-function CardPrompt({ card, embedded, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, hidden, deferBusy }: Props) {
+function CardPrompt({ card, embedded, onResolve, onSnooze, onUnsnooze, onUiStateChange, onExpandedResolve, onOpenCard, hidden, deferBusy }: Props) {
   const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId();
   const composer = useComposerDraft(draftKey), { draft } = composer;
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false), [error, setError] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
   const snoozePresence = usePresence(showSnooze, 150);
   const held = card.state === "held" && card.holder === "captain", snoozed = cardStatus(card) === "snoozed";
-  useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
+  useEffect(() => { if (held) retireSupersededDrafts(draftKey); else setExpanded(false); }, [held, draftKey]);
   useEffect(() => { if (hidden || snoozed) setShowSnooze(false); }, [hidden, snoozed]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
   const uiState = cardUiState(card, draft);
@@ -63,6 +65,7 @@ function CardPrompt({ card, embedded, onResolve, onSnooze, onUnsnooze, onUiState
     const current = composer.getSnapshot();
     if (!held) throw new Error("This decision prompt is no longer active. Reload the card.");
     if (busy || current.uploading) throw new Error("Wait for the current send or upload to finish.");
+    const submittedFromDialog = expanded && !hidden;
     setBusy(true); setError(undefined);
     try {
       const payload = { promptId, mode: iterate ? "iterate" as const : "resolve" as const, reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: { ...formEditValues(current.edits), ...submitted }, annotations, attachments: current.files?.map((file) => file.id) };
@@ -76,6 +79,10 @@ function CardPrompt({ card, embedded, onResolve, onSnooze, onUnsnooze, onUiState
       unconfirmed.current = undefined;
       const submittedFiles = new Set(current.files?.map((file) => file.id));
       composer.patch((d) => ({ text: d.text === current.text ? "" : d.text, files: d.files?.filter((file) => !submittedFiles.has(file.id)), ...unsubmittedPinsAndEdits(d, current) }));
+      if (submittedFromDialog) {
+        setExpanded(false);
+        if (payload.mode === "resolve") onExpandedResolve?.();
+      }
     } finally { setBusy(false); }
   };
   const response = card.cardUi?.openui ?? markdownOpenUi(card.cardUi?.summary || card.body);
@@ -92,7 +99,7 @@ function CardPrompt({ card, embedded, onResolve, onSnooze, onUnsnooze, onUiState
     </header>
     <div className={embedded ? "space-y-3" : "space-y-3 p-4"}>
       <FleetOpenUiHost.Provider value={held && promptId ? { ...(card.cardUi?.secretSaved ? {} : { saveSecret: (scope: string, name: string, value: string) => api.saveCardSecret(card.id, promptId, scope, name, value) }), secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name) } : {}}>
-        <OpenUiSurface response={response} uiState={uiState} onStateChange={edit} managedState pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }} toolbar hidden={hidden} title={card.title} onReply={held ? send : undefined} footer={held ? (pins, snapshot) => <>
+        <OpenUiSurface response={response} uiState={uiState} onStateChange={edit} managedState pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }} toolbar hidden={hidden} expansion={{ expanded, setExpanded }} title={card.title} onReply={held ? send : undefined} footer={held ? (pins, snapshot) => <>
           {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
           <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || pins.length) void send({ message: "", annotations: pins, uiState: snapshot() }, pins.length > 0).catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply.")); }} className="fleet-field-shell flex min-w-0 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
             <ReplyField composer={composer} label="Decision reply" placeholder={pins.length ? "Optional note with your annotations..." : "Reply to First Mate..."} />

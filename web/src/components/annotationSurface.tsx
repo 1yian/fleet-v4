@@ -18,8 +18,7 @@ export function useReview(controlled?: { pins: VisualAnnotation[]; onChange: (pi
   };
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
   const [annotateMode, setAnnotateMode] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  return { pins, setPins, focusedPinId, setFocusedPinId, selectPin: (pin: VisualAnnotation) => setFocusedPinId(pin.id), annotateMode, setAnnotateMode, expanded, setExpanded };
+  return { pins, setPins, focusedPinId, setFocusedPinId, selectPin: (pin: VisualAnnotation) => setFocusedPinId(pin.id), annotateMode, setAnnotateMode };
 }
 
 export type Review = ReturnType<typeof useReview>;

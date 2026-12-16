@@ -292,7 +292,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
     });
   }
   if (isCaptainHeld || (card.cardUi?.openui && (!showApprovedPlan || !planMatchesCurrentUi))) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onResolve={onResolve} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onResolve={onResolve} onExpandedResolve={onBack} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   }
 
   return (

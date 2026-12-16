@@ -168,6 +168,8 @@ try {
   await page.getByRole("textbox", { name: "Annotation comment" }).fill("Match the release title to the deployment.");
   await page.getByRole("button", { name: "Add pin" }).click();
   await expanded.getByRole("button", { name: "Confirm release" }).click();
+  await expanded.waitFor({ state: "hidden" });
+  await page.getByRole("textbox", { name: "Message First Mate" }).waitFor();
   await waitFor(() => seen.some((text) => text.startsWith(`Captain message from card ${cardId} `) && text.includes('"$region":"production"') && text.includes('"source":"review"') && text.includes("Match the release title to the deployment.")), "First Mate received the answer, pin, action context and persisted selection");
   assert.equal(runtime.cards.get(cardId)?.holder, "firstmate");
   const dispatch = await runtime.executeAxi(token, ["card", "dispatch", cardId, "--body", "Use the approved release region."]);

@@ -36,7 +36,7 @@ function formatUpdatedAgo(updatedAt: number, now: number): string {
 }
 
 type InboxActions = Required<Pick<ComponentProps<typeof DecisionCardSurface>,
-  "onResolve" | "onSnooze" | "onUnsnooze" | "onUiStateChange" | "onOpenCard"
+  "onResolve" | "onExpandedResolve" | "onSnooze" | "onUnsnooze" | "onUiStateChange" | "onOpenCard"
 >>;
 type Popover = "snooze" | "menu";
 const promptKey = (card: Card) => card.cardUi?.promptId ?? card.id;
