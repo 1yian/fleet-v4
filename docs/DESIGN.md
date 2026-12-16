@@ -8,4 +8,4 @@ Fleet is a captain’s work console, not a dashboard to browse for its own sake.
 
 The existing tokens live in [`web/src/index.css`](../web/src/index.css): canvas/sidebar/surface/elevated tiers, primary/secondary/muted text, `--brand`, semantic state colors, and a 768 px chat measure. Use system sans for reading and monospace for IDs, paths, and commands, where characters need to be distinguishable. Keep the composer pinned without moving the reader's transcript anchor. On phones, show the same workspace hierarchy in a dismissible drawer and let controls and prose reflow rather than shrinking type.
 
-This records the existing direction from c-87. It does not authorize a visual redesign, a new theme default, or changes to task, approval, or navigation behavior.
+This records the existing direction from card #87. It does not authorize a visual redesign, a new theme default, or changes to task, approval, or navigation behavior.
