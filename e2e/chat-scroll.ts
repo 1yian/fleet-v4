@@ -40,7 +40,8 @@ const url = `http://127.0.0.1:${server.port}`;
 const args = process.argv.slice(2), shots = args.find((arg) => !arg.startsWith("--"));
 const engines = process.platform === "darwin" || args.includes("--webkit") ? [webkit, chromium] : [chromium];
 const selector = ".fleet-chat .overflow-y-auto.overscroll-y-none";
-const stream = (text: string) => runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt: ts, partialText: markdownOpenUi(text.replaceAll("\n", "\n\n")), activeTools: [] } });
+const publishStream = (partialText: string) => runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: true, startedAt: ts, partialText, activeTools: [] } });
+const stream = (text: string) => publishStream(markdownOpenUi(text.replaceAll("\n", "\n\n")));
 if (shots) mkdirSync(shots, { recursive: true });
 try {
   console.log(`Chat scroll engines (${process.platform}): ${engines.map((engine) => engine.name()).join(", ")}`);
@@ -277,33 +278,49 @@ try {
           await page.mouse.wheel(0, 20);
           await atBoundary("returning after passive anchoring");
 
-          const mixedResize = await scroller.evaluateHandle((el) => {
-            const content = el.firstElementChild!;
-            const above = document.createElement("div"), below = document.createElement("div");
-            above.style.cssText = below.style.cssText = "margin-block-end: 0; overflow-anchor: none";
-            below.style.height = "20px";
-            content.append(below);
-            return { above, below, grow: () => {
-              above.style.height = "240px";
-              content.prepend(above);
-              below.style.height = "0";
-            } };
-          });
-          await atBoundary("following the initial 20px growth");
-          const beforeMixedResize = await position();
-          await scroller.evaluate((el, fixture) => el.addEventListener("scroll", () => requestAnimationFrame(() => requestAnimationFrame(fixture.grow)), { once: true }), mixedResize);
-          await page.mouse.wheel(0, -30);
-          await page.waitForFunction(({ frame, top }) => document.querySelector(frame)!.scrollTop >= top + 180, { frame: selector, top: beforeMixedResize.top });
-          await scrollSettled();
-          assert(Math.abs((await position()).gap - (beforeMixedResize.gap + 10)) <= 2, `${label}: mixed growth and shrink during an upward wheel must preserve the anchored reading gap`);
-          await addSpacer(180);
-          await scrollSettled();
-          assert((await position()).gap > 170, `${label}: later growth must not follow after upward input and mixed anchoring`);
-          await mixedResize.evaluate(({ above, below }) => { above.remove(); below.remove(); });
-          await mixedResize.dispose();
-          await clearSpacers();
-          await jump.press("Enter");
-          await atBoundary("jumping after mixed anchoring during upward input");
+          for (const [wheel, readingGap, belowHeight] of [[-30, 30, 20], [40, 60, 30]]) {
+            const mixedResize = await scroller.evaluateHandle((el, height) => {
+              const content = el.firstElementChild!;
+              const above = document.createElement("div"), below = document.createElement("div");
+              above.style.cssText = below.style.cssText = "margin-block-end: 0; overflow-anchor: none";
+              below.style.height = `${height}px`;
+              content.append(below);
+              return { above, below, grow: () => {
+                above.style.height = "240px";
+                content.prepend(above);
+                below.style.height = "0";
+              } };
+            }, belowHeight);
+            await atBoundary("following the initial spacer growth");
+            if (wheel > 0) {
+              await page.mouse.wheel(0, -100);
+              await page.waitForFunction((frame) => {
+                const el = document.querySelector(frame)!;
+                return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop - 100) <= 2;
+              }, selector);
+            }
+            const beforeMixedResize = await position();
+            await scroller.evaluate((el, { fixture, gap }) => {
+              const afterGesture = () => {
+                if (Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop - gap) > 2) return;
+                el.removeEventListener("scroll", afterGesture);
+                requestAnimationFrame(() => requestAnimationFrame(fixture.grow));
+              };
+              el.addEventListener("scroll", afterGesture);
+            }, { fixture: mixedResize, gap: readingGap });
+            await page.mouse.wheel(0, wheel);
+            await page.waitForFunction(({ frame, top }) => document.querySelector(frame)!.scrollTop >= top + 180, { frame: selector, top: beforeMixedResize.top });
+            await scrollSettled();
+            assert(Math.abs((await position()).gap - (readingGap - belowHeight)) <= 2, `${label}: mixed growth and shrink after wheel ${wheel} must preserve the anchored reading position; ${JSON.stringify(await position())}`);
+            await addSpacer(180);
+            await scrollSettled();
+            assert((await position()).gap > 170, `${label}: later growth must not follow after wheel ${wheel} and mixed anchoring`);
+            await mixedResize.evaluate(({ above, below }) => { above.remove(); below.remove(); });
+            await mixedResize.dispose();
+            await clearSpacers();
+            await jump.press("Enter");
+            await atBoundary("jumping after mixed anchoring");
+          }
         }
 
         const staysDetached = async (gesture: string) => {
@@ -356,25 +373,15 @@ try {
           const thumbX = x + width - (gutter > 0 ? gutter / 2 : 5);
           await page.mouse.move(thumbX, y + height - 26);
           await page.mouse.down();
-          const dragEnd = engine === chromium ? await scroller.evaluateHandle((el) => {
-            const top = el.scrollTop, result = { ended: false };
-            const finish = () => {
-              if (el.scrollTop >= top - 48) return;
-              result.ended = true;
-              el.removeEventListener("scrollend", finish);
-            };
-            el.addEventListener("scrollend", finish);
-            return result;
-          }) : undefined;
           await page.mouse.move(thumbX, y + height - 100, { steps: 5 });
+          await detached();
+          await page.mouse.move(thumbX, y + height - 2, { steps: 5 });
           await page.mouse.up();
-          if (dragEnd) {
-            await page.waitForFunction((drag) => drag.ended, dragEnd);
-            await dragEnd.dispose();
-          }
-          await jump.waitFor().catch(async () => assert.fail(`${label}: native thumb drag did not leave follow mode with a ${gutter}px gutter; ${JSON.stringify(await position())}`));
-          await jump.press("Enter");
-          await atBoundary("jumping after native thumb drag");
+          await atBoundary("returning with the native scrollbar thumb");
+          await addSpacer(180);
+          await atBoundary("following growth after returning with the native scrollbar thumb");
+          await clearSpacers();
+          await atBoundary("removing growth after the native scrollbar thumb returned");
           await page.mouse.move(thumbX, y + height - 26);
           await page.mouse.down();
           await page.waitForTimeout(400);
@@ -400,6 +407,7 @@ try {
           await cdp.detach();
         }
 
+        await scrollSettled();
         const closedTop = (await position()).top;
         const wakeBounds = (await wakes.boundingBox())!;
         await page.mouse.click(wakeBounds.x + wakeBounds.width / 2, wakeBounds.y + wakeBounds.height / 2);
@@ -514,7 +522,7 @@ try {
           await page.mouse.wheel(0, -300);
           await detached();
           await scrollSettled();
-          stream("Shortened below the reading position");
+          publishStream(`Shortened below the reading position\n\n\`\`\`text\n${"wide-example-".repeat(20)}\n\`\`\``);
           await page.getByText("Shortened below the reading position", { exact: true }).waitFor();
           await scrollSettled();
           assert(Math.abs((await position()).gap) <= 2, `${label}: shrinking must clamp the detached transcript to the bottom`);
@@ -528,7 +536,12 @@ try {
         await jump.press("Enter");
         await atBoundary("jumping after content shrank and regrew");
         for (const [gesture, resume] of [
-          ["downward wheel", async () => { await page.mouse.wheel(0, 80); }],
+          ["downward wheel over a code block", async () => {
+            const code = scroller.locator("pre").filter({ hasText: "wide-example" });
+            await code.hover({ position: { x: 16, y: 10 } });
+            assert(await code.evaluate((el) => el.scrollWidth > el.clientWidth && el.scrollHeight === el.clientHeight), `${label}: the code block must scroll horizontally but not vertically`);
+            await page.mouse.wheel(0, 80);
+          }],
           ["End", async () => { await scroller.press("End"); }],
           ["Jump to latest", async () => { await jump.press("Enter"); }],
         ] as const) {
