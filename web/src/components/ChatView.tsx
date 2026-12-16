@@ -9,7 +9,7 @@ import { attachedText, displayText, type Attachment } from "../../../src/attachm
 import { AttachmentChips, attachmentEvents } from "./Attachments.tsx";
 import { ChatComposer } from "./ChatComposer.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { VisualAnnotation, CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState, StructuredAction } from "../types.ts";
+import type { VisualAnnotation, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState, StructuredAction } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
@@ -24,7 +24,7 @@ interface ChatProps {
   onSend: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
   retryClientId?: (text: string, attachments?: string[]) => string | undefined;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
-  onResolveCard?: (cardId: string, payload: CaptainAnswer) => Promise<void>;
+  onCardRefresh?: () => Promise<void>;
   onExpandedResolve?: () => void;
   onSnoozeCard?: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnoozeCard?: (cardId: string) => Promise<void>;
@@ -363,7 +363,7 @@ export function ChatView(p: ChatProps) {
   const live = p.liveStream ? liveSnapshot(p.liveStream) : mateStream, streamStartedAt = live?.startedAt, liveInput = live?.input, loadingEarlier = useRef(false);
   const chatRef = useRef<HTMLDivElement>(null), initialTail = useRef<string | undefined>(undefined);
   const [optimistic, setOptimistic] = useState<OptimisticSend[]>([]), sentFiles = useRef(new Map<string, Attachment[]>());
-  const { messages, mateId, cards, inlineItems, onResolveCard, onExpandedResolve, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
+  const { messages, mateId, cards, inlineItems, onCardRefresh, onExpandedResolve, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
   const { delivered, pending, confirmed, replied } = useMemo(() => {
     const delivered: ChatMessage[] = [], pending: ChatMessage[] = [], confirmed = new Map<string, ChatMessage>(), replied = new Set<string>();
     for (const msg of messages) {
@@ -393,10 +393,10 @@ export function ChatView(p: ChatProps) {
   const openUiHost = useMemo(() => ({
     card: (id: string) => {
       const card = cards?.find((candidate) => candidate.id === id);
-      return card && onResolveCard && onSnoozeCard && onCardUiState
-        ? <DecisionCardSurface key={id} card={card} onResolve={onResolveCard} onExpandedResolve={onExpandedResolve} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} /> : null;
+      return card && onCardRefresh && onSnoozeCard && onCardUiState
+        ? <DecisionCardSurface key={id} card={card} onRefresh={onCardRefresh} onExpandedResolve={onExpandedResolve} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} /> : null;
     },
-  }), [cards, onResolveCard, onExpandedResolve, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
+  }), [cards, onCardRefresh, onExpandedResolve, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
   const isEmpty = delivered.length === 0 && pending.length === 0 && !busy && thinkingSince === undefined && !p.hasEarlier && decisions.length === 0;
   initialTail.current ??= messages.findLast((msg) => !isPendingDelivery(msg))?.id;
   const { hasEarlier, onEarlier, historyHead } = p;

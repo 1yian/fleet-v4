@@ -37,7 +37,7 @@ import { applyRename, branchInventory, branchRule, checkRename, conflicts, Renam
 import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
-import { parseSecretHttpUrl, type SecretMeta, type SecretStore } from "../security/secretStore.ts";
+import { parseSecretHttpUrl, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
@@ -1581,11 +1581,11 @@ export class FleetRuntime {
     return Boolean(card && isCaptainHeld(card) && promptId && card.cardUi?.promptId === promptId && (type === "SecretLink" || !card.cardUi.secretSaved) && openUiSecrets(card.cardUi.openui, type).some((s) => s.scope === scope && s.name === name));
   }
 
-  completeCardSecret(cardId: string, promptId: string, scope: string, name: string, value: string): SecretMeta {
+  completeCardSecret(cardId: string, promptId: string, scope: string, name: string, value: string) {
     if (!this.cardDeclaresSecret(cardId, promptId, "SecretInput", scope, name)) throw new InvalidCardAction("This secret request is no longer active. Reload the card.");
     const secret = this.secretStore.set(scope, name, value);
-    this.resolveCaptainCard(cardId, { promptId, reply: `Saved secret ${scope}/${name}.`, context: { scope, name } }, true);
-    return secret;
+    const card = this.resolveCaptainCard(cardId, { promptId, reply: `Saved secret ${scope}/${name}.`, context: { scope, name } }, true)!;
+    return { secret, card };
   }
 
   resolveCaptainCard(cardId: string, input: CardAnswerInput, secretSaved = false): Card | null {

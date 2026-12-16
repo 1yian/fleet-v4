@@ -230,9 +230,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/cards\/([^/]+)\/secrets\/([^/]+)\/([^/]+)$/u, async ({ req, m }) => {
       const { promptId, value } = await readJson<{ promptId?: unknown; value?: unknown }>(req);
       if (typeof promptId !== "string" || typeof value !== "string" || !value) return json({ error: "promptId and value are required" }, 400);
-      const secret = runtime.completeCardSecret(dec(m), promptId, dec(m, 2), dec(m, 3), value);
+      const { secret, card } = runtime.completeCardSecret(dec(m), promptId, dec(m, 2), dec(m, 3), value);
       runtime.bus.publish("config.updated", { kind: "secret", scope: secret.scope });
-      return json({ secret }, 201);
+      return json({ secret, card }, 201);
     }],
     ["POST", /^\/api\/cards\/([^/]+)\/secrets\/([^/]+)\/([^/]+)\/open-link$/u, ({ m, url }) => {
       if (!runtime.cardDeclaresSecret(dec(m), url.searchParams.get("prompt") ?? undefined, "SecretLink", dec(m, 2), dec(m, 3))) return new Response("Link unavailable for this card.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });

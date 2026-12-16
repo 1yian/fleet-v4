@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,6 @@ import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
-import { screenshot } from "./screenshot.ts";
 
 const home = mkdtempSync(join(tmpdir(), "fleet-inbox-openui-"));
 const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10, beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
@@ -99,21 +98,38 @@ try {
   await timingSend.click();
   await timingDialog.getByRole("alert").filter({ hasText: "Could not save release timing." }).waitFor();
   assert.equal(await timingReply.inputValue(), "Release on Tuesday morning.");
-  const shots = process.env["FLEET_EXPANDED_DECISION_SHOTS"];
-  if (shots) {
-    mkdirSync(shots, { recursive: true });
-    await page.screenshot({ path: join(shots, "expanded-decision-error.png"), animations: "disabled" });
-  }
   await timingSend.click();
   await timingDialog.waitFor({ state: "hidden" });
   await homeComposer.waitFor();
   assert.equal(await page.getByRole("heading", { name: "Inbox", exact: true }).count(), 0);
   assert.deepEqual(runtime.cards.listEntries(timing.id).filter((entry) => entry.kind === "decision").map((entry) => entry.text), ["Release on Tuesday morning."]);
-  if (shots) {
-    await page.screenshot({ path: join(shots, "expanded-decision-home.png"), animations: "disabled" });
-    await screenshot(`http://127.0.0.1:${server.port}`, join(shots, "page.png"), "[data-ready]");
-  }
   console.log("PASS: Expanded decisions return to First Mate from chat and Inbox. Annotation iteration closes without leaving Inbox, and a rejected reply keeps its dialog, draft, and error visible.");
+
+  const request = await createDecision("Request deployment token", 'root = Col([Markdown("Paste the test deployment token."), SecretInput("global", "EXPANDED_CARD_TOKEN", "Deployment token")])');
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
+  const secretItem = page.getByRole("article", { name: request.title }).first();
+  await secretItem.getByRole("button", { name: "Open", exact: true }).click();
+  const expandSecret = secretItem.getByRole("button", { name: "Expand", exact: true });
+  await expandSecret.click();
+  const secretDialog = page.getByRole("dialog", { name: request.title });
+  const help = "Where do I find the deployment token?";
+  await secretDialog.getByRole("textbox", { name: "Decision reply" }).fill(help);
+  await secretDialog.getByRole("button", { name: "Send", exact: true }).click();
+  await secretDialog.waitFor({ state: "hidden" });
+  await page.getByRole("heading", { name: "Inbox", exact: true }).waitFor();
+  assert.equal(runtime.cards.get(request.id)?.holder, "captain");
+  assert.deepEqual(runtime.cards.listEntries(request.id).filter((entry) => entry.by === "captain").map(({ kind, text }) => ({ kind, text })), [{ kind: "reply", text: help }]);
+
+  await expandSecret.click();
+  const tokenFixture = "test-deployment-token-not-for-chat";
+  await secretDialog.getByLabel("Deployment token", { exact: true }).fill(tokenFixture);
+  await secretDialog.getByRole("button", { name: "Save secret" }).click();
+  await secretDialog.waitFor({ state: "hidden" });
+  await homeComposer.waitFor();
+  assert.equal(runtime.secretStore.get("global", "EXPANDED_CARD_TOKEN"), tokenFixture);
+  assert.equal(runtime.cards.get(request.id)?.holder, "firstmate");
+  assert.deepEqual(runtime.cards.listEntries(request.id).filter((entry) => entry.kind === "decision").map((entry) => entry.text), ["Saved secret global/EXPANDED_CARD_TOKEN."]);
+  console.log("PASS: Fullscreen secret help stays in Inbox and saving the secret returns to First Mate.");
 } finally {
   await browser.close();
   server.stop(true);

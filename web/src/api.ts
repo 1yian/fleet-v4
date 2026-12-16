@@ -88,7 +88,7 @@ export const api = {
   deleteRepo: (repoId: string) => send<{ ok: boolean }>("DELETE", `/api/repos/${enc(repoId)}`),
   testRepoStartup: (repoId: string) => send<{ result: { ok: boolean; exitCode: number; durationMs: number; scrubbedOutput: string; redactionCount: number } }>("POST", `/api/repos/${enc(repoId)}/test-startup`),
   setSecret: (scope: string, name: string, value: string) => send<{ secret: SecretMeta }>("POST", "/api/secrets", { scope, name, value }),
-  saveCardSecret: (cardId: string, promptId: string, scope: string, name: string, value: string) => send<{ secret: SecretMeta }>("POST", `/api/cards/${enc(cardId)}/secrets/${enc(scope)}/${enc(name)}`, { promptId, value }),
+  saveCardSecret: (cardId: string, promptId: string, scope: string, name: string, value: string) => send<{ secret: SecretMeta; card: Card }>("POST", `/api/cards/${enc(cardId)}/secrets/${enc(scope)}/${enc(name)}`, { promptId, value }),
   cardSecretLink: (cardId: string, promptId: string, scope: string, name: string) => `/api/cards/${enc(cardId)}/secrets/${enc(scope)}/${enc(name)}/open-link?prompt=${enc(promptId)}`,
   deleteSecret: (scope: string, name: string) => send<{ ok: boolean }>("DELETE", `/api/secrets/${enc(scope)}/${enc(name)}`),
   getMemory: () => req<{ scopes: MemoryScope[]; checkpoints: DreamerCheckpoint[] }>("/api/memory"),
