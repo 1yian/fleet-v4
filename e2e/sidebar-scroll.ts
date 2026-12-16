@@ -120,6 +120,10 @@ try {
     await page.waitFor('!document.documentElement.classList.contains("dark")', "light mode applied");
     await verifyMode("desktop-light", false);
 
+    await page.setViewport(1024, 400);
+    await page.waitFor('innerWidth === 1024 && innerHeight === 400', "short desktop viewport");
+    await verifyMode("short-desktop", false);
+
     await page.setViewport(390, 844);
     await page.waitFor('innerWidth === 390', "phone viewport");
     await page.clickSelector('button[aria-label="Open navigation"]');
@@ -151,7 +155,7 @@ try {
     await page.waitFor(reachable(`${drawer} button[aria-label="Close navigation"]`), "close drawer control fully visible and tappable after scrolling back");
 
     assert.deepEqual(page.errors, [], "Browser errors");
-    console.log("PASS: Sidebar keeps navigation pinned at normal heights and makes Workspace and footer reachable in a short landscape drawer.");
+    console.log("PASS: Sidebar keeps navigation pinned on desktop and in the tall phone drawer, and makes Workspace and footer reachable in the short landscape drawer.");
   } finally {
     await page?.close();
     server.stop(true);

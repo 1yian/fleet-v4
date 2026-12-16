@@ -191,8 +191,8 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-sidebar-shell[data-collapsed="true"] { width: 0; opacity: 0; pointer-events: none; }
 .fleet-sidebar-shell > .fleet-sidebar { width: var(--sidebar-width); padding-right: 8px; }
 @media (max-height: 420px) {
-  .fleet-sidebar { overflow-y: auto; overscroll-behavior-y: contain; }
-  .fleet-sidebar > [data-sidebar-scroll="workspace"] { flex: none; overflow: visible; }
+  .fleet-drawer > .fleet-sidebar { overflow-y: auto; overscroll-behavior-y: contain; }
+  .fleet-drawer > .fleet-sidebar > [data-sidebar-scroll="workspace"] { flex: none; overflow: visible; }
 }
 .fleet-sidebar-handle::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 1px; background: var(--border-hairline); }
 .fleet-sidebar-handle:is(:hover, :focus-visible)::after, .fleet-sidebar-shell[data-resizing="true"] .fleet-sidebar-handle::after { width: 2px; background: var(--brand); }
