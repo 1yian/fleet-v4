@@ -31,6 +31,8 @@ type CardDraft = Pick<ReturnType<typeof useComposerDraft>["draft"], "saved" | "e
 export const cardUiState = (card: Card, draft: CardDraft): Record<string, unknown> => ({ ...(draft.saved && draft.saved.at > card.updatedAt ? draft.saved.state : card.cardUi?.uiState), ...formEditValues(draft.edits) });
 export const submittedCardState = (card: Card, draft: CardDraft): Record<string, unknown> => ({ ...(card.cardUi?.openui ? openUiDeclaredState(card.cardUi.openui) : {}), ...cardUiState(card, draft) });
 
+const unconfirmedSends = new Map<string, { key: string; clientId: string }>();
+
 export const decisionDraftKey = (cardId: string, promptId?: string): `card:${string}` => `card:${cardId}:${promptId ?? ""}:decision`;
 
 export function DecisionCardSurface(props: Props) {
@@ -45,6 +47,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const [expanded, setExpanded] = useState(false);
+  const session = useRef(0);
   const held = isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
   useEffect(() => { if (held) retireSupersededDrafts(draftKey); else setExpanded(false); }, [held, draftKey]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
@@ -62,41 +65,45 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     setExpanded(false);
     onDismiss?.();
   };
-  const completeSubmission = async (decided: boolean, iterate = false) => {
-    if (decided || iterate || expanded) close();
-    if (expanded && decided) onExpandedResolve?.();
+  const leave = (next: () => void) => { session.current++; next(); };
+  const completeSubmission = async (at: number, decided: boolean, iterate = false) => {
+    if (session.current === at) {
+      if (decided || iterate || expanded) close();
+      if (expanded && decided) onExpandedResolve?.();
+    }
     await onRefresh();
   };
   const defer = async (preset?: typeof SNOOZE_PRESETS[number]) => {
+    const at = session.current;
     setError(undefined);
     try {
       if (preset) await onSnooze(card.id, preset.durationMs(), preset.reason);
       else await onUnsnooze?.(card.id);
-      close();
+      if (session.current === at) close();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update this card.");
     }
   };
-  const unconfirmed = useRef<{ key: string; clientId: string }>(undefined);
   const send = async ({ message, context, annotations, uiState: submitted = {} }: Pick<OpenUiReply, "message" | "annotations"> & Partial<Pick<OpenUiReply, "context" | "uiState">>, iterate = false) => {
-    const current = composer.getSnapshot();
+    const current = composer.getSnapshot(), at = session.current;
     if (!held) throw new Error("This decision prompt is no longer active. Reload the card.");
     if (busy || current.uploading) throw new Error("Wait for the current send or upload to finish.");
     setBusy(true); setError(undefined);
     try {
       const payload = { promptId, mode: iterate ? "iterate" as const : "resolve" as const, reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: { ...formEditValues(current.edits), ...submitted }, annotations, attachments: current.files?.map((file) => file.id) };
-      const key = JSON.stringify(payload), clientId = unconfirmed.current?.key === key ? unconfirmed.current.clientId : newChatClientId();
+      const key = JSON.stringify(payload), prior = unconfirmedSends.get(draftKey), clientId = prior?.key === key ? prior.clientId : newChatClientId();
+      unconfirmedSends.set(draftKey, { key, clientId });
       let result;
       try {
         result = await api.resolveCard(card.id, { ...payload, clientId });
       } catch (error) {
-        unconfirmed.current = error instanceof UnconfirmedChatSend ? { key, clientId } : undefined;
+        if (!(error instanceof UnconfirmedChatSend)) unconfirmedSends.delete(draftKey);
         throw error;
       }
-      unconfirmed.current = undefined;
+      unconfirmedSends.delete(draftKey);
       const submittedFiles = new Set(current.files?.map((file) => file.id));
       composer.patch((d) => ({ text: d.text === current.text ? "" : d.text, files: d.files?.filter((file) => !submittedFiles.has(file.id)), ...unsubmittedPinsAndEdits(d, current) }));
-      await completeSubmission(result?.outcome === "decision", iterate);
+      await completeSubmission(at, result?.outcome === "decision", iterate);
     } finally { setBusy(false); }
   };
   const response = card.cardUi?.openui ?? markdownOpenUi(card.cardUi?.summary || card.body);
@@ -105,11 +112,11 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
       <CardHeading card={card} headingId={headingId} />
       {annotate}
       {(!expanded || onDismiss) && <ExpandButton expanded={expanded} onClick={() => setExpanded(!expanded)} />}
-      {onOpenCard && <button type="button" className={cardAction} aria-label="Inspect" title="Inspect" onClick={() => { close(); onOpenCard(card.id); }}>
+      {onOpenCard && <button type="button" className={cardAction} aria-label="Inspect" title="Inspect" onClick={() => leave(() => { close(); onOpenCard(card.id); })}>
         <span className="hidden sm:inline">Inspect</span><ArrowUpRight className="size-4" />
       </button>}
     </>;
-    if (expanded || onDismiss) return <CardDialog title={card.title} header={header} expanded={expanded} onClose={close}>{body}</CardDialog>;
+    if (expanded || onDismiss) return <CardDialog title={card.title} header={header} expanded={expanded} onClose={() => leave(close)}>{body}</CardDialog>;
     return <article aria-labelledby={headingId} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]">
       <header className="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-2 rounded-t-2xl border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-4 py-3">{header}</header>
       <div className="space-y-3 p-4">{body}</div>
@@ -117,8 +124,9 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
   };
   return <FleetOpenUiHost.Provider value={held && promptId ? {
     saveSecret: card.cardUi?.secretSaved ? undefined : async (scope, name, value) => {
+      const at = session.current;
       await api.saveCardSecret(card.id, promptId, scope, name, value);
-      await completeSubmission(true);
+      await completeSubmission(at, true);
     },
     secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
   } : {}}>

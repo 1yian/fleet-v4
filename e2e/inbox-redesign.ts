@@ -73,7 +73,9 @@ try {
   const release = await createDecision("Release checklist", 'root = Col([Markdown("Review the release checklist."), Button("Build selected (5)", @ToAssistant("Build the release"))])');
   const prUrl = `${page.url()}?pull=42`;
   runtime.cards.updateExecution(release.id, { prUrl });
-  runtime.getChatHistory("firstmate").push({ id: "embedded-release", mateId: "firstmate", role: "assistant", ts: Date.now(), text: `root = Col([Markdown("Here is the checklist."), CardEmbed(${JSON.stringify(release.id)})])` });
+  const longSummary = `Deploy(canary) ${"waits for every staged rollout check to pass before widening. ".repeat(14)}`;
+  const longCard = runtime.cards.create({ mate: "firstmate", title: "Long rollout notes", body: longSummary, state: "held", holder: "firstmate", cardUi: { summary: longSummary, uiState: {} } });
+  runtime.getChatHistory("firstmate").push({ id: "embedded-release", mateId: "firstmate", role: "assistant", ts: Date.now(), text: `root = Col([Markdown("Here is the checklist."), CardEmbed(${JSON.stringify(release.id)}), CardEmbed(${JSON.stringify(longCard.id)})])` });
   await page.setViewportSize({ width: 1200, height: 820 });
   await page.reload();
   const homeComposer = page.getByRole("textbox", { name: "Message First Mate" });
@@ -81,7 +83,10 @@ try {
   const open = stub.getByRole("button", { name: "Open", exact: true });
   const releaseDialog = page.getByRole("dialog", { name: release.title });
   const description = stub.getByText("Review the release checklist.", { exact: true });
-  assert.equal(await description.evaluate((el) => getComputedStyle(el).webkitLineClamp), "2");
+  const longStub = page.getByRole("article", { name: longCard.title });
+  await longStub.getByText(/^Deploy\(canary\) waits for every/u).waitFor();
+  const shortHeight = (await stub.boundingBox())!.height, longHeight = (await longStub.boundingBox())!.height;
+  assert(longHeight - shortHeight < 40, `A long description stays compact (${longHeight}px against ${shortHeight}px)`);
   assert.deepEqual(await stub.getByRole("button").allTextContents(), ["Open"]);
   assert.equal(await stub.getByRole("textbox").count(), 0);
   const [pr] = await Promise.all([page.waitForEvent("popup"), stub.getByRole("link", { name: "PR" }).click()]);
@@ -208,6 +213,63 @@ try {
   assert.deepEqual(await helpReceipt.json(), { stored: true, outcome: "reply" });
   assert.equal(runtime.cards.listEntries(request.id).filter((entry) => entry.kind === "reply" && entry.by === "captain").length, 1);
   console.log("PASS: Fullscreen secret save returns home and responds with metadata only. A help replay still reports feedback after the card has been resolved.");
+
+  const staleA = await createDecision("Stale overlay A", 'root = Col([Markdown("Pick for A."), Button("Ship A", @ToAssistant("Ship A"))])');
+  const staleB = await createDecision("Stale overlay B", 'root = Markdown("Pick for B.")');
+  const retry = await createDecision("Retry help reply", 'root = Col([Markdown("Paste the retry token."), SecretInput("global", "RETRY_CARD_TOKEN", "Retry token")])');
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
+  const openFromInbox = (title: string) => page.getByRole("article", { name: title }).first().getByRole("button", { name: "Open", exact: true }).click();
+  const staleResolves: unknown[] = [];
+  let releaseStale!: () => void;
+  const staleHeld = new Promise<void>((resolve) => { releaseStale = resolve; });
+  await page.route(`**/api/cards/${staleA.id}/resolve`, async (route) => { staleResolves.push(route.request().postDataJSON()); await staleHeld; await route.continue(); });
+  await openFromInbox(staleA.title);
+  const staleDialog = page.getByRole("dialog", { name: staleA.title });
+  await staleDialog.getByRole("button", { name: "Ship A", exact: true }).click();
+  await staleDialog.getByRole("button", { name: "Close", exact: true }).click();
+  await openFromInbox(staleB.title);
+  const staleBDialog = page.getByRole("dialog", { name: staleB.title });
+  await staleBDialog.waitFor();
+  const refreshed = page.waitForResponse((response) => response.url().endsWith("/api/bootstrap"));
+  releaseStale();
+  await refreshed;
+  assert.equal(runtime.cards.get(staleA.id)?.holder, "firstmate");
+  assert.equal(await staleBDialog.count(), 1, "A late answer from a dismissed card does not close the card now open");
+  await staleBDialog.getByRole("button", { name: "Close", exact: true }).click();
+  await page.unroute(`**/api/cards/${staleA.id}/resolve`);
+
+  const retryPosts: { clientId: string }[] = [];
+  let releaseFirst!: () => void;
+  let firstPosted!: () => void;
+  const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const firstSeen = new Promise<void>((resolve) => { firstPosted = resolve; });
+  let firstDone!: () => void;
+  const firstSettled = new Promise<void>((resolve) => { firstDone = resolve; });
+  await page.route(`**/api/cards/${retry.id}/resolve`, async (route) => {
+    retryPosts.push(route.request().postDataJSON() as { clientId: string });
+    const first = retryPosts.length === 1;
+    if (first) { firstPosted(); await firstHeld; }
+    await route.continue();
+    if (first) firstDone();
+  });
+  await openFromInbox(retry.title);
+  const retryDialog = page.getByRole("dialog", { name: retry.title });
+  await retryDialog.getByRole("textbox", { name: "Decision reply" }).fill("Where is the retry token?");
+  await retryDialog.getByRole("button", { name: "Send", exact: true }).click();
+  await firstSeen;
+  await retryDialog.getByRole("button", { name: "Close", exact: true }).click();
+  await openFromInbox(retry.title);
+  assert.equal(await retryDialog.getByRole("textbox", { name: "Decision reply" }).inputValue(), "Where is the retry token?");
+  const secondResponse = page.waitForResponse(`**/api/cards/${retry.id}/resolve`);
+  await retryDialog.getByRole("button", { name: "Send", exact: true }).click();
+  await secondResponse;
+  releaseFirst();
+  await firstSettled;
+  assert.equal(retryPosts.length, 2);
+  assert.equal(retryPosts[1]!.clientId, retryPosts[0]!.clientId, "Reopening the card retries with the original client ID");
+  assert.equal(runtime.cards.listEntries(retry.id).filter((entry) => entry.by === "captain" && entry.kind === "reply").length, 1, "The retried reply is recorded once");
+  await page.unroute(`**/api/cards/${retry.id}/resolve`);
+  console.log("PASS: A dismissed card's late answer leaves the open card alone, and reopening a card retries with its original client ID.");
 } finally {
   await browser.close();
   server.stop(true);

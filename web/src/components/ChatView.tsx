@@ -36,12 +36,12 @@ function previewText(card: Card) {
   const firstLine = (source?: string) => {
     for (const raw of source?.split("\n") ?? []) {
       const line = raw.trim().replace(/^#+\s+/u, "").replaceAll(/\[([^\]]+)\]\([^)]+\)/gu, "$1").replaceAll(/\*\*|__|`/gu, "");
-      if (!line || line.toLowerCase() === card.title.trim().toLowerCase() || /^(?:\$?\w+\s*=|\w+\(|[\]}),]|openui$)/iu.test(line)) continue;
+      if (!line || line.toLowerCase() === card.title.trim().toLowerCase()) continue;
       return line;
     }
   };
   const ui = card.cardUi;
-  return firstLine(ui?.summary) || (ui?.openui && firstLine(openUiText(ui.openui, ui.uiState))) || firstLine(card.searchDescription) || firstLine(card.result) || firstLine(card.body);
+  return firstLine(ui?.summary) || (ui?.openui && firstLine(openUiText(ui.openui, ui.uiState))) || firstLine(card.body);
 }
 
 function ChatCard({ card, onOpen }: { card: Card; onOpen: (id: string) => void }) {

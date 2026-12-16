@@ -235,10 +235,13 @@ try {
   await openReview.click();
   await review.getByRole("button", { name: "Inspect" }).click();
   const plan = page.locator("section").filter({ has: page.getByRole("button", { name: /^Approved Plan/u }) });
+  assert.equal(await plan.getByRole("button", { name: "Expand" }).count(), 0, "A collapsed plan offers no Expand");
   await plan.getByRole("button", { name: /^Approved Plan/u }).click();
   await plan.getByText("Approved selections").waitFor();
   await plan.locator("header").getByRole("button", { name: "Expand" }).click();
-  await page.getByRole("dialog", { name: "Release decision (Approved plan)" }).getByText("Approved selections").waitFor();
+  const planDialog = page.getByRole("dialog", { name: "Release decision (Approved plan)" });
+  await planDialog.waitFor();
+  assert.equal(await planDialog.getByText("Approved selections").count(), 0, "The expanded plan shows the plan without the selections dump");
   await page.keyboard.press("Escape");
   await plan.getByText("Approved selections").waitFor();
   const secretProgram = 'root = Col([Markdown("Paste the deployment token."), SecretInput("global", "DEMO_INPUT", "Deployment token")])';

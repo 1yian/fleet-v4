@@ -175,25 +175,24 @@ function ApprovedPlan({ plan, title }: { plan: NonNullable<Card["plan"]>; title:
   const label = `${title} (Approved plan)`;
   if (!plan.openui) return null;
   return <OpenUiSurface response={plan.openui} uiState={plan.uiState} frame={(body) => {
-    const content = <>
-      {body}
-      {planSelections.length > 0 && (
-        <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
-          <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
-          <pre className="m-0 font-mono text-[11.5px] whitespace-pre-wrap break-all">{JSON.stringify(plan.uiState, null, 2)}</pre>
-        </div>
-      )}
-    </>;
-    if (expanded) return <CardDialog title={label} expanded onClose={() => setExpanded(false)} header={<h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{label}</h2>}>{content}</CardDialog>;
+    if (expanded) return <CardDialog title={label} expanded onClose={() => setExpanded(false)} header={<h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{label}</h2>}>{body}</CardDialog>;
     return <section className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
       <header className="flex items-center gap-2 bg-[var(--bg-elevated)]/50 pr-2">
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex flex-1 cursor-pointer items-center gap-2 px-4 py-3 text-left text-[13px] font-medium hover:bg-[var(--bg-hover)]">
           <ChevronRight className={`size-4 shrink-0 ${open ? "rotate-90" : ""}`} />Approved Plan
           {planSelections.length > 0 && <span className="text-[12px] font-normal text-[var(--text-muted)]">· {planSelections.length} selection{planSelections.length === 1 ? "" : "s"}</span>}
         </button>
-        <ExpandButton onClick={() => setExpanded(true)} />
+        {open && <ExpandButton onClick={() => setExpanded(true)} />}
       </header>
-      {open && <div className="space-y-3 border-t border-[var(--border-hairline)] p-4">{content}</div>}
+      {open && <div className="space-y-3 border-t border-[var(--border-hairline)] p-4">
+        {body}
+        {planSelections.length > 0 && (
+          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
+            <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
+            <pre className="m-0 font-mono text-[11.5px] whitespace-pre-wrap break-all">{JSON.stringify(plan.uiState, null, 2)}</pre>
+          </div>
+        )}
+      </div>}
     </section>;
   }} />;
 }
