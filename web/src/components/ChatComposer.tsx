@@ -5,7 +5,7 @@ import type { useComposerDraft } from "../composerDrafts.ts";
 import { AttachmentChips, AttachmentPicker } from "./Attachments.tsx";
 import { VoiceMic, type VoiceMicHandle, type VoicePhase } from "./VoiceMic.tsx";
 
-const sendButtonStyle = "fleet-press fleet-send grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-hover)] disabled:text-[var(--text-muted)] disabled:cursor-not-allowed cursor-pointer";
+const sendButtonStyle = "fleet-press fleet-send grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer";
 
 export function ChatComposer({ composer, runtime, label, busy, notice, submit, sendVoice }: {
   composer: ReturnType<typeof useComposerDraft>; runtime: AssistantRuntime; label: string; busy: boolean; notice?: string;
@@ -24,7 +24,7 @@ export function ChatComposer({ composer, runtime, label, busy, notice, submit, s
     if (voiceSend) voiceMic.current?.send();
     else if (filesOnly && !dictating) submit("");
   };
-  const sendIcon = <ArrowUp aria-hidden="true" strokeWidth={2.4} className="size-5" />;
+  const sendIcon = <ArrowUp aria-hidden="true" className="h-4.5 w-4.5" />;
   const stopIcon = <span aria-hidden="true" className="h-3 w-3 rounded-[2px] bg-current" />;
   return <ComposerPrimitive.Root onSubmit={(e) => {
     if (voiceSend || filesOnly || dictating || draft.uploading) {
@@ -39,7 +39,7 @@ export function ChatComposer({ composer, runtime, label, busy, notice, submit, s
       onChange={(e) => setDraft(e.target.value)}
       addAttachmentOnPaste={false} cancelOnEscape={false} minRows={1} maxRows={8} aria-label={label} placeholder={label + "..."}
       className="block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
-    <div className="flex items-center justify-between gap-2 pt-0.5 text-[var(--text-secondary)]">
+    <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
       <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={sendVoice} /></div>
       {voiceSend && busy && <ComposerPrimitive.Cancel aria-label="Stop reply" title="Stop reply (Esc)" className="fleet-press grid size-11 sm:size-9 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer">{stopIcon}</ComposerPrimitive.Cancel>}

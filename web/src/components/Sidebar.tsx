@@ -5,7 +5,7 @@ import { useMateStream } from "../liveStream.ts";
 import type { Card, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
-import { Collapsible, FleetMark, StatusDot, useSidebarToggleContext, WorkingSignal } from "./ui.tsx";
+import { Collapsible, FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
 
 export type NavView =
   | { kind: "inbox" } | { kind: "browser" } | { kind: "routines" } | { kind: "project"; projectId: string }
@@ -39,7 +39,7 @@ function SidebarOptionsMenu({ options }: { options: Array<{ label: string; check
     <div ref={root} className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
       <button ref={trigger} type="button" title="Workspace options" aria-label="Workspace options" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} className="fleet-press rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer" onClick={() => { focusLast.current = false; setOpen(!open); }} onKeyDown={(e) => { if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return; e.preventDefault(); focusLast.current = e.key === "ArrowUp"; setOpen(true); }}><Ellipsis className="h-4 w-4" aria-hidden /></button>
       {open && (
-        <div ref={menu} id={id} role="menu" aria-label="Workspace options" className="fleet-menu absolute right-0 top-full z-20 mt-1 min-w-max rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-popover)]" onKeyDown={(e) => {
+        <div ref={menu} id={id} role="menu" aria-label="Workspace options" className="fleet-menu absolute right-0 top-full z-20 mt-1 min-w-max rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-lg" onKeyDown={(e) => {
           if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
           const items = Array.from(e.currentTarget.querySelectorAll("button")), cur = items.indexOf(document.activeElement as HTMLButtonElement);
           const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : e.key === "ArrowDown" ? (cur + 1) % items.length : e.key === "ArrowUp" ? (cur - 1 + items.length) % items.length : null;
@@ -87,8 +87,8 @@ export function DesktopSidebar({ collapsed, ...props }: Props & { collapsed: boo
 
 function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: boolean; hasRunningCards: boolean }) {
   const busy = useMateStream("firstmate", (s) => !!s?.busy);
-  if (needsAttention) return <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-1 text-[11.5px] font-medium leading-none text-[var(--warn)]">Needs attention</span>;
-  if (busy || hasRunningCards) return <span className="fleet-pop-in inline-flex items-center gap-1.5 rounded-full bg-[var(--ok-soft)] px-2 py-1 text-[11.5px] font-medium leading-none text-[var(--ok)]"><WorkingSignal />Working</span>;
+  if (needsAttention) return <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium leading-none text-[var(--warn)]">Needs attention</span>;
+  if (busy || hasRunningCards) return <span className="fleet-pop-in rounded-full bg-[var(--ok-soft)] px-2 py-0.5 text-[11.5px] font-medium leading-none text-[var(--ok)]">Working</span>;
   return null;
 }
 
@@ -99,11 +99,11 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
   const needsAttention = cards.some((c) => c.holder === "firstmate" && cardStatus(c) === "held");
   const hasRunningCards = cards.some((c) => ["running", "in-review"].includes(cardStatus(c)));
   const issues = (diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
-  const navBtn = "fleet-press fleet-nav-item flex items-center justify-between rounded-xl px-3 min-h-11 md:min-h-10 text-[14px] font-medium cursor-pointer";
+  const navBtn = (active: boolean) => `fleet-press flex items-center justify-between rounded-lg px-3 py-2 text-[14px] cursor-pointer ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`;
 
   return (
-    <aside className="fleet-sidebar w-[min(326px,90vw)] shrink-0 h-full overflow-hidden bg-[var(--bg-sidebar)] flex flex-col select-none">
-      <div className="h-16 shrink-0 px-3 flex items-center justify-between gap-1">
+    <aside className="fleet-sidebar w-[min(260px,90vw)] shrink-0 h-full overflow-hidden bg-[var(--bg-sidebar)] flex flex-col select-none">
+      <div className="h-14 shrink-0 px-3 flex items-center justify-between gap-1">
         <button
           ref={mobile ? undefined : sidebarToggle?.sidebar.button}
           type="button"
@@ -115,10 +115,10 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
           className={`fleet-press fleet-sidebar-toggle flex items-center gap-2 rounded-lg px-1.5 py-1 text-left cursor-pointer${!mobile && sidebarToggle?.flightHidden ? "" : " hover:bg-[var(--bg-hover)]"}`}
         >
           <FleetMark theme={theme} svgRef={mobile ? undefined : sidebarToggle?.sidebar.mark} className={`h-[23px] w-[23px] shrink-0${!mobile && sidebarToggle?.flightHidden ? " opacity-0" : ""}`} />
-          <span className="fleet-brand-wordmark text-[18px] font-semibold tracking-[-0.04em] text-[var(--text-primary)] [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
+          <span className="fleet-brand-wordmark text-[15px] font-semibold tracking-tight text-[var(--text-primary)] [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
         </button>
         <div className="flex items-center gap-1">
-          <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"><Search className="size-4" /><span className="text-[12px] font-medium">⌘K</span></button>
+          <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"><Search className="h-3.5 w-3.5" /><span className="font-mono text-[11px]">⌘K</span></button>
           {mobile && onCollapse && (
             <button type="button" onClick={onCollapse} aria-label="Close navigation" className="fleet-press inline-flex size-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2! cursor-pointer">
               <X aria-hidden className="h-5 w-5" />
@@ -127,27 +127,27 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
         </div>
       </div>
 
-      <nav aria-label="Main navigation" className="fleet-nav shrink-0 mx-3 my-1 grid auto-rows-fr">
-        <button type="button" aria-current={homeActive ? "page" : undefined} onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className={navBtn}>
-          <span className="flex items-center gap-2.5"><House aria-hidden className="size-[17px]" /> Home</span>
+      <nav aria-label="Main navigation" className="fleet-nav shrink-0 px-2.5 pt-1.5 pb-3.5 grid gap-0.5">
+        <button type="button" aria-current={homeActive ? "page" : undefined} onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className={navBtn(homeActive)}>
+          <span className="flex items-center gap-2.5"><House aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Home</span>
           <HomeStatusBadge needsAttention={needsAttention} hasRunningCards={hasRunningCards} />
         </button>
-        <button type="button" aria-current={inboxActive ? "page" : undefined} onClick={() => onSelect({ kind: "inbox" })} className={navBtn}>
-          <span className="flex items-center gap-2.5"><Inbox aria-hidden className="size-[17px]" /> Inbox</span>
-          {pulse.needsYou > 0 && <span key={pulse.needsYou} className="fleet-pop-in rounded-full bg-[var(--brand-soft)] px-2 py-1 text-[11.5px] font-semibold text-[var(--brand)] leading-none tabular-nums">{pulse.needsYou}</span>}
+        <button type="button" aria-current={inboxActive ? "page" : undefined} onClick={() => onSelect({ kind: "inbox" })} className={navBtn(inboxActive)}>
+          <span className="flex items-center gap-2.5"><Inbox aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Inbox</span>
+          {pulse.needsYou > 0 && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none tabular-nums">{pulse.needsYou}</span>}
         </button>
-        <button type="button" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn}>
-          <span className="flex items-center gap-2.5"><Repeat aria-hidden className="size-[17px]" /> Routines</span>
+        <button type="button" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn(view.kind === "routines")}>
+          <span className="flex items-center gap-2.5"><Repeat aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Routines</span>
         </button>
-        <button type="button" aria-current={view.kind === "browser" ? "page" : undefined} onClick={() => onSelect({ kind: "browser" })} className={navBtn}>
-          <span className="flex items-center gap-2.5"><Globe aria-hidden className="size-[17px]" /> Browser</span>
+        <button type="button" aria-current={view.kind === "browser" ? "page" : undefined} onClick={() => onSelect({ kind: "browser" })} className={navBtn(view.kind === "browser")}>
+          <span className="flex items-center gap-2.5"><Globe aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Browser</span>
           {cards.some((c) => c.state === "held" && c.cardUi?.browserHandoff) && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">Needs you</span>}
         </button>
       </nav>
 
-      <div data-sidebar-scroll="workspace" className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3 mt-4 pb-4 space-y-1">
+      <div data-sidebar-scroll="workspace" className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-2.5 py-1.5 space-y-1.5">
         <div className="flex items-center justify-between px-3">
-          <span className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">Workspace</span>
+          <span className="text-[12px] font-medium text-[var(--text-muted)]">Workspace</span>
           <div className="flex items-center gap-1">
             <SidebarOptionsMenu options={[{ label: "Show closed cards", checked: showClosed, onSelect: () => setShowClosed(!showClosed) }]} />
           </div>
@@ -156,11 +156,11 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
       </div>
 
       <div className="shrink-0 p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-1">
-        <button type="button" onClick={() => onSelect({ kind: "settings", tab: "general" })} aria-current={view.kind === "settings" ? "page" : undefined} className={`flex-1 ${navBtn} ${view.kind === "settings" ? "bg-[var(--bg-active)]" : ""}`}>
-          <span className="flex items-center gap-2.5"><Settings className="size-[17px]" /> Settings</span>
+        <button type="button" onClick={() => onSelect({ kind: "settings", tab: "general" })} className={`flex-1 ${navBtn(view.kind === "settings")}`}>
+          <span className="flex items-center gap-2.5"><Settings className="h-4 w-4 text-[var(--text-muted)]" /> Settings</span>
           {issues.length > 0 && <StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} />}
         </button>
-        <button type="button" onClick={onToggleTheme} title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} className="fleet-press fleet-theme grid size-11 place-items-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">{theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}</button>
+        <button type="button" onClick={onToggleTheme} title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} className="fleet-theme fleet-press rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">{theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</button>
       </div>
     </aside>
   );

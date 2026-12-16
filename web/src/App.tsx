@@ -105,11 +105,7 @@ export function App() {
     }
   }, []);
 
-  useLayoutEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg-sidebar"));
-    localStorage.setItem("fleet-theme", theme);
-  }, [theme]);
+  useLayoutEffect(() => { document.documentElement.classList.toggle("dark", theme === "dark"); localStorage.setItem("fleet-theme", theme); }, [theme]);
   useEffect(() => { void refreshBootstrap(); }, [refreshBootstrap]);
   const loadEarlier = useCallback(async (mateId: string) => {
     const before = oldest.current[mateId], gen = generation.current; if (!before) return;
@@ -230,7 +226,7 @@ export function App() {
   const patchChatUi = useCallback(async (messageId: string, patch: Record<string, unknown>) => { await api.patchChatUiState(activeMateId, messageId, patch); }, [activeMateId]);
 
   if (error && !data) return <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[13px] text-[var(--danger)]">Failed to connect to Fleet: {error}</div>;
-  if (!data) return <div className="h-dvh flex items-center justify-center gap-3 bg-[var(--bg-canvas)] text-[14px] text-[var(--text-muted)]"><FleetMark theme={theme} /><span className="fleet-shimmer">Connecting to Fleet...</span></div>;
+  if (!data) return <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-muted)]">Connecting to Fleet...</div>;
 
   const activeMateName = activeMateId === "firstmate" ? "First Mate" : data.config.lanes.find((l) => l.id === activeMateId)?.name ?? activeMateId;
   const changeTheme = (next: typeof theme) => {
@@ -248,27 +244,27 @@ export function App() {
   return (
       <DeferringCards.Provider value={deferring}>
       <SidebarToggleContext.Provider value={sidebarToggle.context}>
-        <div data-ready className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-sidebar)] text-[var(--text-primary)]">
+        <div data-ready className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
           <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <button ref={mobileNavTrigger} type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} className="fleet-press inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
+              <button ref={mobileNavTrigger} type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
               <FleetMark theme={theme} />
               <span className="text-[15px] font-semibold tracking-tight [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
             </div>
             <div className="flex items-center gap-2">
               {data.pulse.needsYou > 0 && <button type="button" onClick={() => selectView({ kind: "inbox" })} className="rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--warn)] cursor-pointer">{data.pulse.needsYou} inbox</button>}
-              <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
+              <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
             </div>
           </div>
           <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={sidebarToggle.toggle} />
           {drawerPresence.mounted && (
-            <dialog ref={mobileDrawer} inert={!mobileNavOpen} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }} onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }} className="fleet-dialog fleet-drawer fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none overflow-hidden rounded-r-[20px] bg-[var(--bg-sidebar)] text-[var(--text-primary)] shadow-[var(--shadow-popover)]">
+            <dialog ref={mobileDrawer} inert={!mobileNavOpen} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }} onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }} className="fleet-dialog fleet-drawer fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none overflow-hidden bg-[var(--bg-sidebar)] text-[var(--text-primary)] backdrop:bg-black/45">
               <Sidebar {...sharedSidebarProps} onCollapse={() => setMobileNavOpen(false)} mobile onOpenPalette={() => { setMobileNavOpen(false); setPaletteOpen(true); }} />
             </dialog>
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
-            <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-[18px] md:border md:border-[var(--border-subtle)] md:shadow-[var(--shadow-card)]">
-              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onCardRefresh={refreshBootstrap} onExpandedResolve={returnHome} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
+            <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
+              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onCardRefresh={refreshBootstrap} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
               {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} updatedAt={boardUpdatedAt} refreshFailed={boardRefreshFailed} onRefresh={refreshBootstrap} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "browser" && <Suspense fallback={null}><BrowserView /></Suspense>}

@@ -26,9 +26,9 @@ export function SettingsView(props: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   useEffect(() => setTab(initialTab), [initialTab]);
   return <PageFrame title="Settings">
-    <div className="@container flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-4 sm:px-7 py-5 sm:py-7 flex flex-col @min-[800px]:flex-row gap-5 @min-[800px]:gap-10">
-      <nav aria-label="Settings sections" className="@min-[800px]:w-[196px] shrink-0 flex flex-wrap @min-[800px]:flex-col @min-[800px]:flex-nowrap gap-1.5 md:gap-1">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-2 md:gap-3 rounded-xl px-3 py-2 md:px-3.5 md:py-2.5 text-[13px] md:text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--brand)] font-semibold" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className={`h-4 w-4 md:h-4.5 md:w-4.5 shrink-0 ${tab === id ? "text-[var(--brand)]" : "text-[var(--text-muted)]"}`} /><span>{label}</span></button>)}
+    <div className="flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-4 sm:px-7 py-5 sm:py-7 flex flex-col md:flex-row gap-5 md:gap-10">
+      <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 flex flex-wrap md:flex-col md:flex-nowrap gap-1.5 md:gap-1">
+        {NAV_ITEMS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-2 md:gap-3 rounded-xl px-3 py-2 md:px-3.5 md:py-2.5 text-[13px] md:text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium ring-1 ring-inset ring-[var(--border-subtle)] md:ring-0" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className={`h-4 w-4 md:h-4.5 md:w-4.5 shrink-0 ${tab === id ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} /><span>{label}</span></button>)}
       </nav>
       <div key={tab} className="fleet-view-enter flex-1 min-w-0 space-y-6 pb-10">
         {tab === "general" && <GeneralSection {...props} />}

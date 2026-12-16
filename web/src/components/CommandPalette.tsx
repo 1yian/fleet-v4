@@ -25,7 +25,7 @@ function PaletteDialog({ open, onClose, lanes, cards, theme, onSelect, onToggleT
     return () => dialog.close();
   }, [open]);
 
-  const ic = "size-4";
+  const ic = "h-3.5 w-3.5";
   const items = [
     { id: "home", label: "Home", meta: "Chat", icon: <House className={ic} />, run: () => onSelect({ kind: "chat", mateId: "firstmate" }) },
     { id: "inbox", label: "Inbox", meta: "Decisions", icon: <Inbox className={ic} />, run: () => onSelect({ kind: "inbox" }) },
@@ -55,19 +55,19 @@ function PaletteDialog({ open, onClose, lanes, cards, theme, onSelect, onToggleT
   useLayoutEffect(() => { activeRef.current?.scrollIntoView({ block: "nearest" }); }, [activeId]);
 
   return (
-    <dialog ref={dialogRef} inert={!open} aria-label="Command palette" onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }} className="fleet-dialog fixed inset-x-0 top-[min(14dvh,6rem)] mx-auto w-[calc(100%-2rem)] max-w-[580px] max-h-[75dvh] overflow-hidden rounded-[20px] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-popover)]">
+    <dialog ref={dialogRef} inert={!open} aria-label="Command palette" onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }} className="fleet-dialog fixed inset-x-0 top-[min(14dvh,6rem)] mx-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[75dvh] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/45">
       <div className="flex max-h-[75dvh] flex-col">
-        <div className="fleet-search fleet-field-shell flex items-center gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
-          <Search className="size-5 shrink-0 text-[var(--brand)]" />
-          <input ref={inputRef} role="combobox" aria-label="Search commands" aria-expanded="true" aria-controls="fleet-palette-results" aria-activedescendant={activeId ? `fleet-command-${activeId}` : undefined} value={query} onChange={(e) => { setQuery(e.target.value); setIndex(0); }} onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === "ArrowDown") { e.preventDefault(); setIndex(Math.min(Math.max(0, filtered.length - 1), clamped + 1)); } else if (e.key === "ArrowUp") { e.preventDefault(); setIndex(Math.max(0, clamped - 1)); } else if (e.key === "Enter" && filtered[clamped]) { e.preventDefault(); filtered[clamped]!.run(); onClose(); } }} placeholder="Jump to chat, card, or setting..." className="w-full min-w-0 bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
-          <button type="button" aria-label="Close command palette" onClick={onClose} className="fleet-press rounded-md border border-[var(--border-subtle)] px-1.5 py-0.5 text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer">Esc</button>
+        <div className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-4.5 py-3.5">
+          <Search className="h-4.5 w-4.5 text-[var(--text-muted)]" />
+          <input ref={inputRef} role="combobox" aria-label="Search commands" aria-expanded="true" aria-controls="fleet-palette-results" aria-activedescendant={activeId ? `fleet-command-${activeId}` : undefined} value={query} onChange={(e) => { setQuery(e.target.value); setIndex(0); }} onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === "ArrowDown") { e.preventDefault(); setIndex(Math.min(Math.max(0, filtered.length - 1), clamped + 1)); } else if (e.key === "ArrowUp") { e.preventDefault(); setIndex(Math.max(0, clamped - 1)); } else if (e.key === "Enter" && filtered[clamped]) { e.preventDefault(); filtered[clamped]!.run(); onClose(); } }} placeholder="Jump to chat, card, or setting..." className="w-full bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
+          <span className="font-mono text-[11.5px] text-[var(--text-muted)]">ESC</span>
         </div>
         {filtered.length === 0 && <p role="status" className="py-6 text-center text-[14px] text-[var(--text-secondary)]">No matching commands</p>}
         <div id="fleet-palette-results" role="listbox" aria-label="Commands" className="min-h-0 max-h-[380px] overflow-y-auto p-2">
           {filtered.map((item, idx) => (
-            <button key={item.id} id={`fleet-command-${item.id}`} ref={idx === clamped ? activeRef : undefined} type="button" role="option" aria-selected={idx === clamped} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => { item.run(); onClose(); }} className={`fleet-press w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-[14px] cursor-pointer ${idx === clamped ? "bg-[var(--bg-active)] text-[var(--brand)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}>
-              <span className="flex items-center gap-3 min-w-0"><span className="shrink-0">{item.icon}</span><span className="truncate">{item.label}</span></span>
-              <span className="text-[12px] text-[var(--text-muted)] font-normal max-w-[40%] shrink-0 truncate ml-3">{item.meta}</span>
+            <button key={item.id} id={`fleet-command-${item.id}`} ref={idx === clamped ? activeRef : undefined} type="button" role="option" aria-selected={idx === clamped} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => { item.run(); onClose(); }} className={`fleet-press w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-[14px] cursor-pointer ${idx === clamped ? "bg-[var(--bg-active)] text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}>
+              <span className="flex items-center gap-3 min-w-0"><span className="text-[var(--text-muted)] shrink-0">{item.icon}</span><span className="truncate">{item.label}</span></span>
+              <span className="text-[12px] text-[var(--text-muted)] shrink-0 ml-3">{item.meta}</span>
             </button>
           ))}
         </div>

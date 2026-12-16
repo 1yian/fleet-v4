@@ -148,7 +148,7 @@ export default function BrowserView() {
       <button className={primary} disabled={busy || !state} onClick={() => void run(() => api.browserControl(control ? "done" : "take"))}>{control ? "Done (hand back)" : "Take control"}</button>
     </header>
     {state?.handoff && <div className="max-h-24 shrink-0 overflow-auto bg-[var(--warn-soft)] px-4 py-2 text-[13px] wrap-anywhere text-[var(--warn)]">{state.handoff.note}</div>}
-    {ready && <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+    {ready && <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-chrome)]">
       <div className="flex items-center gap-1 px-2 pt-1.5 md:px-3">
         <div className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
           {state.tabs.map((tab) => {
