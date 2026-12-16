@@ -35,7 +35,10 @@ try {
   if (!shots) for (let i = 100; i < 132; i++) runtime.cards.create({ id: `c-${i}`, mate, project, title: `Archived change ${i}`, body: "Shipped", state: "done" });
   const embeds = baseline ? 'CardEmbed("c-42"), CardEmbed("c-43"), CardEmbed("c-44")' : 'CardEmbed("#42"), CardEmbed(43), CardEmbed("c-44")';
   const text = `root = Col([Markdown("I’ve put the checkout decisions in your Inbox. The rollout on card c-42 covers [PR #42](https://github.com/acme/store/pull/42)."), ${embeds}])`;
-  runtime.getChatHistory(mate).push({ id: "checkout", mateId: mate, role: "assistant", ts: Date.now(), text });
+  runtime.getChatHistory(mate).push(
+    { id: "checkout", mateId: mate, role: "assistant", ts: Date.now(), text },
+    { id: "checkout-followup", mateId: mate, role: "assistant", ts: Date.now(), text: "Card c-43 has a [delivery log](c-43)." },
+  );
   if (shots) {
     mkdirSync(shots, { recursive: true });
     const capture = Bun.spawn([process.execPath, "e2e/screenshot.ts", url, join(shots, "page.png"), "[data-ready]"], { stdout: "inherit", stderr: "inherit" });
@@ -62,6 +65,7 @@ try {
         await page.getByRole("article", { name: copy.title }).getByText(baseline ? "c-43" : "#43").waitFor();
         await page.getByRole("article", { name: receipt.title }).getByText(baseline ? "c-44" : "#44").waitFor();
         assert.equal(await page.getByRole("link", { name: "PR #42" }).getAttribute("href"), "https://github.com/acme/store/pull/42");
+        assert.equal(await page.getByRole("link", { name: "delivery log" }).getAttribute("href"), "c-43");
         if (!baseline) assert.doesNotMatch(await page.locator("main").innerText(), /c-\d+/u);
         await shot("chat");
         await stub.getByRole("button", { name: "Open" }).click();
@@ -130,6 +134,23 @@ try {
   const path = runtime.cards.get("c-42")!.attachments[0]!.url;
   assert.match(path, /^\/api\/attachments\/c-42\//u);
   assert.equal(await (await fetch(url + path)).text(), "Verified");
+  const when = `event:card.done project=${project}`;
+  const command = "Run fleet card get {{event.card.id}} --full";
+  const dispatch = runtime.cards.triggers.add({ when, note: command, do: "dispatch", project, body: `${command}\nSee card c-42 and [the log](c-42).` });
+  runtime.cards.triggers.add({ when, note: "Landing ready {{event.card.id}}" });
+  runtime.cards.closeCard(receipt.id, "Card c-44 shipped. See [the log](c-44).\n\n~~~sh\nfleet card get c-44 --full\n~~~");
+  runtime.cards.triggers.pollEvents();
+  const dispatched = runtime.cards.list().find((card) => card.createdBy === `trigger:${dispatch.id}`);
+  assert(dispatched);
+  assert.equal(dispatched.title, "Run fleet card get c-44 --full");
+  assert.equal(dispatched.body, "Run fleet card get c-44 --full\nSee card c-42 and [the log](c-42).");
+  assert(runtime.cards.dequeueWakes(mate)?.notes.includes("Landing ready #44"));
+  const detail = await cli(dispatched.id, "--full");
+  assert.match(detail, /Run fleet card get c-44 --full/u);
+  assert.match(detail, /See card #42 and \[the log\]\(c-42\)\./u);
+  const closed = await cli(receipt.id, "--full");
+  assert.match(closed, /Card #44 shipped\. See \[the log\]\(c-44\)\./u);
+  assert.match(closed, /fleet card get c-44 --full/u);
   console.log("PASS: Card ID aliases, PR and issue context, preserved attachment URLs, chat embeds, overlay, sidebar, Inbox and command search. Zero page errors.");
 } finally {
   server.stop(true);

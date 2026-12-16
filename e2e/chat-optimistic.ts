@@ -1,4 +1,4 @@
-import { cardLabel } from "../src/board/cardIds.ts";
+import { expectedCardLabel } from "./expectedCardLabel.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -414,7 +414,7 @@ try {
 
   const openCard = () => page.locator(`aside [data-card-id="${card.id}"] button[title]`).getByText(card.title, { exact: true }).click();
   await openCard();
-  const cardComposer = page.getByRole("textbox", { name: `Message ${cardLabel(card.id)}` });
+  const cardComposer = page.getByRole("textbox", { name: `Message ${expectedCardLabel(card.id)}` });
   await cardComposer.waitFor();
   const cardPost = await delayPost(page, cardPath);
   const cardToken = "ghp_0123456789abcdefghijABCDEFGHIJ";

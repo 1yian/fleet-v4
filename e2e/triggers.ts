@@ -1,4 +1,4 @@
-import { cardLabel } from "../src/board/cardIds.ts";
+import { expectedCardLabel } from "./expectedCardLabel.ts";
 import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
@@ -47,7 +47,7 @@ export async function verifyTriggers(root: string) {
       const card = runtime.cards.create({ title: "Feature", body: "Feature", mate: "firstmate", project, state: "running" });
       const token = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, epoch: card.epoch, convId: card.id });
       const report = await runtime.executeAxi(token, ["report", "--status", "merged", "--summary", "Landed", "--commit", "0123456789abcdef0123456789abcdef01234567"]);
-      assert.equal(report.exitCode, 0, report.stdout); return cardLabel(card.id);
+      assert.equal(report.exitCode, 0, report.stdout); return expectedCardLabel(card.id);
     };
     const mismatch = await land("other"), match = await land("demo"); await app.expectWake(`Landing ready ${match}`);
     assert(!app.received(`Landing ready ${mismatch}`)); assert.match(await app.cli("show", event), /fires: 1/u);

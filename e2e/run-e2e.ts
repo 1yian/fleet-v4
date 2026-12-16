@@ -1,4 +1,4 @@
-import { cardLabel } from "../src/board/cardIds.ts";
+import { expectedCardLabel } from "./expectedCardLabel.ts";
 import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -240,7 +240,7 @@ async function verifyFluidPlacement() {
       uploadRelease.resolve();
       await until(() => executing, "worker execution after upload");
       assert(remotePrompt.includes(correctedHandoff) && !remotePrompt.includes(originalHandoff) && !remotePrompt.includes(correctedFile.path), `Worker received stale or unstaged handoff: ${remotePrompt}`);
-      assert(remoteZoom.includes(`${anchor}+1|user: From card ${cardLabel(handoffCard.id)} · ${handoffCard.title}\n${correctedHandoff}`), `Worker did not zoom the correction: ${remoteZoom}`);
+      assert(remoteZoom.includes(`${anchor}+1|user: From card ${expectedCardLabel(handoffCard.id)} · ${handoffCard.title}\n${correctedHandoff}`), `Worker did not zoom the correction: ${remoteZoom}`);
       const lastArchiveId = runtime.optchat.latestId("firstmate");
       const lateEntry = await reply(lateReply);
       assert(lateEntry.text === lateReply && lateEntry.meta?.answerAnchor === undefined && runtime.optchat.latestId("firstmate") === lastArchiveId, "Post-submission reply must stay on the card, not in OptChat");
@@ -469,7 +469,7 @@ async function verifyJarvisCore() {
     assert(readyA.state === "held" && readyA.holder === "firstmate" && readyA.workerStatus === "ready-to-merge" && readyA.prUrl === "https://github.com/1yian/fleet-v4/pull/999", `Expected ready-to-merge hold for firstmate: ${JSON.stringify(readyA)}`);
     assert(runtime.cards.get(depCard.id)?.state === "waiting", "Dependent card must remain waiting until mate approves merge");
     const readyWake = runtime.cards.dequeueWakes("firstmate");
-    assert(Boolean(readyWake?.terminal && readyWake.notes.some((n) => n.includes(cardLabel(cardA.id)) && n.includes("ready-to-merge"))), `Expected terminal ready-to-merge wake for firstmate: ${JSON.stringify(readyWake)}`);
+    assert(Boolean(readyWake?.terminal && readyWake.notes.some((n) => n.includes(expectedCardLabel(cardA.id)) && n.includes("ready-to-merge"))), `Expected terminal ready-to-merge wake for firstmate: ${JSON.stringify(readyWake)}`);
     if (readyWake) runtime.cards.ackWakes("firstmate", readyWake.batchId, readyWake.notes);
     const opTok = runtime.getOperatorToken();
     const approveRes = await runtime.executeAxi(opTok, ["card", "return", cardA.id, "--approve", "--summary", "Approved - rebase and merge"]);
@@ -487,7 +487,7 @@ async function verifyJarvisCore() {
     await Bun.sleep(20);
     const resurfaced = await runtime.sweepStaleHeldCards(5);
     const resurfacedBatch = runtime.cards.dequeueWakes("firstmate");
-    assert(resurfaced >= 1 && resurfacedBatch?.notes.some((n) => n.includes(cardLabel(staleCard.id))), `Expected Jev stale sweep to resurface held card (resurfaced=${resurfaced})`);
+    assert(resurfaced >= 1 && resurfacedBatch?.notes.some((n) => n.includes(expectedCardLabel(staleCard.id))), `Expected Jev stale sweep to resurface held card (resurfaced=${resurfaced})`);
     assert((await runtime.sweepStaleHeldCards(5)) === 0, "Pending stale wake should not double-enqueue");
     if (resurfacedBatch) runtime.cards.ackWakes("firstmate", resurfacedBatch.batchId, resurfacedBatch.notes);
     runtime.cards.cancelCard(staleCard.id, "Cleanup", "captain");
@@ -535,7 +535,7 @@ async function verifyJarvisCore() {
     const resumedBlock = runtime.cards.get(blockCard.id)!;
     assert(resumedBlock.state === "held" && resumedBlock.holder === "firstmate" && resumedBlock.conversationId === origConvId && resumedBlock.worktreePath === origWorktree && resumedPrompt.includes("Worker suspended by daemon shutdown."), `Worker did not resume in place and park again: state=${resumedBlock.state} conv=${resumedBlock.conversationId}/${origConvId}`);
     assert(resumedPrompt.includes(`call captain_zoom(${answerId}, 1) before acting`) && !resumedPrompt.includes(cardAnswer), `Shutdown resume must point to the exact answer without replaying it: ${resumedPrompt}`);
-    assert(resumedZoom.includes(`${answerId}+1|user: From card ${cardLabel(blockCard.id)} · ${blockCard.title}\n${cardAnswer}`), `Resumed worker did not receive the exact captain answer: ${resumedZoom}`);
+    assert(resumedZoom.includes(`${answerId}+1|user: From card ${expectedCardLabel(blockCard.id)} · ${blockCard.title}\n${cardAnswer}`), `Resumed worker did not receive the exact captain answer: ${resumedZoom}`);
     console.log(`  Return after unrelated captain message #${unrelatedId}: worker zoom still points to card answer #${answerId}`);
 
     assert((await post(`/api/cards/${blockCard.id}/reply`, { text: ordinaryReply })).ok, "Ordinary card reply failed");
@@ -547,14 +547,14 @@ async function verifyJarvisCore() {
     resumedZoom = "";
     assert((await runtime.executeAxi(opTok, ["card", "return", blockCard.id, "--summary", "Try the backup helper."])).exitCode === 0, "Return after ordinary reply failed");
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
-    assert(resumedZoom.includes(`${ordinaryId}+1|user: From card ${cardLabel(blockCard.id)} · ${blockCard.title}\n${ordinaryReply}`), `Ordinary reply was not the worker's exact zoom target: ${resumedZoom}`);
+    assert(resumedZoom.includes(`${ordinaryId}+1|user: From card ${expectedCardLabel(blockCard.id)} · ${blockCard.title}\n${ordinaryReply}`), `Ordinary reply was not the worker's exact zoom target: ${resumedZoom}`);
     assert(runtime.cards.get(blockCard.id)?.state === "held", "Worker did not park on its follow-up question");
 
     assert((await runtime.executeAxi(opTok, ["card", "return", blockCard.id, "--summary", "Check the deploy helper again."])).exitCode === 0, "Return before queued reply failed");
     assert(runtime.cards.get(blockCard.id)?.state === "queued" && runtime.cards.get(blockCard.id)?.holder === "worker", "Expected the card to be queued with the worker before replying");
     assert((await post(`/api/cards/${blockCard.id}/reply`, { text: queuedReply })).ok, "Queued card reply failed");
     const queuedId = runtime.optchat.latestId("firstmate");
-    assert(runtime.optchat.zoom("firstmate", queuedId, 1) === `${queuedId}+1|user: From card ${cardLabel(blockCard.id)} · ${blockCard.title}\n${queuedReply}`, "Queued reply was not archived verbatim");
+    assert(runtime.optchat.zoom("firstmate", queuedId, 1) === `${queuedId}+1|user: From card ${expectedCardLabel(blockCard.id)} · ${blockCard.title}\n${queuedReply}`, "Queued reply was not archived verbatim");
     assert(!runtime.getChatHistory("firstmate").some((m) => chatCopyText(m) === queuedReply), "Queued reply should not be projected into First Mate chat");
     assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated request after queued reply failed");
     await until(() => runtime.getChatHistory("firstmate").filter((m) => chatCopyText(m) === unrelatedAck).length === digestAcks + 2, "Unrelated request acknowledgement after queued reply");
@@ -565,7 +565,7 @@ async function verifyJarvisCore() {
     const rebuilt = runtime.cards.get(blockCard.id);
     assert(rebuilt?.state === "held" && rebuilt.conversationId && rebuilt.conversationId !== missingConvId && rebuilt.worktreePath === origWorktree, "Expected a new conversation on the same worktree after using the queued reply");
     assert(resumedPrompt.includes("Last transcript update: Check the deploy helper again.") && !resumedPrompt.includes(queuedReply), `Rebuilt worker prompt must keep mate guidance without replaying the reply: ${resumedPrompt}`);
-    assert(resumedZoom.includes(`${queuedId}+1|user: From card ${cardLabel(blockCard.id)} · ${blockCard.title}\n${queuedReply}`), `Queued reply was not the rebuilt worker's exact zoom target: ${resumedZoom}`);
+    assert(resumedZoom.includes(`${queuedId}+1|user: From card ${expectedCardLabel(blockCard.id)} · ${blockCard.title}\n${queuedReply}`), `Queued reply was not the rebuilt worker's exact zoom target: ${resumedZoom}`);
 
     assert((await runtime.executeAxi(opTok, ["card", "return", blockCard.id, "--summary", "Check the final helper."])).exitCode === 0, "Return before claimed reply failed");
     const claimed = runtime.cards.claimCard(blockCard.id)!;
@@ -573,19 +573,19 @@ async function verifyJarvisCore() {
     assert((await post(`/api/cards/${blockCard.id}/reply`, { text: claimedReply })).ok, "Claimed card reply failed");
     const claimedEntry = runtime.cards.listEntries(blockCard.id).find((entry) => entry.text === claimedReply);
     const claimedId = claimedEntry?.meta?.answerAnchor;
-    assert(typeof claimedId === "number" && runtime.optchat.zoom("firstmate", claimedId, 1) === `${claimedId}+1|user: From card ${cardLabel(blockCard.id)} · ${blockCard.title}\n${claimedReply}`, "Claimed reply was not bound to its verbatim archive entry");
+    assert(typeof claimedId === "number" && runtime.optchat.zoom("firstmate", claimedId, 1) === `${claimedId}+1|user: From card ${expectedCardLabel(blockCard.id)} · ${blockCard.title}\n${claimedReply}`, "Claimed reply was not bound to its verbatim archive entry");
     assert((await post("/api/chats/firstmate/messages", { text: unrelatedMessage })).ok, "Unrelated request after claimed reply failed");
     await until(() => runtime.getChatHistory("firstmate").filter((m) => chatCopyText(m) === unrelatedAck).length === digestAcks + 3, "Unrelated request acknowledgement after claimed reply");
     resumedZoom = "";
     assert(runtime.cards.renewLease(blockCard.id, -1_000) && runtime.reapExpiredLeases() === 1 && runtime.cards.get(blockCard.id)?.state === "queued", "First expired attempt should requeue the handoff");
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
-    assert(resumedZoom.includes(`${claimedId}+1|user: From card ${cardLabel(blockCard.id)} · ${blockCard.title}\n${claimedReply}`), `Claimed reply was not the exact zoom target after retry: ${resumedZoom}`);
+    assert(resumedZoom.includes(`${claimedId}+1|user: From card ${expectedCardLabel(blockCard.id)} · ${blockCard.title}\n${claimedReply}`), `Claimed reply was not the exact zoom target after retry: ${resumedZoom}`);
     assert(!runtime.getChatHistory("firstmate").some((m) => chatCopyText(m) === claimedReply), "Claimed reply should not be projected into First Mate chat");
 
     assert((await runtime.executeAxi(opTok, ["card", "return", blockCard.id, "--summary", "Try the preview helper."])).exitCode === 0, "Return before lease exhaustion failed");
     assert((await post(`/api/cards/${blockCard.id}/reply`, { text: expiringReply })).ok, "Reply before lease exhaustion failed");
     const expiringId = runtime.optchat.latestId("firstmate");
-    assert(runtime.optchat.zoom("firstmate", expiringId, 1) === `${expiringId}+1|user: From card ${cardLabel(blockCard.id)} · ${blockCard.title}\n${expiringReply}`, "Reply before lease exhaustion was not archived");
+    assert(runtime.optchat.zoom("firstmate", expiringId, 1) === `${expiringId}+1|user: From card ${expectedCardLabel(blockCard.id)} · ${blockCard.title}\n${expiringReply}`, "Reply before lease exhaustion was not archived");
     for (const expectedState of ["queued", "queued", "held"]) {
       assert(runtime.cards.claimCard(blockCard.id, -1_000) && runtime.reapExpiredLeases() === 1 && runtime.cards.get(blockCard.id)?.state === expectedState, `Expired lease should move the card to ${expectedState}`);
     }
@@ -624,7 +624,7 @@ async function verifyJarvisCore() {
     assert(runtime.cards.get(directCard.id)?.state === "held" && runtime.cards.listEntries(directCard.id).some((e) => e.text === "Read the release answer" && readReport(e)?.status === "done"), "Worker completes only after explicit return");
     const publicAnswerEntries = runtime.cards.listEntries(directCard.id, false).filter((entry) => entry.by === "captain");
     assert(publicAnswerEntries.length === 1 && publicAnswerEntries[0]?.kind === "decision" && publicAnswerEntries[0].text === directAnswer, `Expected one public captain decision: ${JSON.stringify(publicAnswerEntries)}`);
-    assert(directZoom.includes(`${directAnswerId}+1|user: From card ${cardLabel(directCard.id)} · ${directCard.title}\n${directAnswer}`), `Explicit return did not give the worker the exact card answer: ${directZoom}`);
+    assert(directZoom.includes(`${directAnswerId}+1|user: From card ${expectedCardLabel(directCard.id)} · ${directCard.title}\n${directAnswer}`), `Explicit return did not give the worker the exact card answer: ${directZoom}`);
     console.log(`  Explicit return: worker zoom points to captain's card answer #${directAnswerId}, not the acknowledgement`);
 
     const queuedLegacy = runtime.cards.create({ mate: "firstmate", project: repo.id, title: queuedLegacyTitle, body: "Deploy in the region selected by the captain." });
@@ -898,7 +898,7 @@ async function run() {
       assert(verMate.exitCode === 0 && verMate.stdout.trim() === "0.2.0" && mateHome.exitCode === 0 && mateHome.stdout.includes("pulse:") && mateHome.stdout.includes("bin:"), "Mate AXI failed");
       assert(retiredUi.exitCode === 2 && cardHelp.stdout.includes("--openui"), "OpenUI must be authored through card commands");
       assert(badFlag.exitCode === 2 && badFlag.stdout.includes("unknown flag --bogus") && badFlag.stdout.includes("usage:"), "Bad flag help failed");
-      assert(wHome.exitCode === 0 && wHome.stdout.includes(cardLabel(axiWorkerCard.id)) && wModels.exitCode === 2 && wModels.stdout.includes("unknown command") && wUi.exitCode === 2 && !runtime.cards.get(axiWorkerCard.id)?.cardUi?.openui, "Worker AXI failed");
+      assert(wHome.exitCode === 0 && wHome.stdout.includes(expectedCardLabel(axiWorkerCard.id)) && wModels.exitCode === 2 && wModels.stdout.includes("unknown command") && wUi.exitCode === 2 && !runtime.cards.get(axiWorkerCard.id)?.cardUi?.openui, "Worker AXI failed");
       assert(dHome.exitCode === 0 && dMut.exitCode === 2 && dreamRes.checkpoint.content.includes("Heartbeat Checkpoint"), "Dreamer AXI/run failed");
       runtime.cards.cancelCard(axiWorkerCard.id, "Cleanup", "captain");
       console.log("   PASS: Role-scoped AXI, registered tools (including captain_zoom) & Proactive Dreamer verified.");
@@ -925,9 +925,9 @@ async function run() {
       runtime.cards.hold(wakeCard.id, "firstmate", { reason: "Worker handed off wake test card. Reply with a brief acknowledgment and close it.", by: "worker" });
       const d = Date.now() + (LIVE ? 90_000 : 15_000);
       let wakes: Array<{ mate: string; notes: readonly string[] }> = [];
-      while (Date.now() < d) { wakes = runtime.cards.listRecentWakes(40); if (wakes.some((w) => w.mate === "firstmate" && w.notes.some((n) => n.includes(cardLabel(wakeCard.id))))) break; await Bun.sleep(LIVE ? 1_000 : 5); }
-      assert(wakes.some((w) => w.mate === "firstmate" && w.notes.some((n) => n.includes(cardLabel(wakeCard.id)))), "First Mate MUST wake and record wake_log");
-      assert(wakes.some(w => w.notes.some(n => n.includes(cardLabel(wakeCard.id))) && w.notes.some(n => n.includes(cardLabel(other.id)))), "Expected one coalesced burst");
+      while (Date.now() < d) { wakes = runtime.cards.listRecentWakes(40); if (wakes.some((w) => w.mate === "firstmate" && w.notes.some((n) => n.includes(expectedCardLabel(wakeCard.id))))) break; await Bun.sleep(LIVE ? 1_000 : 5); }
+      assert(wakes.some((w) => w.mate === "firstmate" && w.notes.some((n) => n.includes(expectedCardLabel(wakeCard.id)))), "First Mate MUST wake and record wake_log");
+      assert(wakes.some(w => w.notes.some(n => n.includes(expectedCardLabel(wakeCard.id))) && w.notes.some(n => n.includes(expectedCardLabel(other.id)))), "Expected one coalesced burst");
       runtime.cards.cancelCard(other.id, "Cleanup", "captain");
       console.log("   PASS: Durable First Mate wake-up and coalescing verified.");
     })();
@@ -1132,7 +1132,7 @@ async function run() {
     const primary = rows(primaryHistory.map((c) => c.id)), secondary = rows(secondaryHistory.map((c) => c.id)), options = 'aside button[aria-label="Workspace options"]', toggle = 'aside [role="menuitemcheckbox"]';
     await page.waitForSelector(`aside [data-card-id="${open.id}"]`);
     assert(await page.eval(`${primary}.length === 0 && ${secondary}.length === 0`), "Closed cards must be hidden by default");
-    const dependency = (id: string) => `aside [data-card-id="${open.id}"] button[aria-label^="Open prerequisite ${cardLabel(id)}:"]`;
+    const dependency = (id: string) => `aside [data-card-id="${open.id}"] button[aria-label^="Open prerequisite ${expectedCardLabel(id)}:"]`;
     assert(await page.eval(`!document.querySelector(${JSON.stringify(dependency(satisfied.id))})`), "Satisfied prereqs must be hidden");
     await page.clickSelector(dependency(blockedBy.id)); await page.waitForText(blockedBy.title);
     await page.clickSelector(options); await page.clickText(`${toggle}[aria-checked="false"]`, "Show closed cards");
@@ -1151,7 +1151,7 @@ async function run() {
     for (let shown = 10; shown < demoHistoryCount && !(await page.eval<boolean>(hasTrace)); shown += 10) await showOlder(page, "demo-app");
     await page.clickSelector(traceButton); await page.waitForSelector(`${traceButton}[aria-current="page"]`);
     await page.waitForSelector('main .fleet-user-message');
-    await page.waitForSelector(`main textarea[placeholder="Message ${cardLabel(workerCardId)}..."]`);
+    await page.waitForSelector(`main textarea[placeholder="Message ${expectedCardLabel(workerCardId)}..."]`);
     await page.clickSelector(`aside ${demoProject}`); await page.waitForSelector(`aside ${demoProject}[aria-current="page"]`); await page.waitForText("Project configuration");
     const home = 'aside nav[aria-label="Main navigation"] button:first-child', paletteTrigger = 'aside button[aria-label="Open command palette"]', palette = 'dialog[open] input[role="combobox"]', mobileNav = 'button[aria-label="Open navigation"]';
     await page.clickText(home, /^\s*Home/); await page.waitForSelector(`${home}[aria-current="page"]`);

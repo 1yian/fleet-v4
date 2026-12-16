@@ -79,10 +79,9 @@ export class CardStore {
       const render = (text: string) => scrub(text.replace(/\{\{event\.([\w.]+)\}\}/gu, (_, path: string) => {
         let value: unknown = event;
         for (const key of path.split(".")) value = value && typeof value === "object" && Object.hasOwn(value, key) ? (value as Row)[key] : undefined;
-        if (typeof value === "string" && (path === "card.id" || path === "cardId")) return cardLabel(value);
         return typeof value === "string" || typeof value === "number" ? String(value) : "";
       }));
-      const { spec, owner, id } = trigger, note = render(spec.note);
+      const { spec, owner, id } = trigger, note = displayCardRefs(render(spec.note));
       let cardId: string | undefined;
       if (spec.do === "dispatch") {
         validateProject(spec.project!);
