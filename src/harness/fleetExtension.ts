@@ -28,7 +28,7 @@ export class CaptainInbox {
   private readonly ready = Promise.withResolvers<Conversation>();
   private readonly pending = new Map<string, Promise<Submission>>();
   private readonly arrivals: Array<{ id: string; handle: Promise<Submission> }> = [];
-  constructor() { void this.ready.promise.catch(() => {}); }
+  constructor(public hiddenWake: boolean) { void this.ready.promise.catch(() => {}); }
   open(conv: Conversation) { this.ready.resolve(conv); }
   fail(error: unknown) { this.ready.reject(error); }
   stop = () => this.ready.promise.then((conv) => conv.abort(BACKGROUND_CONTEXT));
