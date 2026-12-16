@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, Paperclip } from "lucide-react";
 import { FleetOpenUiHost, markdownOpenUi, openUiDeclaredState } from "../../../src/ui/openIntelligentUi.tsx";
 import { api } from "../api.ts";
@@ -10,13 +10,13 @@ import type { Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
-import { CardDialog, ExpandButton, cardAction } from "./CardDialog.tsx";
+import { CardDialog, cardAction, type CardNavigation } from "./CardDialog.tsx";
 
 interface Props {
   card: Card; onDismiss?: () => void; onRefresh: () => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
-  onExpandedResolve?: () => void;
+  navigation?: CardNavigation;
   onOpenCard?: (cardId: string) => void;
 }
 
@@ -32,9 +32,6 @@ type CardDraft = Pick<ReturnType<typeof useComposerDraft>["draft"], "saved" | "e
 export const cardUiState = (card: Card, draft: CardDraft): Record<string, unknown> => ({ ...(draft.saved && draft.saved.at > card.updatedAt ? draft.saved.state : card.cardUi?.uiState), ...formEditValues(draft.edits) });
 export const submittedCardState = (card: Card, draft: CardDraft): Record<string, unknown> => ({ ...(card.cardUi?.openui ? openUiDeclaredState(card.cardUi.openui) : {}), ...cardUiState(card, draft) });
 
-let overlayEpoch = 0;
-export const supersedeOverlays = () => { overlayEpoch++; };
-
 export const decisionDraftKey = (cardId: string, promptId?: string): `card:${string}` => `card:${cardId}:${promptId ?? ""}:decision`;
 
 export function DecisionCardSurface(props: Props) {
@@ -43,15 +40,18 @@ export function DecisionCardSurface(props: Props) {
 
 const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
 
-function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStateChange, onExpandedResolve, onOpenCard }: Props) {
+function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStateChange, navigation, onOpenCard }: Props) {
   const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId(), snoozeId = useId();
   const composer = useComposerDraft(draftKey), { draft } = composer;
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  const [expanded, setExpanded] = useState(false);
-  useEffect(supersedeOverlays, []);
+  const dismiss = useRef(onDismiss);
+  useLayoutEffect(() => {
+    dismiss.current = onDismiss;
+    return () => { dismiss.current = undefined; };
+  }, [onDismiss]);
   const held = isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
-  useEffect(() => { if (held) retireSupersededDrafts(draftKey); else setExpanded(false); }, [held, draftKey]);
+  useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
   const uiState = cardUiState(card, draft);
   const edit = (patch: Record<string, unknown>) => {
@@ -63,31 +63,18 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
       return { edits: Object.keys(remaining).length ? remaining : undefined, ...(saved?.cardUi && saved.cardUi.promptId === promptId && saved.updatedAt >= (d.saved?.at ?? 0) ? { saved: { state: saved.cardUi.uiState, at: saved.updatedAt } } : {}) };
     }), () => {});
   };
-  const close = () => {
-    setExpanded(false);
-    onDismiss?.();
-  };
-  const leave = (next: () => void) => { supersedeOverlays(); next(); };
-  const completeSubmission = async (at: number, decided: boolean, iterate = false) => {
-    if (overlayEpoch === at) {
-      if (decided || iterate || expanded) close();
-      if (expanded && decided) onExpandedResolve?.();
-    }
-    await onRefresh();
-  };
   const defer = async (preset?: typeof SNOOZE_PRESETS[number]) => {
-    const at = overlayEpoch;
     setError(undefined);
     try {
       if (preset) await onSnooze(card.id, preset.durationMs(), preset.reason);
       else await onUnsnooze?.(card.id);
-      if (overlayEpoch === at) close();
+      dismiss.current?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update this card.");
     }
   };
   const send = async ({ message, context, annotations, uiState: submitted = {} }: Pick<OpenUiReply, "message" | "annotations"> & Partial<Pick<OpenUiReply, "context" | "uiState">>, iterate = false) => {
-    const current = composer.getSnapshot(), at = overlayEpoch;
+    const current = composer.getSnapshot();
     if (!held) throw new Error("This decision prompt is no longer active. Reload the card.");
     if (current.uploading) throw new Error("Wait for the current send or upload to finish.");
     setBusy(true); setError(undefined);
@@ -96,7 +83,8 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
       const result = await submitOnce(draftKey, submissionKey({ ...payload, annotations: annotations ?? [], attachments: payload.attachments ?? [] }), (clientId) => api.resolveCard(card.id, { ...payload, clientId }));
       const submittedFiles = new Set(current.files?.map((file) => file.id));
       composer.patch((d) => ({ text: d.text === current.text ? "" : d.text, files: d.files?.filter((file) => !submittedFiles.has(file.id)), ...unsubmittedPinsAndEdits(d, current) }));
-      await completeSubmission(at, result?.outcome === "decision", iterate);
+      if (iterate || result?.outcome === "decision") dismiss.current?.();
+      await onRefresh();
     } finally { setBusy(false); }
   };
   const response = card.cardUi?.openui ?? markdownOpenUi(card.cardUi?.summary || card.body);
@@ -104,12 +92,11 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     const header = <>
       <CardHeading card={card} headingId={headingId} />
       {annotate}
-      {(!expanded || onDismiss) && <ExpandButton expanded={expanded} onClick={() => leave(() => setExpanded(!expanded))} />}
-      {onOpenCard && <button type="button" className={cardAction} aria-label="Inspect" title="Inspect" onClick={() => leave(() => { close(); onOpenCard(card.id); })}>
+      {onOpenCard && <button type="button" className={cardAction} aria-label="Inspect" title="Inspect" onClick={() => { onDismiss?.(); onOpenCard(card.id); }}>
         <span className="hidden sm:inline">Inspect</span><ArrowUpRight className="size-4" />
       </button>}
     </>;
-    if (expanded || onDismiss) return <CardDialog title={card.title} header={header} expanded={expanded} onClose={() => leave(close)}>{body}</CardDialog>;
+    if (onDismiss) return <CardDialog title={card.title} header={header} navigation={navigation} onClose={onDismiss}>{body}</CardDialog>;
     return <article aria-labelledby={headingId} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]">
       <header className="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-2 rounded-t-2xl border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-4 py-3">{header}</header>
       <div className="space-y-3 p-4">{body}</div>
@@ -117,9 +104,9 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
   };
   return <FleetOpenUiHost.Provider value={held && promptId ? {
     saveSecret: card.cardUi?.secretSaved ? undefined : async (scope, name, value) => {
-      const at = overlayEpoch;
       await api.saveCardSecret(card.id, promptId, scope, name, value);
-      await completeSubmission(at, true);
+      dismiss.current?.();
+      await onRefresh();
     },
     secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
   } : {}}>

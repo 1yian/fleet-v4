@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
-import { ArrowLeft, ChevronRight, Ellipsis, XCircle } from "lucide-react";
+import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
 import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
 import { api } from "../api.ts";
@@ -8,8 +8,7 @@ import { syncServerClock } from "../liveStream.ts";
 import { unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { ChatView } from "./ChatView.tsx";
-import { DecisionCardSurface, decisionDraftKey, submittedCardState, supersedeOverlays } from "./DecisionCardSurface.tsx";
-import { CardDialog, ExpandButton } from "./CardDialog.tsx";
+import { DecisionCardSurface, decisionDraftKey, submittedCardState } from "./DecisionCardSurface.tsx";
 import { OpenUiSurface } from "./OpenUiSurface.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
 
@@ -170,34 +169,6 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
   );
 }
 
-function ApprovedPlan({ plan, title }: { plan: NonNullable<Card["plan"]>; title: string }) {
-  const [open, setOpen] = useState(false), [expanded, setExpanded] = useState(false);
-  const planSelections = Object.keys(plan.uiState);
-  const label = `${title} (Approved plan)`;
-  if (!plan.openui) return null;
-  return <OpenUiSurface response={plan.openui} uiState={plan.uiState} frame={(body) => {
-    if (expanded) return <CardDialog title={label} expanded onClose={() => { supersedeOverlays(); setExpanded(false); }} header={<h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{label}</h2>}>{body}</CardDialog>;
-    return <section className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-      <header className="flex items-center gap-2 bg-[var(--bg-elevated)]/50 pr-2">
-        <button type="button" aria-expanded={open} onClick={() => { supersedeOverlays(); setOpen(!open); }} className="flex flex-1 cursor-pointer items-center gap-2 px-4 py-3 text-left text-[13px] font-medium hover:bg-[var(--bg-hover)]">
-          <ChevronRight className={`size-4 shrink-0 ${open ? "rotate-90" : ""}`} />Approved Plan
-          {planSelections.length > 0 && <span className="text-[12px] font-normal text-[var(--text-muted)]">· {planSelections.length} selection{planSelections.length === 1 ? "" : "s"}</span>}
-        </button>
-        {open && <ExpandButton onClick={() => { supersedeOverlays(); setExpanded(true); }} />}
-      </header>
-      {open && <div className="space-y-3 border-t border-[var(--border-hairline)] p-4">
-        {body}
-        {planSelections.length > 0 && (
-          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
-            <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
-            <pre className="m-0 font-mono text-[11.5px] whitespace-pre-wrap break-all">{JSON.stringify(plan.uiState, null, 2)}</pre>
-          </div>
-        )}
-      </div>}
-    </section>;
-  }} />;
-}
-
 export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const streamKey = `card:${cardId}`;
   const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]);
@@ -294,10 +265,30 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
   );
   const showApprovedPlan = Boolean(card.plan && card.plan.openui && (!isCaptainHeld || !planMatchesCurrentUi));
   if (showApprovedPlan && card.plan) {
-    inlineItems.push({ ts: card.plan.approvedAt, element: <ApprovedPlan key={`${card.id}-approved-plan`} plan={card.plan} title={card.title} /> });
+    const planSelections = Object.keys(card.plan.uiState);
+    inlineItems.push({
+      ts: card.plan.approvedAt,
+      element: (
+        <details key={`${card.id}-approved-plan`} className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+          <summary className="cursor-pointer select-none px-4 py-2.5 text-[13px] font-medium text-[var(--text-primary)] bg-[var(--bg-elevated)]/50 hover:bg-[var(--bg-hover)]">
+            <span>Approved Plan</span>
+            {planSelections.length > 0 && <span className="ml-2 text-[12px] font-normal text-[var(--text-muted)]">· {planSelections.length} selection{planSelections.length === 1 ? "" : "s"}</span>}
+          </summary>
+          <div className="p-4 space-y-3 border-t border-[var(--border-hairline)]">
+            {card.plan.openui && <OpenUiSurface response={card.plan.openui} uiState={card.plan.uiState} />}
+            {planSelections.length > 0 && (
+              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
+                <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
+                <pre className="m-0 font-mono text-[11.5px] whitespace-pre-wrap break-all">{JSON.stringify(card.plan.uiState, null, 2)}</pre>
+              </div>
+            )}
+          </div>
+        </details>
+      ),
+    });
   }
   if (isCaptainHeld || (card.cardUi?.openui && (!showApprovedPlan || !planMatchesCurrentUi))) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onRefresh={onRefresh} onExpandedResolve={onBack} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   }
 
   return (

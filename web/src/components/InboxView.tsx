@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { DeferringCards } from "../deferralLock.ts";
 import type { Card, InboxRowIcon } from "../types.ts";
-import { DecisionCardSurface, SNOOZE_PRESETS, supersedeOverlays } from "./DecisionCardSurface.tsx";
+import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
 
 const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
@@ -35,7 +35,7 @@ function formatUpdatedAgo(updatedAt: number, now: number): string {
 }
 
 type InboxActions = Required<Pick<ComponentProps<typeof DecisionCardSurface>,
-  "onRefresh" | "onExpandedResolve" | "onSnooze" | "onUnsnooze" | "onUiStateChange" | "onOpenCard"
+  "onRefresh" | "onSnooze" | "onUnsnooze" | "onUiStateChange" | "onOpenCard"
 >>;
 type Popover = "snooze" | "menu";
 const promptKey = (card: Card) => card.cardUi?.promptId ?? card.id;
@@ -254,7 +254,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
   const [refreshing, setRefreshing] = useState(false);
 
   const list = tab === "active" ? inbox : snoozed;
-  const openCard = list.find((card) => card.id === openId);
+  const index = list.findIndex((card) => card.id === openId), openCard = list[index];
   useEffect(() => {
     if (openId && !openCard) setOpenId(null);
     if (openPopover && (collapsed || !list.some((c) => c.id === openPopover.cardId && promptKey(c) === openPopover.promptKey))) {
@@ -268,7 +268,6 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
   }, []);
 
   const switchTab = (next: "active" | "snoozed") => {
-    supersedeOverlays();
     setTab(next);
     setOpenId(null);
     setOpenPopover(null);
@@ -399,7 +398,13 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
           </section>
         </div>
       </div>
-      {openCard && <DecisionCardSurface card={openCard} {...actions} onDismiss={() => setOpenId(null)} />}
+      {openCard && <DecisionCardSurface card={openCard} {...actions} onDismiss={() => setOpenId(null)}
+        navigation={list.length > 1 ? {
+          index, count: list.length,
+          previous: index > 0 ? () => setOpenId(list[index - 1]!.id) : undefined,
+          next: index < list.length - 1 ? () => setOpenId(list[index + 1]!.id) : undefined,
+        } : undefined}
+      />}
     </PageFrame>
   );
 }
