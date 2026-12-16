@@ -278,7 +278,7 @@ try {
           await page.mouse.wheel(0, 20);
           await atBoundary("returning after passive anchoring");
 
-          for (const [wheel, readingGap, belowHeight] of [[-30, 30, 20], [40, 60, 30]]) {
+          for (const [wheel, readingGap, belowHeight] of [[-30, 30, 20], [40, 60, 30]] as const) {
             const mixedResize = await scroller.evaluateHandle((el, height) => {
               const content = el.firstElementChild!;
               const above = document.createElement("div"), below = document.createElement("div");
@@ -514,7 +514,9 @@ try {
         assert.equal(await wakes.count(), 0, `${label}: the settled answer replaces the live drawer and its grouped wakes`);
         await atBoundary();
         if (shots) await page.screenshot({ path: join(shots, `${label}-settled.png`) });
-        stream(largeReply);
+        const shortened = `Shortened below the reading position\n\n\`\`\`text\n${"wide-example-".repeat(20)}\n\`\`\``;
+        const markdownLargeReply = `${shortened}\n\n${largeReply.replaceAll("\n", "\n\n")}`;
+        publishStream(markdownLargeReply);
         await page.getByText("Live release update 40").waitFor();
         await atBoundary();
         const clampWhileDetached = async () => {
@@ -522,14 +524,14 @@ try {
           await page.mouse.wheel(0, -300);
           await detached();
           await scrollSettled();
-          publishStream(`Shortened below the reading position\n\n\`\`\`text\n${"wide-example-".repeat(20)}\n\`\`\``);
-          await page.getByText("Shortened below the reading position", { exact: true }).waitFor();
+          publishStream(shortened);
+          await page.getByText("Live release update 40").waitFor({ state: "detached" });
           await scrollSettled();
-          assert(Math.abs((await position()).gap) <= 2, `${label}: shrinking must clamp the detached transcript to the bottom`);
+          assert(Math.abs((await position()).gap) <= 2, `${label}: shrinking must clamp the detached transcript to the bottom; ${JSON.stringify(await position())}`);
           await detached();
         };
         await clampWhileDetached();
-        stream(largeReply);
+        publishStream(markdownLargeReply);
         await page.getByText("Live release update 40").waitFor();
         await scrollSettled();
         assert((await position()).gap > 300, `${label}: clamping to the bottom must not resume follow on later growth`);
@@ -548,7 +550,7 @@ try {
           await clampWhileDetached();
           await resume();
           await atBoundary(`resuming at the clamped bottom with ${gesture}`);
-          stream(largeReply);
+          publishStream(markdownLargeReply);
           await page.getByText("Live release update 40").waitFor();
           await atBoundary(`following growth after ${gesture} at the clamped bottom`);
         }

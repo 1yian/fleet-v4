@@ -100,7 +100,7 @@ index 7d659ed..16286db 100644
 +        const downwardIntent = recentInput && state.userDirection > 0;
 +        const returning = downwardIntent && (state.returnRange === undefined || state.returnRange === rangeAtEvent);
 +        if (downwardIntent && movingDown) {
-+            state.returnRange ??= rangeAtEvent;
++            state.returnRange = rangeAtEvent;
 +        }
 +        const gapAtEvent = state.scrollDifference;
 +        if (userScroll &&
@@ -129,7 +129,7 @@ index 7d659ed..16286db 100644
                  return;
              }
              if (isSelecting()) {
-@@ -262,50 +303,153 @@ export const useStickToBottom = (options = {}) => {
+@@ -262,50 +303,160 @@ export const useStickToBottom = (options = {}) => {
                  setIsAtBottom(false);
                  return;
              }
@@ -151,7 +151,7 @@ index 7d659ed..16286db 100644
 -                setIsAtBottom(true);
 +            const movedCloserToBottom = movingDown && scrollTop - lastScrollTop > Math.max(0, state.resizeDifference);
 +            if (returning && state.userDirection > 0 &&
-+                rangeAtEvent === state.targetScrollTop && movedCloserToBottom && state.isNearBottom && !state.isAtBottom) {
++                state.targetScrollTop >= rangeAtEvent && movedCloserToBottom && state.isNearBottom && !state.isAtBottom) {
 +                void scrollToBottom({ animation: optionsRef.current.resize });
              }
          }, 1);
@@ -259,7 +259,14 @@ index 7d659ed..16286db 100644
 +        }
 +        else if (state.heldPointer === event.pointerId) {
 +            state.heldPointer = undefined;
-+            state.thumbRange = undefined;
++            const thumbRange = state.thumbRange;
++            if (thumbRange !== undefined) {
++                requestAnimationFrame(() => requestAnimationFrame(() => {
++                    if (state.heldPointer === undefined && state.thumbRange === thumbRange) {
++                        state.thumbRange = undefined;
++                    }
++                }));
++            }
 +        }
 +    }, [state]);
 +    const resetInput = useCallback(() => {
@@ -312,7 +319,7 @@ index 7d659ed..16286db 100644
      }, []);
      const contentRef = useRefCallback((content) => {
          state.resizeObserver?.disconnect();
-@@ -341,17 +485,6 @@ export const useStickToBottom = (options = {}) => {
+@@ -341,17 +492,6 @@ export const useStickToBottom = (options = {}) => {
                      duration: animation === "instant" ? undefined : RETAIN_ANIMATION_DURATION_MS,
                  });
              }
@@ -330,7 +337,7 @@ index 7d659ed..16286db 100644
              previousHeight = height;
              /**
               * Reset the resize difference after the scroll event
-@@ -384,8 +517,9 @@ export const useStickToBottom = (options = {}) => {
+@@ -384,8 +524,9 @@ export const useStickToBottom = (options = {}) => {
  function useRefCallback(callback, deps) {
      // biome-ignore lint/correctness/useExhaustiveDependencies: not needed
      const result = useCallback((ref) => {
