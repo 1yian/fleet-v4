@@ -265,6 +265,30 @@ try {
   await swapBDialog.getByRole("button", { name: "Close", exact: true }).click();
   await page.unroute(`**/api/cards/${swapA.id}/resolve`);
 
+  const tabCard = await createDecision("Tab switch overlay", 'root = Col([Markdown("Pick before switching tabs."), Button("Ship tab card", @ToAssistant("Ship tab card"))])');
+  await page.reload();
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
+  let releaseTab!: () => void;
+  const tabHeld = new Promise<void>((resolve) => { releaseTab = resolve; });
+  await page.route(`**/api/cards/${tabCard.id}/resolve`, async (route) => {
+    const response = await route.fetch();
+    await tabHeld;
+    await route.fulfill({ response });
+  });
+  await openFromInbox(tabCard.title);
+  const tabDialog = page.getByRole("dialog", { name: tabCard.title });
+  await tabDialog.getByRole("button", { name: "Expand", exact: true }).click();
+  await tabDialog.getByRole("button", { name: "Ship tab card", exact: true }).click();
+  await tabDialog.waitFor({ state: "hidden" });
+  await page.getByRole("tab", { name: /^Snoozed/u }).click();
+  const tabRefreshed = page.waitForResponse((response) => response.url().endsWith("/api/bootstrap"));
+  releaseTab();
+  await tabRefreshed;
+  await page.getByRole("heading", { name: "Inbox", exact: true }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: /^Snoozed/u }).getAttribute("aria-selected"), "true", "A late fullscreen answer does not leave the tab the captain moved to");
+  await page.getByRole("tab", { name: /^Needs you/u }).click();
+  await page.unroute(`**/api/cards/${tabCard.id}/resolve`);
+
   const retryPosts: { clientId: string }[] = [];
   let releaseFirst!: () => void;
   let firstPosted!: () => void;
@@ -312,11 +336,17 @@ try {
   await page.unroute(`**/api/cards/${retry.id}/messages/receipt/*`);
   await retryDialog.getByRole("button", { name: "Close", exact: true }).click();
   await openFromInbox(retry.title);
-  await retryDialog.getByRole("button", { name: "Send", exact: true }).click();
-  await page.waitForFunction(() => (document.querySelector('[role="dialog"] [aria-label="Decision reply"]') as HTMLTextAreaElement | null)?.value === "");
-  assert.equal(uncertainPosts.length, 2);
-  assert.equal(uncertainPosts[1]!.clientId, uncertainPosts[0]!.clientId, "Retrying after reopening reuses the uncertain send's client ID");
+  const sendAndSettle = async (text: string) => {
+    await retryReply.fill(text);
+    await retryDialog.getByRole("button", { name: "Send", exact: true }).click();
+    await page.waitForFunction(() => (document.querySelector('[role="dialog"] [aria-label="Decision reply"]') as HTMLTextAreaElement | null)?.value === "");
+  };
+  await sendAndSettle("Unrelated follow-up.");
+  await sendAndSettle("Is there a second link?");
+  assert.equal(uncertainPosts.length, 3);
+  assert.equal(uncertainPosts[2]!.clientId, uncertainPosts[0]!.clientId, "Retrying after an unrelated send reuses the uncertain send's client ID");
   assert.equal(runtime.cards.listEntries(retry.id).filter((entry) => entry.by === "captain" && entry.kind === "reply" && entry.text === "Is there a second link?").length, 1, "An uncertain retry leaves exactly one stored reply");
+  await retryDialog.getByRole("button", { name: "Close", exact: true }).click();
   await page.unroute(`**/api/cards/${retry.id}/resolve`);
   console.log("PASS: A late fullscreen answer leaves a replacement card open, a pending send is not posted twice, and an uncertain retry stores one reply.");
 } finally {

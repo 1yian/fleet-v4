@@ -8,7 +8,7 @@ import { syncServerClock } from "../liveStream.ts";
 import { unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { ChatView } from "./ChatView.tsx";
-import { DecisionCardSurface, decisionDraftKey, submittedCardState } from "./DecisionCardSurface.tsx";
+import { DecisionCardSurface, decisionDraftKey, submittedCardState, supersedeOverlays } from "./DecisionCardSurface.tsx";
 import { CardDialog, ExpandButton } from "./CardDialog.tsx";
 import { OpenUiSurface } from "./OpenUiSurface.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
@@ -176,14 +176,14 @@ function ApprovedPlan({ plan, title }: { plan: NonNullable<Card["plan"]>; title:
   const label = `${title} (Approved plan)`;
   if (!plan.openui) return null;
   return <OpenUiSurface response={plan.openui} uiState={plan.uiState} frame={(body) => {
-    if (expanded) return <CardDialog title={label} expanded onClose={() => setExpanded(false)} header={<h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{label}</h2>}>{body}</CardDialog>;
+    if (expanded) return <CardDialog title={label} expanded onClose={() => { supersedeOverlays(); setExpanded(false); }} header={<h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{label}</h2>}>{body}</CardDialog>;
     return <section className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
       <header className="flex items-center gap-2 bg-[var(--bg-elevated)]/50 pr-2">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex flex-1 cursor-pointer items-center gap-2 px-4 py-3 text-left text-[13px] font-medium hover:bg-[var(--bg-hover)]">
+        <button type="button" aria-expanded={open} onClick={() => { supersedeOverlays(); setOpen(!open); }} className="flex flex-1 cursor-pointer items-center gap-2 px-4 py-3 text-left text-[13px] font-medium hover:bg-[var(--bg-hover)]">
           <ChevronRight className={`size-4 shrink-0 ${open ? "rotate-90" : ""}`} />Approved Plan
           {planSelections.length > 0 && <span className="text-[12px] font-normal text-[var(--text-muted)]">· {planSelections.length} selection{planSelections.length === 1 ? "" : "s"}</span>}
         </button>
-        {open && <ExpandButton onClick={() => setExpanded(true)} />}
+        {open && <ExpandButton onClick={() => { supersedeOverlays(); setExpanded(true); }} />}
       </header>
       {open && <div className="space-y-3 border-t border-[var(--border-hairline)] p-4">
         {body}
@@ -251,18 +251,21 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
   const decisionDraft = useComposerDraft(draftKey), clearDecisionDraft = decisionDraft.patch;
   const submissionFor = (text: string, attachments?: string[]) => {
     const pins = decisionDraft.getSnapshot().pins ?? [];
-    return submissionKey(promptId && card ? { promptId, mode: pins.length ? "iterate" : "resolve", reply: text, uiState: submittedCardState(card, decisionDraft.getSnapshot()), annotations: pins, attachments: attachments ?? [] } : { text, attachments: attachments ?? [] });
+    return promptId && card ? submissionKey({ promptId, mode: pins.length ? "iterate" : "resolve", reply: text, uiState: submittedCardState(card, decisionDraft.getSnapshot()), annotations: pins, attachments: attachments ?? [] }) : undefined;
   };
   const handleSend = useCallback(async (text: string, attachments?: string[], clientId?: string): Promise<void> => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
-    const sent = decisionDraft.getSnapshot();
-    const res = await submitOnce(draftKey, submissionFor(text, attachments), (id) => promptId && card ? api.sendCardDecision(cardId, promptId, text, attachments, sent.pins, submittedCardState(card, sent), id, sent.pins?.length ? "iterate" : undefined) : api.sendCardMessage(cardId, text, attachments, id), clientId);
+    const sent = decisionDraft.getSnapshot(), key = submissionFor(text, attachments);
+    const res = promptId && card && key ? await submitOnce(draftKey, key, (id) => api.sendCardDecision(cardId, promptId, text, attachments, sent.pins, submittedCardState(card, sent), id, sent.pins?.length ? "iterate" : undefined), clientId) : await api.sendCardMessage(cardId, text, attachments, clientId);
     if (promptId) clearDecisionDraft((current) => unsubmittedPinsAndEdits(current, sent));
     if (res?.card) setCard(res.card);
     await onRefresh();
   }, [cardId, card, onRefresh, isCaptainHeld, promptId, draftKey, decisionDraft.getSnapshot, clearDecisionDraft]);
-  const retryId = (text: string, attachments?: string[]) => retryClientId(draftKey, submissionFor(text, attachments));
+  const retryId = (text: string, attachments?: string[]) => {
+    const key = submissionFor(text, attachments);
+    return key ? retryClientId(draftKey, key) : undefined;
+  };
 
   const handleStop = useCallback(() => {
     void api.stopCard(cardId).then(() => onRefresh()).catch(() => {});

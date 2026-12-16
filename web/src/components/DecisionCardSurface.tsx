@@ -33,6 +33,7 @@ export const cardUiState = (card: Card, draft: CardDraft): Record<string, unknow
 export const submittedCardState = (card: Card, draft: CardDraft): Record<string, unknown> => ({ ...(card.cardUi?.openui ? openUiDeclaredState(card.cardUi.openui) : {}), ...cardUiState(card, draft) });
 
 let overlayEpoch = 0;
+export const supersedeOverlays = () => { overlayEpoch++; };
 
 export const decisionDraftKey = (cardId: string, promptId?: string): `card:${string}` => `card:${cardId}:${promptId ?? ""}:decision`;
 
@@ -48,7 +49,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const [expanded, setExpanded] = useState(false);
-  useEffect(() => { if (onDismiss) overlayEpoch++; }, []);
+  useEffect(supersedeOverlays, []);
   const held = isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
   useEffect(() => { if (held) retireSupersededDrafts(draftKey); else setExpanded(false); }, [held, draftKey]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
@@ -66,7 +67,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     setExpanded(false);
     onDismiss?.();
   };
-  const leave = (next: () => void) => { overlayEpoch++; next(); };
+  const leave = (next: () => void) => { supersedeOverlays(); next(); };
   const completeSubmission = async (at: number, decided: boolean, iterate = false) => {
     if (overlayEpoch === at) {
       if (decided || iterate || expanded) close();

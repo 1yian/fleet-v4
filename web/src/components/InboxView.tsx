@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { DeferringCards } from "../deferralLock.ts";
 import type { Card, InboxRowIcon } from "../types.ts";
-import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
+import { DecisionCardSurface, SNOOZE_PRESETS, supersedeOverlays } from "./DecisionCardSurface.tsx";
 import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
 
 const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
@@ -268,6 +268,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
   }, []);
 
   const switchTab = (next: "active" | "snoozed") => {
+    supersedeOverlays();
     setTab(next);
     setOpenId(null);
     setOpenPopover(null);
