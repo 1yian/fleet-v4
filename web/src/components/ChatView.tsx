@@ -416,7 +416,7 @@ export function ChatView(p: ChatProps) {
     if (!vp || !content) { setScrolled(false); return; }
     void scrollToBottom("instant");
     const observer = new ResizeObserver((entries) => {
-      if (stick.isAtBottom && entries.some((entry) => entry.target === vp)) void scrollToBottom({ animation: "instant", preserveScrollPosition: true, wait: true });
+      if (stick.isAtBottom && entries.some((entry) => entry.target === vp)) stick.scrollTop = stick.calculatedTargetScrollTop;
       setScrolled(vp.scrollTop > 4);
     });
     observer.observe(vp);

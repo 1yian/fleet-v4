@@ -11,7 +11,7 @@ index d30cdd9..768fcf4 100644
  }
  export type ScrollToBottomOptions = ScrollBehavior | {
 diff --git a/dist/useStickToBottom.js b/dist/useStickToBottom.js
-index 7d659ed..16286db 100644
+index 7d659ed..f2f5b96 100644
 --- a/dist/useStickToBottom.js
 +++ b/dist/useStickToBottom.js
 @@ -38,6 +38,18 @@ globalThis.document?.addEventListener("mouseup", () => {
@@ -319,6 +319,13 @@ index 7d659ed..16286db 100644
      }, []);
      const contentRef = useRefCallback((content) => {
          state.resizeObserver?.disconnect();
+@@ -324,5 +475,5 @@ export const useStickToBottom = (options = {}) => {
+              */
+-            if (state.scrollTop > state.targetScrollTop) {
++            if (state.scrollTop > state.targetScrollTop || (difference < 0 && state.isAtBottom)) {
+                 state.scrollTop = state.targetScrollTop;
+             }
+             setIsNearBottom(state.isNearBottom);
 @@ -341,17 +492,6 @@ export const useStickToBottom = (options = {}) => {
                      duration: animation === "instant" ? undefined : RETAIN_ANIMATION_DURATION_MS,
                  });

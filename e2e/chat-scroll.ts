@@ -456,9 +456,9 @@ try {
         const singleLineHeight = (await composer.boundingBox())!.height;
         await composer.fill(Array.from({ length: 7 }, (_, i) => `Draft line ${i + 1}`).join("\n"));
         await page.waitForFunction((height) => document.querySelector(".fleet-composer textarea")!.getBoundingClientRect().height > height + 100, singleLineHeight);
-        await atBoundary();
+        await atBoundary("expanding the composer to seven lines");
         await composer.fill(Array.from({ length: 7 }, (_, i) => `Edited draft line ${i + 1}`).join("\n"));
-        await atBoundary();
+        await atBoundary("editing the multiline draft");
         const beforeGrowth = await position();
         await scroller.evaluate((el, { textarea, compactHeight }) => {
           const height = el.clientHeight;
