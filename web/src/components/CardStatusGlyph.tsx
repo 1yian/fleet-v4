@@ -1,5 +1,5 @@
-import { useEffect, useState, useContext, type ReactNode } from "react";
-import { BoardCardStatus, CARD_STATUS_LABELS, type CardStatus } from "../cardStatus.ts";
+import { useEffect, useState, type ReactNode } from "react";
+import { cardStatus, CARD_STATUS_LABELS, type CardStatus } from "../cardStatus.ts";
 import type { Card } from "../types.ts";
 
 const ring = <circle cx="7" cy="7" r="5" />;
@@ -41,7 +41,7 @@ export function WatchLabel({ card }: { card: Pick<Card, "watch"> }) {
 }
 
 export function CardStatusLabel({ card, pill }: { card: Card; pill?: boolean }) {
-  const status = useContext(BoardCardStatus)(card), label = CARD_STATUS_LABELS[status];
+  const status = cardStatus(card), label = CARD_STATUS_LABELS[status];
   const style = labelStyles[status];
   const color = style?.color ?? "var(--text-secondary)";
   const bg = pill ? (style?.bg ?? "var(--bg-hover)") : undefined;

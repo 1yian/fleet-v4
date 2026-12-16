@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, Radio, Timer } from "lucide-react";
-import type { LaneConfig, TriggerSummary } from "../types.ts";
+import type { TriggerSummary } from "../types.ts";
 import { Badge, PageFrame } from "./ui.tsx";
 
 const events: Record<string, string> = {
@@ -52,23 +52,21 @@ function RunTime({ time, now, next = false }: { time: number; now: number; next?
   </time>;
 }
 
-export function RoutinesView({ routines, lanes }: { routines: TriggerSummary[]; lanes: LaneConfig[] }) {
+export function RoutinesView({ routines }: { routines: TriggerSummary[] }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  const mates = new Map(lanes.map(({ id, name }) => [id, name]));
-  mates.set("firstmate", "First Mate");
-  const ordered = routines.toSorted((a, b) => a.owner.localeCompare(b.owner) || a.when.localeCompare(b.when) || a.id.localeCompare(b.id));
+  const ordered = routines.toSorted((a, b) => a.when.localeCompare(b.when) || a.id.localeCompare(b.id));
   const panel = <section aria-label="Routines" data-ready className="space-y-3">
     {ordered.length === 0 ? <div className="py-20 text-center space-y-2.5">
       <Timer aria-hidden className="mx-auto h-7 w-7 text-[var(--text-muted)]" />
       <h2 className="text-[15px] font-medium text-[var(--text-primary)]">No routines yet</h2>
-      <p className="text-[13.5px] text-[var(--text-muted)]">Routines your mates set up will appear here.</p>
+      <p className="text-[13.5px] text-[var(--text-muted)]">Routines First Mate sets up will appear here.</p>
     </div> : ordered.map((routine) => {
-      const { id, owner, state, note, next, last, fires, errors, action, project, runs, when, mode } = routine;
+      const { id, state, note, next, last, fires, errors, action, project, runs, when, mode } = routine;
       const { title, detail, filters } = condition(routine), status = states[state];
       const Icon = when.startsWith("event:") ? Radio : Timer;
       return <article key={id} aria-labelledby={`${id}-title`} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] shadow-[var(--shadow-card)]">
@@ -78,7 +76,7 @@ export function RoutinesView({ routines, lanes }: { routines: TriggerSummary[]; 
               <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]"><Icon aria-hidden className="size-4" /></span>
               <div className="min-w-0 leading-tight">
                 <h2 id={`${id}-title`} className="wrap-anywhere text-[14px] font-semibold text-[var(--text-primary)]">{title}</h2>
-                <p className="mt-0.5 wrap-anywhere text-[12px] text-[var(--text-muted)]">{mates.get(owner) ?? owner}{filters ? ` · ${filters}` : ""}</p>
+                <p className="mt-0.5 wrap-anywhere text-[12px] text-[var(--text-muted)]">First Mate{filters ? ` · ${filters}` : ""}</p>
               </div>
             </div>
             <Badge tone={status.tone}>{status.label}</Badge>
@@ -100,7 +98,7 @@ export function RoutinesView({ routines, lanes }: { routines: TriggerSummary[]; 
           </summary>
           {runs.length === 0 ? <p className="px-3.5 pb-3 text-[var(--text-muted)] sm:px-5">No runs recorded yet.</p> : <ul className="space-y-1 px-3.5 pb-3 sm:px-5">
             {runs.map(({ occurrence, time, result }) => <li key={occurrence} className="flex flex-wrap items-baseline justify-between gap-x-3 rounded-md bg-[var(--bg-canvas)] px-2.5 py-1.5">
-              <span className="wrap-anywhere text-[var(--text-secondary)]">{result === "wake" ? "Fired (woke mate)" : result}</span>
+              <span className="wrap-anywhere text-[var(--text-secondary)]">{result === "wake" ? "Fired (woke First Mate)" : result}</span>
               <time dateTime={new Date(time).toISOString()} className="text-[12px] tabular-nums text-[var(--text-muted)]">{absolute.format(time)}</time>
             </li>)}
           </ul>}

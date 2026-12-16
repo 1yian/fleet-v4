@@ -77,7 +77,7 @@ const PROVIDER_LABELS: Record<string, string> = {
 };
 
 const GROUPS: ReadonlyArray<{ readonly id: Tier["group"]; readonly title: string; readonly description: string }> = [
-  { id: "firstmate", title: "First Mate", description: "Talks with you, plans work, and dispatches crew. Lanes use this tier unless they set their own." },
+  { id: "firstmate", title: "First Mate", description: "Talks with you, plans work, and dispatches crew." },
   { id: "crew", title: "Crew", description: "Jev picks a crew tier for each dispatched task using these descriptions. Unclear tasks fall back to Standard." },
   { id: "review", title: "Code review", description: "Used by no-mistakes through Pi tiers. Changes save directly to Pi tiers.json." },
   { id: "background", title: "Background", description: "Compaction, dreaming and memory, initiative grouping, thread titles, and fallback decisions." },
@@ -667,7 +667,6 @@ export function RoutingView() {
       {data?.migration && (
         <div role="status" className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-[13px] text-[var(--text-secondary)]">
           {data.migration.from.length > 0 && <>Migrated previous {data.migration.from.join(", ")} overrides from <code className="fleet-inline-code">fleet.yaml</code> into the Background tier. </>}
-          {data.migration.lanes > 0 && <>Moved {data.migration.lanes} {data.migration.lanes === 1 ? "lane" : "lanes"} onto the Background tier.</>}
         </div>
       )}
 

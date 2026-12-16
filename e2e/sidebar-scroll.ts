@@ -30,12 +30,11 @@ try {
       const repoPath = join(home, id);
       runtime.configStore.upsertRepo({ id, name, source: repoPath, path: repoPath, hostId: local.id, baseBranch: "main", cowPaths: [], startupScript: "" });
     }
-    runtime.configStore.upsertLane({ id: "infra", name: "Infra Mate", allowedRepos: ["billing-api"], parentMateId: "firstmate", description: "Infra", tier: "orchestrator" });
 
     for (let i = 0; i < 24; i++) {
       const card = runtime.cards.create({
         id: `c-${301 + i}`,
-        mate: i < 12 ? "firstmate" : "infra",
+        mate: "firstmate",
         project: i < 12 ? "fleet-v4" : "billing-api",
         title: `Sidebar scroll verification item ${i + 1}`,
         body: `Fixture card ${i + 1}`,

@@ -92,7 +92,7 @@ try {
     const shot = async (name: string) => { if (shots) await page!.screenshot(join(shots, `${baselineDist ? "before" : "after"}-${name}.png`)); };
     const assertBoard = async (scope: string, state: string, closedVisible = false) => {
       const result = await page!.eval(`(() => {
-        const nav = document.querySelector(${JSON.stringify(scope)} + ' nav[aria-label="Lane, project, and card hierarchy"]');
+        const nav = document.querySelector(${JSON.stringify(scope)} + ' nav[aria-label="Projects and cards"]');
         const find = id => document.querySelector(${JSON.stringify(scope)} + ' [data-card-id="' + id + '"]');
         const dotCenter = button => {
           const circle = button.querySelector('svg circle'), point = new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value);

@@ -1,22 +1,22 @@
-import { useContext, useEffect, useId, useRef, useState, type CSSProperties } from "react";
-import { Check, Ellipsis, Globe, House, Inbox, Moon, Plus, Repeat, Search, Settings, Sun, X } from "lucide-react";
-import { BoardCardStatus } from "../cardStatus.ts";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { Check, Ellipsis, Globe, House, Inbox, Moon, Repeat, Search, Settings, Sun, X } from "lucide-react";
+import { cardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
-import type { Card, DiagnosticsReport, FleetPulse, HostConfig, LaneConfig, RepoConfig } from "../types.ts";
+import type { Card, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
-import { Collapsible, FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
+import { FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
 
 export type NavView =
-  | { kind: "inbox" } | { kind: "browser" } | { kind: "routines" } | { kind: "project"; projectId: string; mateId: string }
-  | { kind: "chat"; mateId: string } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
+  | { kind: "inbox" } | { kind: "browser" } | { kind: "routines" } | { kind: "project"; projectId: string }
+  | { kind: "chat"; mateId: "firstmate" } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
 
 interface Props {
-  view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; lanes: LaneConfig[]; cards: Card[];
+  view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; cards: Card[];
   repos: RepoConfig[]; hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
   diagnostics?: DiagnosticsReport; theme: "dark" | "light";
-  onToggleTheme: () => void; onOpenPalette: () => void; onCreateLane: (name: string) => Promise<void>;
+  onToggleTheme: () => void; onOpenPalette: () => void;
   onCollapse?: () => void; mobile?: boolean;
 }
 
@@ -92,13 +92,12 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
   return null;
 }
 
-export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, navigationPrefs, diagnostics, theme, onToggleTheme, onOpenPalette, onCreateLane, onCollapse, mobile = false }: Props) {
+export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigationPrefs, diagnostics, theme, onToggleTheme, onOpenPalette, onCollapse, mobile = false }: Props) {
   const sidebarToggle = useSidebarToggleContext();
-  const [addingLane, setAddingLane] = useState(false), [newLaneName, setNewLaneName] = useState("");
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
-  const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox", statusOf = useContext(BoardCardStatus);
-  const needsAttention = cards.some((c) => c.holder === "firstmate" && statusOf(c) === "held");
-  const hasRunningCards = cards.some((c) => c.mate === "firstmate" && ["running", "in-review"].includes(statusOf(c)));
+  const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox";
+  const needsAttention = cards.some((c) => c.holder === "firstmate" && cardStatus(c) === "held");
+  const hasRunningCards = cards.some((c) => ["running", "in-review"].includes(cardStatus(c)));
   const issues = (diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
   const navBtn = (active: boolean) => `fleet-press flex items-center justify-between rounded-lg px-3 py-2 text-[14px] cursor-pointer ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`;
 
@@ -150,16 +149,10 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
         <div className="flex items-center justify-between px-3">
           <span className="text-[12px] font-medium text-[var(--text-muted)]">Workspace</span>
           <div className="flex items-center gap-1">
-            <button type="button" onClick={() => setAddingLane((v) => !v)} title="New Lane" className={`fleet-press rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-transform ${addingLane ? "rotate-45 text-[var(--text-primary)]" : ""}`}><Plus className="h-4 w-4" /></button>
             <SidebarOptionsMenu options={[{ label: "Show closed cards", checked: showClosed, onSelect: () => setShowClosed(!showClosed) }]} />
           </div>
         </div>
-        <Collapsible open={addingLane}>
-          <form onSubmit={async (e) => { e.preventDefault(); const t = newLaneName.trim(); if (!t) return; await onCreateLane(t); setNewLaneName(""); setAddingLane(false); }} className="px-1 py-1">
-            <input value={newLaneName} onChange={(e) => setNewLaneName(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setAddingLane(false); }} placeholder="Lane name..." className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />
-          </form>
-        </Collapsible>
-        <MateTree view={view} onSelect={onSelect} lanes={lanes} cards={cards} repos={repos} hosts={hosts} prefs={prefs} save={save} showClosed={showClosed} />
+        <MateTree view={view} onSelect={onSelect} cards={cards} repos={repos} hosts={hosts} prefs={prefs} save={save} showClosed={showClosed} />
       </div>
 
       <div className="shrink-0 p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-1">
