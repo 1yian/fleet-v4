@@ -241,8 +241,11 @@ try {
         };
         for (const key of ["PageUp", "Shift+Space"]) {
           await scroller.focus();
+          await scrollSettled();
+          const before = await position();
           await startGrowth();
           await page.keyboard.press(key);
+          await page.waitForFunction(({ selector, top }) => document.querySelector(selector)!.scrollTop < top - 100, { selector, top: before.top });
           await staysDetached(key);
           await returnToBottom(`jumping after ${key} during growth`);
         }
