@@ -308,7 +308,12 @@ function transcriptRows({ rows, entering, lastAssistant, pending, thinkingSince,
     }
     if (!("msg" in row) || row.msg.role !== "assistant") flushBackground();
     if ("msg" in row) {
-      pushMessage(row.msg, background.length ? background : undefined);
+      if (rest.worker) pushMessage(row.msg, background.length ? background : undefined);
+      else {
+        background = background.filter((m) => m.fleetWake?.status === "quiet" || m.fleetWake?.status === "skipped");
+        flushBackground();
+        pushMessage(row.msg);
+      }
       background = [];
     } else output.push({ id: "decision:" + (row.element.key ?? row.ts), role: "system", content: "", element: row.element });
   }

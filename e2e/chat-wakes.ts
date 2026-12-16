@@ -14,7 +14,8 @@ const shots = process.argv[2];
 const quietThinking = "Checking the refreshed project index.", quietCommand = "printf 'Project index is current'";
 const delivered = "Release checks ready for review", skipped = "Routine noise: check still running";
 const quiet = "Routine housekeeping: refreshed project index", published = "Release artifacts published";
-const review = "Quiet release review", models = "Quiet model check";
+const review = "Quiet release review", models = "Quiet model check", followup = "Follow-up release published", late = "Quiet late check", lateCommand = "printf 'Late check'";
+const followupReply = "The follow-up release is ready.";
 const reply = "Release checks passed and the build is ready for review.";
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-wakes-"));
 let cardId: string;
@@ -29,11 +30,12 @@ const start = async () => {
           if (!round) return fauxAssistantMessage([fauxThinking("Verifying the build."), fauxToolCall("bash", { command: "printf 'Build verified'" })], { stopReason: "toolUse" });
           return fauxAssistantMessage([fauxThinking("All checks passed."), fauxText(reply)]);
         }
-        if (text.includes(review) || text.includes(models)) {
+        if (text.includes(followup)) return fauxAssistantMessage([fauxThinking("Confirming the follow-up."), fauxText(followupReply)]);
+        if (text.includes(review) || text.includes(models) || text.includes(late)) {
           if (round) return fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" });
           return text.includes(review)
             ? fauxAssistantMessage([fauxThinking("Reviewing the release card."), fauxToolCall("bash", { command: `fleet card ${cardId}` })], { stopReason: "toolUse" })
-            : fauxAssistantMessage([fauxToolCall("bash", { command: "fleet models" })], { stopReason: "toolUse" });
+            : fauxAssistantMessage([fauxToolCall("bash", { command: text.includes(late) ? lateCommand : "fleet models" })], { stopReason: "toolUse" });
         }
       },
     }),
@@ -87,20 +89,25 @@ try {
   await wake(quiet, "quiet");
   await wake(review, "quiet");
   await wake(models, "quiet");
+  await wake(followup, "delivered");
+  await wake(late, "quiet");
 
   const verifyCollapsed = async () => {
     await page!.waitForText(reply);
-    await page!.waitForText("Thinking · 3 steps");
-    assert.equal(await page!.eval(`document.querySelectorAll('${labels}').length`), 1, "Only the standalone wake group has a drawer");
-    assert.match(await page!.eval<string>(`document.querySelector('${labels}').innerText`), /Thinking · 3 steps\s*\d{1,2}:\d{2}/u);
+    await page!.waitForText(followupReply);
+    await page!.waitForText("Thinking · 1 step");
+    const drawers = await page!.eval<string[]>(`Array.from(document.querySelectorAll('${labels}'), el => el.innerText)`);
+    assert.equal(drawers.length, 2, "Only the standalone wake groups have drawers");
+    assert.match(drawers[0]!, /^Thinking · 3 steps\s*\d{1,2}:\d{2}/u);
+    assert.match(drawers[1]!, /^Thinking · 1 step\s*\d{1,2}:\d{2}/u);
     const lines = await page!.eval<string>("document.querySelector('main').innerText");
     let last = -1;
-    for (const line of ["The release is queued.", captain, firstReply, reply, "Thinking · 3 steps"]) {
+    for (const line of ["The release is queued.", captain, firstReply, reply, "Thinking · 3 steps", followupReply, "Thinking · 1 step"]) {
       const next = lines.indexOf(line, last + 1);
       assert(next > last, `Expected ${line} in chronological order`);
       last = next;
     }
-    for (const hidden of ["Fleet wake", delivered, skipped, quiet, published, "Inspected", "Checked models", "$ printf", skipReason]) assert(!lines.includes(hidden), hidden);
+    for (const hidden of ["Fleet wake", delivered, skipped, quiet, published, followup, late, "Confirming the follow-up.", "Inspected", "Checked models", "$ printf", skipReason]) assert(!lines.includes(hidden), hidden);
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded}, main [aria-label="Fleet command details"]').length`), 0);
   };
   const expandWakes = async () => {
@@ -115,6 +122,11 @@ try {
     }
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded} [data-activity-drawer]').length`), 0);
   };
+  await verifyCollapsed();
+  await page.clickText(labels, "Thinking · 1 step");
+  const lateLines = await page.eval<string>(`document.querySelector('${expanded}').innerText`);
+  assert(lateLines.includes(late) && lateLines.includes(`$ ${lateCommand}`), `Expected the late wake details: ${lateLines}`);
+  await page.clickText(labels, "Thinking · 1 step");
   await verifyCollapsed();
   await expandWakes();
   await page.clickText(`${expanded} summary`, "Skipped");
