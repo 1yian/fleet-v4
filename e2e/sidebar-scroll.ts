@@ -125,6 +125,7 @@ try {
     await page.waitFor('innerWidth === 390', "phone viewport");
     await page.clickSelector('button[aria-label="Open navigation"]');
     await page.waitForSelector('dialog[open] aside [data-card-id="c-324"]');
+    await page.waitFor('document.querySelector("dialog[open] aside")?.getBoundingClientRect().left === 0', "mobile sidebar fully open");
     await verifyMode("phone-light", true);
 
     await page.clickSelector('dialog[open] aside button[title="Switch to dark mode"]');

@@ -127,6 +127,18 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-popover[data-state="open"] { opacity: 1; transform: translateY(0) scale(1); }
 .fleet-popover[data-state="exiting"] { opacity: 0; transform: translateY(4px) scale(0.96); transition: opacity 140ms var(--ease-exit-snappy), transform 150ms var(--ease-exit-snappy); }
 
+.fleet-mobile-drawer { --drawer-progress: 0; touch-action: pan-y pinch-zoom; }
+.fleet-mobile-drawer:not([open]) { display: block; z-index: 50; }
+.fleet-mobile-drawer[data-state="open"] { --drawer-progress: 1; }
+.fleet-mobile-drawer:is([data-state="previewing"], [data-state="dragging"]) { --drawer-progress: var(--drag, 0); }
+.fleet-mobile-drawer::before { content: ""; position: absolute; inset: 0; background: rgb(0 0 0 / 45%); opacity: var(--drawer-progress); pointer-events: none; }
+.fleet-mobile-drawer > .fleet-sidebar { transform: translate3d(calc((var(--drawer-progress) - 1) * 100%), 0, 0); }
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style { .fleet-mobile-drawer::before, .fleet-mobile-drawer > .fleet-sidebar { --drawer-progress: 0; } }
+  .fleet-mobile-drawer:not([data-state="previewing"], [data-state="dragging"])::before { transition: opacity 240ms var(--ease-enter); }
+  .fleet-mobile-drawer:not([data-state="previewing"], [data-state="dragging"]) > .fleet-sidebar { transition: transform 240ms var(--ease-enter); }
+}
+
 .fleet-sidebar-shell { width: var(--sidebar-width); opacity: 1; overflow: hidden; transition: width 280ms var(--ease-enter), opacity 200ms var(--ease-enter); }
 .fleet-sidebar-shell[data-resizing="true"] { transition: opacity 200ms var(--ease-enter); }
 .fleet-sidebar-shell[data-collapsed="true"] { width: 0; opacity: 0; pointer-events: none; }
