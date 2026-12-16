@@ -44,7 +44,11 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const sidebarToggle = useSidebarToggle(theme);
   const { toggle: toggleSidebar } = sidebarToggle;
-  const mobile = useMobileDrawer(), { close: closeMobileNav } = mobile;
+  const mobile = useMobileDrawer(), { close: closeMobileNav, closeImmediately: closeMobileNavImmediately } = mobile;
+  const openPalette = useCallback(() => {
+    closeMobileNavImmediately();
+    setPaletteOpen(true);
+  }, [closeMobileNavImmediately]);
 
   const navigationPrefs = useNavigationPrefs(), [chatHistory, setChatHistory] = useState<Record<string, ChatTranscript>>({});
   const oldest = useRef<Record<string, string>>({}), [hasEarlier, setHasEarlier] = useState<Record<string, boolean>>({});
@@ -111,11 +115,14 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       const k = e.key.toLowerCase();
-      if (k === "k") { e.preventDefault(); setPaletteOpen((v) => !v); }
-      else if (k === "b" || k === "\\") { e.preventDefault(); toggleSidebar(); }
+      if (k === "k") {
+        e.preventDefault();
+        if (paletteOpen) setPaletteOpen(false);
+        else openPalette();
+      } else if (k === "b" || k === "\\") { e.preventDefault(); toggleSidebar(); }
     };
     window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
-  }, [toggleSidebar]);
+  }, [openPalette, paletteOpen, toggleSidebar]);
 
   useEffect(() => {
     const es = new EventSource("/api/events");
@@ -246,13 +253,13 @@ export function App() {
             </div>
             <div className="flex items-center gap-2">
               {data.pulse.needsYou > 0 && <button type="button" onClick={() => selectView({ kind: "inbox" })} className="rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--warn)] cursor-pointer">{data.pulse.needsYou} inbox</button>}
-              <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
+              <button type="button" onClick={openPalette} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
             </div>
           </div>
-          <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={sidebarToggle.toggle} />
+          <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={openPalette} onCollapse={sidebarToggle.toggle} />
           {mobile.state !== "closed" && (
             <dialog ref={mobile.dialog} data-state={mobile.state} inert={!mobile.modal} aria-hidden={mobile.modal ? undefined : true} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); closeMobileNav(); }} onClick={(e) => { if (e.target === e.currentTarget) closeMobileNav(); }} className="fleet-mobile-drawer fixed inset-0 m-0 h-dvh w-full max-h-none max-w-none overflow-hidden bg-transparent text-[var(--text-primary)] backdrop:bg-transparent">
-              <Sidebar {...sharedSidebarProps} onCollapse={closeMobileNav} mobile onOpenPalette={() => { mobile.closeImmediately(); setPaletteOpen(true); }} />
+              <Sidebar {...sharedSidebarProps} onCollapse={closeMobileNav} mobile onOpenPalette={openPalette} />
             </dialog>
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>

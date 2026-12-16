@@ -82,9 +82,33 @@ try {
     await composerKeepsFocus();
     await page.waitForTimeout(160);
     await touch("touchEnd");
-    await closed();
+    assert.equal(await surface.isVisible(), true, "Retry while the short swipe is still retracting");
+    await touch("touchStart", { x: 92, y: 280 });
+    await touch("touchMove", { x: 242, y: 280 });
+    assert.equal(await edge(), 150, "The retry follows the new finger, not the retracting preview");
     await composerKeepsFocus();
-    await composer.blur();
+    await touch("touchEnd");
+    await opened();
+    await close.tap();
+    await closed();
+
+    const commands = page.getByRole("combobox", { name: "Search commands" });
+    for (const previewing of [true, false]) {
+      await touch("touchStart", { x: 92, y: 280 });
+      if (previewing) {
+        await touch("touchMove", { x: 242, y: 280 });
+        assert.equal(await edge(), 150);
+      }
+      await page.keyboard.press("Control+k");
+      await commands.waitFor();
+      if (!previewing) await touch("touchMove", { x: 242, y: 280 });
+      await touch("touchEnd");
+      await closed();
+      assert.equal(await commands.evaluate((el) => el.matches(":focus")), true, "Navigation must not take focus from the palette");
+      await page.keyboard.press("Control+k");
+      await commands.waitFor({ state: "hidden" });
+    }
+
     await swipe(10, 194, 280);
     assert.equal(await drawer.isVisible(), false, "Leave the native back gesture alone");
     await touch("touchStart", { x: 70, y: 280 }, { x: 70, y: 370 });
@@ -138,9 +162,9 @@ try {
     await closed();
     await swipe(75, 260, 460);
     assert.equal(await drawer.isVisible(), false);
-    assert.equal(await page.getByRole("combobox").evaluate((el) => el.matches(":focus")), true);
+    assert.equal(await commands.evaluate((el) => el.matches(":focus")), true);
     await page.keyboard.press("Escape");
-    await page.getByRole("combobox").waitFor({ state: "hidden" });
+    await commands.waitFor({ state: "hidden" });
     assert.equal(await trigger.evaluate((el) => el.matches(":focus")), true, "Focus returns after leaving the palette");
     await page.emulateMedia({ reducedMotion: "reduce" });
     await trigger.tap();

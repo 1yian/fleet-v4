@@ -42,9 +42,13 @@ export function useMobileDrawer() {
   useLayoutEffect(() => {
     if (state !== "closing" && state !== "retracting") return;
     const slide = dialog.current!.querySelector("aside")!.getAnimations()[0];
-    const finish = () => setState((current) => current === state ? "closed" : current);
+    let active = true;
+    const finish = () => {
+      if (active) setState((current) => current === state ? "closed" : current);
+    };
     if (slide) void slide.finished.then(finish, finish);
     else finish();
+    return () => { active = false; };
   }, [state]);
 
   useEffect(() => {
@@ -55,8 +59,9 @@ export function useMobileDrawer() {
     };
     const start = (event: TouchEvent) => {
       if (wide.matches || !trigger.current || event.touches.length !== 1) return;
-      const { clientX: x, clientY: y } = event.touches[0]!, drawer = dialog.current;
-      if (x <= 20 || (drawer && (!drawer.open || drawer.dataset.state === "closing")) || !canSwipe(event.target, drawer)) return;
+      const { clientX: x, clientY: y } = event.touches[0]!;
+      const drawer = dialog.current?.open ? dialog.current : null;
+      if (x <= 20 || drawer?.dataset.state === "closing" || !canSwipe(event.target, drawer)) return;
 
       const gesture = new AbortController();
       swipe.current = gesture;
@@ -101,9 +106,13 @@ export function useMobileDrawer() {
     };
   }, []);
 
-  const stopSwipeAndSet = (next: "open" | "closed") => {
+  const open = () => {
     swipe.current?.abort();
-    setState(next);
+    setState("open");
   };
-  return { trigger, dialog, state, modal, open: () => stopSwipeAndSet("open"), close, closeImmediately: () => stopSwipeAndSet("closed") };
+  const closeImmediately = useCallback(() => {
+    swipe.current?.abort();
+    setState("closed");
+  }, []);
+  return { trigger, dialog, state, modal, open, close, closeImmediately };
 }
