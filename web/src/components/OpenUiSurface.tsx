@@ -1,6 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { Expand, X } from "lucide-react";
 import { BuiltinActionType, Renderer, type ActionEvent } from "@openuidev/react-lang";
 import { ThemeProvider } from "@openuidev/intelligent-ui-library";
 import { fleetOpenUiLibrary, parseOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
@@ -13,14 +11,16 @@ import "../intelligent-ui-theme.css";
 type UiState = Record<string, unknown>;
 export type OpenUiReply = { message: string; context?: unknown; uiState: UiState; annotations: VisualAnnotation[] };
 const noState: UiState = {};
+const pauseOnUnmount = (node: HTMLDivElement | null) => {
+  if (node) return () => node.querySelectorAll<HTMLMediaElement>("video, audio").forEach((el) => el.pause());
+};
 const themeMode = () => document.documentElement.classList.contains("dark") ? "dark" as const : "light" as const;
-const iconButton = "fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]";
 
-export function OpenUiSurface({ response, isStreaming, inert, uiState = noState, onStateChange, onReply, title, toolbar = false, hidden, footer, expansion, managedState, pins: controlledPins }: {
+export function OpenUiSurface({ response, isStreaming, inert, uiState = noState, onStateChange, onReply, frame, footer, managedState, pins: controlledPins }: {
   response: string; isStreaming?: boolean; inert?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
-  onReply?: (reply: OpenUiReply) => Promise<void>; title?: string; toolbar?: boolean; hidden?: boolean;
+  onReply?: (reply: OpenUiReply) => Promise<void>;
+  frame?: (body: ReactNode, annotate: ReactNode) => ReactNode;
   footer?: (pins: VisualAnnotation[], snapshot: () => UiState) => ReactNode;
-  expansion?: { expanded: boolean; setExpanded: (expanded: boolean) => void };
   managedState?: boolean;
   pins?: { pins: VisualAnnotation[]; onChange: (pins: VisualAnnotation[]) => void };
 }) {
@@ -32,7 +32,6 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
   }, []);
   const { stateDeclarations: declared } = useMemo(() => parseOpenUi(response), [response]);
   const frozen = isStreaming || inert;
-  const showTools = toolbar && !frozen;
   const [edits, setEdits] = useState<UiState>(noState);
   const state = { ...uiState, ...edits };
   const latest = useRef<UiState>(state);
@@ -49,40 +48,21 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     if (!managedState) setEdits((prev) => ({ ...prev, ...patch }));
     onStateChange?.(patch);
   };
-  const [localExpanded, setLocalExpanded] = useState(false);
-  const { expanded, setExpanded } = expansion ?? { expanded: localExpanded, setExpanded: setLocalExpanded };
   const review = useReview(controlledPins);
-  const mediaSurface = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const media = mediaSurface.current?.querySelectorAll<HTMLMediaElement>("video, audio");
-    const pause = () => media?.forEach((el) => el.pause());
-    if (hidden) pause();
-    return pause;
-  }, [hidden, expanded]);
-  const { pins, setPins, annotateMode, setAnnotateMode } = review;
+  const { pins, annotateMode, setAnnotateMode } = review;
   const { composer, requestPin, cancelPin } = usePinComposer(review);
-  const canAnnotate = showTools && Boolean(onReply);
-  const active = canAnnotate && annotateMode && !hidden;
+  const canAnnotate = Boolean(controlledPins && onReply && !frozen);
+  const active = canAnnotate && annotateMode;
   const annotator = useDomAnnotator(review, active, "openui", requestPin);
   const [error, setError] = useState<string>();
   const sending = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const clearSubmitted = (sent: VisualAnnotation[]) => { if (!controlledPins) setPins((current) => current.filter((pin) => !sent.some((submitted) => submitted.id === pin.id))); };
-  useEffect(() => {
-    if (!expanded || hidden || composer) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setExpanded(false); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [expanded, hidden, composer, setExpanded]);
   const send = (message: string, context?: unknown, formState?: UiState) => {
     if (!onReply || sending.current) return;
     sending.current = true;
-    setBusy(true);
     setError(undefined);
-    const sent = pins;
-    void onReply({ message, context, uiState: { ...declared, ...latest.current, ...formState }, annotations: sent })
-      .then(() => clearSubmitted(sent), (err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply."))
-      .finally(() => { sending.current = false; setBusy(false); });
+    void onReply({ message, context, uiState: { ...declared, ...latest.current, ...formState }, annotations: pins })
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply."))
+      .finally(() => { sending.current = false; });
   };
   const action = (event: ActionEvent) => {
     const custom = runLibraryAction(event);
@@ -98,7 +78,7 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
   const toggle = canAnnotate && <AnnotateToggle enabled={annotateMode} onChange={(next) => { if (!next) cancelPin(); setAnnotateMode(next); }} />;
   const content = <>
     <div {...annotator.bindings} data-fleet-openui inert={frozen || undefined} className="relative min-w-0">
-      <div data-theme={theme} ref={mediaSurface}>
+      <div data-theme={theme} ref={pauseOnUnmount}>
         <ThemeProvider mode={theme}>
           <Renderer response={response} library={fleetOpenUiLibrary} isStreaming={isStreaming} initialState={state} onStateUpdate={update} onAction={action} />
         </ThemeProvider>
@@ -108,19 +88,7 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     {active && composer}
     {(active || pins.length > 0) && <AnnotationsTray review={review} />}
     {error && <p role="alert" className="text-sm text-[var(--danger)]">{error}</p>}
-    {footer ? footer(pins, () => ({ ...declared, ...latest.current })) : canAnnotate && pins.length > 0 && <button type="button" disabled={busy} className={iconButton} onClick={() => send("")}>Send annotations</button>}
+    {footer?.(pins, () => ({ ...declared, ...latest.current }))}
   </>;
-  if (expanded && !hidden && !frozen) return createPortal(
-    <div role="dialog" aria-modal="true" aria-label={title ?? "Expanded OpenUI"} className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-canvas)]">
-      <header className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3">
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title ?? "Expanded view"}</h2>{toggle}
-        <button type="button" onClick={() => setExpanded(false)} className={iconButton}><X className="size-4" /> Close</button>
-      </header>
-      <div className="mx-auto w-full max-w-5xl flex-1 space-y-3 overflow-auto p-4 sm:p-6">{content}</div>
-    </div>, document.body,
-  );
-  return <div className="min-w-0 space-y-3">
-    {showTools && <div className="flex flex-wrap justify-end gap-1">{toggle}<button type="button" className={iconButton} onClick={() => setExpanded(true)}><Expand className="size-4" /> Expand</button></div>}
-    {content}
-  </div>;
+  return frame ? frame(content, toggle) : <div className="min-w-0 space-y-3">{content}</div>;
 }

@@ -1,4 +1,4 @@
-import { Fragment, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Fragment, memo, createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAui, useExternalStoreRuntime, type AppendMessage, type QueueItemState, type ThreadMessageLike } from "@assistant-ui/react";
 import { Streamdown, type StreamdownProps } from "streamdown/core";
 import { useStickToBottom } from "use-stick-to-bottom";
@@ -11,8 +11,8 @@ import { ChatComposer } from "./ChatComposer.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
 import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState, StructuredAction } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
-import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
-import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
+import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi, openUiText } from "../../../src/ui/openIntelligentUi.tsx";
+import { CardHeading, DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
 import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
 
@@ -25,7 +25,6 @@ interface ChatProps {
   retryClientId?: (text: string, attachments?: string[]) => string | undefined;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onCardRefresh?: () => Promise<void>;
-  onExpandedResolve?: () => void;
   onSnoozeCard?: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnoozeCard?: (cardId: string) => Promise<void>;
   onCardUiState?: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
@@ -33,6 +32,31 @@ interface ChatProps {
   onOpenSettings?: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
   onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
 }
+function previewText(card: Card) {
+  const firstLine = (source?: string) => {
+    for (const raw of source?.split("\n") ?? []) {
+      const line = raw.trim().replace(/^#+\s+/u, "").replaceAll(/\[([^\]]+)\]\([^)]+\)/gu, "$1").replaceAll(/\*\*|__|`/gu, "");
+      if (!line || line.toLowerCase() === card.title.trim().toLowerCase() || /^(?:\$?\w+\s*=|\w+\(|[\]}),]|openui$)/iu.test(line)) continue;
+      return line;
+    }
+  };
+  const ui = card.cardUi;
+  return firstLine(ui?.summary) || (ui?.openui && firstLine(openUiText(ui.openui, ui.uiState))) || firstLine(card.searchDescription) || firstLine(card.result) || firstLine(card.body);
+}
+
+function ChatCard({ card, onOpen }: { card: Card; onOpen: (id: string) => void }) {
+  const heading = useId(), summary = useMemo(() => previewText(card), [card]);
+  return <article aria-labelledby={heading} onClick={(event) => {
+    if (event.target instanceof Element && !event.target.closest("a, button")) onOpen(card.id);
+  }} className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] sm:gap-5 sm:px-5">
+    <div className="min-w-0 flex-1">
+      <CardHeading card={card} headingId={heading} preview />
+      {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{summary}</p>}
+    </div>
+    <button type="button" aria-haspopup="dialog" onClick={() => onOpen(card.id)} className="cursor-pointer rounded-lg border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-4 py-2 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] transition-colors group-hover:bg-[var(--inbox-pill-hover)]">Open</button>
+  </article>;
+}
+
 type SubmitChat = (text: string, files?: Attachment[]) => Promise<void>;
 type FleetNav = Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">;
 type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
@@ -359,7 +383,9 @@ export function ChatView(p: ChatProps) {
   const live = p.liveStream ? liveSnapshot(p.liveStream) : mateStream, streamStartedAt = live?.startedAt, liveInput = live?.input, loadingEarlier = useRef(false);
   const chatRef = useRef<HTMLDivElement>(null), initialTail = useRef<string | undefined>(undefined);
   const [optimistic, setOptimistic] = useState<OptimisticSend[]>([]), sentFiles = useRef(new Map<string, Attachment[]>());
-  const { messages, mateId, cards, inlineItems, onCardRefresh, onExpandedResolve, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
+  const { messages, mateId, cards, inlineItems, onCardRefresh, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
+  const [openId, setOpenId] = useState<string>();
+  const openCard = cards?.find((card) => card.id === openId);
   const { delivered, pending, confirmed, replied } = useMemo(() => {
     const delivered: ChatMessage[] = [], pending: ChatMessage[] = [], confirmed = new Map<string, ChatMessage>(), replied = new Set<string>();
     for (const msg of messages) {
@@ -389,10 +415,9 @@ export function ChatView(p: ChatProps) {
   const openUiHost = useMemo(() => ({
     card: (id: string) => {
       const card = cards?.find((candidate) => candidate.id === id);
-      return card && onCardRefresh && onSnoozeCard && onCardUiState
-        ? <DecisionCardSurface key={id} card={card} onRefresh={onCardRefresh} onExpandedResolve={onExpandedResolve} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} /> : null;
+      return card ? <ChatCard key={id} card={card} onOpen={setOpenId} /> : null;
     },
-  }), [cards, onCardRefresh, onExpandedResolve, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard]);
+  }), [cards]);
   const isEmpty = delivered.length === 0 && pending.length === 0 && !busy && thinkingSince === undefined && !p.hasEarlier && decisions.length === 0;
   initialTail.current ??= messages.findLast((msg) => !isPendingDelivery(msg))?.id;
   const { hasEarlier, onEarlier, historyHead } = p;
@@ -569,5 +594,7 @@ export function ChatView(p: ChatProps) {
       </div>
       {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
-  </ThreadPrimitive.Root></FleetOpenUiHost.Provider></AssistantRuntimeProvider>;
+  </ThreadPrimitive.Root></FleetOpenUiHost.Provider>
+    {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <DecisionCardSurface card={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={onCardRefresh} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}
+  </AssistantRuntimeProvider>;
 }
