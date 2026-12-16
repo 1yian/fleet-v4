@@ -50,7 +50,7 @@ function TitleWithDot({ title, showDot }: { title: string; showDot: boolean }) {
       {chars.join("")}
       <span className="whitespace-nowrap">
         {tail}
-        <span aria-hidden="true" className="ml-2 inline-block h-[7px] w-[7px] rounded-full bg-[var(--inbox-accent)] align-middle -translate-y-[1px]" />
+        <span aria-hidden="true" className="ml-2 inline-block h-[7px] w-[7px] rounded-full bg-[var(--brand)] align-middle -translate-y-[1px]" />
       </span>
     </>
   );
@@ -164,7 +164,9 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
     <article
       aria-labelledby={headingId}
       data-inbox-row={card.id}
-      className={`relative px-4 py-4 sm:px-5 sm:py-[18px] transition-colors ${first ? "rounded-t-[15px]" : "border-t border-[var(--inbox-divider)]"} ${last ? "rounded-b-[15px]" : ""} hover:bg-[var(--inbox-row-hover)]`}
+      data-expanded={isExpanded ? "true" : "false"}
+      hidden={!visible}
+      className={`relative px-4 py-4 sm:px-5 sm:py-[18px] transition-colors ${first ? "rounded-t-[15px]" : "border-t border-[var(--border-subtle)]"} ${last ? "rounded-b-[15px]" : ""} ${isExpanded ? "bg-[var(--inbox-row-hover)]/75" : "hover:bg-[var(--inbox-row-hover)]"}`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-5">
         <div
@@ -179,18 +181,15 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
           }}
           className="min-w-0 flex-1 text-left cursor-pointer rounded-md focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
         >
-          <div className="flex items-baseline gap-2">
-            <h3 id={headingId} className="m-0 min-w-0 text-[14.5px] sm:text-[15px] font-semibold leading-[1.38] tracking-[-0.01em] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-              <TitleWithDot title={displayCardRefs(card.title)} showDot={!snoozedTab} />
-            </h3>
-            <span className="shrink-0 font-mono text-xs text-[var(--text-muted)]">{cardLabel(card.id)}</span>
-          </div>
-          {summary && (
-            <p className="mt-1 mb-0 text-[13.5px] leading-[1.48] text-[var(--text-secondary)] line-clamp-3 [overflow-wrap:anywhere]">{displayCardRefs(summary)}</p>
+          <h3 id={headingId} className="m-0 text-[14.5px] sm:text-[15px] font-semibold leading-[1.38] tracking-[-0.01em] text-[var(--text-primary)] [overflow-wrap:anywhere]">
+            <TitleWithDot title={card.title} showDot={!snoozedTab} />
+          </h3>
+          {!isExpanded && summary && summary !== card.title.trim() && (
+            <p className="mt-1 mb-0 text-[13.5px] leading-[1.48] text-[var(--text-secondary)] line-clamp-3 [overflow-wrap:anywhere]">{summary}</p>
           )}
           {chipCount > 0 && (
             <div className="mt-1.5">
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--inbox-chip-bg)] px-1.5 py-[1px] text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-[1px] text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
                 <Paperclip aria-hidden className="h-2.5 w-2.5 shrink-0" />
                 {chipCount}
               </span>
@@ -199,27 +198,28 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
         </div>
 
         <div ref={actionsRef} className="relative flex items-center justify-between sm:justify-end gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={busy}
-            aria-haspopup="dialog"
-            onClick={openRow}
-            className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50 cursor-pointer"
-          >
-            {Glyph && <Glyph aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />}
-            <span className="truncate">Open</span>
-          </button>
-
-          <div className="inline-flex items-center gap-0.5">
-            {trigger("snooze", snoozedTab ? "Bring back now" : "Not now", snoozedTab ? RotateCcw : Moon)}
-            {trigger("menu", "More actions", MoreVertical)}
-          </div>
-
-          {popover("snooze", () => <>
-            <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">Deferral only - keeps card held, wakes no agent</div>
-            {SNOOZE_PRESETS.map((p) => (
-              <button key={p.label} type="button" disabled={deferring} className={itemClass} onClick={() => void runSnooze(p.durationMs(), p.reason)}>
-                {p.label}
+          {isExpanded ? (
+            <button
+              type="button"
+              onClick={onToggleExpand}
+              className="fleet-press inline-flex min-h-[38px] sm:min-h-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <X aria-hidden className="h-3.5 w-3.5" />
+              <span>Close</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  onTogglePopover(null);
+                  onToggleExpand();
+                }}
+                className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--brand-border)] bg-[var(--brand-soft)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--brand)] hover:bg-[var(--bg-active)] disabled:opacity-50 cursor-pointer"
+              >
+                {Glyph && <Glyph aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />}
+                <span className="truncate">Open</span>
               </button>
             ))}
           </>)}
@@ -240,6 +240,21 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
       </div>
 
       {actionError && <p role="alert" className="mt-2 mb-0 text-[12.5px] text-[var(--danger)]">{actionError}</p>}
+
+      {(isExpanded || mounted) && (
+        <div className="fleet-view-enter" hidden={!isExpanded}>
+          <DecisionCardSurface
+            key={card.id}
+            embedded
+            hidden={!isExpanded}
+            card={card}
+            {...actions}
+            deferBusy={busy}
+            onSnooze={(_cardId, durationMs, reason) => runSnooze(durationMs, reason)}
+            onUnsnooze={runUnsnooze}
+          />
+        </div>
+      )}
     </article>
   );
 }
@@ -294,19 +309,19 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
   };
 
   return (
-    <PageFrame title="Inbox" subtle>
-      <div className="flex-1 overflow-y-auto px-4 sm:px-8 pt-1 sm:pt-3 pb-10">
+    <PageFrame title="Inbox">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-8 pt-5 sm:pt-8 pb-10">
         <div className="fleet-view-enter mx-auto max-w-[860px] space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-5">
-            <h2 className="m-0 text-[25px] sm:text-[31px] font-bold leading-[1.2] tracking-[-0.028em] text-[var(--text-primary)]">
+            <h2 className="m-0 text-[25px] sm:text-[31px] font-semibold leading-[1.2] tracking-[-0.04em] text-balance text-[var(--text-primary)]">
               {inbox.length === 0 ? "You're all caught up" : (
-                <>You have{" "}<span className="text-[var(--inbox-accent)]">{inbox.length} {inbox.length === 1 ? "card" : "cards"}</span></>
+                <>You have{" "}<span className="text-[var(--brand)]">{inbox.length} {inbox.length === 1 ? "card" : "cards"}</span></>
               )}
               {snoozed.length > 0 && (
-                <>{inbox.length ? <>{" "}and </> : ", with "}<span className="text-[var(--inbox-accent)]">{snoozed.length} snoozed</span></>
+                <>{inbox.length ? <>{" "}and </> : ", with "}<span className="text-[var(--brand)]">{snoozed.length} snoozed</span></>
               )}
               {inbox.length === 0 ? "." : (
-                <><br className="hidden sm:inline" /><span className="sm:hidden"> </span>to catch up on.</>
+                <>{" "}to catch up on.</>
               )}
             </h2>
 
@@ -314,7 +329,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
               type="button"
               disabled={refreshing}
               onClick={() => void handleRefresh()}
-              className={`fleet-press self-start sm:self-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium cursor-pointer ${refreshFailed ? "border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger)]" : "border-[var(--border-hairline)] bg-[var(--inbox-refresh-bg)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)]"}`}
+              className={`fleet-press self-start sm:self-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium cursor-pointer ${refreshFailed ? "border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger)]" : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)]"}`}
             >
               <span>{refreshFailed ? "Refresh failed - retry" : formatUpdatedAgo(updatedAt, now)}</span>
               <RefreshCw aria-hidden className={`h-3 w-3 shrink-0 ${refreshing ? "animate-spin" : ""}`} />
@@ -347,8 +362,8 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
             </div>
 
             {list.length === 0 && (
-              <div className="rounded-2xl border border-[var(--inbox-list-border)] bg-[var(--inbox-row-bg)] py-16 px-6 text-center space-y-2.5">
-                <CheckCircle2 className="mx-auto h-7 w-7 text-[var(--ok)]/85" />
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-16 px-6 text-center space-y-2.5">
+                <CheckCircle2 className="fleet-pop-in mx-auto size-11 rounded-2xl bg-[var(--ok-soft)] p-2.5 text-[var(--ok)]" />
                 <div className="text-[15px] font-medium text-[var(--text-primary)]">
                   {tab === "active" ? "Nothing waiting on you" : "No snoozed decisions"}
                 </div>
@@ -362,7 +377,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
 
             <div
               hidden={collapsed || list.length === 0}
-              className="rounded-2xl border border-[var(--inbox-list-border)] bg-[var(--inbox-row-bg)] overflow-visible"
+              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] overflow-visible"
             >
               {list.map((card, index) => {
                 const key = promptKey(card);

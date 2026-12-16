@@ -62,8 +62,8 @@ export function RoutinesView({ routines }: { routines: TriggerSummary[] }) {
 
   const ordered = routines.toSorted((a, b) => a.when.localeCompare(b.when) || a.id.localeCompare(b.id));
   const panel = <section aria-label="Routines" data-ready className="space-y-3">
-    {ordered.length === 0 ? <div className="py-20 text-center space-y-2.5">
-      <Timer aria-hidden className="mx-auto h-7 w-7 text-[var(--text-muted)]" />
+    {ordered.length === 0 ? <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-16 px-6 text-center space-y-2.5">
+      <Timer aria-hidden className="fleet-pop-in mx-auto size-11 rounded-2xl bg-[var(--brand-soft)] p-2.5 text-[var(--brand)]" />
       <h2 className="text-[15px] font-medium text-[var(--text-primary)]">No routines yet</h2>
       <p className="text-[13.5px] text-[var(--text-muted)]">Routines First Mate sets up will appear here.</p>
     </div> : ordered.map((routine) => {

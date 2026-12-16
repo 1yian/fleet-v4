@@ -231,7 +231,7 @@ export function App() {
   return (
       <DeferringCards.Provider value={deferring}>
       <SidebarToggleContext.Provider value={sidebarToggle.context}>
-        <div data-ready className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
+        <div data-ready className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-sidebar)] text-[var(--text-primary)]">
           <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <button ref={mobile.trigger} type="button" onClick={mobile.open} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobile.modal} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
@@ -250,8 +250,8 @@ export function App() {
             </dialog>
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
-            <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
-              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName="First Mate" messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onCardRefresh={refreshBootstrap} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} />}
+            <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-[18px] md:border md:border-[var(--border-subtle)] md:shadow-[var(--shadow-card)]">
+              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName={activeMateName} messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={data.diagnostics} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onCardRefresh={refreshBootstrap} onExpandedResolve={returnHome} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} onOpenFleetSetup={onOpenFleetSetup} />}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
               {view.kind === "inbox" && <InboxView inbox={data.inbox} snoozed={data.snoozed} updatedAt={boardUpdatedAt} refreshFailed={boardRefreshFailed} onRefresh={refreshBootstrap} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "browser" && <Suspense fallback={null}><BrowserView /></Suspense>}

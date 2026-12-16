@@ -536,9 +536,9 @@ export function ChatView(p: ChatProps) {
           <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] truncate">{p.mateName}</h1>
         </div>
         {isFirstMate && p.onOpenSettings && (
-          <div className="flex shrink-0 items-center">
-            {issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings!("general")} aria-label={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issues.length} {issues.length === 1 ? "issue" : "issues"}</span></button>}
-            <button type="button" onClick={() => p.onOpenSettings!("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>
+          <div className="flex shrink-0 items-center gap-1">
+            {issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings!("general")} aria-label={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] @min-[28rem]:bg-[var(--warn-soft)] hover:text-[var(--text-primary)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issues.length} {issues.length === 1 ? "issue" : "issues"}</span></button>}
+            <button type="button" onClick={() => p.onOpenSettings!("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-2 rounded-lg px-2.5 @min-[28rem]:bg-[var(--bg-hover)] text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>
           </div>
         )}
       </header>
@@ -558,7 +558,7 @@ export function ChatView(p: ChatProps) {
           </div>
         )
       ) : <ThreadPrimitive.Viewport ref={scrollRef} autoScroll={false} scrollToBottomOnRunStart={false} scrollToBottomOnInitialize={false} scrollToBottomOnThreadSwitch={false} onScroll={(e) => onTranscriptScroll(e.currentTarget)} style={{ overflowAnchor: stick.isAtBottom ? "none" : "auto" }} tabIndex={0} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
-        <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
+        <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-12 space-y-5">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
             <ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root data-transcript-row className="empty:hidden">{rowById.get(message.id)?.element}</MessagePrimitive.Root>}</ThreadPrimitive.Messages>

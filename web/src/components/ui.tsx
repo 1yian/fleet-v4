@@ -151,12 +151,12 @@ export function SidebarOpenButton() {
   );
 }
 
-export function PageFrame({ title, subtle, children }: { title: string; subtle?: boolean; children: ReactNode }) {
+export function PageFrame({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      <header className={`h-14 shrink-0 px-4 sm:px-7 border-b ${subtle ? "border-transparent" : "border-[var(--border-hairline)]"} flex items-center gap-2`}>
+      <header className="h-14 shrink-0 px-4 sm:px-7 border-b border-[var(--border-hairline)] flex items-center gap-2">
         <SidebarOpenButton />
-        <h1 className={`font-semibold tracking-tight ${subtle ? "m-0 text-[15px] text-[var(--text-secondary)]" : "text-[16px] text-[var(--text-primary)]"}`}>{title}</h1>
+        <h1 className="font-semibold tracking-tight text-[16px] text-[var(--text-primary)]">{title}</h1>
       </header>
       {children}
     </div>
@@ -204,7 +204,7 @@ export function SegmentedControl<T extends string>({ options, value, onChange, a
   }, [value, options]);
   return (
     <div ref={containerRef} role="tablist" aria-label={ariaLabel} className="relative inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 select-none">
-      {thumb.ready && <span aria-hidden="true" className="absolute top-0.5 bottom-0.5 rounded-[9px] bg-[var(--bg-segment-thumb)] shadow-[var(--shadow-card)] pointer-events-none" style={{ width: thumb.width, transform: `translateX(${thumb.left - 2}px)`, transition: "transform 240ms var(--ease-enter), width 240ms var(--ease-enter)" }} />}
+      {thumb.ready && <span aria-hidden="true" className="absolute left-0 top-0.5 bottom-0.5 rounded-[9px] bg-[var(--bg-segment-thumb)] shadow-[var(--shadow-card)] pointer-events-none" style={{ width: thumb.width, transform: `translateX(${thumb.left}px)`, transition: "transform 240ms var(--ease-enter), width 240ms var(--ease-enter)" }} />}
       {options.map((opt) => {
         const active = opt.value === value;
         return <button key={opt.value} ref={(el) => { itemRefs.current[opt.value] = el; }} type="button" role="tab" aria-selected={active} onClick={() => onChange(opt.value)} className={`relative z-10 inline-flex items-center gap-1.5 rounded-[9px] font-medium transition-colors duration-150 cursor-pointer px-3 py-1 text-[12.5px] ${active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}>{opt.label}</button>;
@@ -218,11 +218,11 @@ type ButtonSize = "xs" | "sm";
 type Tone = "neutral" | "ok" | "warn" | "danger" | "info" | "brand";
 const BTN_V: Record<ButtonVariant, string> = {
   primary: "bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] border border-transparent",
-  secondary: "bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]",
+  secondary: "bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] shadow-[var(--shadow-card)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]",
   ghost: "bg-transparent text-[var(--text-secondary)] border border-transparent hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
   danger: "bg-transparent text-[var(--danger)] border border-[var(--border-subtle)] hover:bg-[var(--danger-soft)] hover:border-transparent",
 };
-const BTN_S: Record<ButtonSize, string> = { xs: "h-8 px-3 text-[13px] rounded-lg gap-1.5", sm: "h-9 px-3.5 text-[13.5px] rounded-lg gap-2" };
+const BTN_S: Record<ButtonSize, string> = { xs: "h-8 px-3 text-[13px] rounded-[9px] gap-1.5", sm: "h-9 px-3.5 text-[13.5px] rounded-[10px] gap-2" };
 const BADGE_T: Record<Tone, string> = { neutral: "bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]", ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-transparent", warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-transparent", danger: "bg-[var(--danger-soft)] text-[var(--danger)] border-transparent", info: "bg-[var(--info-soft)] text-[var(--info)] border-transparent", brand: "bg-[var(--brand-soft)] text-[var(--brand)] border-[var(--brand-border)]" };
 const DOT_T: Record<Tone, string> = { neutral: "bg-[var(--text-muted)]", ok: "bg-[var(--ok)]", warn: "bg-[var(--warn)]", danger: "bg-[var(--danger)]", info: "bg-[var(--info)]", brand: "bg-[var(--brand)]" };
 const FIELD_BASE = "rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors";
@@ -250,12 +250,12 @@ export const SettingSection = ({ title, description, action, children }: { title
   <section className="space-y-3">
     <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
       <div className="flex-1 min-w-[min(100%,16rem)]">
-        <h2 className="text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]">{title}</h2>
+        <h2 className="text-[17px] font-semibold tracking-tight text-[var(--text-primary)]">{title}</h2>
         {description && <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">{description}</p>}
       </div>
       {action}
     </div>
-    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] overflow-hidden transition-colors">{children}</div>
+    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] divide-y divide-[var(--border-hairline)] overflow-hidden transition-colors">{children}</div>
   </section>
 );
 
