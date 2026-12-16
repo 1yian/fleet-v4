@@ -227,6 +227,56 @@ try {
             last = el.scrollTop;
           }
         });
+        const { x: paddingX, y: paddingY } = await scroller.evaluate((el) => {
+          const frame = el.getBoundingClientRect();
+          const x = frame.left + 4, y = frame.top + frame.height / 2;
+          if (document.elementFromPoint(x, y) !== el) throw new Error("Expected bare transcript padding");
+          return { x, y };
+        });
+        await page.mouse.move(paddingX, paddingY);
+        await page.mouse.down();
+        try {
+          await addSpacer(180);
+          await scrollSettled();
+          assert((await position()).gap > 150, `${label}: holding the transcript must pause follow before focus is lost`);
+          await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+          await atBoundary("resuming follow after blur without a pointer release");
+        } finally {
+          await page.mouse.up();
+        }
+        await clearSpacers();
+        await atBoundary("removing growth after focus loss");
+
+        if (await page.evaluate(() => CSS.supports("overflow-anchor", "auto"))) {
+          await pointAtTranscript();
+          await page.mouse.wheel(0, -30);
+          await page.waitForFunction((frame) => {
+            const el = document.querySelector(frame)!;
+            return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop - 30) <= 2;
+          }, selector);
+          await page.waitForTimeout(200);
+          const beforeAnchor = await position();
+          const aboveViewport = await scroller.evaluateHandle((el) => {
+            const spacer = document.createElement("div");
+            spacer.style.cssText = "height: 240px; margin-block-end: 0; overflow-anchor: none";
+            el.firstElementChild!.prepend(spacer);
+            return spacer;
+          });
+          await page.waitForFunction(({ frame, top }) => document.querySelector(frame)!.scrollTop >= top + 200, { frame: selector, top: beforeAnchor.top });
+          await scrollSettled();
+          assert(Math.abs((await position()).gap - beforeAnchor.gap) <= 2, `${label}: anchoring near the bottom must preserve the reading gap`);
+          await addSpacer(180);
+          await detached();
+          await scrollSettled();
+          assert(Math.abs((await position()).top - beforeAnchor.top - 240) <= 2, `${label}: growth after anchoring must not resume follow`);
+          await aboveViewport.evaluate((spacer) => spacer.remove());
+          await aboveViewport.dispose();
+          await clearSpacers();
+          await pointAtTranscript();
+          await page.mouse.wheel(0, 20);
+          await atBoundary("returning after passive anchoring");
+        }
+
         const staysDetached = async (gesture: string) => {
           await detached();
           await scrollSettled();
@@ -431,10 +481,14 @@ try {
         await detached();
         stream("Shortened below the reading position");
         await page.getByText("Shortened below the reading position", { exact: true }).waitFor();
-        await atBoundary();
+        await atBoundary("clamping a detached transcript to its shorter extent");
         stream(largeReply);
         await page.getByText("Live release update 40").waitFor();
-        await atBoundary();
+        await detached();
+        await scrollSettled();
+        assert((await position()).gap > 300, `${label}: clamping to the bottom must not resume follow on later growth`);
+        await jump.press("Enter");
+        await atBoundary("jumping after content shrank and regrew");
         const resizeContent = (action: "add" | "remove") => scroller.evaluate(async (el, step) => {
           const content = el.firstElementChild!;
           const holder = window as typeof window & { spacer?: HTMLElement };
