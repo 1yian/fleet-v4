@@ -327,7 +327,7 @@ async function verifyJarvisCore() {
   const directAnswer = "Use the rollback script from the release branch.";
   const directAck = "I have your release branch decision.";
   const queuedLegacyTitle = "Legacy queued rollout worker", queuedLegacyAnswer = "Captain answered (original-rollout - Rollout region): Deploy in Dublin";
-  let queuedLegacyPrompt = "";
+  let queuedLegacyPrompt = "", exportPrompt = "";
   const dreamerCharterText = "Monitor Core Repo nightly; never track personal medical notes.";
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000, wakeCoalesceMs: 5, minWakeGapMs: 5, optchatBudget: 350, staleCardThresholdMs: 600_000,
@@ -352,6 +352,13 @@ async function verifyJarvisCore() {
               dreamerSelfZoom = ctx.lastToolResult;
               return fauxAssistantMessage("# Heartbeat | Run 2\n\n## Summary\n- Confirmed prior run trail via zoom.");
             }
+          }
+          if (user.includes("Investigate export formats first.")) {
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status needs-decision --summary "**Findings:** Rows are available.\n**Options:** CSV for editing or PDF for print.\n**Recommendation:** CSV.\n**Files:** app.txt" --needs "Which format?"' })], { stopReason: "toolUse" });
+          }
+          if (user.includes("Use the approved export format.")) {
+            exportPrompt = user;
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Received the export plan"' })], { stopReason: "toolUse" });
           }
           if (user === exactCaptainPhrase) return fauxAssistantMessage(dispatchAck);
           if (user === unrelatedMessage) return fauxAssistantMessage(unrelatedAck);
@@ -628,6 +635,34 @@ async function verifyJarvisCore() {
     assert(dispatchBrowse.includes(`Dispatch anchor: #${captainId}\n`), `Legacy browse did not show the corrected dispatch anchor: ${dispatchBrowse}`);
     assert(runtime.cards.get(legacyCard.id)?.captainMsgId === captainId + 1, "Reading the legacy dispatch anchor must not rewrite it");
     runtime.cards.cancelCard(legacyCard.id, "Cleanup", "captain");
+
+    const exportPlan = 'root = Col([RadioGroup($f, ["csv", "pdf"], "File type", "pills"), Markdown($f == "pdf" ? "Send a print-ready document" : "Export editable rows"), Button("Build", @ToAssistant("Build my export"))])\n$f = "csv"';
+    for (const route of ["dispatch", "return"]) {
+      const start = route === "dispatch" ? ["--ask", "--openui", exportPlan] : ["--dispatch", "--body", "Investigate export formats first."];
+      const created = await runtime.executeAxi(opTok, ["card", "create", "--project", repo.id, "--title", "Export orders", ...start]);
+      const id = created.action?.cardId;
+      assert(id, created.stdout);
+      if (route === "return") {
+        await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
+        const report = await runtime.executeAxi(opTok, ["card", "get", id, "--full"]);
+        assert(report.stdout.includes("needs-decision") && report.stdout.includes("**Files:** app.txt"), report.stdout);
+        const ask = await runtime.executeAxi(opTok, ["card", "ask", id, "--openui", exportPlan]);
+        assert(ask.exitCode === 0, ask.stdout);
+      }
+      const plan = runtime.cards.get(id)!;
+      assert((await post(`/api/cards/${id}/resolve`, { promptId: plan.cardUi?.promptId, reply: "Build my export", uiState: { $f: "pdf" } })).ok, "Captain could not approve export plan");
+      const build = await runtime.executeAxi(opTok, ["card", route, id, route === "dispatch" ? "--body" : "--summary", "Use the approved export format."]);
+      assert(build.exitCode === 0, build.stdout);
+      const update = await runtime.executeAxi(opTok, ["card", "update", id, "--openui", 'root = Title("Later review")']);
+      assert(update.exitCode === 0, update.stdout);
+      exportPrompt = "";
+      await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
+      assert(exportPrompt.includes("File type") && exportPrompt.includes("Send a print-ready document") && exportPrompt.includes('"$f":"pdf"'), `Missing approved plan on ${route}: ${exportPrompt}`);
+      assert(!/Export editable rows|Later review|RadioGroup\(/u.test(exportPrompt), `Expected only the approved, evaluated plan on ${route}: ${exportPrompt}`);
+      const built = runtime.cards.get(id)!;
+      if (route === "return") assert(built.conversationId === plan.conversationId && built.worktreePath === plan.worktreePath, "Plan approval must resume the investigating worker");
+      console.log(`  Plan ${route}: worker received the selected print-ready label and PDF state, not the default or later review`);
+    }
 
     const badCharter = await fetch(`${jarvisUrl}/api/charters/nonexistent`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: "nope" }) });
     assert(badCharter.status === 404, `Expected 404 for unknown charter PUT, got ${badCharter.status}`);

@@ -1335,7 +1335,7 @@ export class FleetRuntime {
     if (card.plan && card.plan.openui === openui && JSON.stringify(card.plan.uiState) === JSON.stringify(uiState)) {
       return null;
     }
-    return { ...(openui !== undefined ? { openui } : {}), uiState, approvedAt: Date.now() };
+    return { openui, summary: ui?.summary, uiState, approvedAt: Date.now() };
   }
 
   private validateRepoAccess(targetMate: string, project?: string): string | null {
@@ -2288,19 +2288,22 @@ export class FleetRuntime {
       stopMonitor = monitorWorker(async () => `${await progressSignature(host, worktreePath)}:${latestWorkerReport(this.cards.listEntries(card.id), card.epoch)?.entry.id ?? ""}`, () => {
         if (stillRunning()) this.cards.enqueueSystemWake(card.mate, "worker.no_progress", `${card.id}: no observed file changes, commits or reports for 30 minutes. Worker is still running.`, { cardId: card.id }, { terminal: false });
       });
+      const planLines: string[] = [];
+      if (card.plan && !card.watch) {
+        const { openui, summary, uiState } = card.plan;
+        const text = (openui && openUiText(openui, uiState)) || summary;
+        planLines.push(text ? `Approved plan:\n${this.scrub(text)}` : "The captain approved the plan for this card.");
+        if (Object.keys(uiState).length) planLines.push(`Approved plan selections: ${this.scrub(JSON.stringify(uiState))}`);
+      }
       const readPrompt = () => {
         const handoff = this.workerHandoff(card.id);
         const chat = !step && !resumeMessage ? handoff.filter((entry) => entry.meta?.cardChat === true) : [];
         const source = chat.at(-1)?.id;
-        const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff, chat);
-        if (prompt === null) {
-          const planLines: string[] = [];
-          if (card.plan) {
-            planLines.push("The captain approved the plan for this card.");
-            if (Object.keys(card.plan.uiState).length) planLines.push(`Approved plan selections: ${JSON.stringify(card.plan.uiState)}`);
-          }
+        const resume = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff, chat);
+        if (resume === null) {
           return { text: [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), ...planLines, `Task:\n${card.body}`].join("\n\n"), source };
         }
+        const prompt = step ? resume : [resume, ...planLines].join("\n\n");
         if (source) return { text: prompt, source };
         const archive = this.captainArchive();
         const anchor = this.cardAnswerAnchor(handoff, archive) ?? this.captainAnchorId(archive);
