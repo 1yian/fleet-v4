@@ -14,6 +14,8 @@ const shots = process.argv[2];
 const quietThinking = "Checking the refreshed project index.", quietCommand = "printf 'Project index is current'";
 const delivered = "Release checks ready for review", skipped = "Routine noise: check still running";
 const quiet = "Routine housekeeping: refreshed project index", published = "Release artifacts published";
+const review = "Quiet release review", models = "Quiet model check", followup = "Follow-up release published", late = "Quiet late check", lateCommand = "printf 'Late check'";
+const followupReply = "The follow-up release is ready.";
 const reply = "Release checks passed and the build is ready for review.";
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-wakes-"));
 let cardId: string;
@@ -25,11 +27,16 @@ const start = async () => {
         if (text.startsWith("Fleet inbox") && text.includes(delivered)) inst.cards.addEntry(cardId, { by: "firstmate", kind: "status", text: "Reviewed release checks." });
         if (text.includes("Routine housekeeping") && !round) return fauxAssistantMessage([fauxThinking(quietThinking), fauxToolCall("bash", { command: quietCommand })], { stopReason: "toolUse" });
         if (text.includes(published)) {
-          if (round === 0) return fauxAssistantMessage([fauxThinking("Reviewing the release card."), fauxToolCall("bash", { command: `fleet card ${cardId}` })], { stopReason: "toolUse" });
-          if (round === 1) return fauxAssistantMessage([fauxThinking("Verifying the build."), fauxToolCall("bash", { command: "printf 'Build verified'" })], { stopReason: "toolUse" });
+          if (!round) return fauxAssistantMessage([fauxThinking("Verifying the build."), fauxToolCall("bash", { command: "printf 'Build verified'" })], { stopReason: "toolUse" });
           return fauxAssistantMessage([fauxThinking("All checks passed."), fauxText(reply)]);
         }
-        if (text.includes("Quiet model check")) return round ? fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" }) : fauxAssistantMessage([fauxToolCall("bash", { command: "fleet models" })], { stopReason: "toolUse" });
+        if (text.includes(followup)) return fauxAssistantMessage([fauxThinking("Confirming the follow-up."), fauxText(followupReply)]);
+        if (text.includes(review) || text.includes(models) || text.includes(late)) {
+          if (round) return fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" });
+          return text.includes(review)
+            ? fauxAssistantMessage([fauxThinking("Reviewing the release card."), fauxToolCall("bash", { command: `fleet card ${cardId}` })], { stopReason: "toolUse" })
+            : fauxAssistantMessage([fauxToolCall("bash", { command: text.includes(late) ? lateCommand : "fleet models" })], { stopReason: "toolUse" });
+        }
       },
     }),
   });
@@ -77,42 +84,52 @@ try {
       await settled.promise;
     } finally { clearTimeout(timeout); unsubscribe(); }
   };
+  await wake(published, "delivered");
   await wake(skipped, "skipped");
   await wake(quiet, "quiet");
-  await wake(published, "delivered");
-  await wake("Routine housekeeping: verified the build cache", "quiet");
-  await wake("Quiet model check", "quiet");
+  await wake(review, "quiet");
+  await wake(models, "quiet");
+  await wake(followup, "delivered");
+  await wake(late, "quiet");
 
   const verifyCollapsed = async () => {
     await page!.waitForText(reply);
-    await page!.waitForText("Thinking · 2 steps");
-    assert.deepEqual(await page!.eval(`Array.from(document.querySelectorAll('${labels}'), el => el.firstElementChild.nextElementSibling.innerText)`), ["Thinking · 1 step", "Thinking", "Thinking · 3 steps", "Thinking · 2 steps"]);
-    const times = await page!.eval<string[]>(`Array.from(document.querySelectorAll('${labels}'), el => el.innerText).slice(1)`);
-    for (const time of times) assert.match(time, /\d{1,2}:\d{2}/u);
+    await page!.waitForText(followupReply);
+    await page!.waitForText("Thinking · 1 step");
+    const drawers = await page!.eval<string[]>(`Array.from(document.querySelectorAll('${labels}'), el => el.innerText)`);
+    assert.equal(drawers.length, 2, "Only the standalone wake groups have drawers");
+    assert.match(drawers[0]!, /^Thinking · 3 steps\s*\d{1,2}:\d{2}/u);
+    assert.match(drawers[1]!, /^Thinking · 1 step\s*\d{1,2}:\d{2}/u);
     const lines = await page!.eval<string>("document.querySelector('main').innerText");
     let last = -1;
-    for (const line of [captain, "Thinking", firstReply, "Thinking · 3 steps", reply, "Thinking · 2 steps"]) {
+    for (const line of ["The release is queued.", captain, firstReply, reply, "Thinking · 3 steps", followupReply, "Thinking · 1 step"]) {
       const next = lines.indexOf(line, last + 1);
       assert(next > last, `Expected ${line} in chronological order`);
       last = next;
     }
-    for (const hidden of ["Fleet wake", delivered, skipped, quiet, published, "Inspected", "Checked models", "$ printf", skipReason]) assert(!lines.includes(hidden), hidden);
+    for (const hidden of ["Fleet wake", delivered, skipped, quiet, published, followup, late, "Confirming the follow-up.", "Inspected", "Checked models", "$ printf", skipReason]) assert(!lines.includes(hidden), hidden);
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded}, main [aria-label="Fleet command details"]').length`), 0);
   };
-  const expandReply = async () => {
+  const expandWakes = async () => {
     await page!.clickText(labels, "Thinking · 3 steps");
     const notes = await page!.eval<string[][]>(`Array.from(document.querySelectorAll('${expanded} [data-fleet-wake] summary'), el => [el.querySelector('span:nth-of-type(2)').innerText, el.querySelector('span:last-child').innerText])`);
-    assert.deepEqual(notes, [["Skipped", skipped], ["Delivered to First Mate", quiet], ["Delivered to First Mate", published]]);
+    assert.deepEqual(notes, [["Skipped", skipped], ["Delivered to First Mate", quiet], ["Delivered to First Mate", review], ["Delivered to First Mate", models]]);
     const lines = await page!.eval<string>(`document.querySelector('${expanded}').innerText`);
     let last = -1;
-    for (const item of [skipped, quiet, quietThinking, `$ ${quietCommand}`, published, "Reviewing the release card.", `Inspected ${cardId}`, "Verifying the build.", "$ printf 'Build verified'", "All checks passed."]) {
+    for (const item of [skipped, quiet, quietThinking, `$ ${quietCommand}`, review, "Reviewing the release card.", `Inspected ${cardId}`, models, "Checked models"]) {
       assert(lines.indexOf(item) > last, `Expected ${item} in chronological order: ${lines}`);
       last = lines.indexOf(item);
     }
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded} [data-activity-drawer]').length`), 0);
   };
   await verifyCollapsed();
-  await expandReply();
+  await page.clickText(labels, "Thinking · 1 step");
+  const lateLines = await page.eval<string>(`document.querySelector('${expanded}').innerText`);
+  assert(lateLines.includes(late) && lateLines.includes(`$ ${lateCommand}`), `Expected the late wake details: ${lateLines}`);
+  await page.clickText(labels, "Thinking · 1 step");
+  await page.waitFor(`!document.querySelector('main').innerText.includes(${JSON.stringify(late)})`, "late wake details hidden after collapse");
+  await verifyCollapsed();
+  await expandWakes();
   await page.clickText(`${expanded} summary`, "Skipped");
   await page.waitForText(skipReason);
   await page.clickText(`${expanded} button`, `$ ${quietCommand}`);
@@ -126,9 +143,7 @@ try {
   await page.waitFor(`document.querySelector('main header h1')?.innerText === ${JSON.stringify(delivered)}`, "Inspect opens the release card");
   await page.clickSelector('button[aria-label="Back to Home"]');
   await verifyCollapsed();
-  await page.clickText(labels, "Thinking · 2 steps");
-  await page.waitForText("Checked models");
-  assert.equal(await page.eval(`document.querySelectorAll('${expanded} [data-fleet-wake]').length`), 2);
+  await expandWakes();
   await page.clickText(`${expanded} button`, "Checked models");
   await page.waitForText("Connected model accounts");
   await fixture.close();
@@ -136,22 +151,18 @@ try {
   fixture = await start();
   await page.goto(fixture.url);
   await verifyCollapsed();
-  await page.clickText(labels, "Thinking · 1 step");
-  assert.match(await page.eval<string>(`document.querySelector('${expanded}').innerText`), /Checking the release queue\.[\s\S]+\$ printf queued/u);
-  await page.reload();
-  await verifyCollapsed();
   if (shots) await screenshot(fixture.url, join(shots, "after-desktop-collapsed.png"), drawer);
-  await expandReply();
+  await expandWakes();
   if (shots) await page.screenshot(join(shots, "after-desktop-expanded.png"));
   await page.setViewport(390, 844, shots ? 2 : 1);
   await page.reload();
   await verifyCollapsed();
   if (shots) await page.screenshot(join(shots, "after-phone-collapsed.png"));
-  await expandReply();
+  await expandWakes();
   assert.equal(await page.eval("innerWidth === 390 && document.documentElement.scrollWidth === innerWidth"), true, "Phone chat fits viewport");
   if (shots) await page.screenshot(join(shots, "after-phone-expanded.png"));
   assert.deepEqual(page.errors, []);
-  console.log("PASS: Wakes, thoughts, tools and Fleet actions share a chronological drawer with details and navigation, including after restart and on phones.");
+  console.log("PASS: Replies hide Thinking while standalone wake details remain inspectable after restart and on phones.");
 } finally {
   await page?.close();
   await fixture?.close();

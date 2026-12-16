@@ -9,7 +9,7 @@ import { attachedText, displayText, type Attachment } from "../../../src/attachm
 import { AttachmentChips, attachmentEvents } from "./Attachments.tsx";
 import { ChatComposer } from "./ChatComposer.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { VisualAnnotation, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState, StructuredAction } from "../types.ts";
+import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState, StructuredAction } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
@@ -191,20 +191,11 @@ function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTo
   </div>;
 }
 
-function formatChatAnnotations(annotations: VisualAnnotation[], reply?: string, uiState?: Record<string, unknown>): string {
-  const lines: string[] = [];
-  if (reply?.trim()) lines.push(reply.trim());
-  if (annotations.length) {
-    lines.push("Annotations on visual:");
-    annotations.forEach((a, i) => lines.push(`${i + 1}. [${a.targetLabel}]${a.quote ? ` ("${a.quote}")` : ""}: ${a.comment}`));
-  }
-  if (uiState && Object.keys(uiState).length) lines.push(`Interactive state: ${JSON.stringify(uiState)}`);
-  return lines.join("\n");
-}
-
-const sendOpenUiReply = (send?: SubmitChat) => send && (async ({ message, context, uiState, annotations }: OpenUiReply) => {
-  await send([formatChatAnnotations(annotations, message, uiState), context === undefined ? undefined : `Context: ${JSON.stringify(context)}`].filter(Boolean).join("\n"));
-});
+const sendOpenUiReply = (send?: SubmitChat) => send && (({ message, context, uiState }: OpenUiReply) => send([
+  message.trim(),
+  Object.keys(uiState).length ? `Interactive state: ${JSON.stringify(uiState)}` : undefined,
+  context === undefined ? undefined : `Context: ${JSON.stringify(context)}`,
+].filter(Boolean).join("\n")));
 
 const deferImages = (raw: string) => raw.replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1");
 
@@ -213,7 +204,7 @@ function TurnContent({ blocks = [], text, live, state, patch, onSend, worker }: 
     if (worker || (!visual && !(streaming ? looksLikeOpenUi(raw) : isOpenUiProgram(raw)))) return <MarkdownProse key={key} text={raw} streaming={streaming} provisional={live} />;
     const prefix = key === "tail" ? "" : `${key}/`;
     const scoped = prefix ? Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), v])) : state;
-    return <OpenUiSurface key={key} toolbar="visual" response={live ? deferImages(raw) : raw} isStreaming={streaming} inert={live} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
+    return <OpenUiSurface key={key} response={live ? deferImages(raw) : raw} isStreaming={streaming} inert={live} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
   };
   return <div className="space-y-3">
     {blocks.map((b, i) => b.type === "visual" ? b.payload.openui ? render(b.payload.openui, b.partId, false, true) : <MarkdownProse key={b.partId} text={b.fallbackText} provisional={live} />
@@ -252,7 +243,7 @@ function WithdrawButton({ id }: { id: string }) {
 }
 const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, sentFiles, worker }: { sentFiles?: ReadonlyMap<string, Attachment[]>; msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; worker?: boolean } & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
   const enter = animate ? "fleet-msg-enter" : "";
-  const drawer = <ActivityDrawer background={background} trace={msg} mateName={mateName} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} />;
+  const drawer = (worker || msg.role === "system") && <ActivityDrawer background={background} trace={msg} mateName={mateName} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} />;
   if (msg.role === "system") {
     return <>{drawer}<div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div></>;
   }
@@ -280,7 +271,7 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
   const patch = (p: Record<string, unknown>) => void onChatUiState?.(msg.id, p);
   return <div className={`group space-y-3 ${enter}`}>
     <div>{drawer}<TurnContent blocks={msg.turnContent} state={msg.ui?.uiState} patch={patch} text={msg.turnContent ? undefined : msg.text} onSend={onSend} worker={worker || msg.role !== "assistant"} /></div>
-    {!worker && msg.ui?.openui && <OpenUiSurface toolbar="visual" response={msg.ui.openui} uiState={msg.ui.uiState} onStateChange={patch} onReply={sendOpenUiReply(onSend)} />}
+    {!worker && msg.ui?.openui && <OpenUiSurface response={msg.ui.openui} uiState={msg.ui.uiState} onStateChange={patch} onReply={sendOpenUiReply(onSend)} />}
     {copy && <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}><CopyButton text={copy} label="Copy response" compact />{time && <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">{time}</span>}</div>}
   </div>;
 });
@@ -317,7 +308,12 @@ function transcriptRows({ rows, entering, lastAssistant, pending, thinkingSince,
     }
     if (!("msg" in row) || row.msg.role !== "assistant") flushBackground();
     if ("msg" in row) {
-      pushMessage(row.msg, background.length ? background : undefined);
+      if (rest.worker) pushMessage(row.msg, background.length ? background : undefined);
+      else {
+        background = background.filter((m) => m.fleetWake?.status === "quiet" || m.fleetWake?.status === "skipped");
+        flushBackground();
+        pushMessage(row.msg);
+      }
       background = [];
     } else output.push({ id: "decision:" + (row.element.key ?? row.ts), role: "system", content: "", element: row.element });
   }

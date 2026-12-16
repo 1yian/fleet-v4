@@ -18,7 +18,7 @@ const iconButton = "fleet-press inline-flex items-center gap-1 rounded-lg px-2 p
 
 export function OpenUiSurface({ response, isStreaming, inert, uiState = noState, onStateChange, onReply, title, toolbar = false, hidden, footer, expansion, managedState, pins: controlledPins }: {
   response: string; isStreaming?: boolean; inert?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
-  onReply?: (reply: OpenUiReply) => Promise<void>; title?: string; toolbar?: boolean | "visual"; hidden?: boolean;
+  onReply?: (reply: OpenUiReply) => Promise<void>; title?: string; toolbar?: boolean; hidden?: boolean;
   footer?: (pins: VisualAnnotation[], snapshot: () => UiState) => ReactNode;
   expansion?: { expanded: boolean; setExpanded: (expanded: boolean) => void };
   managedState?: boolean;
@@ -30,12 +30,9 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => observer.disconnect();
   }, []);
-  const { root, rootExpression, stateDeclarations: declared } = useMemo(() => parseOpenUi(response), [response]);
-  const children = root?.props.children;
-  const plain = root?.typeName === "Markdown" || (Array.isArray(children) && children.length === 1 && children[0]?.typeName === "Markdown");
+  const { stateDeclarations: declared } = useMemo(() => parseOpenUi(response), [response]);
   const frozen = isStreaming || inert;
-  const hasTools = toolbar === true || (toolbar === "visual" && !!(root ?? rootExpression) && !plain);
-  const showTools = !frozen && hasTools;
+  const showTools = toolbar && !frozen;
   const [edits, setEdits] = useState<UiState>(noState);
   const state = { ...uiState, ...edits };
   const latest = useRef<UiState>(state);
@@ -122,7 +119,7 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     </div>, document.body,
   );
   return <div className="min-w-0 space-y-3">
-    {hasTools && <div inert={frozen || undefined} className={`flex flex-wrap justify-end gap-1 ${frozen ? "invisible" : ""}`}>{toggle}<button type="button" className={iconButton} onClick={() => setExpanded(true)}><Expand className="size-4" /> Expand</button></div>}
+    {showTools && <div className="flex flex-wrap justify-end gap-1">{toggle}<button type="button" className={iconButton} onClick={() => setExpanded(true)}><Expand className="size-4" /> Expand</button></div>}
     {content}
   </div>;
 }

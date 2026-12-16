@@ -198,11 +198,10 @@ try {
   await page.fill('textarea[placeholder="Message Frontend..."]', lanePrompt);
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
   await receiptChecked(lanePath);
-  await page.waitForText("Frontend lane chat is live and ready.");
+  const laneReply = `[...document.querySelectorAll('main [data-transcript-row]')].find(row => row.innerText.includes('Frontend lane chat is live and ready.'))`;
+  await page.waitFor(`!!${laneReply}?.querySelector('[aria-label="Copy response"]')`, "lane answer settled");
   await assertSentOnce(lanePrompt);
-  const drawer = "main [data-activity-drawer] > button";
-  await page.clickText(drawer, "1 step");
-  await page.waitForText("echo lane-chat-ok");
+  assert.equal(await page.eval(`${laneReply}.querySelector('[data-activity-drawer]')`), null, "An answered lane chat hides Thinking");
 
   await page.clickSelector(`aside [data-card-id="${runningCard.id}"] button[title]`);
   await page.waitFor(`document.querySelector("main header h1")?.textContent === ${JSON.stringify(runningCard.title)}`, "Running crewmate header");
@@ -259,7 +258,7 @@ try {
   await page.waitForText("README headings look clean.");
   await page.waitForSelector(`main a[href="${auditPr}"]`);
   await page.waitForSelector(`textarea[placeholder="Message ${finishedCard.id}..."]`);
-  await page.clickText(drawer, "2 steps");
+  await page.clickText("main [data-activity-drawer] > button", "2 steps");
   await page.waitForText("Reported done");
   assert.match(await page.eval<string>("document.querySelector('[data-activity-drawer]').innerText"), /Inspecting README\.md\.[\s\S]+Read \.\/[\s\S]+Reporting done\.[\s\S]+Reported done/u);
   const finishedText = await page.eval<string>('document.querySelector("main").innerText');
