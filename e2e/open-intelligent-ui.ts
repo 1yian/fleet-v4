@@ -221,7 +221,8 @@ try {
     assert.equal(help.status, 200);
   }
   assert.equal(runtime.cards.listEntries(secretCard.id).filter((entry) => entry.meta?.chatClientId === clientId).length, 1, "A resent help reply is recorded once");
-  assert(await runtime.hasCardChatReceipt(secretCard.id, clientId), "A help reply on a secret card has a delivery receipt");
+  const helpReceipt = await fetch(`${url}/api/cards/${secretCard.id}/messages/receipt/${clientId}`);
+  assert.deepEqual(await helpReceipt.json(), { stored: true, outcome: "reply" }, "A help reply has a receipt that identifies it as feedback");
   assert.equal(runtime.cards.get(secretCard.id)?.holder, "captain", "A reply without a saved secret leaves the request open");
   await nav.getByRole("button", { name: /^Inbox\b/u }).click();
   const request = page.getByRole("article", { name: "Deployment token" });

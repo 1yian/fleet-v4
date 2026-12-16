@@ -1584,16 +1584,17 @@ export class FleetRuntime {
   completeCardSecret(cardId: string, promptId: string, scope: string, name: string, value: string) {
     if (!this.cardDeclaresSecret(cardId, promptId, "SecretInput", scope, name)) throw new InvalidCardAction("This secret request is no longer active. Reload the card.");
     const secret = this.secretStore.set(scope, name, value);
-    const card = this.resolveCaptainCard(cardId, { promptId, reply: `Saved secret ${scope}/${name}.`, context: { scope, name } }, true)!;
-    return { secret, card };
+    this.resolveCaptainCard(cardId, { promptId, reply: `Saved secret ${scope}/${name}.`, context: { scope, name } }, true);
+    return secret;
   }
 
-  resolveCaptainCard(cardId: string, input: CardAnswerInput, secretSaved = false): Card | null {
+  resolveCaptainCard(cardId: string, input: CardAnswerInput, secretSaved = false) {
     const card = this.cards.get(cardId);
-    if (!card) return card;
-    if (input.clientId && this.cardChatReceipt(cardId, input.clientId)) {
+    if (!card) return null;
+    const outcome = input.clientId ? this.cardChatOutcome(cardId, input.clientId) : undefined;
+    if (outcome) {
       this.deliverPendingCardReplies();
-      return card;
+      return { card, outcome };
     }
     const cardUi = this.requireDecisionPrompt(card, input.promptId);
     const mode = !secretSaved && activeSecretInput(cardUi) ? "iterate" : input.mode;
@@ -1610,7 +1611,7 @@ export class FleetRuntime {
       const answerAnchor = this.archiveChat("firstmate", "user", `Feedback on ${card.id} (${card.title}):\n${summary}`);
       this.cards.recordCaptainFeedback(cardId, { text: summary, meta: { attachments, annotations, uiState, context: input.context, mode: "iterate", promptId: input.promptId, answerAnchor, chatClientId: input.clientId, questionTitle: this.scrub(card.title) } });
       this.deliverPendingCardReplies();
-      return this.cards.get(cardId);
+      return { card: this.cards.get(cardId)!, outcome: "reply" as const };
     }
     const repeatQuestion = manual ? undefined : this.repeatQuestion(this.repeatTarget(card), card.title, card.body, { ...cardUi, uiState }, this.cards.repeatTargets(card.id));
     this.cards.recordCaptainDecision(card, {
@@ -1619,7 +1620,7 @@ export class FleetRuntime {
       repeatQuestion,
     }, uiState, this.scrub((cardUi.openui && openUiText(cardUi.openui, uiState)) || cardUi.summary || card.body), secretSaved);
     this.deliverPendingCardReplies();
-    return this.cards.get(card.id);
+    return { card: this.cards.get(card.id)!, outcome: "decision" as const };
   }
 
   private cleanupCardWorktreeIfPresent(card: Card) { if (this.activeWorkers.has(card.id)) this.deferredCleanup.add(card.id); else void this.removeCardWorktree(card, this.executionTarget(card)); }
@@ -1857,16 +1858,19 @@ export class FleetRuntime {
     return dispatchCaptainMsgId;
   }
 
-  private cardChatReceipt(cardId: string, clientId: string) {
-    return this.cards.listEntries(cardId).find((entry) => (entry.kind === "reply" || entry.kind === "decision") && entry.by === "captain" && entry.meta?.chatClientId === clientId && !entry.meta?.cardChatDelivery);
+  private cardChatOutcome(cardId: string, clientId: string) {
+    for (const entry of this.cards.listEntries(cardId)) {
+      if ((entry.kind === "reply" || entry.kind === "decision") && entry.by === "captain" && entry.meta?.chatClientId === clientId && !entry.meta?.cardChatDelivery) return entry.kind;
+    }
   }
 
-  async hasCardChatReceipt(cardId: string, clientId: string): Promise<boolean> {
-    if (this.cardChatReceipt(cardId, clientId)) return true;
+  async getCardChatReceipt(cardId: string, clientId: string) {
+    const outcome = this.cardChatOutcome(cardId, clientId);
+    if (outcome) return { stored: true, outcome };
     const convId = this.cards.get(cardId)?.conversationId;
-    if (!convId) return false;
+    if (!convId) return { stored: false };
     const submission = await this.harness.commit((tx) => tx.submissionByRequest(Number(convId) as ConversationId, `captain-${clientId}`), BACKGROUND_CONTEXT);
-    return submission?.type === "input" && (submission.status !== "unanswered" || submission.entry !== undefined || submission.reason === "aborted");
+    return { stored: submission?.type === "input" && (submission.status !== "unanswered" || submission.entry !== undefined || submission.reason === "aborted") };
   }
 
   private submitCardInput(conv: Conversation, content: string, whenIdle?: "reject", clientId?: string) {
@@ -1928,7 +1932,7 @@ export class FleetRuntime {
     if (this.stopped || this.draining) throw new InvalidCardAction("Fleet is restarting. Retry after reconnecting.");
     const card = this.cards.get(cardId);
     if (!card) throw new InvalidCardAction("Card not found");
-    if (clientId && this.cardChatReceipt(cardId, clientId)) {
+    if (clientId && this.cardChatOutcome(cardId, clientId)) {
       this.deliverPendingCardReplies();
       return { card };
     }

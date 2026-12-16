@@ -98,12 +98,20 @@ try {
   await timingSend.click();
   await timingDialog.getByRole("alert").filter({ hasText: "Could not save release timing." }).waitFor();
   assert.equal(await timingReply.inputValue(), "Release on Tuesday morning.");
+  await page.route(resolveUrl, async (route) => {
+    const committed = await route.fetch();
+    assert.equal(committed.status(), 200);
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  const receiptPromise = page.waitForResponse(`**/api/cards/${timing.id}/messages/receipt/*`);
   await timingSend.click();
+  const decisionReceipt = await receiptPromise;
+  assert.deepEqual(await decisionReceipt.json(), { stored: true, outcome: "decision" });
   await timingDialog.waitFor({ state: "hidden" });
   await homeComposer.waitFor();
   assert.equal(await page.getByRole("heading", { name: "Inbox", exact: true }).count(), 0);
   assert.deepEqual(runtime.cards.listEntries(timing.id).filter((entry) => entry.kind === "decision").map((entry) => entry.text), ["Release on Tuesday morning."]);
-  console.log("PASS: Expanded decisions return to First Mate from chat and Inbox. Annotation iteration closes without leaving Inbox, and a rejected reply keeps its dialog, draft, and error visible.");
+  console.log("PASS: Expanded decisions return to First Mate, even when the committed reply's POST response is lost. Annotation feedback stays in Inbox, and a rejected reply keeps its draft and error.");
 
   const request = await createDecision("Request deployment token", 'root = Col([Markdown("Paste the test deployment token."), SecretInput("global", "EXPANDED_CARD_TOKEN", "Deployment token")])');
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: /^Inbox\b/u }).click();
@@ -114,7 +122,10 @@ try {
   const secretDialog = page.getByRole("dialog", { name: request.title });
   const help = "Where do I find the deployment token?";
   await secretDialog.getByRole("textbox", { name: "Decision reply" }).fill(help);
+  const helpResponsePromise = page.waitForResponse(`**/api/cards/${request.id}/resolve`);
   await secretDialog.getByRole("button", { name: "Send", exact: true }).click();
+  const helpResponse = await helpResponsePromise;
+  assert.equal((await helpResponse.json()).outcome, "reply");
   await secretDialog.waitFor({ state: "hidden" });
   await page.getByRole("heading", { name: "Inbox", exact: true }).waitFor();
   assert.equal(runtime.cards.get(request.id)?.holder, "captain");
@@ -123,13 +134,28 @@ try {
   await expandSecret.click();
   const tokenFixture = "test-deployment-token-not-for-chat";
   await secretDialog.getByLabel("Deployment token", { exact: true }).fill(tokenFixture);
+  const saveResponsePromise = page.waitForResponse(`**/api/cards/${request.id}/secrets/global/EXPANDED_CARD_TOKEN`);
   await secretDialog.getByRole("button", { name: "Save secret" }).click();
+  const saveResponse = await saveResponsePromise;
+  assert.equal(saveResponse.status(), 201);
+  const saveBody = await saveResponse.text();
+  assert.deepEqual(Object.keys(JSON.parse(saveBody)), ["secret"]);
+  assert(!saveBody.includes(tokenFixture));
   await secretDialog.waitFor({ state: "hidden" });
   await homeComposer.waitFor();
   assert.equal(runtime.secretStore.get("global", "EXPANDED_CARD_TOKEN"), tokenFixture);
   assert.equal(runtime.cards.get(request.id)?.holder, "firstmate");
   assert.deepEqual(runtime.cards.listEntries(request.id).filter((entry) => entry.kind === "decision").map((entry) => entry.text), ["Saved secret global/EXPANDED_CARD_TOKEN."]);
-  console.log("PASS: Fullscreen secret help stays in Inbox and saving the secret returns to First Mate.");
+  const helpPayload = helpResponse.request().postDataJSON() as { clientId: string };
+  const replay = await page.request.post(helpResponse.url(), { data: helpPayload, headers: { Origin: new URL(page.url()).origin } });
+  assert.equal(replay.status(), 200);
+  const replayBody = await replay.json();
+  assert.equal(replayBody.card.holder, "firstmate");
+  assert.equal(replayBody.outcome, "reply");
+  const helpReceipt = await page.request.get(new URL(`/api/cards/${request.id}/messages/receipt/${helpPayload.clientId}`, page.url()).href);
+  assert.deepEqual(await helpReceipt.json(), { stored: true, outcome: "reply" });
+  assert.equal(runtime.cards.listEntries(request.id).filter((entry) => entry.kind === "reply" && entry.by === "captain").length, 1);
+  console.log("PASS: Fullscreen secret save returns home and responds with metadata only. A help replay still reports feedback after the card has been resolved.");
 } finally {
   await browser.close();
   server.stop(true);

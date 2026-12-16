@@ -233,7 +233,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
     }
     unconfirmed.current = undefined;
     if (promptId) clearDecisionDraft((current) => unsubmittedPinsAndEdits(current, sent));
-    if (res) setCard(res.card);
+    if (res?.card) setCard(res.card);
     await onRefresh();
   }, [cardId, card, onRefresh, isCaptainHeld, promptId, decisionDraft.getSnapshot, clearDecisionDraft]);
   const retryClientId = (text: string, attachments?: string[]) => {

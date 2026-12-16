@@ -63,8 +63,8 @@ function CardPrompt({ card, embedded, onRefresh, onSnooze, onUnsnooze, onUiState
     }), () => {});
   };
   const submittedFromDialog = expanded && !hidden;
-  const completeSubmission = async (result?: Card) => {
-    if (submittedFromDialog && result && !isCaptainHeld(result) && onExpandedResolve) {
+  const completeSubmission = async (decided: boolean) => {
+    if (submittedFromDialog && decided && onExpandedResolve) {
       setExpanded(false);
       onExpandedResolve();
       void onRefresh();
@@ -92,7 +92,7 @@ function CardPrompt({ card, embedded, onRefresh, onSnooze, onUnsnooze, onUiState
       unconfirmed.current = undefined;
       const submittedFiles = new Set(current.files?.map((file) => file.id));
       composer.patch((d) => ({ text: d.text === current.text ? "" : d.text, files: d.files?.filter((file) => !submittedFiles.has(file.id)), ...unsubmittedPinsAndEdits(d, current) }));
-      await completeSubmission(result?.card);
+      await completeSubmission(result?.outcome === "decision");
     } finally { setBusy(false); }
   };
   const response = card.cardUi?.openui ?? markdownOpenUi(card.cardUi?.summary || card.body);
@@ -110,8 +110,8 @@ function CardPrompt({ card, embedded, onRefresh, onSnooze, onUnsnooze, onUiState
     <div className={embedded ? "space-y-3" : "space-y-3 p-4"}>
       <FleetOpenUiHost.Provider value={held && promptId ? {
         saveSecret: card.cardUi?.secretSaved ? undefined : async (scope, name, value) => {
-          const { card: result } = await api.saveCardSecret(card.id, promptId, scope, name, value);
-          await completeSubmission(result);
+          await api.saveCardSecret(card.id, promptId, scope, name, value);
+          await completeSubmission(true);
         },
         secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
       } : {}}>
