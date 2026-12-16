@@ -90,7 +90,7 @@ try {
     assert.equal(head.headers()["content-length"], String(icon.size));
     assert.deepEqual(await (await context.request.get(endpoint, { headers })).body(), buffer);
   }
-  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Row([Image("/api/attachments/review/icon.png", "Fleet logo"), Markdown("Fleet logo details")]), Row([Image("/api/attachments/${uploadId}", "Uploaded logo"), Markdown("Uploaded logo details")]), Row([Image("${url}/api/attachments/${uploadId}", "Absolute logo"), Markdown("Absolute logo details")]), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
+  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Row([Image("/api/attachments/review/icon.png", "Fleet logo"), Markdown("Fleet logo details")]), Row([Image("/api/attachments/${uploadId}", "Uploaded logo"), Markdown("Uploaded logo details")]), Row([Image("${url}/api/attachments/review/icon.png", "Absolute logo"), Image("${url}/api/attachments/review/icon.png?probe", "Uncached absolute logo")]), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
   const sourcePath = join(home, "release.oui");
   writeFileSync(sourcePath, cardProgram);
   runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
@@ -138,6 +138,8 @@ try {
     assert.equal((await runtime.executeAxi(worker, args)).exitCode, 2, `Worker should reject ${args[0]} visual authoring`);
   }
 
+  const imageRequest = (path: string) => page.waitForRequest((request) => request.resourceType() === "image" && request.url() === `${url}/api/attachments/${path}`);
+  const requests = Promise.all([imageRequest("review/icon.png"), imageRequest(uploadId), imageRequest("review/icon.png?probe")]);
   await send("Show the release review");
   const review = page.getByRole("article", { name: "Release decision" });
   await review.getByText("Release preview", { exact: true }).waitFor();
@@ -154,9 +156,11 @@ try {
     assert(Math.abs(photo.width / photo.height - 4 / 3) < 0.02, "An attachment image in a media row keeps the library's 4:3 ratio");
     assert(Math.abs(photo.textTop - photo.top) < 2, "Media row text starts at the image's top edge");
   }
-  await review.getByText("Absolute logo details", { exact: true }).scrollIntoViewIfNeeded();
-  const policies = await review.locator("img").evaluateAll((imgs) => Object.fromEntries(imgs.map((img) => [(img as HTMLImageElement).alt, (img as HTMLImageElement).referrerPolicy])));
-  assert.deepEqual([policies["Fleet logo"], policies["Uploaded logo"], policies["Absolute logo"]], ["same-origin", "same-origin", "no-referrer"], "Only relative attachment images send the Fleet referrer");
+  const absolute = review.getByRole("img", { name: "Absolute logo", exact: true });
+  await absolute.scrollIntoViewIfNeeded();
+  assert.equal(await absolute.evaluate((img: HTMLImageElement) => img.referrerPolicy), "no-referrer");
+  const referers = await Promise.all((await requests).map((request) => request.headerValue("referer")));
+  assert.deepEqual(referers, [`${url}/`, `${url}/`, null], "Only relative attachments send the Fleet referrer");
   const video = review.locator("video");
   await video.evaluate(async (el: HTMLVideoElement) => { el.muted = true; await el.play(); });
   await page.waitForFunction(() => ((document.querySelector("article video") as HTMLVideoElement | null)?.currentTime ?? 0) > 0);

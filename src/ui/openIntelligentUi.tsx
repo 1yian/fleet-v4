@@ -1,4 +1,4 @@
-import { useContext, createContext, useId, useLayoutEffect, useState, type ReactNode } from "react";
+import { useContext, createContext, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { library, additionalRules, examples } from "@openuidev/intelligent-ui-library";
 import { createParser, evaluateRoot, generateSystemPrompt, type ElementNode, type EvalContext } from "@openuidev/lang-core";
@@ -16,16 +16,30 @@ export const FleetOpenUiHost = createContext<{
 
 const Image = library.components.Image!;
 const attachmentImagePath = /^\/api\/attachments\/[\w-]+(?:\/[\w-][\w.-]*)?$/u;
+const photoRadius: Record<string, string> = {
+  sm: "var(--openui-intelligent-radius-sm, 6px)", md: "var(--openui-intelligent-radius-md, 10px)",
+  lg: "var(--openui-intelligent-radius-lg, 12px)", xl: "var(--openui-intelligent-radius-xl, 14px)", full: "999px",
+};
+const AttachmentPhoto: typeof Image.component = (input) => {
+  const { src, alt, aspectRatio, radius, fit } = input.props;
+  const [state, setState] = useState<"loaded" | "empty">();
+  if (state === "empty") return <Image.component {...input} props={{ ...input.props, src: "" }} />;
+  const style = {
+    aspectRatio: typeof aspectRatio === "number" && aspectRatio > 0.2 && aspectRatio < 5 ? aspectRatio : 1.5,
+    borderRadius: typeof radius === "number" ? Math.max(0, radius) : photoRadius[radius ?? "lg"],
+  };
+  return <div className={`openui-intelligent-photo relative grid w-full min-w-0 overflow-hidden bg-[var(--iui-photo-empty)] ${fit === "contain" ? "openui-intelligent-photo--fit-contain" : ""}`} data-state={state} style={style}>
+    <img className={`openui-intelligent-photo-image absolute inset-0 h-full w-full ${fit === "contain" ? "object-contain" : "object-cover"} ${state ? "opacity-100" : "opacity-0"} motion-safe:transition-opacity`}
+      alt={typeof alt === "string" ? alt.trim() : ""} loading="lazy" referrerPolicy="same-origin" src={src}
+      onLoad={() => setState("loaded")} onError={() => setState("empty")} />
+  </div>;
+};
 const FleetImage: typeof Image = {
   ...Image,
   component: (input) => {
     const { src } = input.props;
-    const mark = useId();
-    const href = typeof src === "string" && attachmentImagePath.test(src) && globalThis.location?.origin ? Object.assign(new URL(src, location.origin), { hash: mark }).href : null;
-    useLayoutEffect(() => {
-      if (href) document.querySelectorAll("img").forEach((img) => { if (img.src === href) img.referrerPolicy = "same-origin"; });
-    });
-    return <Image.component {...input} props={href ? { ...input.props, src: href } : input.props} />;
+    if (typeof src !== "string" || !attachmentImagePath.test(src) || !globalThis.location?.origin) return <Image.component {...input} />;
+    return <AttachmentPhoto key={src} {...input} props={{ ...input.props, src: new URL(src, location.origin).href }} />;
   },
 };
 
