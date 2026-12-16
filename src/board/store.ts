@@ -1,3 +1,4 @@
+import { cardLabel, displayCardRefs } from "./cardIds.ts";
 import type { RepeatQuestion, RepeatTarget } from "../decisions/repeat.ts";
 import { sameSecretRequest } from "../ui/openIntelligentUi.tsx";
 import { retiredSelector, TriggerStore } from "./triggers.ts";
@@ -78,6 +79,7 @@ export class CardStore {
       const render = (text: string) => scrub(text.replace(/\{\{event\.([\w.]+)\}\}/gu, (_, path: string) => {
         let value: unknown = event;
         for (const key of path.split(".")) value = value && typeof value === "object" && Object.hasOwn(value, key) ? (value as Row)[key] : undefined;
+        if (typeof value === "string" && (path === "card.id" || path === "cardId")) return cardLabel(value);
         return typeof value === "string" || typeof value === "number" ? String(value) : "";
       }));
       const { spec, owner, id } = trigger, note = render(spec.note);
@@ -86,7 +88,7 @@ export class CardStore {
         validateProject(spec.project!);
         cardId = this.create({ mate: owner, title: note, body: render(spec.body!), project: spec.project, createdBy: `trigger:${id}` }).id;
       }
-      this.emit("trigger.fired", null, { id, mate: owner }, { mate: owner, note: cardId ? `${note} (dispatched ${cardId})` : note, terminal: true });
+      this.emit("trigger.fired", null, { id, mate: owner }, { mate: owner, note: cardId ? `${note} (dispatched ${cardLabel(cardId)})` : note, terminal: true });
       return cardId ?? "wake";
     }, () => this.bus.publish("trigger.updated", {}), validateProject);
     const addCol = (table: string, col: string, def: string, backfill?: string) => {
@@ -146,7 +148,7 @@ export class CardStore {
         for (const t of retiredRoutines) this.db.query("UPDATE triggers SET state = 'paused', version = version + 1 WHERE id = ?").run(t.id);
         this.db.run("PRAGMA user_version = 4");
       }
-      for (const card of inherited) this.enqueueSystemWake("firstmate", "card.reassigned", `${card.id} ${card.title} - inherited hold. Review this card.`, { cardId: card.id }, { terminal: true });
+      for (const card of inherited) this.enqueueSystemWake("firstmate", "card.reassigned", `${cardLabel(card.id)} ${card.title} - inherited hold. Review this card.`, { cardId: card.id }, { terminal: true });
     }).immediate();
     this.counter = (this.db.query("SELECT COUNT(*) as c FROM cards").get() as { c: number } | null)?.c ?? 0;
   }
@@ -222,7 +224,7 @@ export class CardStore {
         rows = keep;
       }
       const cardIds = [...new Set(rows.flatMap((r) => r.card_id ? [r.card_id] : []))];
-      return { batchId, notes: rows.map((r) => r.note), terminal: rows.some((r) => r.terminal === 1), cardIds };
+      return { batchId, notes: rows.map((r) => displayCardRefs(r.note)), terminal: rows.some((r) => r.terminal === 1), cardIds };
     })();
   }
 
@@ -239,7 +241,7 @@ export class CardStore {
         if (row.retry >= 2 || !card || !untouched(card, mate, row)) continue;
         if (this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND e.card_id = ? AND m.retry > 0 AND m.card_updated_at = ?`).get(mate, card.id, card.updatedAt)) continue;
         const retryAt = now + retryGapMs * 4 ** row.retry;
-        const seq = this.emit("wake.untouched", card.id, { retry: row.retry + 1, retryAt }, { mate, note: `${card.id} ${card.title} - still in your court after the last wake. Review and handle this card.`, terminal: true });
+        const seq = this.emit("wake.untouched", card.id, { retry: row.retry + 1, retryAt }, { mate, note: `${cardLabel(card.id)} ${card.title} - still in your court after the last wake. Review and handle this card.`, terminal: true });
         this.db.query("UPDATE mate_inbox SET retry = ?, retry_at = ?, card_updated_at = ?, card_entries = ? WHERE seq = ?").run(row.retry + 1, retryAt, card.updatedAt, card.entryCount, seq);
       }
     })();
@@ -325,13 +327,13 @@ export class CardStore {
 
   private assertValidNeeds(cardId: string, needs: readonly string[]): string[] {
     const clean = [...new Set(needs.map((n) => n.trim()).filter(Boolean))];
-    if (clean.includes(cardId)) throw new Error(`Card ${cardId} cannot depend on itself.`);
+    if (clean.includes(cardId)) throw new Error(`Card ${cardLabel(cardId)} cannot depend on itself.`);
     for (const depId of clean) {
-      if (!this.get(depId)) throw new Error(`Dependency card ${depId} not found.`);
+      if (!this.get(depId)) throw new Error(`Dependency card ${cardLabel(depId)} not found.`);
       const visited = new Set<string>(), queue = [depId];
       while (queue.length) {
         const cur = queue.shift()!;
-        if (cur === cardId) throw new Error(`Circular dependency detected involving ${cardId} and ${depId}.`);
+        if (cur === cardId) throw new Error(`Circular dependency detected involving ${cardLabel(cardId)} and ${cardLabel(depId)}.`);
         if (visited.has(cur)) continue;
         visited.add(cur);
         for (const n of this.get(cur)?.needs ?? []) queue.push(n);
@@ -346,8 +348,8 @@ export class CardStore {
   addNeeds(cardId: string, extraNeeds: readonly string[]): Card {
     return this.db.transaction(() => {
       const card = this.get(cardId);
-      if (!card) throw new Error(`Card ${cardId} not found.`);
-      if (card.state === "done" || card.state === "canceled") throw new Error(`Cannot add dependencies to closed card ${cardId}.`);
+      if (!card) throw new Error(`Card ${cardLabel(cardId)} not found.`);
+      if (card.state === "done" || card.state === "canceled") throw new Error(`Cannot add dependencies to closed card ${cardLabel(cardId)}.`);
       const merged = this.assertValidNeeds(cardId, [...card.needs, ...extraNeeds]);
       const nextState: CardState = (card.state === "queued" || (card.state === "held" && card.holder !== "captain")) && this.unmetNeeds(merged).length > 0 ? "waiting" : card.state;
       const updated = this.patchCard(cardId, { needs_json: JSON.stringify(merged), state: nextState, ...(nextState === "waiting" ? { claim_by: null, lease_until: null } : {}) })!;
@@ -368,7 +370,7 @@ export class CardStore {
       this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
         .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.cardUi || (state === "held" && holder === "captain") ? uiJson(input.cardUi ?? undefined) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
       const card = this.get(id)!;
-      this.emit("card.created", card.id, { card, holder: card.holder }, state === "held" && holder !== "captain" && by !== holder ? { mate: holder, note: `${card.id} ${card.title} - needs your attention (${by}).`, terminal: true } : undefined);
+      this.emit("card.created", card.id, { card, holder: card.holder }, state === "held" && holder !== "captain" && by !== holder ? { mate: holder, note: `${cardLabel(card.id)} ${card.title} - needs your attention (${by}).`, terminal: true } : undefined);
       return card;
     })();
   }
@@ -445,10 +447,10 @@ export class CardStore {
   dispatchExisting(id: string, opts: { readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null }): Card {
     return this.db.transaction(() => {
       const card = this.get(id);
-      if (!card) throw new Error(`Card ${id} not found.`);
+      if (!card) throw new Error(`Card ${cardLabel(id)} not found.`);
       if (card.state === "held" && card.holder === "captain") throw new Error("Wait for the captain’s decision before dispatching this card.");
-      if (card.state === "done" || card.state === "canceled") throw new Error(`Card ${id} is already ${card.state}.`);
-      if (card.state === "running" || card.state === "watching") throw new Error(`Card ${id} is already ${card.state}.`);
+      if (card.state === "done" || card.state === "canceled") throw new Error(`Card ${cardLabel(id)} is already ${card.state}.`);
+      if (card.state === "running" || card.state === "watching") throw new Error(`Card ${cardLabel(id)} is already ${card.state}.`);
       const nextProject = opts.project !== undefined ? opts.project : card.project;
       const mergedNeeds = opts.needs?.length ? this.assertValidNeeds(id, [...card.needs, ...opts.needs]) : card.needs;
       const nextBody = opts.body !== undefined ? opts.body : card.body;
@@ -678,7 +680,7 @@ export class CardStore {
       if (opts?.reason) this.addEntry(id, { by, kind: "escalation", text: opts.reason });
       const card = this.get(id)!;
       if (opts?.failed) this.emit("card.failed", id, { card });
-      this.emit("card.held", id, { card, holder }, holder !== "captain" && by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${id} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}`, terminal: true } : undefined);
+      this.emit("card.held", id, { card, holder }, holder !== "captain" && by !== holder && opts?.initiatedBy !== holder ? { mate: holder, note: opts?.wakeNote ?? `${cardLabel(id)} ${card.title} - ${by}: ${opts?.reason || "Ready for review."}`, terminal: true } : undefined);
       return card;
     })();
   }
@@ -816,7 +818,7 @@ export class CardStore {
   unsnooze(id: string): Card | null {
     return this.db.transaction(() => {
       const card = this.patchCard(id, { snooze_until: null });
-      if (card) this.emit("card.unsnoozed", id, { card }, card.state === "held" && card.holder !== "captain" ? { mate: card.holder, note: `${card.id} ${card.title} - snooze expired; back in your court.`, terminal: true } : undefined);
+      if (card) this.emit("card.unsnoozed", id, { card }, card.state === "held" && card.holder !== "captain" ? { mate: card.holder, note: `${cardLabel(card.id)} ${card.title} - snooze expired; back in your court.`, terminal: true } : undefined);
       return card;
     })();
   }
@@ -828,8 +830,8 @@ export class CardStore {
     for (const dep of this.listDependents(id)) {
       if (dep.state !== "waiting" || this.unmetNeeds(dep.needs).length > 0) continue;
       const next = this.patchCard(dep.id, { state: dep.project ? "queued" : "held", holder: dep.project ? "worker" : dep.mate })!;
-      this.addEntry(dep.id, { by: "system:board", kind: "status", text: `All prerequisites satisfied (${dep.needs.join(", ")}); now ${next.state}.` });
-      this.emit(next.state === "queued" ? "card.queued" : "card.held", dep.id, { card: next, holder: next.holder }, next.state === "held" ? { mate: next.holder, note: `${next.id} ${next.title} unblocked and ready.`, terminal: true } : undefined);
+      this.addEntry(dep.id, { by: "system:board", kind: "status", text: `All prerequisites satisfied (${dep.needs.map(cardLabel).join(", ")}); now ${next.state}.` });
+      this.emit(next.state === "queued" ? "card.queued" : "card.held", dep.id, { card: next, holder: next.holder }, next.state === "held" ? { mate: next.holder, note: `${cardLabel(next.id)} ${next.title} unblocked and ready.`, terminal: true } : undefined);
       unlocked.push(next);
     }
     return unlocked;
@@ -860,8 +862,8 @@ export class CardStore {
       for (const dep of this.listDependents(id)) {
         if (dep.state === "done" || dep.state === "canceled") continue;
         const held = this.patchCard(dep.id, { state: "held", holder: dep.mate, worker_status: null, claim_by: null, lease_until: null })!;
-        this.addEntry(dep.id, { by: "system:board", kind: "escalation", text: `Prerequisite ${id} was canceled (${reason}). Decide whether to cancel or reparent ${dep.id}.` });
-        this.emit("card.held", dep.id, { card: held, holder: held.holder }, { mate: held.holder, note: `${dep.id} ${dep.title} - prerequisite ${id} was canceled.`, terminal: true });
+        this.addEntry(dep.id, { by: "system:board", kind: "escalation", text: `Prerequisite ${cardLabel(id)} was canceled (${reason}). Decide whether to cancel or reparent ${cardLabel(dep.id)}.` });
+        this.emit("card.held", dep.id, { card: held, holder: held.holder }, { mate: held.holder, note: `${cardLabel(dep.id)} ${dep.title} - prerequisite ${cardLabel(id)} was canceled.`, terminal: true });
         impactedDependents.push(held);
       }
       const canceledDeps: Card[] = [];
@@ -875,9 +877,9 @@ export class CardStore {
           if (!need || need.state === "done" || need.state === "canceled") continue;
           const active = this.listDependents(nid).filter((d) => d.id !== id && d.state !== "done" && d.state !== "canceled");
           if (active.length) continue;
-          const canceled = this.patchCard(nid, { state: "canceled", result: `Exclusive prerequisite of canceled ${id}`, worker_status: null, claim_by: null, lease_until: null })!;
-          this.addEntry(nid, { by, kind: "status", text: `Canceled as exclusive prerequisite of ${id}.` });
-          this.emit("card.canceled", nid, { card: canceled, reason: `Exclusive prerequisite of canceled ${id}` });
+          const canceled = this.patchCard(nid, { state: "canceled", result: `Exclusive prerequisite of canceled ${cardLabel(id)}`, worker_status: null, claim_by: null, lease_until: null })!;
+          this.addEntry(nid, { by, kind: "status", text: `Canceled as exclusive prerequisite of ${cardLabel(id)}.` });
+          this.emit("card.canceled", nid, { card: canceled, reason: `Exclusive prerequisite of canceled ${cardLabel(id)}` });
           canceledDeps.push(canceled);
           queue.push(...need.needs);
         }

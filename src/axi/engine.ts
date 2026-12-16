@@ -1,3 +1,4 @@
+import { cardKey, cardLabel, displayCardRefs } from "../board/cardIds.ts";
 import { readFileSync } from "node:fs";
 import { encode as encodeToon } from "@toon-format/toon";
 import {
@@ -101,6 +102,25 @@ function parseCmd(raw: readonly string[], usage: string, desc: string, spec: Fla
   return { ok: true, pos, f, help };
 }
 
+function parseCardCmd(...args: Parameters<typeof parseCmd>): ParsedCmd {
+  const p = parseCmd(...args);
+  if (!p.ok) return p;
+  if (p.pos[0]) p.pos[0] = cardKey(p.pos[0]);
+  if (typeof p.f["branch-from"] === "string") p.f["branch-from"] = cardKey(p.f["branch-from"]);
+  for (const key of ["needs", "blocks", "add"]) {
+    const ids = p.f[key];
+    if (Array.isArray(ids)) p.f[key] = ids.map(cardKey);
+  }
+  return p;
+}
+
+function cardResult(reply: ActionReply): AxiResult {
+  const data: ActionReply = { ...reply, message: displayCardRefs(reply.message) };
+  if (typeof reply.card === "string") data.card = cardLabel(reply.card);
+  if (typeof reply.title === "string") data.title = displayCardRefs(reply.title);
+  return ok(data);
+}
+
 function parseOpenUiFlag(f: ParsedFlags, help: string): { readonly ok: true; readonly value?: string } | { readonly ok: false; readonly res: AxiResult } {
   let openui = typeof f.openui === "string" ? f.openui : undefined;
   if (typeof f.file === "string") {
@@ -117,27 +137,27 @@ function parseOpenUiFlag(f: ParsedFlags, help: string): { readonly ok: true; rea
 }
 const truncate = (text: string, limit: number, full: boolean) => (full || text.length <= limit ? { text, truncated: false } : { text: `${text.slice(0, limit)} ... (truncated, ${text.length} chars total)`, truncated: true });
 const cardRow = (c: Card, fields: readonly string[]) => {
-  const all: Record<string, unknown> = { id: c.id, state: c.state, ...(c.workerStatus ? { workerStatus: c.workerStatus } : {}), holder: c.holder, title: c.title, project: c.project ?? "", mate: c.mate, host: c.host ?? "", needs: c.needs.join(",") };
+  const all: Record<string, unknown> = { id: cardLabel(c.id), state: c.state, ...(c.workerStatus ? { workerStatus: c.workerStatus } : {}), holder: c.holder, title: displayCardRefs(c.title), project: c.project ?? "", mate: c.mate, host: c.host ?? "", needs: c.needs.map(cardLabel).join(",") };
   return Object.fromEntries(fields.filter((f) => f in all).map((f) => [f, all[f]]));
 };
 
 function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDetail"]>>, full: boolean, fullCmd: string): Record<string, unknown> {
-  const { card, entries, initiative, unblocks } = detail, body = truncate(card.body, 1200, full), shown = full ? entries : entries.slice(-10);
+  const { card, entries, initiative, unblocks } = detail, body = truncate(displayCardRefs(card.body), 1200, full), shown = full ? entries : entries.slice(-10);
   let truncated = body.truncated || shown.length < entries.length;
   const formatted = shown.map((e) => {
-    const t = truncate(e.text, 600, full), report = readReport(e);
+    const t = truncate(displayCardRefs(e.text), 600, full), report = readReport(e);
     if (t.truncated) truncated = true;
-    if (report) return { id: e.id, by: e.by, kind: e.kind, text: full ? e.text : formatReportLine(card.id, e.text, report), ...(full ? { report } : {}) };
-    return { by: e.by, kind: e.kind, text: t.text };
+    if (report) return { id: e.id, by: displayCardRefs(e.by), kind: e.kind, text: full ? t.text : formatReportLine(card.id, t.text, report), ...(full ? { report } : {}) };
+    return { by: displayCardRefs(e.by), kind: e.kind, text: t.text };
   });
   return {
     card: {
-      id: card.id, title: card.title, state: card.state, ...(card.workerStatus ? { worker_status: card.workerStatus } : {}), holder: card.holder,
+      id: cardLabel(card.id), title: displayCardRefs(card.title), state: card.state, ...(card.workerStatus ? { worker_status: card.workerStatus } : {}), holder: card.holder,
       project: card.project ?? "none", branch: card.branchName ?? "none", ...(card.prUrl ? { pr: card.prUrl } : {}),
       ...(card.captainMsgId !== null && card.captainMsgId >= 0 ? { captain_msg_id: card.captainMsgId } : {}),
       ...(card.watch ? { deployment: card.watch } : {}),
-      ...(card.needs.length ? { needs: card.needs.join(", ") } : {}),
-      ...(unblocks.length ? { unblocks: unblocks.map((u) => `${u.id} (${u.state})`).join(", ") } : {}),
+      ...(card.needs.length ? { needs: card.needs.map(cardLabel).join(", ") } : {}),
+      ...(unblocks.length ? { unblocks: unblocks.map((u) => `${cardLabel(u.id)} (${u.state})`).join(", ") } : {}),
       ...(initiative ? { initiative: initiative.title } : {}),
       ...(card.snoozeUntil ? { snooze_until: new Date(card.snoozeUntil).toISOString() } : {}),
       ...(card.cardUi?.openui ? { visual: "openui" } : {}),
@@ -145,7 +165,7 @@ function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDeta
         approved_plan: "openui",
         ...(Object.keys(card.plan.uiState).length ? { approved_plan_state: card.plan.uiState } : {}),
       } : {}),
-      ...(card.result ? { result: card.result } : {}),
+      ...(card.result ? { result: displayCardRefs(card.result) } : {}),
       entries_count: entries.length,
     },
     body: body.text, ...(formatted.length ? { entries: formatted } : {}), ...(truncated ? { help: [`Run \`${fullCmd}\` to see complete body and all ${entries.length} entries`] } : {}),
@@ -168,11 +188,11 @@ function handleCardsList(backend: AxiBackend, bin: string, args: readonly string
 }
 
 function handleCardView(backend: AxiBackend, bin: string, rest: readonly string[], fixedId?: string): AxiResult {
-  const p = parseCmd(rest, `${bin} card${fixedId ? "" : " <id>"} [--full]`, "Read card details and entries", { full: ["boolean", "Show complete card body and all entries"] });
+  const p = parseCardCmd(rest, `${bin} card${fixedId ? "" : " <id>"} [--full]`, "Read card details and entries", { full: ["boolean", "Show complete card body and all entries"] });
   if (!p.ok) return p.res;
   const id = fixedId ?? p.pos[0], detail = id ? backend.getCardDetail(id) : null;
   if (!id) return usageErr("card id is required", p.help);
-  return detail ? ok(renderCardDetail(detail, Boolean(p.f.full), `${bin} card${fixedId ? "" : ` ${id}`} --full`)) : cmdErr(`Card ${id} not found.`, fixedId ? undefined : `Run \`${bin} card list --all\` to list cards`);
+  return detail ? ok(renderCardDetail(detail, Boolean(p.f.full), `${bin} card${fixedId ? "" : ` '${cardLabel(id)}'`} --full`)) : cmdErr(`Card ${cardLabel(id)} not found.`, fixedId ? undefined : `Run \`${bin} card list --all\` to list cards`);
 }
 
 const handleStatus = async (backend: AxiBackend, bin: string, rest: readonly string[]) => {
@@ -199,7 +219,7 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
   const bin = "fleet-worker", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Interact with your assigned task card\ncommands:\n  skill [name [file]] | card | rename-branch <name> | report | handoff`;
   if (!cmd) {
     const detail = backend.getCardDetail(principal.cardId);
-    if (!detail) return cmdErr(`Assigned card ${principal.cardId} not found.`);
+    if (!detail) return cmdErr(`Assigned card ${cardLabel(principal.cardId)} not found.`);
     const view = renderCardDetail(detail, false, `${bin} card --full`);
     return ok({ bin: `~/.fleet-v4/shims/worker/${bin}`, description: "Interact with your assigned task card", ...view, help: [...(Array.isArray(view.help) ? (view.help as string[]) : []), `Use \`${bin} report --status in-review --summary "..."\` while running validation/no-mistakes, \`--status ready-to-merge\` when verified and ready for your mate to approve, \`--status merged\` once landed on approval, or \`--status done|blocked|needs-decision\` to hand back to your mate.`] });
   }
@@ -223,7 +243,7 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
     const parsed = WorkerReportSchema.safeParse({ status, summary: p.f.summary, evidence: p.f.evidence, commit: p.f.commit, needs: p.f.needs ?? p.f.recommendation, pr: p.f.pr, replyTo: p.f["reply-to"] });
     if (!parsed.success) return usageErr(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), p.help);
     const res = await backend.workerReport(principal, parsed.data);
-    return res.status === "failed" ? cmdErr(res.message) : ok(alias ? { ...res, status: "handed_off" } : res);
+    return res.status === "failed" ? cmdErr(displayCardRefs(res.message)) : cardResult(alias ? { ...res, status: "handed_off" } : res);
   }
   return usageErr(`unknown command '${cmd}' (valid: card, rename-branch, report, handoff)`, topHelp);
 }
@@ -247,15 +267,15 @@ const CARD_VISUAL_FLAGS: FlagMap = {
 };
 
 async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, bin: string, rest: readonly string[]): Promise<AxiResult> {
-  const cardHelp = `usage: ${bin} card <subcommand> [flags]\ndescription: Manage Fleet cards through their full lifecycle (create, update, ask, dispatch, return, close, cancel, list, get, needs, initiative)\nsubcommands:\n  create | update <id> | dispatch <id> | ask <id> | return <id> | close <id> | cancel <id> | list | get <id> | <id> | needs <id> | initiative <id>`;
+  const cardHelp = `usage: ${bin} card <subcommand> [flags]\ndescription: Manage Fleet cards through their full lifecycle (create, update, ask, dispatch, return, close, cancel, list, get, needs, initiative)\nCard IDs: use 42 or '#42' (quote # in shells).\nsubcommands:\n  create | update <id> | dispatch <id> | ask <id> | return <id> | close <id> | cancel <id> | list | get <id> | <id> | needs <id> | initiative <id>`;
   const [sub, ...args] = rest;
   if (!sub || sub === "--help" || sub === "-h" || sub === "help") return ok(cardHelp);
   if (sub === "list" || sub === "ls") return handleCardsList(backend, bin, args, true);
   if (sub === "get" || sub === "view") return handleCardView(backend, bin, args);
-  if (/^c-[a-z0-9]/u.test(sub)) return handleCardView(backend, bin, rest);
+  if (/^c-[a-z0-9]/u.test(cardKey(sub))) return handleCardView(backend, bin, rest);
 
   if (sub === "create") {
-    const p = parseCmd(args, `${bin} card create [--title "..."] [--body "..."] [--project <id>] [--openui '...' | --file <path>] [--ask | --dispatch] [flags]`, "Create a Fleet card. Use CardEmbed(id) in your OpenUI reply to show it inline in chat; run `fleet card dispatch <id>` to start a worker.", {
+    const p = parseCardCmd(args, `${bin} card create [--title "..."] [--body "..."] [--project <id>] [--openui '...' | --file <path>] [--ask | --dispatch] [flags]`, "Create a Fleet card. Use CardEmbed(id) in your OpenUI reply to show it inline in chat; run `fleet card dispatch <id>` to start a worker.", {
       title: ["string", "Short title (required unless --body is given)"],
       body: ["string", "Brief worker instructions (locked decisions and ## Out of scope) or background notes"],
       project: ["string", "Project id"],
@@ -296,11 +316,11 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       dispatch: Boolean(p.f.dispatch),
       forceAsk: Boolean(p.f["force-ask"]),
     });
-    return reply.status === "failed" && !p.f.ask ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`) : ok(reply);
+    return reply.status === "failed" && !p.f.ask ? cmdErr(displayCardRefs(reply.message), `Run \`${bin} status\` to list configured projects`) : cardResult(reply);
   }
 
   if (sub === "update") {
-    const p = parseCmd(args, `${bin} card update <card_id> [flags]`, "Update a card's OpenUI program, title or body in place while preserving captain UI selections.", {
+    const p = parseCardCmd(args, `${bin} card update <card_id> [flags]`, "Update a card's OpenUI program, title or body in place while preserving captain UI selections.", {
       title: ["string", "Updated title"],
       body: ["string", "Updated brief or background notes"],
       project: ["string", "Assign project id"],
@@ -320,11 +340,11 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       summary: p.f.summary as string | undefined,
       openui: visualParsed.value,
     });
-    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply);
+    return reply.status === "failed" ? cmdErr(displayCardRefs(reply.message)) : cardResult(reply);
   }
 
   if (sub === "dispatch") {
-    const p = parseCmd(args, `${bin} card dispatch <card_id> [--body "..."] [--project <id>] [flags]`, "Dispatch a worker on an existing card (snapshots its approved visual plan and selections).", {
+    const p = parseCardCmd(args, `${bin} card dispatch <card_id> [--body "..."] [--project <id>] [flags]`, "Dispatch a worker on an existing card (snapshots its approved visual plan and selections).", {
       body: ["string", "Short worker brief: locked decisions, review overrides and ## Out of scope"],
       title: ["string", "Updated short title"],
       project: ["string", "Project id"],
@@ -341,11 +361,11 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       branchFrom: p.f["branch-from"] as string | undefined,
       needs: p.f.needs as string[] | undefined,
     });
-    return reply.status === "failed" ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`) : ok(reply);
+    return reply.status === "failed" ? cmdErr(displayCardRefs(reply.message), `Run \`${bin} status\` to list configured projects`) : cardResult(reply);
   }
 
   if (sub === "ask") {
-    const p = parseCmd(args, `${bin} card ask <card_id> [flags]`, "Put an existing card in the captain's Inbox for review or decision. Use CardEmbed(id) in your OpenUI reply to show it inline in chat.", {
+    const p = parseCardCmd(args, `${bin} card ask <card_id> [flags]`, "Put an existing card in the captain's Inbox for review or decision. Use CardEmbed(id) in your OpenUI reply to show it inline in chat.", {
       title: ["string", "Optional updated title"],
       "force-ask": ["boolean", "Bypass repeat-decision gate"],
       ...CARD_VISUAL_FLAGS,
@@ -363,11 +383,11 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       openui: visualParsed.value,
       forceAsk: Boolean(p.f["force-ask"]),
     });
-    return ok(reply);
+    return cardResult(reply);
   }
 
   if (sub === "return") {
-    const p = parseCmd(args, `${bin} card return <card_id> --summary "..." [--approve | --resume-watch | --build-plan]`, "Return a held card to its worker with guidance", {
+    const p = parseCardCmd(args, `${bin} card return <card_id> --summary "..." [--approve | --resume-watch | --build-plan]`, "Return a held card to its worker with guidance", {
       approve: ["boolean", "Approve this worker to merge the reviewed PR"],
       "resume-watch": ["boolean", "Re-park a timeout-blocked deployment watch with a fresh deploy timeout"],
       "build-plan": ["boolean", "Resume the investigating worker to build the plan the captain just approved on this card"],
@@ -377,33 +397,33 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
     try {
       const card = await backend.returnWorker(p.pos[0], p.f.summary as string, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true, buildPlan: p.f["build-plan"] === true });
-      return ok({ status: "returned", card: card.id, state: card.state, holder: card.holder });
+      return ok({ status: "returned", card: cardLabel(card.id), state: card.state, holder: card.holder });
     } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
   }
 
   if (sub === "close" || sub === "cancel") {
     const closing = sub === "close";
-    const p = parseCmd(args, `${bin} card ${sub} <card_id> --${closing ? "result" : "reason"} "..."`, closing ? "Mark a finished card done" : "Cancel an obsolete card", closing ? { result: ["string!", "Concise final result"] } : { reason: ["string!", "Why canceled"], "cancel-exclusive-needs": ["boolean", "Also cancel exclusive unmet needs"] });
+    const p = parseCardCmd(args, `${bin} card ${sub} <card_id> --${closing ? "result" : "reason"} "..."`, closing ? "Mark a finished card done" : "Cancel an obsolete card", closing ? { result: ["string!", "Concise final result"] } : { reason: ["string!", "Why canceled"], "cancel-exclusive-needs": ["boolean", "Also cancel exclusive unmet needs"] });
     if (!p.ok) return p.res;
     if (!p.pos[0]) return usageErr("card id is required", p.help);
     const r = closing ? backend.closeCard(principal, p.pos[0], p.f.result as string) : backend.cancelCard(principal, p.pos[0], p.f.reason as string, Boolean(p.f["cancel-exclusive-needs"]));
-    return r.status === "not_found" ? cmdErr(r.message, `Run \`${bin} card list --all\` to list cards`) : ok({ ...r, card: p.pos[0] });
+    return r.status === "not_found" ? cmdErr(r.message, `Run \`${bin} card list --all\` to list cards`) : cardResult({ ...r, card: p.pos[0] });
   }
 
   if (sub === "needs") {
-    const p = parseCmd(args, `${bin} card needs <card_id> --add <id1,id2>`, "Attach prerequisite cards to an open card", { add: ["list!", "Prerequisite card ids"] });
+    const p = parseCardCmd(args, `${bin} card needs <card_id> --add <id1,id2>`, "Attach prerequisite cards to an open card", { add: ["list!", "Prerequisite card ids"] });
     if (!p.ok) return p.res;
     if (!p.pos[0]) return usageErr("card id is required", p.help);
     const reply = backend.addNeeds(p.pos[0], p.f.add as string[]);
-    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply);
+    return reply.status === "failed" ? cmdErr(displayCardRefs(reply.message)) : cardResult(reply);
   }
 
   if (sub === "initiative") {
-    const p = parseCmd(args, `${bin} card initiative <card_id> <initiative_id|none>`, "Manually set or clear the initiative", {});
+    const p = parseCardCmd(args, `${bin} card initiative <card_id> <initiative_id|none>`, "Manually set or clear the initiative", {});
     if (!p.ok) return p.res;
     const [cardId, initiativeId] = p.pos;
     if (!cardId || !initiativeId) return usageErr("card and initiative are required", p.help);
-    try { const card = backend.assignInitiative(cardId, initiativeId === "none" ? null : initiativeId); return card ? ok({ card: card.id, initiative: card.initiativeId ?? "none" }) : cmdErr("Card not found"); } catch (err) { return cmdErr(String(err)); }
+    try { const card = backend.assignInitiative(cardId, initiativeId === "none" ? null : initiativeId); return card ? ok({ card: cardLabel(card.id), initiative: card.initiativeId ?? "none" }) : cmdErr("Card not found"); } catch (err) { return cmdErr(String(err)); }
   }
 
   return usageErr(`unknown card subcommand '${sub}' (valid: create, update, dispatch, ask, return, close, cancel, list, get, needs, initiative)`, cardHelp);

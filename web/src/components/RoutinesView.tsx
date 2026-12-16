@@ -1,3 +1,4 @@
+import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { useEffect, useState } from "react";
 import { ChevronRight, Radio, Timer } from "lucide-react";
 import type { TriggerSummary } from "../types.ts";
@@ -84,7 +85,7 @@ export function RoutinesView({ routines }: { routines: TriggerSummary[] }) {
           {detail && <code className="block whitespace-pre-wrap wrap-anywhere rounded-md bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)]">{detail}</code>}
           <div>
             <p className="text-[12px] font-medium text-[var(--text-muted)]">{action === "dispatch" ? `Dispatch to ${project}` : "Wake message"}{when.startsWith("check:") ? mode === "changed" ? " · When output changes" : " · When the check succeeds" : ""}</p>
-            <p className="mt-0.5 whitespace-pre-wrap wrap-anywhere text-[var(--text-primary)]">{note}</p>
+            <p className="mt-0.5 whitespace-pre-wrap wrap-anywhere text-[var(--text-primary)]">{displayCardRefs(note)}</p>
           </div>
           <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-x-2 border-t border-[var(--border-hairline)] pt-2.5 sm:gap-x-4">
             <div><dt className="text-[12px] text-[var(--text-muted)]">{when.startsWith("check:") ? "Next check" : "Next run"}</dt><dd>{next?.kind === "scheduled" ? <RunTime time={next.time} now={now} next /> : next?.kind === "event" ? "On matching event" : "Not scheduled"}</dd></div>
@@ -98,7 +99,7 @@ export function RoutinesView({ routines }: { routines: TriggerSummary[] }) {
           </summary>
           {runs.length === 0 ? <p className="px-3.5 pb-3 text-[var(--text-muted)] sm:px-5">No runs recorded yet.</p> : <ul className="space-y-1 px-3.5 pb-3 sm:px-5">
             {runs.map(({ occurrence, time, result }) => <li key={occurrence} className="flex flex-wrap items-baseline justify-between gap-x-3 rounded-md bg-[var(--bg-canvas)] px-2.5 py-1.5">
-              <span className="wrap-anywhere text-[var(--text-secondary)]">{result === "wake" ? "Fired (woke mate)" : result}</span>
+              <span className="wrap-anywhere text-[var(--text-secondary)]">{result === "wake" ? "Fired (woke mate)" : cardLabel(result)}</span>
               <time dateTime={new Date(time).toISOString()} className="text-[12px] tabular-nums text-[var(--text-muted)]">{absolute.format(time)}</time>
             </li>)}
           </ul>}

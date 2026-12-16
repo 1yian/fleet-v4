@@ -1,3 +1,4 @@
+import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, Paperclip } from "lucide-react";
 import { FleetOpenUiHost, markdownOpenUi, openUiDeclaredState } from "../../../src/ui/openIntelligentUi.tsx";
@@ -96,7 +97,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
         <span className="hidden sm:inline">Inspect</span><ArrowUpRight className="size-4" />
       </button>}
     </>;
-    if (onDismiss) return <CardDialog title={card.title} header={header} navigation={navigation} onClose={onDismiss}>{body}</CardDialog>;
+    if (onDismiss) return <CardDialog title={displayCardRefs(card.title)} header={header} navigation={navigation} onClose={onDismiss}>{body}</CardDialog>;
     return <article aria-labelledby={headingId} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]">
       <header className="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-2 rounded-t-2xl border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-4 py-3">{header}</header>
       <div className="space-y-3 p-4">{body}</div>
@@ -139,12 +140,12 @@ export function CardHeading({ card, headingId, preview }: { card: Card; headingI
   const pr = card.prUrl && <a href={card.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]">PR <ArrowUpRight className="size-3" /></a>;
   return <div className={preview ? "" : "contents sm:block sm:min-w-0 sm:flex-1"}>
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[var(--text-muted)] sm:gap-x-2 max-sm:[&>span]:text-[11px]">
-      <span className="font-mono">{card.id}</span>
+      <span className="font-mono">{cardLabel(card.id)}</span>
       <CardStatusLabel card={card} pill />
       {preview && pr}
     </div>
     <div className={`flex min-w-0 items-center gap-2 ${preview ? "mt-2" : "max-sm:order-last max-sm:w-full sm:mt-1"}`}>
-      <h3 id={headingId} className="line-clamp-2 text-[15px] font-semibold leading-snug tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">{card.title}</h3>
+      <h3 id={headingId} className="line-clamp-2 text-[15px] font-semibold leading-snug tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">{displayCardRefs(card.title)}</h3>
       {!preview && pr}
     </div>
   </div>;

@@ -1,3 +1,4 @@
+import { cardLabel } from "../board/cardIds.ts";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -74,7 +75,7 @@ export class BrowserService {
     if (action !== "take") rmSync(this.marker, { force: true });
     if (action === "done" && handoff) {
       const { cardId, note } = handoff;
-      this.runtime.cards.closeCard(cardId, "Browser handed back to First Mate.", "captain", { mate: "firstmate", type: "browser.done", note: `The captain handed back the browser (${cardId}: ${note}). Check the page and resume the task.` });
+      this.runtime.cards.closeCard(cardId, "Browser handed back to First Mate.", "captain", { mate: "firstmate", type: "browser.done", note: `The captain handed back the browser (${cardLabel(cardId)}: ${note}). Check the page and resume the task.` });
       this.session.update({ handoff: undefined });
     }
     return reply(this.session.state);

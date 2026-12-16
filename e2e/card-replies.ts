@@ -1,3 +1,4 @@
+import { cardLabel } from "../src/board/cardIds.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -236,7 +237,7 @@ try {
   releaseExportAck.resolve();
 
   const verify = async () => {
-    const exportRef = `${exportCard.id} · ${exportTitle}`, rolloutRef = `${rolloutCard.id} · ${rolloutTitle}`;
+    const exportRef = `${cardLabel(exportCard.id)} · ${exportTitle}`, rolloutRef = `${cardLabel(rolloutCard.id)} · ${rolloutTitle}`;
     await page!.waitForText(exportAck);
     await page!.waitForText(rolloutAck);
     assert.deepEqual(await page!.eval(`Array.from(document.querySelectorAll('main .fleet-user-message')).map(el => el.innerText)`), [
@@ -297,7 +298,7 @@ try {
   assert.equal(confirmBubble?.text, confirmLabel);
   const confirmEntry = fixture.runtime.cards.listEntries(confirmCard.id).find((entry) => entry.kind === "decision")!;
   assert.equal(confirmBubble?.ts, confirmEntry.createdAt, "Decision bubbles keep the board entry timestamp");
-  const confirmArchive = `user: From card ${confirmCard.id} · ${confirmTitle}\n${confirmLabel}`;
+  const confirmArchive = `user: From card ${cardLabel(confirmCard.id)} · ${confirmTitle}\n${confirmLabel}`;
   assert.deepEqual(optchatVerbatimEntries(fixture.runtime, "firstmate"), optchatBeforeConfirm, "Unwritten records are not exposed in OptChat");
   await fixture.close();
   fixture = undefined;
@@ -390,7 +391,7 @@ try {
   await page.waitForText(defaultApproveAck);
   const approveTimeline = await page.eval<string>("document.querySelector('main').innerText");
   assert.equal(approveTimeline.split(defaultApproveAck).length, 2, "Default Approve produces one visible First Mate acknowledgement");
-  assert(approveTimeline.includes(`You decided: Approve\n${defaultApproveCard.id} · ${defaultApproveTitle}`), "Default Approve renders as a button selection");
+  assert(approveTimeline.includes(`You decided: Approve\n${cardLabel(defaultApproveCard.id)} · ${defaultApproveTitle}`), "Default Approve renders as a button selection");
   if (shots) await page.screenshot(join(shots, "approve-first-mate.png"));
   await fixture.close();
   const entriesBeforeMissingNewline = optchatVerbatimEntries(fixture.runtime, "firstmate");
@@ -407,7 +408,7 @@ try {
   assert.deepEqual(recoveredEntries, entriesBeforeMissingNewline, "A complete record without its final newline keeps its history ID");
   assert.deepEqual(recoveredEntries.slice(0, legacyId + 1), [...optchatBeforeConfirm, legacyLine], "The readable legacy suffix and earlier history survive later appends and reopening");
   assert.equal(recoveredEntries.filter((e) => e.endsWith(confirmArchive)).length, 1, "The recovered decision survives reopening OptChat");
-  assert.equal(recoveredEntries.filter((e) => e.endsWith(`user: From card ${defaultApproveCard.id} · ${defaultApproveTitle}\nApprove`)).length, 1, "An append after a torn write in the running process survives reopening OptChat");
+  assert.equal(recoveredEntries.filter((e) => e.endsWith(`user: From card ${cardLabel(defaultApproveCard.id)} · ${defaultApproveTitle}\nApprove`)).length, 1, "An append after a torn write in the running process survives reopening OptChat");
 
   const midTurnCard = fixture.runtime.cards.create({
     mate: "firstmate", title: midTurnTitle, body: "Pick one logo concept.", state: "held", holder: "captain",
@@ -431,7 +432,7 @@ try {
   const { entry: commentEntry } = (await canaryReplyRes.json()) as { entry: { id: string; createdAt: number } };
   const commentBubble = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === `captain-${commentEntry.id}`);
   assert.equal(commentBubble?.ts, commentEntry.createdAt, "Comment bubbles keep the board entry timestamp");
-  const commentArchive = `user: From card ${canaryHeld.id} · ${canaryReplyTitle}\n${canaryReplyText}`;
+  const commentArchive = `user: From card ${cardLabel(canaryHeld.id)} · ${canaryReplyTitle}\n${canaryReplyText}`;
   assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.endsWith(commentArchive)).length, 1, "An accepted comment is already in OptChat while First Mate is busy");
   release.resolve();
   await chatPromise;
@@ -445,7 +446,7 @@ try {
   assert.equal(midTurnBubbles[0]?.awaitingReply, undefined);
   assert.equal(midTurnBubbles[0]?.archived, undefined);
   assert.equal(midTurnArchivedDuringOwnTurn, false, "Card decision is not duplicated in OptChat history during its own model call");
-  assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.includes(`user: From card ${midTurnCard.id} · ${midTurnTitle}\n${midTurnChoice}`)).length, 1, "Mid-turn card decision is archived in OptChat verbatim exactly once");
+  assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.includes(`user: From card ${cardLabel(midTurnCard.id)} · ${midTurnTitle}\n${midTurnChoice}`)).length, 1, "Mid-turn card decision is archived in OptChat verbatim exactly once");
   assert.deepEqual(midTurnContextCounts, [2], "First Mate sees the displayed choice and the answer without a duplicate archived reply");
   assert.equal(historyAfterMidTurn.filter((m) => m.role === "assistant" && m.text.includes(midTurnAck)).length, 1, "Mid-turn card decision produces one acknowledgement");
 
@@ -495,7 +496,7 @@ try {
   release.resolve();
   fixture = undefined;
   const decisionId = `captain-${restartAckEntry.id}`, resumeId = `${decisionId}-resume`;
-  const noticePrefix = `Fleet restarted before acknowledging card ${restartAckCard.id} (${restartAckTitle}).`;
+  const noticePrefix = `Fleet restarted before acknowledging card ${cardLabel(restartAckCard.id)} (${restartAckTitle}).`;
   const savedNotice = `${noticePrefix} Continuing.`;
   const savedChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
   const savedResume = savedChat.find((m) => m.id === resumeId);
@@ -582,7 +583,7 @@ try {
   assert.equal(fixture.runtime.cards.get(source.id)?.holder, "firstmate");
   assert.equal(fixture.runtime.cards.get(dependent.id)?.state, "waiting");
   assert(!fixture.runtime.cards.listEntries(dependent.id).some((e) => e.by === "captain"));
-  assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${source.id} `) && text.endsWith(dependencyChoice)).length, 1);
+  assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(source.id)} `) && text.endsWith(dependencyChoice)).length, 1);
   const closed = await fixture.runtime.executeAxi(fixture.runtime.getOperatorToken(), ["card", "close", source.id, "--result", "Deploy in Dublin"]);
   assert.equal(closed.exitCode, 0, closed.stdout);
   assert.equal(fixture.runtime.cards.get(dependent.id)?.state, "held");
@@ -590,7 +591,7 @@ try {
   await page.reload();
   await page.waitForText(`You decided: ${dependencyChoice}`);
   assert.deepEqual((await page.eval<string[]>(`Array.from(document.querySelectorAll('main .fleet-user-message')).map(el => el.innerText)`)).filter((text) => text.includes(dependencyTitle)), [
-    `You decided: ${dependencyChoice}\n${source.id} · ${dependencyTitle}`,
+    `You decided: ${dependencyChoice}\n${cardLabel(source.id)} · ${dependencyTitle}`,
   ], "A decision renders a single captioned source bubble");
   const extractionStart = extractionPrompts.length;
   const dreamResponse = await fetch(`${fixture.url}/api/chats/firstmate/messages`, {
@@ -639,7 +640,7 @@ try {
   await page.clickText("[role=dialog] button", "Inspect");
   await page.fill('textarea[aria-label="Send decision to First Mate"]', detailAnswer);
   await page.clickText('main button[aria-label="Send message"]', "");
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${detailCard.id} `) && text.endsWith(detailAnswer)), "First Mate receives the card detail answer");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(detailCard.id)} `) && text.endsWith(detailAnswer)), "First Mate receives the card detail answer");
   assert.equal(fixture.runtime.cards.get(detailCard.id)?.holder, "firstmate");
   assert.deepEqual(fixture.runtime.cards.listEntries(detailCard.id).filter((e) => e.by === "captain").map(({ kind, text }) => ({ kind, text })), [{ kind: "decision", text: detailAnswer }]);
   const detailEntry = fixture.runtime.cards.listEntries(detailCard.id).find((entry) => entry.kind === "decision")!;
@@ -653,9 +654,9 @@ try {
   assert(!bootstrapBody.includes(formDraft), "Saved-only form state is absent from bootstrap events and decision history");
   const lastCardEvent = fixture.runtime.bus.recent().filter((event) => (event.type === "card.held" || event.type === "card.updated") && (event.data["card"] as Card | undefined)?.id === detailCard.id).at(-1);
   assert.deepEqual((lastCardEvent?.data["card"] as Card | undefined)?.cardUi?.uiState, {}, "Consumed form state is absent from card events");
-  const detailInput = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${detailCard.id} (`))?.text;
+  const detailInput = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(detailCard.id)} (`))?.text;
   assert.match(detailInput ?? "", /Interactive state: \{"note":"backup-rotation-internal-only"\}/u);
-  await waitUntil(() => optchatVerbatimEntries(fixture!.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${detailCard.id} · ${detailTitle}\n${detailAnswer}`)), "archive contains only the submitted reply");
+  await waitUntil(() => optchatVerbatimEntries(fixture!.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${cardLabel(detailCard.id)} · ${detailTitle}\n${detailAnswer}`)), "archive contains only the submitted reply");
   assert(!optchatVerbatimEntries(fixture.runtime, "firstmate").some((entry) => entry.includes(formDraft)), "Draft-only state does not reach the archive");
   assert.equal(fixture.runtime.getChatHistory("firstmate").find((msg) => msg.cardReply?.id === detailCard.id)?.text, detailAnswer);
   const pinCard = fixture.runtime.cards.create({ mate: "firstmate", title: pinTitle, body: pinSummary, state: "held", holder: "captain", cardUi: { summary: pinSummary, uiState: {} } });
@@ -671,7 +672,7 @@ try {
   await page.waitForText(pinComment);
   await page.fill('textarea[aria-label="Send decision to First Mate"]', pinNote);
   await page.clickText('main button[aria-label="Send message"]', "");
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${pinCard.id} `) && text.includes(pinComment) && text.endsWith(pinNote)), "First Mate receives the pins with the detail composer reply");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(pinCard.id)} `) && text.includes(pinComment) && text.endsWith(pinNote)), "First Mate receives the pins with the detail composer reply");
   assert.equal((fixture.runtime.cards.listEntries(pinCard.id).find((entry) => entry.by === "captain" && entry.kind === "reply")?.meta?.annotations as unknown[] | undefined)?.length, 1, "A pin added in the Inbox survives into the detail composer feedback");
   assert.equal(fixture.runtime.cards.get(pinCard.id)?.holder, "captain", "Annotated feedback from the detail composer keeps the card open like the card form");
   const targetCard = fixture.runtime.cards.create({ mate: "firstmate", title: targetTitle, body: "Confirm the target.", state: "held", holder: "captain", cardUi: {
@@ -686,7 +687,7 @@ try {
   await Bun.sleep(300);
   assert.equal((await patchForm(targetCard.id, { $target: "staging" }, targetCard.cardUi?.promptId)).status, 200);
   await page.clickText("main article button", targetLabel);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${targetCard.id} `) && text.includes('Interactive state: {"$target":"production"}')), "The state the captain confirmed is recorded even when another tab saved a newer value");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(targetCard.id)} `) && text.includes('Interactive state: {"$target":"production"}')), "The state the captain confirmed is recorded even when another tab saved a newer value");
   const targetUi = (label: string) => ({
     uiState: { $target: "staging" }, openui: choices([label], '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], true)])'),
   });
@@ -704,7 +705,7 @@ try {
       return handle(send, url, init, JSON.parse(init.body)) ?? send(url, init);
     };
   })()`);
-  const deliveredState = (cardId: string, state: string) => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardId} `) && text.includes(`Interactive state: {"$target":"${state}"}`));
+  const deliveredState = (cardId: string, state: string) => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(cardId)} `) && text.includes(`Interactive state: {"$target":"${state}"}`));
   const frozenTitle = "Confirm the lagging target", frozenLabel = "Confirm lagging";
   const frozenCard = fixture.runtime.cards.create({ mate: "firstmate", title: frozenTitle, body: "Confirm the lagging target.", state: "held", holder: "captain", cardUi: targetUi(frozenLabel) });
   await openDetail(frozenTitle, frozenLabel);
@@ -852,7 +853,7 @@ try {
   assert.equal(await targetIsActive("late"), true, "The other tab's saved field is visible after this tab's save");
   await page.eval(`window.heldReads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
   await page.clickText("main article button", twoLabel);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${twoCard.id} `) && text.includes('"$target":"production"') && text.includes('"$window":"late"')), "Both saved fields are delivered");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(twoCard.id)} `) && text.includes('"$target":"production"') && text.includes('"$window":"late"')), "Both saved fields are delivered");
   const defaultsTitle = "Confirm the default target", defaultsLabel = "Confirm defaults";
   const defaultsCard = fixture.runtime.cards.create({ mate: "firstmate", title: defaultsTitle, body: "Confirm the default target.", state: "held", holder: "captain", cardUi: {
     uiState: {}, openui: choices([defaultsLabel], '$target = "staging"\n$window = "early"\nroot = Col([SegmentedControl($target, ["staging", "production"], "Target"), SegmentedControl($window, ["early", "late"], true)])'),
@@ -860,7 +861,7 @@ try {
   await openDetail(defaultsTitle, defaultsLabel);
   assert.equal(await targetIsActive("staging"), true, "The declared default is visible");
   await page.clickText("main article button", defaultsLabel);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${defaultsCard.id} `) && text.includes('"$target":"staging"') && text.includes('"$window":"early"')), "Visible defaults are delivered with an unchanged confirmation");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(defaultsCard.id)} `) && text.includes('"$target":"staging"') && text.includes('"$window":"early"')), "Visible defaults are delivered with an unchanged confirmation");
   const revTitle = "Confirm the revised form", revLabel = "Confirm revised form";
   const revCard = fixture.runtime.cards.create({ mate: "firstmate", title: revTitle, body: "Confirm the revised form.", state: "held", holder: "captain", cardUi: {
     uiState: {}, openui: choices([revLabel], '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], true)])'),
@@ -872,7 +873,7 @@ try {
   assert.equal((await patchForm(revCard.id, { $target: "staging" }, revPrompt)).status, 400, "An old tab cannot save into the replacement form");
   assert.equal((await resolveCard(revCard.id, { promptId: revPrompt, reply: confirmLabel, context: { choice: "confirm" } })).status, 400, "An old tab cannot confirm the replacement form");
   assert.equal((await resolveCard(revCard.id, { promptId: revised.cardUi?.promptId, reply: confirmLabel, context: { choice: "confirm" } })).status, 200);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${revCard.id} `) && text.includes('"$target":"production"')), "The replacement form's confirmation carries its own default");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(revCard.id)} `) && text.includes('"$target":"production"')), "The replacement form's confirmation carries its own default");
   const chatRevTitle = "Confirm the chat revision", chatRevLabel = "Confirm chat revision";
   const chatRevProgram = (value: string) => `$target = "${value}"\nroot = Col([Title("Chat revision target"), SegmentedControl($target, ["staging", "production"], true)])`;
   const chatRevCard = fixture.runtime.cards.create({ mate: "firstmate", title: chatRevTitle, body: "Confirm the chat revision.", state: "held", holder: "captain", kindSource: "mate:emit", cardUi: {
@@ -927,7 +928,7 @@ try {
   assert.equal(await decisionAboveLaterReply(), true, "The revised decision keeps its marker placement after a reload");
   await page.clickText("main article button", "Open");
   await page.clickText("[role=dialog] button", chatRevLabel);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${chatRevCard.id} `) && text.includes('"$target":"production"')), "The revised inline decision is actionable in chat");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(chatRevCard.id)} `) && text.includes('"$target":"production"')), "The revised inline decision is actionable in chat");
   const activeCard = await (await fetch(`${fixture.url}/api/cards/${chatRevCard.id}/summary`)).json() as { card: Card };
   assert.equal(activeCard.card.cardUi?.promptId, chatRevised.cardUi?.promptId, "The reloaded card carries the revised prompt");
   assert(activeCard.card.cardUi?.openui?.includes('$target = "production"'), "The reloaded card carries the revised visual");
@@ -942,7 +943,7 @@ try {
   await waitUntil(() => fixture!.runtime.cards.get(buttonCard.id)?.cardUi?.uiState["$target"] === "staging", "A Reset button edit is saved");
   await page.clickText("main article button", "Use production");
   await page.clickText("main article button", buttonLabel);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${buttonCard.id} `) && text.includes('"$target":"production"')), "A button-driven form edit is delivered");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(buttonCard.id)} `) && text.includes('"$target":"production"')), "A button-driven form edit is delivered");
   const clockCard = fixture.runtime.cards.create({ mate: "firstmate", title: "Order the card clock", body: "Order the card clock.", state: "held", holder: "firstmate", cardUi: { uiState: {} } });
   let clock = fixture.runtime.cards.get(clockCard.id)!.updatedAt;
   for (let i = 0; i < 40; i++) {
@@ -1012,7 +1013,7 @@ try {
     uiState: {}, openui: longProgram,
   } });
   assert.equal((await resolveCard(longCard.id, { promptId: longCard.cardUi?.promptId, reply: confirmLabel, context: { choice: "confirm" } })).status, 200);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${longCard.id} `) && text.includes(longTail)), "The whole displayed question reaches First Mate");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(longCard.id)} `) && text.includes(longTail)), "The whole displayed question reaches First Mate");
   const uploadTitle = "Confirm the upload target", uploadLabel = "Confirm upload", uploadNote = "Keep this note while the file uploads.";
   const uploadCard = fixture.runtime.cards.create({ mate: "firstmate", title: uploadTitle, body: "Confirm the upload target.", state: "held", holder: "captain", cardUi: targetUi(uploadLabel) });
   await openDetail(uploadTitle, uploadLabel);
@@ -1037,7 +1038,7 @@ try {
   await openDetail(noteTitle, noteLabel);
   await page.fill('[aria-label="Decision reply"]', cardNote);
   await page.clickText("main article button", noteLabel);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${noteCard.id} `) && text.endsWith(cardNote)), "Card confirmation includes the decision reply");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(noteCard.id)} `) && text.endsWith(cardNote)), "Card confirmation includes the decision reply");
   const oldPrompt = newVisual.cardUi?.promptId;
   assert.equal((await patchForm(detailCard.id, { note: "already-consumed" }, oldPrompt)).status, 400);
   const staleReply = { promptId: oldPrompt, reply: "Do not forward this stale answer." };
@@ -1066,7 +1067,7 @@ try {
   }
   assert.deepEqual(fixture.runtime.cards.listEntries(todo.id).filter((entry) => entry.by === "captain").map((entry) => entry.kind), ["reply"]);
   assert.equal((await resolveCard(todo.id, { reply: todoAnswer })).status, 200);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${todo.id} `) && text.endsWith(todoAnswer) && text.includes("Read the release notes")), "First Mate receives the standalone to-do reply with its displayed checklist");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(todo.id)} `) && text.endsWith(todoAnswer) && text.includes("Read the release notes")), "First Mate receives the standalone to-do reply with its displayed checklist");
 
   const blockedOrdinary = fixture.runtime.cards.create({ mate: "firstmate", title: "Select a maintenance window", body: "Choose when to pause traffic.", state: "held", holder: "captain",
     cardUi: { uiState: {}, openui: choices(["Pause at midnight"], 'root = Col([Markdown("Choose when to pause traffic.")])') } });
@@ -1202,14 +1203,14 @@ try {
   assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith("Captain message from card ") && text.includes(stopOrigTitle)).length, 1, "The stopped decision is never replayed");
   const recoveredTitle = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === blockedOrdinary.id)?.cardReply?.title;
   assert.equal(recoveredTitle, "Select a maintenance window");
-  assert(modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${blockedOrdinary.id} (Select a maintenance window).`) && text.includes('Question shown to the captain: "Choose when to pause traffic.\\nPause at midnight"') && !text.includes("production freeze window")), "A recovered answer carries the question that was displayed, not the replacement");
-  assert(optchatVerbatimEntries(fixture.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${blockedOrdinary.id} · Select a maintenance window\nPause at midnight`)));
+  assert(modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(blockedOrdinary.id)} (Select a maintenance window).`) && text.includes('Question shown to the captain: "Choose when to pause traffic.\\nPause at midnight"') && !text.includes("production freeze window")), "A recovered answer carries the question that was displayed, not the replacement");
+  assert(optchatVerbatimEntries(fixture.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${cardLabel(blockedOrdinary.id)} · Select a maintenance window\nPause at midnight`)));
   assert.equal((await resolveCard(blockedOrdinary.id, { reply: "Pause at midnight", context: { choice: "midnight" }, promptId: blockedOrdinary.cardUi?.promptId })).status, 400);
   assert.deepEqual(fixture.runtime.cards.listEntries(blockedOrdinary.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Pause at midnight"], "Retry after chat recovery does not accept the decision twice");
-  const delivered = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${unavailable.id} `))?.text;
+  const delivered = modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(unavailable.id)} `))?.text;
   assert.match(delivered ?? "", /release-policy\.txt/u, "A decision attachment reaches First Mate after recovery");
   assert.match(delivered ?? "", /Action context: \{"choice":"choose-prod"\}/u, "The submitted action context reaches First Mate after recovery");
-  assert.match(modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${twin.id} `))?.text ?? "", /Action context: \{"choice":"choose-prod"\}/u, "The clicked identical button's action context reaches First Mate");
+  assert.match(modelRequests.find(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${cardLabel(twin.id)} `))?.text ?? "", /Action context: \{"choice":"choose-prod"\}/u, "The clicked identical button's action context reaches First Mate");
   assert.match(delivered ?? "", /Interactive state: \{"target":"production","includeBackup":true\}/u, "Effective form state merges the saved selection and the submitted patch");
 
   const visual = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Preview rollout chart", body: "Revise the chart.", cardUi: { uiState: {} } });
@@ -1282,10 +1283,10 @@ try {
       const text = typeof message?.content === "string" ? message.content : message?.content.map((block) => block.type === "text" ? block.text : "").join("");
       inputs.push({ requestId: submission.requestId, text, status: submission.status });
     }
-    assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${providerCard.id} (`)).map(({ status }) => status), ["unanswered", "done"], "Only the rejected input and one successful recovery are admitted");
-    assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${uncertainCard.id} (`)).map(({ requestId, status }) => ({ requestId, status })), [{ requestId: uncertainInputId, status: "unanswered" }], "A decision with durable tool work is never submitted again");
+    assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${cardLabel(providerCard.id)} (`)).map(({ status }) => status), ["unanswered", "done"], "Only the rejected input and one successful recovery are admitted");
+    assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${cardLabel(uncertainCard.id)} (`)).map(({ requestId, status }) => ({ requestId, status })), [{ requestId: uncertainInputId, status: "unanswered" }], "A decision with durable tool work is never submitted again");
     for (const { cardId, id } of [{ cardId: exportCard.id, id: exportBubble.id }, ...recoveredAnswers, { cardId: retentionCard.id, id: `captain-${retentionDecision.id}` }]) {
-      assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${cardId} (`)).map(({ requestId }) => requestId), [id], "Exactly one durable First Mate input carries the accepted decision across restarts");
+      assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${cardLabel(cardId)} (`)).map(({ requestId }) => requestId), [id], "Exactly one durable First Mate input carries the accepted decision across restarts");
     }
   } finally { await storage.close(BACKGROUND_CONTEXT); }
   const afterFollowUp = await (await fetch(`${fixture.url}/api/chats/firstmate?limit=0`)).json() as { messages: ChatMessage[] };
@@ -1295,7 +1296,7 @@ try {
   const strandedCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend again", body: "Tighten the legend.", cardUi: { uiState: {} } });
   const strandedText = "Tighten the legend once more", strandedClient = "0123456789abcdef0123456789abcdee";
   const strandedReplies = (cardId: string) => fixture!.runtime.cards.listEntries(cardId).filter((e) => e.by === "captain" && e.kind === "reply");
-  const reachedFirstMate = (cardId: string, text: string) => modelRequests.some((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardId} `) && r.text.includes(text));
+  const reachedFirstMate = (cardId: string, text: string) => modelRequests.some((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardLabel(cardId)} `) && r.text.includes(text));
   mkdirSync(chatTempPath);
   try {
     for (let attempt = 0; attempt < 2; attempt++) assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText, clientId: strandedClient })).status, 200, "Feedback is accepted once its record is committed");
@@ -1315,7 +1316,7 @@ try {
   } finally { rmdirSync(chatTempPath); }
   assert.equal((await resolveCard(orderSecond.id, { reply: orderDecision })).status, 200);
   await waitUntil(() => reachedFirstMate(orderFirst.id, orderFeedback) && reachedFirstMate(orderSecond.id, orderDecision), "Both card replies reach First Mate");
-  const orderIndex = (cardId: string) => modelRequests.findIndex((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardId} `));
+  const orderIndex = (cardId: string) => modelRequests.findIndex((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardLabel(cardId)} `));
   assert(orderIndex(orderFirst.id) < orderIndex(orderSecond.id), "Older committed feedback reaches First Mate before a newer decision");
 
   const renameCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Original legend title", body: "Tighten the legend.", cardUi: { uiState: {} } });
@@ -1326,7 +1327,7 @@ try {
   } finally { rmdirSync(chatTempPath); }
   fixture.runtime.cards.updateCard(renameCard.id, { title: "Replacement legend title" });
   await waitUntil(() => reachedFirstMate(renameCard.id, renameText), "Delayed feedback reaches First Mate");
-  assert(modelRequests.find((r) => r.firstMate && r.text.startsWith(`Captain message from card ${renameCard.id} `))!.text.startsWith(`Captain message from card ${renameCard.id} (Original legend title)`), "Delayed feedback keeps the title the captain saw");
+  assert(modelRequests.find((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardLabel(renameCard.id)} `))!.text.startsWith(`Captain message from card ${cardLabel(renameCard.id)} (Original legend title)`), "Delayed feedback keeps the title the captain saw");
 
   const backlogCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Backlog legend", body: "Tighten the legend.", cardUi: { uiState: {} } });
   const mateHeldCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Mate held legend", body: "Waiting on First Mate." });
@@ -1357,7 +1358,7 @@ try {
   await waitUntil(() => reachedFirstMate(solo.id, soloText), "The accepted reply reaches First Mate once chat is writable");
   assert.equal(strandedReplies(solo.id).length, 1);
   await Bun.sleep(300);
-  assert.equal(modelRequests.filter((r) => r.firstMate && r.text.startsWith(`Captain message from card ${solo.id} `)).length, 1, "The retried reply is delivered once");
+  assert.equal(modelRequests.filter((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardLabel(solo.id)} `)).length, 1, "The retried reply is delivered once");
 
   const transition = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Transition legend", body: "Waiting on First Mate." });
   const transitionClient = "0123456789abcdef0123456789abcddd";
@@ -1375,7 +1376,7 @@ try {
     const legacy = await fetch(`${fixture.url}/api/cards/${scrubCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: `The token is ${scrubValue}` }) });
     assert.equal(legacy.status, 200);
   } finally { rmdirSync(chatTempPath); }
-  await waitUntil(() => modelRequests.some((r) => r.firstMate && r.text.startsWith(`Captain message from card ${scrubCard.id} `)), "The recovered reply reaches First Mate");
+  await waitUntil(() => modelRequests.some((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardLabel(scrubCard.id)} `)), "The recovered reply reaches First Mate");
   assert(!modelRequests.some((r) => r.text.includes(scrubValue)), "A recovered ordinary reply never sends a known secret to the model");
   assert(!readFileSync(chatFile, "utf8").includes(scrubValue), "A recovered ordinary reply never writes a known secret to the chat log");
 
@@ -1389,7 +1390,7 @@ try {
   await fixture.close();
   fixture = await start();
   await waitUntil(() => reachedFirstMate(restartCard.id, restartText), "Committed feedback is replayed after a restart");
-  const replayed = modelRequests.find((r) => r.firstMate && r.text.startsWith(`Captain message from card ${restartCard.id} `))!.text;
+  const replayed = modelRequests.find((r) => r.firstMate && r.text.startsWith(`Captain message from card ${cardLabel(restartCard.id)} `))!.text;
   assert.match(replayed, /Action context: \{"choice":"tighten"\}/u, "Replayed feedback keeps its action context");
   assert.match(replayed, /Interactive state: \{"legend":"large"\}/u, "Replayed feedback keeps its form snapshot");
   assert.equal(strandedReplies(restartCard.id).length, 1);

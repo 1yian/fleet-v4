@@ -1,3 +1,4 @@
+import { cardLabel } from "../src/board/cardIds.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -124,10 +125,10 @@ try {
     await waitForRollouts(3);
     const rolloutWakes = () => cards.listRecentWakes().reverse().filter((w) => w.notes.some((n) => n.includes("Pending rollout")));
     const [initial, retry, last] = rolloutWakes();
-    const ids = (notes: readonly string[]) => notes.flatMap((n) => n.match(/c-\d+/gu) ?? []);
-    assert.deepEqual(ids(initial!.notes), [untouched, touched, moved, snoozed, later]);
-    assert.deepEqual(ids(retry!.notes), [untouched, later]);
-    assert.deepEqual(ids(last!.notes), [untouched]);
+    const ids = (notes: readonly string[]) => notes.flatMap((n) => n.match(/#\d+/gu) ?? []);
+    assert.deepEqual(ids(initial!.notes), [untouched, touched, moved, snoozed, later].map(cardLabel));
+    assert.deepEqual(ids(retry!.notes), [untouched, later].map(cardLabel));
+    assert.deepEqual(ids(last!.notes), [untouched].map(cardLabel));
     assert(retry!.deliveredAt - initial!.deliveredAt >= 250 && last!.deliveredAt - retry!.deliveredAt >= 1000, "Second retry backs off beyond the usual 250ms wake gap");
 
     for (const [viewport, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]] as const) {

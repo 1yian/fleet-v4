@@ -1,3 +1,4 @@
+import { cardLabel } from "./cardIds.ts";
 import { z } from "zod";
 
 export interface LiveBusEvent { readonly type: string; readonly seq: number; readonly ts: number; readonly data: Record<string, unknown>; }
@@ -108,7 +109,7 @@ export function readReport(entry: Entry): RecordedReport | undefined { if (entry
 export function latestWorkerReport(entries: readonly Entry[], epoch: number) { for (let i = entries.length - 1; i >= 0; i--) { const entry = entries[i]!, report = readReport(entry); if (report?.epoch === epoch) return { entry, report }; } return undefined; }
 const compact = (text: string, limit: number) => { const line = text.replaceAll(/\s+/gu, " ").trim(); return line.length > limit ? `${line.slice(0, limit - 1)}…` : line; };
 export const formatReportLine = (cardId: string, summary: string, r: RecordedReport) =>
-  `[fleet] ${cardId} ${r.status}: ${compact(summary, 240)}${r.commit ? ` (${r.commit.slice(0, 12)})` : ""}${r.pr ? ` (${compact(r.pr, 180)})` : ""} (card now ${r.stateAfter})${r.needs ? ` (needs ${compact(r.needs, 160)})` : ""}${r.replyTo ? ` (replies ${compact(r.replyTo, 80)})` : ""}`;
+  `[fleet] ${cardLabel(cardId)} ${r.status}: ${compact(summary, 240)}${r.commit ? ` (${r.commit.slice(0, 12)})` : ""}${r.pr ? ` (${compact(r.pr, 180)})` : ""} (card now ${r.stateAfter})${r.needs ? ` (needs ${compact(r.needs, 160)})` : ""}${r.replyTo ? ` (replies ${compact(r.replyTo, 80)})` : ""}`;
 export const reportAdvice = (status: ReportStatus, state: CardState) =>
   state === "running"
     ? (status === "in-review" ? "Card marked in-review; continue validation and finish with ready-to-merge, merged, or done." : "Keep working; end the turn with a report.")
@@ -117,5 +118,3 @@ export const reportAdvice = (status: ReportStatus, state: CardState) =>
       : status === "ready-to-merge"
         ? "Marked ready to merge and handed to your mate for merge approval. Stop work until resumed or closed."
         : "Handed back to your mate. Stop work until resumed.";
-
-export const referencedCards = (text: string) => [...new Set(text.match(/(?<![\w-])c-\d+(?:-[a-z0-9]+)?(?![\w-])/giu)?.map((id) => id.toLowerCase()))];

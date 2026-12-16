@@ -1,3 +1,4 @@
+import { cardKey, cardLabel, displayCardRefs } from "../board/cardIds.ts";
 import { useContext, createContext, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { library, additionalRules, examples } from "@openuidev/intelligent-ui-library";
@@ -13,6 +14,12 @@ export const FleetOpenUiHost = createContext<{
   saveSecret?: (scope: string, name: string, value: string) => Promise<unknown>;
   secretLink?: (scope: string, name: string) => string | undefined;
 }>({});
+
+const Markdown = library.components.Markdown!;
+const FleetMarkdown: typeof Markdown = {
+  ...Markdown,
+  component: (input) => <Markdown.component {...input} props={{ ...input.props, text: displayCardRefs(String(input.props.text ?? "")) }} />,
+};
 
 const Image = library.components.Image!;
 const attachmentImagePath = /^\/api\/attachments\/[\w-]+(?:\/[\w-][\w.-]*)?$/u;
@@ -63,8 +70,8 @@ const Diff = defineComponent({
 });
 
 const CardEmbed = defineComponent({
-  name: "CardEmbed", description: "Embed a live Fleet card by its tracked card ID.", props: z.object({ id: z.string() }),
-  component: ({ props }) => useContext(FleetOpenUiHost).card?.(props.id) ?? null,
+  name: "CardEmbed", description: 'Embed a live Fleet card by ID, e.g. CardEmbed("#42").', props: z.object({ id: z.union([z.string(), z.number().int()]) }),
+  component: ({ props }) => useContext(FleetOpenUiHost).card?.(cardKey(props.id)) ?? null,
 });
 
 const secretProps = () => z.object({ scope: z.string(), name: z.string(), label: z.string().optional() });
@@ -99,7 +106,7 @@ const SecretLink = defineComponent({
 });
 
 export const fleetOpenUiLibrary = library.extend({
-  components: { add: [Video, Diff, CardEmbed, SecretInput, SecretLink], override: [FleetImage] },
+  components: { add: [Video, Diff, CardEmbed, SecretInput, SecretLink], override: [FleetImage, FleetMarkdown] },
   actions: { add: actions },
 });
 
@@ -187,7 +194,7 @@ const uiText = (code: string, state: Record<string, unknown>, plan: boolean): st
       value.forEach(collect);
     } else if (value && typeof value === "object" && (value as ElementNode).type === "element") {
       const { props, typeName } = value as ElementNode;
-      if (typeName === "CardEmbed") { parts.push(String(props.id)); return; }
+      if (typeName === "CardEmbed") { parts.push(cardLabel(cardKey(String(props.id)))); return; }
       if (plan && typeName === "Table") {
         const cellText = (cell: unknown) => { const start = parts.length; collect(cell); return parts.splice(start).join(" "); };
         for (const row of [props.columns, ...(Array.isArray(props.rows) ? props.rows : [])]) {
@@ -212,7 +219,7 @@ export const generateFleetOpenUiPrompt = () => generateSystemPrompt({
   library: fleetOpenUiLibrary.toSpec(),
   promptOptions: {
     bindings: true,
-    additionalRules: [...additionalRules, 'For a plain reply, use root = Col([Markdown("...")]). Use CardEmbed(id) to place a live Fleet card within an answer.'],
+    additionalRules: [...additionalRules, 'For a plain reply, use root = Col([Markdown("...")]). Use CardEmbed("#42") to place a live Fleet card within an answer.'],
     examples: [`Example 1: A guest stepper that rescales a shopping list, with a checklist and a copy button:\n\n${exampleShoppingList}`, ...examples.slice(1)],
   },
 });

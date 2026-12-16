@@ -188,8 +188,8 @@ try {
           fits: true,
           wrapped: true,
           aligned: true,
-          multi: [csv, json],
-          cross: [root],
+          multi: ["#177", "#178"],
+          cross: ["#242"],
         },
         single: {
           offsets: [0, 0],
