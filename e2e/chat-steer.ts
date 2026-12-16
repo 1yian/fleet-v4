@@ -270,14 +270,14 @@ try {
         for (const btn of document.querySelectorAll('main button[aria-expanded="false"]:not([aria-label="Fleet command details"])')) btn.click();
       })()`);
       await page!.waitForText(opts.gate2);
-      await page!.waitForText(opts.postToolMarker);
+      assert.equal(await page!.eval(`document.querySelector('main').innerText.includes(${JSON.stringify(opts.postToolMarker)})`), false, `${opts.prefix} (${stage}): the answered segment no longer exposes its tools`);
       await Bun.sleep(350);
       const order = await page!.eval<{
         promptTop: number;
         preChipTop: number;
         preToolTop: number;
         steerTop: number;
-        postToolTop: number;
+        replyHasDrawer: boolean;
         replyTop: number;
         hasSteeringLabel: boolean;
       }>(`(() => {
@@ -285,14 +285,13 @@ try {
         const preChip = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === 'Checked models').at(-1);
         const preTool = [...document.querySelectorAll('main span')].filter(el => el.textContent?.includes(${JSON.stringify(opts.gate2)})).at(-1);
         const steer = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.steerPrompt)}));
-        const postTool = [...document.querySelectorAll('main span')].filter(el => el.textContent?.includes(${JSON.stringify(opts.postToolMarker)})).at(-1);
         const reply = [...document.querySelectorAll('main [data-fleet-openui]')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.finalReply)}));
         return {
           promptTop: prompt.getBoundingClientRect().top,
           preChipTop: preChip.getBoundingClientRect().top,
           preToolTop: preTool.getBoundingClientRect().top,
           steerTop: steer.getBoundingClientRect().top,
-          postToolTop: postTool.getBoundingClientRect().top,
+          replyHasDrawer: !!reply.closest('[data-transcript-row]').querySelector('[data-activity-drawer]'),
           replyTop: reply.getBoundingClientRect().top,
           hasSteeringLabel: document.querySelector('main').innerText.includes('Steering · delivered at next step'),
         };
@@ -301,8 +300,8 @@ try {
       assert(order.promptTop < order.preToolTop, `${opts.prefix} (${stage}): prompt < preTool`);
       assert(order.preToolTop < order.steerTop, `${opts.prefix} (${stage}): preTool (${order.preToolTop}) must be before steer (${order.steerTop})`);
       assert(order.preChipTop < order.steerTop, `${opts.prefix} (${stage}): preChip (${order.preChipTop}) must be before steer (${order.steerTop})`);
-      assert(order.steerTop < order.postToolTop, `${opts.prefix} (${stage}): steer (${order.steerTop}) must be before postTool (${order.postToolTop})`);
-      assert(order.postToolTop < order.replyTop, `${opts.prefix} (${stage}): postTool (${order.postToolTop}) must be before final reply (${order.replyTop})`);
+      assert(order.steerTop < order.replyTop, `${opts.prefix} (${stage}): steer must be before final reply`);
+      assert.equal(order.replyHasDrawer, false, `${opts.prefix} (${stage}): no Thinking drawer on the final reply`);
     };
 
     await verifyFinalOrder("delivered");

@@ -261,7 +261,9 @@ try {
   await page.locator('[data-activity-drawer="live"] > button[aria-expanded="true"]').filter({ hasText: /· [1-9]/u }).waitFor();
   assert((await seconds()) >= lateElapsed, "the late handoff keeps the optimistic Thinking timer");
   lateToolRelease.resolve();
-  await page.getByText(afterBusyAnswer, { exact: true }).waitFor();
+  const lateReply = page.locator("[data-transcript-row]").filter({ has: page.getByText(afterBusyAnswer, { exact: true }) });
+  await lateReply.getByRole("button", { name: "Copy response" }).waitFor();
+  assert.equal(await lateReply.locator("[data-activity-drawer]").count(), 0, "an open live trace disappears when its answer settles");
   secondPost.release();
   await page.getByText(idleSecondAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });
@@ -316,7 +318,7 @@ try {
   await thinking.waitFor({ state: "hidden" });
   const ownedDrawer = page.locator('[data-activity-drawer="history"]').filter({ hasText: /^Thinking · 1 step\d/u });
   await ownedDrawer.waitFor();
-  assert.equal(await ownedDrawer.locator(":scope > button").getAttribute("aria-expanded"), "true", "the send's own tool trace stays open after the turn settles, even with a wake grouped beside it");
+  assert.equal(await ownedDrawer.locator(":scope > button").getAttribute("aria-expanded"), "true", "the unanswered pre-steer segment keeps its open tool trace, even with a wake grouped beside it");
   const quietWake = { id: "quiet-wake", mateId: "firstmate", role: "system" as const, text: "- Quiet housekeeping after the held turn", ts: Date.now() + 5, fleetWake: { status: "delivered" as const } };
   const afterWake = { id: "after-wake", mateId: "firstmate", role: "user" as const, text: "Message after the quiet wake", ts: quietWake.ts + 1 };
   for (const message of [quietWake, afterWake]) {

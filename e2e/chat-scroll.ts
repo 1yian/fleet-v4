@@ -32,7 +32,7 @@ const ts = Date.now() + 100;
 runtime.getChatHistory(mate).push(
   ...Array.from({ length: 16 }, (_, i) => ({ id: `archive-${i}`, mateId: mate, role: "assistant" as const, text: `Archived release note ${i + 1}`, ts: ts - 2000 + i })),
   ...Array.from({ length: 22 }, (_, i) => ({ id: `note-${i}`, mateId: mate, role: "assistant" as const, text: `Release note ${i + 1}${i === 3 ? "\n\n![Reading diagram](/reading-diagram.svg)" : ""}`, ts: ts - 1000 + i })),
-  { id: "decision", mateId: mate, role: "assistant", text: `root = Col([Markdown("Please review this decision."), CardEmbed("${card.id}"), CardEmbed("${floating.id}"), Markdown("I will wait for your approval.")])`, ts },
+  { id: "decision", mateId: mate, role: "assistant", thinking: "Preparing release decisions.", text: `root = Col([Markdown("Please review this decision."), CardEmbed("${card.id}"), CardEmbed("${floating.id}"), Markdown("I will wait for your approval.")])`, ts },
   ...Array.from({ length: 9 }, (_, i) => ({ id: `wake-${i}`, mateId: mate, role: "system" as const, text: `Fleet update ${i + 1}`, ts: ts + i + 1, fleetWake: { status: i === 8 ? "delivered" as const : "pending" as const } })),
 );
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: resolve("web/dist") });
@@ -68,7 +68,7 @@ try {
         await table.getByRole("cell", { name: "Release checkpoint 32", exact: true }).waitFor();
         const wakes = page.locator("[data-activity-drawer] > button");
         await wakes.getByText("Thinking", { exact: true }).waitFor();
-        assert.equal(await wakes.count(), 1);
+        assert.equal(await wakes.count(), 1, "Only the standalone wakes show Thinking, not the answered decision prompt");
         const jump = page.getByRole("button", { name: "Jump to latest" });
         const scroller = page.locator(selector);
         await page.evaluate((frame) => {
@@ -401,11 +401,12 @@ try {
           if (textarea.style.getPropertyPriority("height") === "important") textarea.style.removeProperty("height");
         }, (await composer.elementHandle())!);
         await atBoundary();
-        const settled = { id: "settled-scroll", mateId: mate, role: "assistant" as const, text: "Settled reply after the larger live stream.", ts: ts + 12 };
+        const settled = { id: "settled-scroll", mateId: mate, role: "assistant" as const, text: "Settled reply after the larger live stream.", thinking: "Reviewing the release.", ts: ts + 12 };
         runtime.bus.publish("chat.message", { message: settled });
         runtime.bus.publish("chat.stream", { stream: { mateId: mate, busy: false, partialText: "", partialThinking: "", activeTools: [] } });
         await page.getByText(settled.text, { exact: true }).waitFor();
         await page.getByText("Live release update 40").waitFor({ state: "detached" });
+        assert.equal(await wakes.count(), 0, `${label}: the settled answer replaces the live drawer and its grouped wakes`);
         await atBoundary();
         if (shots) await page.screenshot({ path: join(shots, `${label}-settled.png`) });
         stream(largeReply);
