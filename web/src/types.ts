@@ -1,5 +1,5 @@
 export type {
-  VisualAnnotation, Card, CardState, CardUiPayload, Entry as EntryRecord, FleetPulse, InboxRowIcon, Initiative, LiveBusEvent, StructuredAction,
+  VisualAnnotation, Card, CardState, CardUiPayload, Entry as EntryRecord, FleetPulse, InboxRowIcon, Initiative, LiveBusEvent,
 } from "../../src/board/types.ts";
 export type { FleetConfig, HostConfig, RepoConfig, SourceConfig } from "../../src/config/schema.ts";
 export type { DecisionStats } from "../../src/decisions/decide.ts";

@@ -47,7 +47,7 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 - Routine/background wakes (`merged`, `worker.no_progress`, etc.) are screened by Jev with the mate's full live OptChat view, recent verbatim messages, and open cards (`wake` | `ignore` | `unclear`, failing open to `wake`).
 - A periodic stale-held-card sweep asks Jev whether a held card was dropped or is intentionally waiting, resurfacing dropped balls automatically.
 
-### 6. Structured Action Chips & Web UI
-- Fleet AXI commands emit typed `StructuredAction` metadata directly onto the active `ChatToolTrace.actions` - no shell-command scraping.
+### 6. Web UI
+- In chat activity and worker traces, Fleet CLI commands run directly in Bash appear as ordinary tool steps, not action badges. Expand a step to see the command and captured output. Worker traces show the `codemode` script step without listing its nested calls separately.
 - Mate chats show live activity until the answer arrives. Standalone background activity and worker traces remain inspectable in collapsed **Thinking · N steps** rows. **Annotate** and **Expand** belong to cards, not inline chat replies.
 - Real-time SSE updates, paginated chat with inline and timestamp-ordered captain decisions, live worker traces, multi-machine SSH management, write-only secrets, memory/dreaming controls, and model routing/account management.
