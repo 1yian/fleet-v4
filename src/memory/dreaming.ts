@@ -7,7 +7,7 @@ import type { DecisionLayer } from "../decisions/decide.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 
-export const PROACTIVE_INTERVAL_MS = 3 * 60 * 60_000, NIGHTLY_DREAM_HOUR = 3, DREAM_EVERY_N_TURNS = 8, DREAM_EVERY_N_CARDS = 5;
+export const PROACTIVE_INTERVAL_MS = 60 * 60_000, NIGHTLY_DREAM_HOUR = 3, DREAM_EVERY_N_TURNS = 8, DREAM_EVERY_N_CARDS = 5;
 const promptPath = (file: string) => resolve(import.meta.dirname, "../../prompts", file);
 const localDateKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
