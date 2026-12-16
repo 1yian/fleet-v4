@@ -924,11 +924,9 @@ export class FleetRuntime {
     const failedRuns = new Map<SubmissionId, SubmissionId>();
     this.activeTurnTools.set(convKey, liveTools);
     const watch = await conv.watch(BACKGROUND_CONTEXT);
-    const isWakeRun = (view: typeof watch.value) => {
-      const first = (view.docs["pi.live"] as LiveState | undefined)?.run?.first;
-      return first !== undefined && view.entries.find((x) => x.id === first)?.kind === "fleet.wake";
-    };
-    let resumedWake = !wake && isWakeRun(watch.value);
+    const resumedRunFirst = wake ? undefined : (watch.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
+    const resumedRunEntry = resumedRunFirst === undefined ? undefined : watch.value.entries.find((x) => x.id === resumedRunFirst) ?? await conv.commit((tx) => tx.entry(resumedRunFirst), BACKGROUND_CONTEXT);
+    let resumedWake = resumedRunEntry?.kind === "fleet.wake";
     if (resumedWake) inbox.hiddenWake = true;
     if (!inbox.hiddenWake) this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     let stream = new ChatTurnStream(watch.value, this.scrubParts), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.asOpenUi);
@@ -955,7 +953,7 @@ export class FleetRuntime {
           }
           const runFirst = live?.run?.first;
           let switchedSegment = false;
-          if (resumedWake && runFirst !== undefined && !isWakeRun(c.value)) {
+          if (resumedWake && runFirst !== undefined && runFirst !== resumedRunFirst) {
             resumedWake = false; inbox.hiddenWake = false;
             this.deliverChatMessage(mateId, requestId);
             this.ownLiveInput(mateId, requestId);

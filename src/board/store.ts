@@ -183,7 +183,12 @@ export class CardStore {
         batchId = existing.batch;
         rows = this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND m.batch = ? ORDER BY m.seq`).all(mate, batchId) as WakeRow[];
       } else {
-        const queued = this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND m.batch IS NULL AND m.retry_at <= ? ORDER BY m.seq LIMIT ?`).all(mate, Date.now(), maxItems) as WakeRow[];
+        const eligible = `${WAKE_SELECT} WHERE m.mate = ? AND m.batch IS NULL AND m.retry_at <= ?`, now = Date.now();
+        let queued = this.db.query(`${eligible} ORDER BY m.seq LIMIT ?`).all(mate, now, maxItems) as WakeRow[];
+        if (queued.length && queued.every((r) => r.quiet === 1)) {
+          const trigger = this.db.query(`${eligible} AND m.quiet = 0 ORDER BY m.seq LIMIT 1`).get(mate, now) as WakeRow | null;
+          if (trigger) queued = [...queued.slice(0, maxItems - 1), trigger];
+        }
         const stale: number[] = [], keep: WakeRow[] = [];
         for (const r of queued) { if (this.prepareWake(mate, r)) keep.push(r); else stale.push(r.seq); }
         if (stale.length) this.db.query(`DELETE FROM mate_inbox WHERE seq IN (${stale.map(() => "?").join(",")})`).run(...stale);

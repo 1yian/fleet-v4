@@ -10,17 +10,27 @@ import { startFleetHttpServer } from "../src/server/http.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 const question = "How is the rollout going?", correction = "Focus on iOS", progress = "Checking the rollout now.", answer = "The iOS rollout is complete.";
+const LONG_WAKE_ROUNDS = 40;
 const curl = (url: string) => fauxToolCall("bash", { command: `curl -fsS ${url}` });
 
 if (process.argv[2] === "--server") {
-  const [home, port, wakeGate, visibleGate, resumed] = process.argv.slice(3) as [string, string, string, string, string];
+  const [home, port, wakeGate, visibleGate, tickUrl, resumed] = process.argv.slice(3) as [string, string, string, string, string, string];
   new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], dreamEveryNTurns: 0, pollIntervalMs: 25, wakeCoalesceMs: 10, minWakeGapMs: 250,
     beforeStart: (instance) => installFauxE2eProviders(instance.router.models, {
-      scenario(text, round) {
-        if (text.startsWith("Fleet inbox") && text.includes("Review release checks")) return round < (resumed ? 2 : 1) ? fauxAssistantMessage([curl(wakeGate)], { stopReason: "toolUse" }) : fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" });
-        if (text === correction) return round === 0 ? fauxAssistantMessage([fauxText(progress), curl(visibleGate)], { stopReason: "toolUse" }) : fauxAssistantMessage(answer);
+      scenario(text, round, { messages }) {
+        if (text.startsWith("Fleet inbox") && text.includes("Review release checks")) {
+          if (round < LONG_WAKE_ROUNDS) return fauxAssistantMessage([curl(tickUrl)], { stopReason: "toolUse" });
+          return round < LONG_WAKE_ROUNDS + (resumed ? 2 : 1) ? fauxAssistantMessage([curl(wakeGate)], { stopReason: "toolUse" }) : fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" });
+        }
+        if (text === correction) {
+          if (round === 0) return fauxAssistantMessage([fauxText(progress), curl(visibleGate)], { stopReason: "toolUse" });
+          const users = messages.flatMap((m) => m.role !== "user" ? [] : [typeof m.content === "string" ? m.content : m.content.flatMap((b) => b.type === "text" ? [b.text] : []).join("\n")]);
+          const followUp = users.slice(users.findLastIndex((t) => t.startsWith("Fleet inbox")) + 1).join("\n");
+          const asked = followUp.indexOf(question);
+          return fauxAssistantMessage(asked >= 0 && followUp.indexOf(correction) > asked ? answer : "Captain inputs did not arrive in order after the wake.");
+        }
       },
     }),
   });
@@ -32,7 +42,8 @@ if (process.argv[2] === "--server") {
   type Signal = ReturnType<typeof Promise.withResolvers<void>>;
   const gates = new Map<string, { entered: Signal; release: Signal }>();
   const gateServer = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 45, async fetch(req) {
-    const gate = gates.get(new URL(req.url).pathname.slice(1));
+    const name = new URL(req.url).pathname.slice(1), gate = gates.get(name);
+    if (name === "tick") return new Response("tick");
     if (!gate) return new Response(null, { status: 404 });
     gate.entered.resolve();
     await gate.release.promise;
@@ -47,7 +58,7 @@ if (process.argv[2] === "--server") {
     };
     return { wait, release: release.resolve, url: `${gateServer.url.href}${name}` };
   };
-  const spawn = (port: number, wakeGate: string, visibleGate: string, resumed: boolean) => Bun.spawn([process.execPath, import.meta.path, "--server", home, String(port), wakeGate, visibleGate, resumed ? "1" : ""], { stdout: "pipe", stderr: "inherit" });
+  const spawn = (port: number, wakeGate: string, visibleGate: string, resumed: boolean) => Bun.spawn([process.execPath, import.meta.path, "--server", home, String(port), wakeGate, visibleGate, `${gateServer.url.href}tick`, resumed ? "1" : ""], { stdout: "pipe", stderr: "inherit" });
   const wake = gate("wake"), restartedWake = gate("wake-restarted"), visible = gate("visible");
   let fleet = spawn(0, wake.url, visible.url, false);
   const listening = async () => {
@@ -98,7 +109,7 @@ if (process.argv[2] === "--server") {
     visible.release();
     await until(async () => { const { messages, stream } = await read(); return !stream.busy && messages.some((m) => m.role === "assistant" && m.text.includes(answer)); }, "the captain reply");
     const { messages } = await read();
-    assert(!messages.filter((m) => !m.fleetWake).some((m) => JSON.stringify(m).includes(restartedWake.url) || JSON.stringify(m).includes(wake.url)), "No wake activity leaks into visible chat");
+    assert(!messages.filter((m) => !m.fleetWake).some((m) => [restartedWake.url, wake.url, `${gateServer.url.href}tick`].some((url) => JSON.stringify(m).includes(url))), "No wake activity leaks into visible chat");
     assert.deepEqual(messages.filter((m) => m.role === "user" && !m.fleetWake).map((m) => m.text), [question, correction]);
     console.log("PASS: A captain message queued before a restart stays isolated from the resumed wake and follows up after it.");
   } finally {
