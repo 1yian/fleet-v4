@@ -288,7 +288,10 @@ export class FleetRuntime {
   }
 
   private browserService?: BrowserService;
-  get browser() { return this.browserService ??= new BrowserService(this); }
+  get browser() {
+    if (this.stopped) throw Error("Fleet stopped");
+    return this.browserService ??= new BrowserService(this);
+  }
   isFirstMateToken(token: string) {
     const principal = this.axiTokens.get(token);
     return principal?.role === "mate" && principal.mateId === "firstmate";
@@ -316,7 +319,7 @@ export class FleetRuntime {
     }
     return {
       cwd: fallbackCwd ?? homedir(),
-      env: { ...baseEnv, ...(m?.role === "mate" && m.mateId === "firstmate" ? this.browser.env : {}), PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken },
+      env: { ...baseEnv, ...(!this.stopped && m?.role === "mate" && m.mateId === "firstmate" ? this.browser.env : {}), PATH: `${roleShimsDir(this.configStore.shimsDir, m?.role === "dreamer" ? "dreamer" : "mate")}:${process.env["PATH"] ?? ""}`, FLEET_HOME: this.configStore.fleetHome, FLEET_API_URL: this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken || this.operatorToken },
     };
   }
 

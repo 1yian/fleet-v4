@@ -23,7 +23,8 @@ fi
 if ! systemctl --user is-active --quiet "$unit"; then
   if probe; then echo 'Chrome port is already occupied' >&2; exit 1; fi
   mkdir -p -m 700 "$profile"
-  systemd-run --user --quiet --collect --unit="$unit" xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' google-chrome --user-data-dir="$profile" --remote-debugging-address=127.0.0.1 --remote-debugging-port=${port} --no-first-run --no-default-browser-check --disable-session-crashed-bubble --window-size=1440,900 --window-position=0,0 --restore-last-session about:blank
+  if [ -d "$profile/Default" ]; then set -- --restore-last-session; else set -- about:blank; fi
+  systemd-run --user --quiet --collect --unit="$unit" xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' google-chrome --user-data-dir="$profile" --remote-debugging-address=127.0.0.1 --remote-debugging-port=${port} --no-first-run --no-default-browser-check --disable-session-crashed-bubble --window-size=1440,900 --window-position=0,0 "$@"
 fi
 curl --noproxy '*' -fs --max-time 2 --retry 8 --retry-delay 1 --retry-connrefused http://127.0.0.1:${port}/json/version >/dev/null
 printf ready

@@ -51,5 +51,6 @@ export function startProxy(ensure: () => Promise<string>, locked: () => boolean,
       close(client) { client.data.upstream.close(); },
     },
   });
+  server.unref();
   return { env: { BU_CDP_URL: `http://127.0.0.1:${server.port}`, BU_NAME: `fleet-${server.port}` }, stop: () => server.stop(true) };
 }

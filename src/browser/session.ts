@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ChromeConnection, type CdpEvent } from "./cdp.ts";
+import { ChromeConnection, type CdpEvent, type TargetInfo } from "./cdp.ts";
 import { ChromeHost } from "./host.ts";
 import { startProxy } from "./proxy.ts";
 
@@ -37,7 +37,9 @@ export class BrowserSession {
   private connection?: ChromeConnection;
   private connecting?: Promise<ChromeConnection>;
   private retry?: ReturnType<typeof setTimeout>;
-  private session?: { id: string; tab: string };
+  private refresh?: ReturnType<typeof setInterval>;
+  private session?: { id: string; tab: string; streaming: boolean };
+  private lastTab?: string;
   private frame?: BrowserFrame;
   private casting = Promise.resolve();
   private stopped = false;
@@ -93,24 +95,34 @@ export class BrowserSession {
     this.casting = this.casting.then(async () => {
       const cdp = this.connection;
       if (!cdp || this.state.status !== "ready") return;
-      const tab = this.viewers.size ? this.state.activeTabId : undefined;
-      if (tab === this.session?.tab) return;
-      if (this.session) {
+      const stream = this.viewers.size > 0;
+      const tab = stream || this.state.controller === "captain" ? this.state.activeTabId : undefined;
+      if (this.session && tab !== this.session.tab) {
         const sessionId = this.session.id;
         this.session = this.frame = undefined;
         await cdp.send("Target.detachFromTarget", { sessionId }).catch(() => {});
       }
       if (!tab) return;
-      await cdp.send("Target.activateTarget", { targetId: tab });
-      const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId: tab, flatten: true });
-      if (cdp !== this.connection) return;
-      this.session = { id: sessionId, tab };
-      if (this.state.mobile) await this.viewport(cdp, sessionId, true);
-      await cdp.send("Page.startScreencast", { format: "jpeg", quality: 82 }, sessionId);
+      if (!this.session) {
+        await cdp.send("Target.activateTarget", { targetId: tab });
+        const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId: tab, flatten: true });
+        if (cdp !== this.connection) return;
+        this.session = { id: sessionId, tab, streaming: false };
+        if (this.state.mobile) await this.viewport(cdp, sessionId, true);
+      }
+      if (cdp !== this.connection || stream === this.session.streaming) return;
+      this.session.streaming = stream;
+      if (stream) await cdp.send("Page.startScreencast", { format: "jpeg", quality: 82 }, this.session.id);
+      else {
+        this.frame = undefined;
+        await cdp.send("Page.stopScreencast", {}, this.session.id);
+      }
     }).catch((err) => { if (this.state.status === "ready") this.disconnect(err); });
   }
 
   private disconnect(error?: unknown) {
+    clearInterval(this.refresh);
+    this.lastTab = this.state.activeTabId ?? this.lastTab;
     this.connection?.close();
     this.connection = this.frame = this.session = undefined;
     this.host.close();
@@ -139,8 +151,14 @@ export class BrowserSession {
     this.connection = cdp;
     await cdp.open();
     await cdp.send("Target.setDiscoverTargets", { discover: true });
+    this.refresh = setInterval(() => {
+      if (!this.viewers.size) return;
+      void cdp.send<{ targetInfos: TargetInfo[] }>("Target.getTargets").then(({ targetInfos }) => {
+        for (const targetInfo of targetInfos) this.event(cdp, { method: "Target.targetInfoChanged", params: { targetInfo } });
+      }).catch((err) => { if (cdp === this.connection) this.disconnect(err); });
+    }, 2000);
     const tabs = this.state.tabs;
-    this.update({ status: "ready", activeTabId: (tabs.find((t) => t.url !== "about:blank") ?? tabs[0])?.id });
+    this.update({ status: "ready", activeTabId: (tabs.find((t) => t.id === this.lastTab) ?? tabs.find((t) => t.url !== "about:blank") ?? tabs[0])?.id });
     this.syncCast();
     return cdp;
   }
@@ -153,6 +171,7 @@ export class BrowserSession {
     if (action !== "take" && this.state.mobile && this.session) await this.connection?.send("Emulation.clearDeviceMetricsOverride", {}, this.session.id).catch(() => {});
     if (action === "take") this.update({ controller: "captain" });
     else this.update({ controller: "agent", mobile: false, ...(action === "done" ? { handoff: undefined } : {}) });
+    this.syncCast();
   }
 
   async command(cmd: BrowserCommand) {
@@ -187,8 +206,10 @@ export class BrowserSession {
   }
 
   async input(input: BrowserInput) {
-    const cdp = this.connection, session = this.session;
-    if (!cdp || !session || session.tab !== this.state.activeTabId) throw Error("Waiting for the active tab");
+    const cdp = await this.ensure();
+    await this.casting;
+    const session = this.session;
+    if (!session || session.tab !== this.state.activeTabId) throw Error("Waiting for the active tab");
     if (input.type === "text") return cdp.send("Input.insertText", { text: input.text }, session.id);
     if ("key" in input) return cdp.send("Input.dispatchKeyEvent", input, session.id);
     const mouse = (type: string) => cdp.send("Input.dispatchMouseEvent", { ...input, type }, session.id);
