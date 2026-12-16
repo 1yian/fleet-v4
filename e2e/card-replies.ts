@@ -226,11 +226,11 @@ try {
   await page.clickText(nav, "Inbox");
   await page.waitForText("Needs you (2)");
   await page.clickText("main article h3", exportTitle);
-  await page.clickText("main article button", choice);
+  await page.clickText("[role=dialog] button", choice);
   await page.waitForText("Needs you (1)");
   await page.clickText("main article h3", rolloutTitle);
   await page.fill('[aria-label="Decision reply"]', direction);
-  await page.clickText("main article button[type=submit]", "Send");
+  await page.clickText("[role=dialog] button[type=submit]", "Send");
   await page.waitForText("Nothing waiting on you");
   await page.clickText(nav, "Home");
   await page.waitFor(`document.querySelector('[data-activity-drawer="live"]')?.parentElement?.textContent?.includes(${JSON.stringify(exportAckPrefix)})`, "the card acknowledgement appears before it settles");
@@ -379,7 +379,7 @@ try {
   await page.setViewport(1440, 900, shots ? 2 : 1);
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", defaultApproveTitle);
-  await page.clickText("main article button", "Approve");
+  await page.clickText("[role=dialog] button", "Approve");
   await page.waitForText("Nothing waiting on you");
   assert.equal(fixture.runtime.cards.get(defaultApproveCard.id)?.state, "held");
   assert.equal(fixture.runtime.cards.get(defaultApproveCard.id)?.holder, "firstmate");
@@ -582,7 +582,7 @@ try {
   });
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", dependencyTitle);
-  await page.clickText("main article button", dependencyChoice);
+  await page.clickText("[role=dialog] button", dependencyChoice);
   await page.waitForText("Nothing waiting on you");
   assert.equal((await resolveCard(source.id, { reply: dependencyChoice, context: { choice: "dublin" } })).status, 400);
   await page.clickText(nav, "Home");
@@ -618,7 +618,7 @@ try {
   } })!;
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", detailTitle);
-  await page.clickText("main article button", "Inspect");
+  await page.clickText("[role=dialog] button", "Inspect");
   await page.eval(`(() => {
     const send = window.fetch;
     window.fetch = (url, init) => {
@@ -645,7 +645,7 @@ try {
   assert.equal(fixture.runtime.cards.listEntries(detailCard.id).filter((entry) => entry.by === "captain").length, 0, "Rejected feedback leaves no captain entry");
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", detailTitle);
-  await page.clickText("main article button", "Inspect");
+  await page.clickText("[role=dialog] button", "Inspect");
   await page.fill('textarea[aria-label="Send decision to First Mate"]', detailAnswer);
   await page.clickText('main button[aria-label="Send message"]', "");
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${detailCard.id} `) && text.endsWith(detailAnswer)), "First Mate receives the card detail answer");
@@ -670,13 +670,13 @@ try {
   const pinCard = fixture.runtime.cards.create({ mate: "firstmate", title: pinTitle, body: pinSummary, state: "held", holder: "captain", cardUi: { summary: pinSummary, uiState: {} } });
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", pinTitle);
-  await page.clickText('main article button[role="switch"]', "Annotate");
-  await page.clickText("main article p", pinSummary);
+  await page.clickText('[role=dialog] button[role="switch"]', "Annotate");
+  await page.clickText("[role=dialog] p", pinSummary);
   await page.waitForSelector('input[aria-label="Annotation comment"]');
   await page.fill('input[aria-label="Annotation comment"]', pinComment);
   await page.clickText("button", "Add pin");
   await page.waitForText(pinComment);
-  await page.clickText("main article button", "Inspect");
+  await page.clickText("[role=dialog] button", "Inspect");
   await page.waitForText(pinComment);
   await page.fill('textarea[aria-label="Send decision to First Mate"]', pinNote);
   await page.clickText('main button[aria-label="Send message"]', "");
@@ -688,7 +688,7 @@ try {
   } });
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", targetTitle);
-  await page.clickText("main article button", "Inspect");
+  await page.clickText("[role=dialog] button", "Inspect");
   await page.waitForText(targetLabel);
   await page.clickText("main article button", "production");
   await waitUntil(() => fixture!.runtime.cards.get(targetCard.id)?.cardUi?.uiState["$target"] === "production", "The first tab saves its form edit");
@@ -702,7 +702,7 @@ try {
   const openDetail = async (title: string, label: string) => {
     await page!.clickText(nav, "Inbox");
     await page!.clickText("main article h3", title);
-    await page!.clickText("main article button", "Inspect");
+    await page!.clickText("[role=dialog] button", "Inspect");
     await page!.waitForText(label);
   };
   const planPatches = (handler: string) => page!.eval(`(() => {
@@ -734,7 +734,7 @@ try {
   await page.clickText("main article h3", lostTitle);
   await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; window.fetchLog = []; let lost = false; window.fetch = async (url, init) => { const target = String(url); window.fetchLog.push({ method: init?.method ?? "GET", target, body: init?.body ? String(init.body) : "" }); const res = await send(url, init); if (!lost && target.endsWith("/resolve") && init?.method === "POST") { lost = true; throw new TypeError("response lost"); } return res; }; })()`);
   await page.fill('[aria-label="Decision reply"]', lostText);
-  await page.clickText("main article button[type=submit]", "Send");
+  await page.clickText("[role=dialog] button[type=submit]", "Send");
   await page.waitFor(`document.querySelector('[aria-label="Decision reply"]')?.value === ""`, "A confirmed receipt clears the submitted draft");
   const fetchLog = await page.eval<{ method: string; target: string; body: string }[]>("window.fetchLog");
   await page.eval("window.fetch = window.nativeFetch");
@@ -744,6 +744,7 @@ try {
   assert.match(lostClient, /^[0-9a-f]{32}$/u);
   assert(fetchLog.some((entry) => entry.method === "GET" && entry.target.endsWith(`/api/cards/${lostCard.id}/messages/receipt/${lostClient}`)), "The receipt check uses the exact submitted client ID");
   assert.equal(fixture.runtime.cards.listEntries(lostCard.id).filter((e) => e.by === "captain" && e.kind === "reply" && e.meta?.chatClientId === lostClient).length, 1, "The lost response leaves exactly one recorded reply");
+  await page.clickSelector('[role="dialog"] button[aria-label="Close"]');
   assert.equal(fixture.runtime.cards.get(lostCard.id)?.holder, "captain", "Secret help feedback keeps the card open");
   const draftTitle = "Paste the in-flight token", firstNote = "First note while the send is pending", laterNote = "Second note typed while the first is in flight";
   const draftCard = fixture.runtime.cards.create({ mate: "firstmate", title: draftTitle, body: "Paste the token.", state: "held", holder: "captain", cardUi: { uiState: {}, openui: 'root = Col([Markdown("Paste the token."), SecretInput("global", "DRAFT_KEY", "Token")])' } });
@@ -751,11 +752,11 @@ try {
   await page.clickText("main article h3", draftTitle);
   await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; window.holdResolve = new Promise((release) => { window.releaseResolve = release; }); window.fetch = async (url, init) => { const res = await send(url, init); if (String(url).endsWith("/resolve") && init?.method === "POST") await window.holdResolve; return res; }; })()`);
   await page.fill('[aria-label="Decision reply"]', firstNote);
-  await page.clickText("main article button[type=submit]", "Send");
+  await page.clickText("[role=dialog] button[type=submit]", "Send");
   await waitUntil(() => fixture!.runtime.cards.listEntries(draftCard.id).some((e) => e.by === "captain" && e.kind === "reply"), "The first note is recorded while the browser still waits");
   await page.fill('[aria-label="Decision reply"]', laterNote);
-  await page.clickText('main article button[role="switch"]', "Annotate");
-  await page.clickText("main article p", "Paste the token.");
+  await page.clickText('[role=dialog] button[role="switch"]', "Annotate");
+  await page.clickText("[role=dialog] p", "Paste the token.");
   await page.waitForSelector('input[aria-label="Annotation comment"]');
   await page.fill('input[aria-label="Annotation comment"]', "Unsaved pin note");
   await page.eval("window.releaseResolve()");
@@ -763,6 +764,7 @@ try {
   await page.eval("window.fetch = window.nativeFetch");
   assert.equal(await page.eval<string>(`document.querySelector('[aria-label="Decision reply"]')?.value ?? ""`), laterNote, "A note typed while a send is pending survives its confirmation");
   assert.equal(await page.eval<string>(`document.querySelector('input[aria-label="Annotation comment"]')?.value ?? ""`), "Unsaved pin note", "An annotation being written while a send is pending survives its confirmation");
+  await page.clickSelector('[role="dialog"] button[aria-label="Close"]');
   const failTitle = "Confirm the failover target", failLabel = "Confirm failover";
   const failCard = fixture.runtime.cards.create({ mate: "firstmate", title: failTitle, body: "Confirm the failover target.", state: "held", holder: "captain", cardUi: targetUi(failLabel) });
   await openDetail(failTitle, failLabel);
@@ -896,10 +898,11 @@ try {
     return Boolean(article && later && article.getBoundingClientRect().top < later.getBoundingClientRect().top);
   })()`);
   await page.clickText(nav, "Home");
-  await page.waitForText(chatRevLabel);
+  await page.waitForText("Pick the chat revision target.");
   assert.equal(await decisionAboveLaterReply(), true, "The marked decision renders at its marker");
-  await page.clickText('main article button[role="switch"]', "Annotate");
-  await page.clickText('main article [data-fleet-openui] [role="heading"]', "Chat revision target");
+  await page.clickText("main article button", "Open");
+  await page.clickText('[role=dialog] button[role="switch"]', "Annotate");
+  await page.clickText('[role=dialog] [data-fleet-openui] [role="heading"]', "Chat revision target");
   await page.waitForSelector('input[aria-label="Annotation comment"]');
   await page.fill('input[aria-label="Annotation comment"]', "Unfinished pin for the old prompt");
   const chatRevPrompt = chatRevCard.cardUi?.promptId;
@@ -911,7 +914,7 @@ try {
     const send = window.nativeFetch;
     window.heldUploads = [];
     window.fetch = (url, init) => String(url).endsWith("/api/attachments") ? new Promise((resolve) => { window.heldUploads.push(() => send(url, init).then((response) => { const read = response.json.bind(response); response.json = async () => { const value = await read(); window.uploadBodyRead = true; return value; }; resolve(response); })); }) : send(url, init);
-    const input = document.querySelector('main article input[type="file"]');
+    const input = document.querySelector('[role=dialog] input[type="file"]');
     const data = new DataTransfer();
     data.items.add(new File(["late"], "late.txt", { type: "text/plain" }));
     input.files = data.files;
@@ -929,9 +932,10 @@ try {
   assert.equal(await storedDraft(), false, "A late upload cannot resurrect the replaced prompt's draft");
   assert.equal(await decisionAboveLaterReply(), true, "The revised decision keeps its marker placement live");
   await page.reload();
-  await page.waitForText(chatRevLabel);
+  await page.waitForText("Pick the chat revision target.");
   assert.equal(await decisionAboveLaterReply(), true, "The revised decision keeps its marker placement after a reload");
-  await page.clickText("main article button", chatRevLabel);
+  await page.clickText("main article button", "Open");
+  await page.clickText("[role=dialog] button", chatRevLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${chatRevCard.id} `) && text.includes('"$target":"production"')), "The revised inline decision is actionable in chat");
   const activeCard = await (await fetch(`${fixture.url}/api/cards/${chatRevCard.id}/summary`)).json() as { card: Card };
   assert.equal(activeCard.card.cardUi?.promptId, chatRevised.cardUi?.promptId, "The reloaded card carries the revised prompt");
@@ -1033,23 +1037,16 @@ try {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   })()`);
   await page.waitForText("Uploading");
-  await page.clickText("main article button", "Expand");
-  await page.waitForSelector('[role="dialog"] [aria-label="Decision reply"]');
-  await page.clickText('[role="dialog"] button', uploadLabel);
+  await page.clickText("main article button", uploadLabel);
   await Bun.sleep(800);
   assert.equal(fixture.runtime.cards.listEntries(uploadCard.id).filter((entry) => entry.by === "captain").length, 0, "A confirm made while an upload is pending is not sent");
-  assert.equal(await page.eval(`document.querySelector('[role="dialog"] [aria-label="Decision reply"]')?.value`), uploadNote, "The skipped confirm keeps the expanded reply");
-  assert.equal(await page.eval(`document.querySelectorAll('[role="dialog"]').length`), 1, "The skipped confirm keeps the expanded visual open");
-  const noteTitle = "Confirm the archive target", noteLabel = "Confirm archive", cardNote = "Only if the backup is verified.", modalNote = `${cardNote} Page Dana first.`;
+  assert.equal(await page.eval(`document.querySelector('main article [aria-label="Decision reply"]')?.value`), uploadNote, "The skipped confirm keeps the reply");
+  const noteTitle = "Confirm the archive target", noteLabel = "Confirm archive", cardNote = "Only if the backup is verified.";
   const noteCard = fixture.runtime.cards.create({ mate: "firstmate", title: noteTitle, body: "Confirm the archive target.", state: "held", holder: "captain", cardUi: targetUi(noteLabel) });
   await openDetail(noteTitle, noteLabel);
   await page.fill('[aria-label="Decision reply"]', cardNote);
-  await page.clickText("main article button", "Expand");
-  await page.waitForSelector('[role="dialog"] [aria-label="Decision reply"]');
-  assert.equal(await page.eval(`document.querySelector('[role="dialog"] [aria-label="Decision reply"]').value`), cardNote, "The expanded visual shows the same decision reply as the card");
-  await page.fill('[role="dialog"] [aria-label="Decision reply"]', modalNote);
-  await page.clickText('[role="dialog"] button', noteLabel);
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${noteCard.id} `) && text.endsWith(modalNote)), "The card and the expanded visual share one decision reply");
+  await page.clickText("main article button", noteLabel);
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${noteCard.id} `) && text.endsWith(cardNote)), "Card confirmation includes the decision reply");
   const oldPrompt = newVisual.cardUi?.promptId;
   assert.equal((await patchForm(detailCard.id, { note: "already-consumed" }, oldPrompt)).status, 400);
   const staleReply = { promptId: oldPrompt, reply: "Do not forward this stale answer." };
@@ -1168,7 +1165,7 @@ try {
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", twinTitle);
   await page.eval(`(() => {
-    const article = [...document.querySelectorAll('main article')].find((a) => a.querySelector('h3')?.textContent === ${JSON.stringify(twinTitle)});
+    const article = document.querySelector('[role="dialog"]');
     [...article.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Continue')[1].click();
   })()`);
   await waitUntil(() => fixture!.runtime.cards.listEntries(twin.id).some((e) => e.kind === "decision"), "the second identical button records a decision");

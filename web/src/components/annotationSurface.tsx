@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, Pin, Trash2, X } from "lucide-react";
 import { readSourceTarget } from "@openuidev/react-lang";
 import type { VisualAnnotation } from "../types.ts";
+import { DialogHost } from "./CardDialog.tsx";
 
 type Point = { x: number; y: number };
 export type PendingPin = Omit<VisualAnnotation, "id" | "comment"> & { anchor?: Point };
@@ -259,6 +260,7 @@ function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, on
   onCancel: () => void;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
+  const host = useContext(DialogHost);
   const [pos, setPos] = useState<{ left: number; top: number }>(() => {
     const ax = pendingPin.anchor?.x ?? (typeof window !== "undefined" ? window.innerWidth / 2 : 300);
     const ay = pendingPin.anchor?.y ?? (typeof window !== "undefined" ? window.innerHeight / 2 : 200);
@@ -276,16 +278,16 @@ function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, on
   }, [pendingPin.anchor?.x, pendingPin.anchor?.y, pendingPin.targetLabel, pendingPin.quote]);
 
   useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") onCancel(); };
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape" && !ev.isComposing) { ev.preventDefault(); onCancel(); } };
     const onOutside = (ev: PointerEvent) => {
       const target = ev.target as Element | null;
       if (target && cardRef.current?.contains(target)) return;
       onCancel();
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("pointerdown", onOutside, true);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pointerdown", onOutside, true);
     };
   }, [onCancel]);
@@ -317,7 +319,6 @@ function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, on
           onChange={(e) => onDraftChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onCommit(); }
-            if (e.key === "Escape") onCancel();
           }}
           placeholder="Add a note... (Enter)"
           className="flex-1 min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--brand)]"
@@ -329,7 +330,7 @@ function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, on
     </div>
   );
 
-  return typeof document !== "undefined" ? createPortal(popover, document.body) : popover;
+  return typeof document !== "undefined" ? createPortal(popover, host ?? document.body) : popover;
 }
 
 export function AnnotateToggle({
@@ -343,19 +344,21 @@ export function AnnotateToggle({
     <button
       type="button"
       role="switch"
+      aria-label="Annotate"
+      title="Annotate"
       aria-checked={enabled}
       onClick={() => onChange(!enabled)}
-      className={`fleet-press inline-flex items-center gap-1.5 rounded-lg border font-medium cursor-pointer transition-colors shrink-0 px-2 sm:px-2.5 py-1.5 text-[12.5px] ${
+      className={`fleet-press inline-flex size-10 items-center justify-center gap-1.5 rounded-lg border font-medium cursor-pointer transition-colors shrink-0 sm:h-8 sm:w-auto sm:px-2.5 text-[12.5px] ${
         enabled
           ? "border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand)]"
           : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
       }`}
     >
-      <Pin className="h-3.5 w-3.5 shrink-0" />
-      <span>Annotate</span>
+      <Pin className="size-4 shrink-0" />
+      <span className="hidden sm:inline">Annotate</span>
       <span
         aria-hidden="true"
-        className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full p-[2px] transition-colors ${
+        className={`relative hidden sm:inline-flex h-4 w-7 shrink-0 items-center rounded-full p-[2px] transition-colors ${
           enabled ? "bg-[var(--brand)]" : "bg-[var(--border-strong)]"
         }`}
       >

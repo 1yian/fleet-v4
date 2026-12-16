@@ -1,7 +1,8 @@
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Clock, CornerDownLeft, Paperclip } from "lucide-react";
 import { FleetOpenUiHost, markdownOpenUi, openUiDeclaredState } from "../../../src/ui/openIntelligentUi.tsx";
-import { api, newChatClientId, UnconfirmedChatSend } from "../api.ts";
+import { api } from "../api.ts";
+import { submissionKey, submitOnce } from "../promptSubmissions.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { formEditValues, nextFormEditId, retireSupersededDrafts, unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
@@ -9,16 +10,14 @@ import type { Card } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
-import { usePresence } from "./ui.tsx";
+import { CardDialog, cardAction, type CardNavigation } from "./CardDialog.tsx";
 
 interface Props {
-  card: Card; embedded?: boolean; onRefresh: () => Promise<void>;
+  card: Card; onDismiss?: () => void; onRefresh: () => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
-  onExpandedResolve?: () => void;
+  navigation?: CardNavigation;
   onOpenCard?: (cardId: string) => void;
-  hidden?: boolean;
-  deferBusy?: boolean;
 }
 
 export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | null; reason: string }> = [
@@ -41,16 +40,18 @@ export function DecisionCardSurface(props: Props) {
 
 const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
 
-function CardPrompt({ card, embedded, onRefresh, onSnooze, onUnsnooze, onUiStateChange, onExpandedResolve, onOpenCard, hidden, deferBusy }: Props) {
-  const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId();
+function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStateChange, navigation, onOpenCard }: Props) {
+  const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId(), snoozeId = useId();
   const composer = useComposerDraft(draftKey), { draft } = composer;
   const deferring = useContext(DeferringCards).has(card.id);
-  const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false), [error, setError] = useState<string>();
-  const [expanded, setExpanded] = useState(false);
-  const snoozePresence = usePresence(showSnooze, 150);
+  const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
+  const dismiss = useRef(onDismiss);
+  useLayoutEffect(() => {
+    dismiss.current = onDismiss;
+    return () => { dismiss.current = undefined; };
+  }, [onDismiss]);
   const held = isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
-  useEffect(() => { if (held) retireSupersededDrafts(draftKey); else setExpanded(false); }, [held, draftKey]);
-  useEffect(() => { if (hidden || snoozed) setShowSnooze(false); }, [hidden, snoozed]);
+  useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
   const uiState = cardUiState(card, draft);
   const edit = (patch: Record<string, unknown>) => {
@@ -62,75 +63,89 @@ function CardPrompt({ card, embedded, onRefresh, onSnooze, onUnsnooze, onUiState
       return { edits: Object.keys(remaining).length ? remaining : undefined, ...(saved?.cardUi && saved.cardUi.promptId === promptId && saved.updatedAt >= (d.saved?.at ?? 0) ? { saved: { state: saved.cardUi.uiState, at: saved.updatedAt } } : {}) };
     }), () => {});
   };
-  const submittedFromDialog = expanded && !hidden;
-  const completeSubmission = async (decided: boolean) => {
-    if (submittedFromDialog && decided && onExpandedResolve) {
-      setExpanded(false);
-      onExpandedResolve();
-      void onRefresh();
-    } else {
-      await onRefresh();
-      if (submittedFromDialog) setExpanded(false);
+  const defer = async (preset?: typeof SNOOZE_PRESETS[number]) => {
+    setError(undefined);
+    try {
+      if (preset) await onSnooze(card.id, preset.durationMs(), preset.reason);
+      else await onUnsnooze?.(card.id);
+      dismiss.current?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update this card.");
     }
   };
-  const unconfirmed = useRef<{ key: string; clientId: string }>(undefined);
   const send = async ({ message, context, annotations, uiState: submitted = {} }: Pick<OpenUiReply, "message" | "annotations"> & Partial<Pick<OpenUiReply, "context" | "uiState">>, iterate = false) => {
     const current = composer.getSnapshot();
     if (!held) throw new Error("This decision prompt is no longer active. Reload the card.");
-    if (busy || current.uploading) throw new Error("Wait for the current send or upload to finish.");
+    if (current.uploading) throw new Error("Wait for the current send or upload to finish.");
     setBusy(true); setError(undefined);
     try {
       const payload = { promptId, mode: iterate ? "iterate" as const : "resolve" as const, reply: [message.trim(), current.text.trim()].filter(Boolean).join("\n"), context, uiState: { ...formEditValues(current.edits), ...submitted }, annotations, attachments: current.files?.map((file) => file.id) };
-      const key = JSON.stringify(payload), clientId = unconfirmed.current?.key === key ? unconfirmed.current.clientId : newChatClientId();
-      let result;
-      try {
-        result = await api.resolveCard(card.id, { ...payload, clientId });
-      } catch (error) {
-        unconfirmed.current = error instanceof UnconfirmedChatSend ? { key, clientId } : undefined;
-        throw error;
-      }
-      unconfirmed.current = undefined;
+      const result = await submitOnce(draftKey, submissionKey({ ...payload, annotations: annotations ?? [], attachments: payload.attachments ?? [] }), (clientId) => api.resolveCard(card.id, { ...payload, clientId }));
       const submittedFiles = new Set(current.files?.map((file) => file.id));
       composer.patch((d) => ({ text: d.text === current.text ? "" : d.text, files: d.files?.filter((file) => !submittedFiles.has(file.id)), ...unsubmittedPinsAndEdits(d, current) }));
-      await completeSubmission(result?.outcome === "decision");
+      if (iterate || result?.outcome === "decision") dismiss.current?.();
+      await onRefresh();
     } finally { setBusy(false); }
   };
   const response = card.cardUi?.openui ?? markdownOpenUi(card.cardUi?.summary || card.body);
-  return <article aria-labelledby={headingId} className={embedded ? "min-w-0 space-y-3" : "min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]"}>
-    <header className={`flex flex-wrap items-start justify-between gap-2 ${embedded ? "" : "rounded-t-2xl border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-4 py-3"}`}>
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-xs text-[var(--text-muted)]">{card.id}</span><CardStatusLabel card={card} pill />
-          {card.prUrl && <a href={card.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs underline">GitHub PR <ArrowUpRight className="size-3" /></a>}
-        </div>
-        <h3 id={headingId} className="mt-1 break-words text-sm font-semibold">{card.title}</h3>
-      </div>
-      {onOpenCard && <button type="button" className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--bg-hover)]" onClick={() => onOpenCard(card.id)}>Inspect <ArrowUpRight className="size-3" /></button>}
-    </header>
-    <div className={embedded ? "space-y-3" : "space-y-3 p-4"}>
-      <FleetOpenUiHost.Provider value={held && promptId ? {
-        saveSecret: card.cardUi?.secretSaved ? undefined : async (scope, name, value) => {
-          await api.saveCardSecret(card.id, promptId, scope, name, value);
-          await completeSubmission(true);
-        },
-        secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
-      } : {}}>
-        <OpenUiSurface response={response} uiState={uiState} onStateChange={edit} managedState pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }} toolbar hidden={hidden} expansion={{ expanded, setExpanded }} title={card.title} onReply={held ? send : undefined} footer={held ? (pins, snapshot) => <>
+  const frame = (body: ReactNode, annotate: ReactNode) => {
+    const header = <>
+      <CardHeading card={card} headingId={headingId} />
+      {annotate}
+      {onOpenCard && <button type="button" className={cardAction} aria-label="Inspect" title="Inspect" onClick={() => { onDismiss?.(); onOpenCard(card.id); }}>
+        <span className="hidden sm:inline">Inspect</span><ArrowUpRight className="size-4" />
+      </button>}
+    </>;
+    if (onDismiss) return <CardDialog title={card.title} header={header} navigation={navigation} onClose={onDismiss}>{body}</CardDialog>;
+    return <article aria-labelledby={headingId} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]">
+      <header className="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-2 rounded-t-2xl border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-4 py-3">{header}</header>
+      <div className="space-y-3 p-4">{body}</div>
+    </article>;
+  };
+  return <FleetOpenUiHost.Provider value={held && promptId ? {
+    saveSecret: card.cardUi?.secretSaved ? undefined : async (scope, name, value) => {
+      await api.saveCardSecret(card.id, promptId, scope, name, value);
+      dismiss.current?.();
+      await onRefresh();
+    },
+    secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
+  } : {}}>
+    <OpenUiSurface response={response} uiState={uiState} onStateChange={edit} managedState
+      pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }}
+      frame={frame} onReply={held ? send : undefined} footer={(pins, snapshot) => <>
+        {held && <>
           {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
           <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || pins.length) void send({ message: "", annotations: pins, uiState: snapshot() }, pins.length > 0).catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply.")); }} className="fleet-field-shell flex min-w-0 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
             <ReplyField composer={composer} label="Decision reply" placeholder={pins.length ? "Optional note with your annotations..." : "Reply to First Mate..."} />
             <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && pins.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-40">Send <CornerDownLeft className="size-3" /></button>
           </form>
-        </> : undefined} />
-      </FleetOpenUiHost.Provider>
-      {card.attachments.length > 0 && <div className="flex flex-wrap gap-2" aria-label="Evidence">{card.attachments.map((att) => <a key={att.id} href={att.url} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1.5 text-xs"><Paperclip className="size-3 shrink-0" /><span className="truncate">{att.name}</span></a>)}</div>}
-      {held && <div className="relative flex justify-end">
-        <button type="button" disabled={busy || deferBusy || deferring} aria-expanded={snoozed ? undefined : showSnooze} onClick={() => snoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze(!showSnooze)} className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs hover:bg-[var(--bg-hover)]"><Clock className="size-4" />{snoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
-        {snoozePresence.mounted && <div data-state={snoozePresence.state} inert={!showSnooze} className="fleet-popover absolute bottom-10 right-0 z-30 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-lg">
-          <p className="px-2 py-1 text-xs text-[var(--text-muted)]">Keeps the card held; wakes no agent.</p>
-          {SNOOZE_PRESETS.map((preset) => <button key={preset.label} type="button" disabled={deferring} onClick={() => { setShowSnooze(false); void onSnooze(card.id, preset.durationMs(), preset.reason); }} className="w-full rounded-md px-2 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{preset.label}</button>)}
+        </>}
+        {card.attachments.length > 0 && <div className="flex flex-wrap gap-2" aria-label="Evidence">{card.attachments.map((att) => <a key={att.id} href={att.url} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1.5 text-xs"><Paperclip className="size-3 shrink-0" /><span className="truncate">{att.name}</span></a>)}</div>}
+        {held && <div className="flex justify-end">
+          <button type="button" disabled={busy || deferring} popoverTarget={snoozed ? undefined : snoozeId} onClick={snoozed ? () => void defer() : undefined}
+            className="fleet-press inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs hover:bg-[var(--bg-hover)]">
+            <Clock className="size-4" />{snoozed ? "Bring back now" : "Not now"}
+          </button>
+          <div id={snoozeId} popover="auto" className="m-auto max-h-[90dvh] w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-primary)] shadow-lg supports-[bottom:anchor(top)]:inset-auto supports-[bottom:anchor(top)]:right-[anchor(right)] supports-[bottom:anchor(top)]:bottom-[anchor(top)] supports-[bottom:anchor(top)]:mb-2">
+            <p className="px-2 py-1 text-xs text-[var(--text-muted)]">Keeps the card held; wakes no agent.</p>
+            {SNOOZE_PRESETS.map((preset) => <button key={preset.label} type="button" disabled={deferring} popoverTarget={snoozeId} popoverTargetAction="hide" onClick={() => void defer(preset)} className="w-full cursor-pointer rounded-md px-2 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{preset.label}</button>)}
+          </div>
         </div>}
-      </div>}
+      </>} />
+  </FleetOpenUiHost.Provider>;
+}
+
+export function CardHeading({ card, headingId, preview }: { card: Card; headingId: string; preview?: boolean }) {
+  const pr = card.prUrl && <a href={card.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]">PR <ArrowUpRight className="size-3" /></a>;
+  return <div className={preview ? "" : "contents sm:block sm:min-w-0 sm:flex-1"}>
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[var(--text-muted)] sm:gap-x-2 max-sm:[&>span]:text-[11px]">
+      <span className="font-mono">{card.id}</span>
+      <CardStatusLabel card={card} pill />
+      {preview && pr}
     </div>
-  </article>;
+    <div className={`flex min-w-0 items-center gap-2 ${preview ? "mt-2" : "max-sm:order-last max-sm:w-full sm:mt-1"}`}>
+      <h3 id={headingId} className="line-clamp-2 text-[15px] font-semibold leading-snug tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">{card.title}</h3>
+      {!preview && pr}
+    </div>
+  </div>;
 }

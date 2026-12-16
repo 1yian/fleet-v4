@@ -2,7 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactEle
 import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
 import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
-import { api, UnconfirmedChatSend } from "../api.ts";
+import { api } from "../api.ts";
+import { retryClientId, submissionKey, submitOnce } from "../promptSubmissions.ts";
 import { syncServerClock } from "../liveStream.ts";
 import { unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
@@ -217,28 +218,24 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
   }, [cardId, conversationId, earlier]);
 
   const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
-  const decisionDraft = useComposerDraft(decisionDraftKey(cardId, promptId)), clearDecisionDraft = decisionDraft.patch;
-  const unconfirmed = useRef<{ key: string; clientId: string }>(undefined);
-  const submissionKey = (text: string, attachments?: string[]) => promptId && card ? JSON.stringify([card.id, promptId, decisionDraft.getSnapshot().pins?.length ? "iterate" : "resolve", text, attachments ?? [], decisionDraft.getSnapshot().pins ?? [], submittedCardState(card, decisionDraft.getSnapshot())]) : undefined;
+  const draftKey = decisionDraftKey(cardId, promptId);
+  const decisionDraft = useComposerDraft(draftKey), clearDecisionDraft = decisionDraft.patch;
+  const submissionFor = (text: string, attachments?: string[]) => {
+    const pins = decisionDraft.getSnapshot().pins ?? [];
+    return promptId && card ? submissionKey({ promptId, mode: pins.length ? "iterate" : "resolve", reply: text, uiState: submittedCardState(card, decisionDraft.getSnapshot()), annotations: pins, attachments: attachments ?? [] }) : undefined;
+  };
   const handleSend = useCallback(async (text: string, attachments?: string[], clientId?: string): Promise<void> => {
     setError(null);
     if (isCaptainHeld && !promptId) throw new Error("This decision prompt is no longer active. Reload the card.");
-    const sent = decisionDraft.getSnapshot(), key = submissionKey(text, attachments);
-    let res;
-    try {
-      res = promptId && card ? await api.sendCardDecision(cardId, promptId, text, attachments, sent.pins, submittedCardState(card, sent), clientId, sent.pins?.length ? "iterate" : undefined) : await api.sendCardMessage(cardId, text, attachments, clientId);
-    } catch (error) {
-      unconfirmed.current = key && clientId && error instanceof UnconfirmedChatSend ? { key, clientId } : undefined;
-      throw error;
-    }
-    unconfirmed.current = undefined;
+    const sent = decisionDraft.getSnapshot(), key = submissionFor(text, attachments);
+    const res = promptId && card && key ? await submitOnce(draftKey, key, (id) => api.sendCardDecision(cardId, promptId, text, attachments, sent.pins, submittedCardState(card, sent), id, sent.pins?.length ? "iterate" : undefined), clientId) : await api.sendCardMessage(cardId, text, attachments, clientId);
     if (promptId) clearDecisionDraft((current) => unsubmittedPinsAndEdits(current, sent));
     if (res?.card) setCard(res.card);
     await onRefresh();
-  }, [cardId, card, onRefresh, isCaptainHeld, promptId, decisionDraft.getSnapshot, clearDecisionDraft]);
-  const retryClientId = (text: string, attachments?: string[]) => {
-    const key = submissionKey(text, attachments);
-    return key && unconfirmed.current?.key === key ? unconfirmed.current.clientId : undefined;
+  }, [cardId, card, onRefresh, isCaptainHeld, promptId, draftKey, decisionDraft.getSnapshot, clearDecisionDraft]);
+  const retryId = (text: string, attachments?: string[]) => {
+    const key = submissionFor(text, attachments);
+    return key ? retryClientId(draftKey, key) : undefined;
   };
 
   const handleStop = useCallback(() => {
@@ -278,7 +275,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
             {planSelections.length > 0 && <span className="ml-2 text-[12px] font-normal text-[var(--text-muted)]">· {planSelections.length} selection{planSelections.length === 1 ? "" : "s"}</span>}
           </summary>
           <div className="p-4 space-y-3 border-t border-[var(--border-hairline)]">
-            {card.plan.openui && <OpenUiSurface response={card.plan.openui} uiState={card.plan.uiState} toolbar title={`${card.title} (Approved plan)`} />}
+            {card.plan.openui && <OpenUiSurface response={card.plan.openui} uiState={card.plan.uiState} />}
             {planSelections.length > 0 && (
               <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
                 <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
@@ -291,7 +288,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
     });
   }
   if (isCaptainHeld || (card.cardUi?.openui && (!showApprovedPlan || !planMatchesCurrentUi))) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onRefresh={onRefresh} onExpandedResolve={onBack} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   }
 
   return (
@@ -309,7 +306,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
       onEarlier={loadEarlier}
       historyHead={rows[0]?.id}
       onSend={handleSend}
-      retryClientId={retryClientId}
+      retryClientId={retryId}
       onStop={handleStop}
       onOpenCard={onOpenCard}
       onOpenFleetSetup={onOpenFleetSetup}
