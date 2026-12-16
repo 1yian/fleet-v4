@@ -217,7 +217,7 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
   }
   if (cmd === "report" || cmd === "handoff") {
     const alias = cmd === "handoff";
-    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "What happened, in one or two sentences"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], recommendation: ["string", "Optional concise recommendation (alias for --needs)"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"] });
+    const p = parseCmd(rest, `${bin} ${cmd} ${alias ? "" : "--status <status> "}--summary "..." [flags]`, "Record a worker report.", { status: [alias ? "string" : "string!", alias ? "ready-to-merge, done, merged, or needs-decision" : REPORT_STATUSES.join(", ")], summary: ["string!", "Concise outcome or Markdown findings for a plan handoff"], evidence: ["string", "Observed verification or live proof"], commit: ["string", "Full SHA of the delivered commit"], needs: ["string", "What you need next"], recommendation: ["string", "Optional concise recommendation (alias for --needs)"], pr: ["string", "Full GitHub pull request URL"], "reply-to": ["string", "Entry ID you are responding to"] });
     if (!p.ok) return p.res;
     if (p.pos.length) return usageErr("Unexpected positional arguments.", p.help);
     const status = (p.f.status as string | undefined) ?? (p.f.recommendation || p.f.needs ? "needs-decision" : "done");
@@ -263,7 +263,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   if (sub === "create") {
     const p = parseCmd(args, `${bin} card create [--title "..."] [--body "..."] [--project <id>] [--openui '...' | --file <path>] [--ask | --dispatch] [flags]`, "Create a Fleet card. Use CardEmbed(id) in your OpenUI reply to show it inline in chat; run `fleet card dispatch <id>` to start a worker.", {
       title: ["string", "Short title (required unless --body is given)"],
-      body: ["string", "Worker specification (## Spec / ## Out of scope) or background notes"],
+      body: ["string", "Brief worker instructions (locked decisions and ## Out of scope) or background notes"],
       project: ["string", "Project id"],
       mate: ["string", "Target lane id"],
       "branch-from": ["string", "Card id to branch from"],
@@ -321,7 +321,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   if (sub === "update") {
     const p = parseCmd(args, `${bin} card update <card_id> [flags]`, "Update a card's OpenUI program, title or body in place while preserving captain UI selections.", {
       title: ["string", "Updated title"],
-      body: ["string", "Updated specification/body"],
+      body: ["string", "Updated brief or background notes"],
       project: ["string", "Assign project id"],
       ...CARD_VISUAL_FLAGS,
     }, { repo: "project" });
@@ -345,7 +345,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
 
   if (sub === "dispatch") {
     const p = parseCmd(args, `${bin} card dispatch <card_id> [--body "..."] [--project <id>] [--mate <lane>] [flags]`, "Dispatch a worker on an existing card (snapshots its approved visual plan and selections).", {
-      body: ["string", "Task specification (## Spec / ## Out of scope)"],
+      body: ["string", "Short worker brief: locked decisions, review overrides and ## Out of scope"],
       title: ["string", "Updated short title"],
       project: ["string", "Project id"],
       mate: ["string", "Target lane id"],
