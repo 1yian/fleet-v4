@@ -2,7 +2,7 @@
 
 ## Philosophy
 
-Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate**, optional scoped **Lane Mates**, parallel isolated **Workers**, a read-only **Proactive Dreamer**, and a fast **Jev Decision Layer**.
+Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate**, per-project charters, parallel isolated **Workers**, a read-only **Proactive Dreamer**, and a fast **Jev Decision Layer**.
 
 **Core principle: trust contextual intelligence; keep code for durable state, isolation of checkouts, and true safety invariants.**
 
@@ -13,37 +13,37 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 ## Components
 
 ### 1. Mates, Dreamer & Real OptChat Memory
-- First Mate, Lane Mates, and the Proactive Dreamer have persistent histories backed by **OptChat** (`src/harness/optchat.ts`): an append-only authoritative message log + LLM-folded binary summary tree (`<chat>` sawtooth view) with `zoom(id, n)` and `date(id)`.
-- Workers, Lane Mates, and Dreamer have an unbounded read-only **`captain_zoom(id?, n?)`** and **`captain_date(id)`** tool pointing to First Mate's OptChat history.
-- Dispatches, mate returns/escalations, and worker resumes automatically stamp a captain OptChat message anchor (`captainMsgId` / `[Captain chat anchor: #N]`): the captain's exact archived card answer (`answerAnchor`) when resuming from a card reply or decision in the current handoff, otherwise the captain's most recent `user` message in First Mate's OptChat (skipping First Mate lines). Resumed workers are instructed to call `captain_zoom(N, 1)` before acting if they have not already read that message, without automatic excerpt injection.
-- Dreamer has its own custom instructions charter (`charters/dreamer.md`, editable in Settings -> Lanes & Memory) applied to both proactive runs and memory synthesis, plus its own `"dreamer"` OptChat scope recording checkpoints and alerts across runs.
+- First Mate and the Proactive Dreamer have persistent histories backed by **OptChat** (`src/harness/optchat.ts`): an append-only authoritative message log + LLM-folded binary summary tree (`<chat>` sawtooth view) with `zoom(id, n)` and `date(id)`.
+- Workers and Dreamer have an unbounded read-only **`captain_zoom(id?, n?)`** and **`captain_date(id)`** tool pointing to First Mate's OptChat history.
+- Dispatches, First Mate returns, and worker resumes automatically stamp a captain OptChat message anchor (`captainMsgId` / `[Captain chat anchor: #N]`): the captain's exact archived card answer (`answerAnchor`) when resuming from a card reply or decision in the current handoff, otherwise the captain's most recent `user` message in First Mate's OptChat (skipping First Mate lines). Resumed workers are instructed to call `captain_zoom(N, 1)` before acting if they have not already read that message, without automatic excerpt injection.
+- Dreamer has its own custom instructions charter (`charters/dreamer.md`, editable in Settings -> Memory) applied to both proactive runs and memory synthesis, plus its own `"dreamer"` OptChat scope recording checkpoints and alerts across runs.
 
 ### 2. Workers & Mate-Authorized Delivery
 - Workers run in isolated git worktrees (local or over SSH on remote machines) with CoW dependency caches, project startup scripts, and write-only project/global secrets scrubbed from all outputs.
 - **Bash execution & timeout policy (`src/harness/bashTool.ts`)**: Fleet separates non-destructive yielding, destructive hard kills, and stdin hang detection across both local and SSH executions. `bash` defaults to a **120s** hard process-group kill (model-controllable up to **86,400s**), yields non-destructively with a `jobId` on **60s silent idle** (when timeout is omitted) or at the **prompt-cache window** (**260s** Anthropic / **270s** other providers) clamped to the worker's remaining lease minus a 60s finalization reserve, and runs with closed stdin (`/dev/null`) + non-interactive env defaults and interactive-prompt / TTY-wait diagnostics. Agents continue waiting (`bash({ jobId })`), extend deadlines (`timeout`), or stop jobs (`kill: true`); live jobs are cleaned up automatically on conversation exit or Fleet shutdown.
-- No OS sandbox, merge locks, or hardcoded mechanical merge/review/PR state machine: workers run real builds, tests, browsers, `git`, `gh`, and `no-mistakes` directly, then hand off `ready-to-merge` so the owning mate sequences and authorizes every merge via `fleet card return <id> --approve` and the worker performs the merge.
+- No OS sandbox, merge locks, or hardcoded mechanical merge/review/PR state machine: workers run real builds, tests, browsers, `git`, `gh`, and `no-mistakes` directly, then hand off `ready-to-merge` so First Mate sequences and authorizes every merge via `fleet card return <id> --approve` and the worker performs the merge.
 - Workers report status via `fleet-worker report --status <working|note|in-review|ready-to-merge|watching|regressed|done|merged|blocked|needs-decision|failed|stopped>`.
   - `in-review` renders **In review** in the UI while the worker continues (e.g. running `no-mistakes`).
-  - `ready-to-merge` holds the card for the parent mate with an explicit **Ready to merge** status and terminal wake.
+  - `ready-to-merge` holds the card for First Mate with an explicit **Ready to merge** status and terminal wake.
   - `merged` unblocks dependents. Without a project `deploy` setting it closes the card and cleans up the worktree; with one it parks the worker in **Watching** (see [`docs/deploy-watch.md`](docs/deploy-watch.md)).
   - `watching` re-parks a watched worker after confirmed landing or verified recovery; `regressed` holds the card with a revert PR for mate review.
-  - `done` closes a watched card with evidence at window end, or holds a non-watched card for the owning mate alongside `blocked`, `needs-decision`, `failed`, and `stopped`.
+  - `done` closes a watched card with evidence at window end, or holds a non-watched card for First Mate alongside `blocked`, `needs-decision`, `failed`, and `stopped`.
 
 ### 3. Unified Cards and Open Intelligent UI
-- Every idea, plan, prototype, to-do, decision, and worker task shares one `Card` lifecycle under `fleet card <create|update|dispatch|ask|escalate|return|close|cancel|list|get|needs|initiative>`.
-- First Mate and lane mates stream pure OpenUI Lang through Fleet's model router. Plain replies use `root = Col([Markdown("...")])`; historical Markdown still renders. Mates can quietly end a background wake with the no-arg `yield()` tool, but must visibly acknowledge captain card replies. Captain messages sent during a background wake queue as follow-ups after the wake instead of steering it (visible chats still steer mid-turn), and held cards the wake left untouched are requeued with a bounded retry.
+- Every idea, plan, prototype, to-do, decision, and worker task shares one `Card` lifecycle under `fleet card <create|update|dispatch|ask|return|close|cancel|list|get|needs|initiative>`.
+- First Mate streams pure OpenUI Lang through Fleet's model router. Plain replies use `root = Col([Markdown("...")])`; historical Markdown still renders. First Mate can quietly end a background wake with the no-arg `yield()` tool, but must visibly acknowledge captain card replies. Captain messages sent during a background wake queue as follow-ups after the wake instead of steering it (visible chats still steer mid-turn), and held cards the wake left untouched are requeued with a bounded retry.
 - A card body is the same [Open Intelligent UI](docs/openui.md) program. Pass `--openui` or `--file <path>` (conventionally `.oui`) to `fleet card create`, `update`, or `ask`; plain body text is wrapped automatically. Place a live card inside a chat reply with `CardEmbed(id)`. Inbox, card detail, and chat embeds all render the same program.
-- Revise plans with `fleet card update <id>`, preserving captain selections, and dispatch the same card ID with `fleet card dispatch <id> --project <id> --body "..."`. The dispatch snapshots the approved program and selections in `card.plan`. Crewmates have plain-text chat and report findings or artifacts; mates author captain-facing visuals.
+- Revise plans with `fleet card update <id>`, preserving captain selections, and dispatch the same card ID with `fleet card dispatch <id> --project <id> --body "..."`. The dispatch snapshots the approved program and selections in `card.plan`. Crewmates have plain-text chat and report findings or artifacts; First Mate authors captain-facing visuals.
 - `@ToAssistant` sends choices, form state, context, and pins from a captain-held card straight to First Mate. Annotate is off by default. Sending annotations without a decision keeps the card open for revision. Write-only secret inputs save directly to Fleet's secret store.
 - Repeat-decision screening via Jev prevents asking the captain the same question twice unless `--force-ask` is passed.
 
-### 4. Initiatives & Lanes
+### 4. Initiatives & projects
 - **Initiatives** group related cards toward a shared concrete goal via dependency inheritance, Jev + LLM grouping, and Dreamer clustering, while respecting manual assignments.
-- **Lanes** are optional sub-mates with their own charter, memory scope, allowed projects, and OptChat history, plus `captain_zoom` into First Mate.
+- **Project charters** are editable in Settings > Projects. First Mate receives all configured project policies alongside `charters/firstmate.md`; each worker sees only its own project charter.
 
 ### 5. Jev Decision Layer & Full-Context Wake Screening
 - Default classifier: `jev-latest` (TypeSafe System One), with automatic fallback to large-context OpenCode classifiers (`google/gemini-decision-1`, `openai/gpt-6-luna-decisions`) and finally routed LLM closed-set fallback.
-- Terminal handoffs (captain replies, escalations, worker `ready-to-merge`/`regressed`/`done`/`blocked`/`needs-decision`/`failed`/`stopped`, Dreamer alerts) always wake the owning mate.
+- Terminal handoffs (captain replies, worker `ready-to-merge`/`regressed`/`done`/`blocked`/`needs-decision`/`failed`/`stopped`, Dreamer alerts) always wake First Mate.
 - Routine/background wakes (`merged`, `worker.no_progress`, etc.) are screened by Jev with the mate's full live OptChat view, recent verbatim messages, and open cards (`wake` | `ignore` | `unclear`, failing open to `wake`).
 - A periodic stale-held-card sweep asks Jev whether a held card was dropped or is intentionally waiting, resurfacing dropped balls automatically.
 
