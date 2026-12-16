@@ -7,6 +7,7 @@ import type { WorkerToolDetails } from "./turnState.ts";
 import { CompactionTask, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, section, ToolTask, type AfterToolsDecision, type Conversation, type Extension, type Submission } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { skillPrompt, type Skill } from "../axi/skills.ts";
+import type { SourceConfig } from "../config/schema.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { OptChatManager } from "./optchat.ts";
@@ -77,6 +78,7 @@ export interface ConversationMeta {
 export interface FleetHarnessCallbacks {
   readonly getMeta: (id: string) => ConversationMeta | undefined;
   readonly getEcosystemSnapshot: () => string;
+  readonly getSources: () => readonly SourceConfig[];
   readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly parentCallId?: string }) => void;
   readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => WorkerToolDetails | undefined;
   readonly consumeTerminateTurn?: (id: string) => boolean;
@@ -119,6 +121,15 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
       section("cwd", (i) => (metaOf(i)?.worktreePath ?? homedir()).replaceAll("\\", "/")),
       section("role", (i) => { const m = metaOf(i); return !m ? opts.matePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : opts.matePrompt.replaceAll("$FLEET_MATE", m.mateId).replaceAll("$FLEET_PARENT", m.parentId); }),
       section("browser", (i) => { const m = metaOf(i); return m?.role === "mate" && m.mateId === "firstmate" ? opts.browserPrompt : undefined; }),
+      section("sources", () => {
+        const sources = callbacks.getSources();
+        if (!sources.length) return undefined;
+        const items = sources.map(({ name, notes, secrets }) => {
+          const linked = secrets.length ? ` (secrets: ${secrets.join(", ")})` : "";
+          return `- ${name}${linked}${notes ? `\n  ${notes.replaceAll("\n", "\n  ")}` : ""}`;
+        });
+        return scrubber.scrubText(["Linked secrets are available as $ENV_VAR in bash.", ...items].join("\n"));
+      }),
       section("skills", (i) => skillPrompt(metaOf(i)?.skills ?? [])),
       section("agents", (i) => {
         const m = metaOf(i); if (!m || m.role === "dreamer") return undefined;

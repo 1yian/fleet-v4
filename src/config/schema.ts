@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SECRET_NAME_RE } from "../security/secretName.ts";
 
 export const DeploySchema = z.object({
   liveVersion: z.string().trim().min(1), smoke: z.string().trim().min(1), health: z.string().trim().min(1),
@@ -16,6 +17,13 @@ export const RepoConfigSchema = z.object({
   lastSync: z.object({ at: z.number(), state: z.string() }).optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
+
+export const SourceConfigSchema = z.object({
+  id: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
+  name: z.string().trim().min(1), notes: z.string().default(""),
+  secrets: z.array(z.string().regex(SECRET_NAME_RE)).default([]),
+});
+export type SourceConfig = z.infer<typeof SourceConfigSchema>;
 
 export const LaneConfigSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/u).refine((id) => id !== "captain" && id !== "firstmate" && id !== "dreamer", "Reserved mate id"),
@@ -41,6 +49,7 @@ const VoiceSelectionSchema = z.object({ model: VoiceModelSchema, destination: z.
 const VoiceSchema = z.object({ provider: z.enum(["local", "groq"]).default("local"), host: z.string().default(""), active: z.record(z.string(), VoiceSelectionSchema).default({}) });
 const FleetConfigInputSchema = z.object({
   voice: VoiceSchema.prefault({}),
+  sources: z.array(SourceConfigSchema).default([]),
   dataDir: z.string().default(""), host: z.string().default("127.0.0.1"), port: z.number().int().positive().default(4100),
   piAuthPath: z.string().default("~/.pi/agent/auth.json"), piTiersPath: z.string().default("~/.pi/agent/tiers.json"),
   jevModel: z.string().default("jev-latest"), jevThreshold: z.number().min(0).max(1).default(0.6),

@@ -78,6 +78,7 @@ export class SecretStore {
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
     if (!SECRET_NAME_RE.test(cleanName)) throw new Error(`Invalid secret name: ${cleanName}`);
+    if (cleanScope === "sources" && (value.trim().length < 6 || value.includes("\0"))) throw new Error("Use at least 6 characters for a source secret so Fleet can redact it.");
     const updatedAt = Date.now();
     const bucket = own(this.vault, cleanScope) ?? {};
     put(bucket, cleanName, { value, updatedAt });
@@ -103,10 +104,12 @@ export class SecretStore {
     .flatMap((s) => Object.entries(own(this.vault, s) ?? {}).map(([name, e]) => ({ scope: s, name, masked: maskSecret(e.value), updatedAt: e.updatedAt })))
     .sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name));
 
+  getEnvForScope(scope: string): Record<string, string> {
+    return Object.fromEntries(Object.entries(own(this.vault, scope) ?? {}).map(([name, entry]) => [name, entry.value]));
+  }
+
   getEnvForRepo(repoId: string): Record<string, string> {
-    const env: Record<string, string> = {};
-    for (const bucket of [own(this.vault, "global"), own(this.vault, repoId)]) for (const [name, e] of Object.entries(bucket ?? {})) put(env, name, e.value);
-    return env;
+    return { ...this.getEnvForScope("global"), ...(repoId !== "sources" && this.getEnvForScope(repoId)) };
   }
 
   getAllRegisteredPairs = () => [
