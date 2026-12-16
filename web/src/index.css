@@ -184,6 +184,10 @@ code, pre, .font-mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Me
 .fleet-sidebar-shell[data-resizing="true"] { transition: opacity 200ms var(--ease-enter); }
 .fleet-sidebar-shell[data-collapsed="true"] { width: 0; opacity: 0; pointer-events: none; }
 .fleet-sidebar-shell > .fleet-sidebar { width: var(--sidebar-width); padding-right: 8px; }
+@media (max-height: 420px) {
+  .fleet-sidebar { overflow-y: auto; overscroll-behavior-y: contain; }
+  .fleet-sidebar > [data-sidebar-scroll="workspace"] { flex: none; overflow: visible; }
+}
 .fleet-sidebar-handle::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 2px; background: transparent; transition: background-color 180ms ease; }
 .fleet-sidebar-handle:is(:hover, :focus-visible)::after, .fleet-sidebar-shell[data-resizing="true"] .fleet-sidebar-handle::after { background: var(--brand); }
 .fleet-sidebar-handle:focus-visible { outline-offset: -2px; }

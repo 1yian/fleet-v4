@@ -427,7 +427,7 @@ export function ChatView(p: ChatProps) {
     void onEarlier(mateId).then(() => setFailedPage(undefined), () => setFailedPage({ load: onEarlier, head: historyHead })).finally(() => { loadingEarlier.current = false; });
   }, [hasEarlier, onEarlier, mateId, historyHead, earlierFailed]);
   const { scrollRef, contentRef, scrollToBottom, state: stick } = useStickToBottom({ initial: "instant", resize: "instant", nearBottomOffset: 47 });
-  const [scrolled, setScrolled] = useState(false), [viewportNearBottom, setViewportNearBottom] = useState(true);
+  const [scrolled, setScrolled] = useState(false);
   useLayoutEffect(() => {
     const vp = scrollRef.current, content = contentRef.current;
     if (!vp || !content) { setScrolled(false); return; }
@@ -435,7 +435,6 @@ export function ChatView(p: ChatProps) {
     const observer = new ResizeObserver((entries) => {
       if (stick.isAtBottom && entries.some((entry) => entry.target === vp)) void scrollToBottom({ animation: "instant", preserveScrollPosition: true, wait: true });
       setScrolled(vp.scrollTop > 4);
-      setViewportNearBottom(stick.isNearBottom);
     });
     observer.observe(vp);
     observer.observe(content);
@@ -467,10 +466,9 @@ export function ChatView(p: ChatProps) {
   }, [isEmpty, scrollRef, contentRef, stick]);
   const onTranscriptScroll = (vp: HTMLDivElement) => {
     setScrolled(vp.scrollTop > 4);
-    setViewportNearBottom(stick.isNearBottom);
     if (vp.scrollTop < 240 && !stick.isNearBottom) loadEarlier();
   };
-  const showScrollBottom = !stick.isAtBottom && !viewportNearBottom;
+  const showScrollBottom = !stick.isAtBottom;
   const jumpToLatest = useCallback(() => {
     const vp = scrollRef.current;
     if (vp) stick.scrollTop = vp.scrollHeight;

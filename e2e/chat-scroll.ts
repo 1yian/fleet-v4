@@ -89,6 +89,16 @@ try {
         const addSpacer = (height: number) => page.evaluate((px) => { Reflect.get(window, "addSpacer")(px); }, height);
         const clearSpacers = () => page.evaluate(() => Reflect.get(window, "clearSpacers")());
         const position = () => scroller.evaluate((el) => ({ top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }));
+        const scrollSettled = () => scroller.evaluate(async (el) => {
+          let still = 0, last = el.scrollTop;
+          const deadline = performance.now() + 5000;
+          while (still < 5) {
+            if (performance.now() > deadline) throw new Error("Transcript kept scrolling during the gesture");
+            await new Promise(requestAnimationFrame);
+            still = el.scrollTop === last ? still + 1 : 0;
+            last = el.scrollTop;
+          }
+        });
         const detached = async () => {
           const callSite = new Error().stack;
           await jump.waitFor().catch(async () => assert.fail(`${label}: expected Jump to latest while detached; ${JSON.stringify(await position())}\n${callSite}`));
@@ -174,6 +184,7 @@ try {
         await pointAtTranscript();
         await page.mouse.wheel(0, -200);
         await detached();
+        await scrollSettled();
         await page.mouse.wheel(0, Math.round((await position()).gap) - 55);
         await page.waitForFunction((selector) => {
           const el = document.querySelector(selector)!;
@@ -217,16 +228,6 @@ try {
           requestAnimationFrame(tick);
         });
         const stopGrowth = () => page.evaluate(() => Reflect.get(window, "stopGrowth")());
-        const scrollSettled = () => scroller.evaluate(async (el) => {
-          let still = 0, last = el.scrollTop;
-          const deadline = performance.now() + 5000;
-          while (still < 5) {
-            if (performance.now() > deadline) throw new Error("Transcript kept scrolling during the gesture");
-            await new Promise(requestAnimationFrame);
-            still = el.scrollTop === last ? still + 1 : 0;
-            last = el.scrollTop;
-          }
-        });
         const { x: paddingX, y: paddingY } = await scroller.evaluate((el) => {
           const frame = el.getBoundingClientRect();
           const x = frame.left + 4, y = frame.top + frame.height / 2;
@@ -254,7 +255,7 @@ try {
             const el = document.querySelector(frame)!;
             return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop - 30) <= 2;
           }, selector);
-          await page.waitForTimeout(200);
+          await page.waitForTimeout(550);
           const beforeAnchor = await position();
           const aboveViewport = await scroller.evaluateHandle((el) => {
             const spacer = document.createElement("div");
@@ -275,6 +276,34 @@ try {
           await pointAtTranscript();
           await page.mouse.wheel(0, 20);
           await atBoundary("returning after passive anchoring");
+
+          const mixedResize = await scroller.evaluateHandle((el) => {
+            const content = el.firstElementChild!;
+            const above = document.createElement("div"), below = document.createElement("div");
+            above.style.cssText = below.style.cssText = "margin-block-end: 0; overflow-anchor: none";
+            below.style.height = "20px";
+            content.append(below);
+            return { above, below, grow: () => {
+              above.style.height = "240px";
+              content.prepend(above);
+              below.style.height = "0";
+            } };
+          });
+          await atBoundary("following the initial 20px growth");
+          const beforeMixedResize = await position();
+          await scroller.evaluate((el, fixture) => el.addEventListener("scroll", () => requestAnimationFrame(() => requestAnimationFrame(fixture.grow)), { once: true }), mixedResize);
+          await page.mouse.wheel(0, -30);
+          await page.waitForFunction(({ frame, top }) => document.querySelector(frame)!.scrollTop >= top + 180, { frame: selector, top: beforeMixedResize.top });
+          await scrollSettled();
+          assert(Math.abs((await position()).gap - (beforeMixedResize.gap + 10)) <= 2, `${label}: mixed growth and shrink during an upward wheel must preserve the anchored reading gap`);
+          await addSpacer(180);
+          await scrollSettled();
+          assert((await position()).gap > 170, `${label}: later growth must not follow after upward input and mixed anchoring`);
+          await mixedResize.evaluate(({ above, below }) => { above.remove(); below.remove(); });
+          await mixedResize.dispose();
+          await clearSpacers();
+          await jump.press("Enter");
+          await atBoundary("jumping after mixed anchoring during upward input");
         }
 
         const staysDetached = async (gesture: string) => {
@@ -319,6 +348,7 @@ try {
             await pointAtTranscript();
             await page.mouse.wheel(0, -100);
             await detached();
+            await scrollSettled();
             await page.mouse.wheel(0, 300);
             await atBoundary("revealing overlay scrollbar");
           }
@@ -387,14 +417,17 @@ try {
         await pointAtTranscript();
         await page.mouse.wheel(0, -60);
         await detached();
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop - 60) <= 2;
+        }, selector);
         const beforeResize = await position();
-        assert(Math.abs(beforeResize.gap - 60) <= 2, `${label}: expected a 60px reading gap before resizing`);
         await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
         await page.setViewportSize({ ...viewport, height: viewport.height + 24 });
         await page.waitForFunction((selector) => {
           const el = document.querySelector(selector)!;
           const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
-          return gap >= 32 && gap <= 40 && el.querySelector('[aria-label="Jump to latest"]')?.getAttribute("data-visible") === "false";
+          return gap >= 32 && gap <= 40 && el.querySelector('[aria-label="Jump to latest"]')?.getAttribute("data-visible") === "true";
         }, selector).catch(async () => assert.fail(`${label}: passive resize into the re-pin zone must leave a reading gap; ${JSON.stringify({ beforeResize, afterResize: await position() })}`));
         stream(`${largeReply}\nUpdate after the detached viewport resize`);
         await page.getByText("Update after the detached viewport resize").waitFor();
@@ -476,19 +509,36 @@ try {
         stream(largeReply);
         await page.getByText("Live release update 40").waitFor();
         await atBoundary();
-        await pointAtTranscript();
-        await page.mouse.wheel(0, -300);
-        await detached();
-        stream("Shortened below the reading position");
-        await page.getByText("Shortened below the reading position", { exact: true }).waitFor();
-        await atBoundary("clamping a detached transcript to its shorter extent");
+        const clampWhileDetached = async () => {
+          await pointAtTranscript();
+          await page.mouse.wheel(0, -300);
+          await detached();
+          await scrollSettled();
+          stream("Shortened below the reading position");
+          await page.getByText("Shortened below the reading position", { exact: true }).waitFor();
+          await scrollSettled();
+          assert(Math.abs((await position()).gap) <= 2, `${label}: shrinking must clamp the detached transcript to the bottom`);
+          await detached();
+        };
+        await clampWhileDetached();
         stream(largeReply);
         await page.getByText("Live release update 40").waitFor();
-        await detached();
         await scrollSettled();
         assert((await position()).gap > 300, `${label}: clamping to the bottom must not resume follow on later growth`);
         await jump.press("Enter");
         await atBoundary("jumping after content shrank and regrew");
+        for (const [gesture, resume] of [
+          ["downward wheel", async () => { await page.mouse.wheel(0, 80); }],
+          ["End", async () => { await scroller.press("End"); }],
+          ["Jump to latest", async () => { await jump.press("Enter"); }],
+        ] as const) {
+          await clampWhileDetached();
+          await resume();
+          await atBoundary(`resuming at the clamped bottom with ${gesture}`);
+          stream(largeReply);
+          await page.getByText("Live release update 40").waitFor();
+          await atBoundary(`following growth after ${gesture} at the clamped bottom`);
+        }
         const resizeContent = (action: "add" | "remove") => scroller.evaluate(async (el, step) => {
           const content = el.firstElementChild!;
           const holder = window as typeof window & { spacer?: HTMLElement };
@@ -516,6 +566,7 @@ try {
         await pointAtTranscript();
         await page.mouse.wheel(0, -420);
         await detached();
+        await scrollSettled();
         const reading = (await position()).top;
         stream(`${growingReply}\nNew detail below the reading position`);
         await page.getByText("New detail below the reading position").waitFor();
@@ -533,6 +584,7 @@ try {
         assert(older.asElement(), `${label}: the transcript should have an older focusable control`);
         await older.evaluate((button) => (button as HTMLElement).focus());
         await detached();
+        await scrollSettled();
         const focusedAt = (await position()).top;
         stream(`${growingReply}\nDetail after keyboard focus moved up`);
         await page.getByText("Detail after keyboard focus moved up").waitFor();
@@ -586,6 +638,7 @@ try {
         await pointAtTranscript();
         await page.mouse.wheel(0, -160);
         await detached();
+        await scrollSettled();
         const gapBeforePage = (await position()).gap;
         releaseNextPage.resolve();
         await page.getByText("Archived release note 1", { exact: true }).waitFor();
