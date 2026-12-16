@@ -20,7 +20,8 @@ const FleetImage: typeof Image = {
   ...Image,
   component: (input) => {
     const { src } = input.props;
-    const href = typeof src === "string" && attachmentImagePath.test(src) && globalThis.location?.origin ? new URL(src, location.origin).href : null;
+    const mark = useId();
+    const href = typeof src === "string" && attachmentImagePath.test(src) && globalThis.location?.origin ? Object.assign(new URL(src, location.origin), { hash: mark }).href : null;
     useLayoutEffect(() => {
       if (href) document.querySelectorAll("img").forEach((img) => { if (img.src === href) img.referrerPolicy = "same-origin"; });
     });

@@ -90,7 +90,7 @@ try {
     assert.equal(head.headers()["content-length"], String(icon.size));
     assert.deepEqual(await (await context.request.get(endpoint, { headers })).body(), buffer);
   }
-  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Image("/api/attachments/review/icon.png", "Fleet logo", 2, null, "contain"), Row([Image("/api/attachments/${uploadId}", "Uploaded logo"), Markdown("Uploaded logo details")]), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
+  const cardProgram = `root = Col([Title("Release preview", "lg"), Markdown("Review the deployment before approving the release."), Row([Image("/api/attachments/review/icon.png", "Fleet logo"), Markdown("Fleet logo details")]), Row([Image("/api/attachments/${uploadId}", "Uploaded logo"), Markdown("Uploaded logo details")]), Row([Image("${url}/api/attachments/${uploadId}", "Absolute logo"), Markdown("Absolute logo details")]), Video("/api/attachments/review/sample.webm", "Deployment walkthrough"), Diff("@@ -1 +1 @@\\n-region: staging\\n+region: production", "deploy.yml"), Form([RadioGroup($region, ["staging", "production"], "Deployment region", "pills"), SecretLink("global", "DEMO_LINK", "Open review link"), Button("Confirm release", @ToAssistant("Confirm release", {source: "review"}))])])\n$region = "staging"`;
   const sourcePath = join(home, "release.oui");
   writeFileSync(sourcePath, cardProgram);
   runtime.secretStore.set("global", "DEMO_LINK", `${url}/?review=ready`);
@@ -148,10 +148,15 @@ try {
     await image.scrollIntoViewIfNeeded();
     assert.equal(await image.evaluate(async (img: HTMLImageElement) => { await img.decode(); return img.naturalWidth; }), 512);
   }
-  const photo = await uploaded.evaluate((img) => { const box = img.parentElement!.getBoundingClientRect(); return { width: box.width, height: box.height, top: box.top, textTop: img.parentElement!.nextElementSibling!.getBoundingClientRect().top }; });
-  assert(photo.width >= 120 && photo.width <= 200, "An attachment image in a media row keeps the library's 120-200px width");
-  assert(Math.abs(photo.width / photo.height - 4 / 3) < 0.02, "An attachment image in a media row keeps the library's 4:3 ratio");
-  assert(Math.abs(photo.textTop - photo.top) < 2, "Media row text starts at the image's top edge");
+  for (const image of [logo, uploaded]) {
+    const photo = await image.evaluate((img) => { const root = img.parentElement!, box = root.getBoundingClientRect(); return { width: box.width, height: box.height, top: box.top, textTop: root.nextElementSibling!.getBoundingClientRect().top }; });
+    assert(photo.width >= 120 && photo.width <= 200, "An attachment image in a media row keeps the library's 120-200px width");
+    assert(Math.abs(photo.width / photo.height - 4 / 3) < 0.02, "An attachment image in a media row keeps the library's 4:3 ratio");
+    assert(Math.abs(photo.textTop - photo.top) < 2, "Media row text starts at the image's top edge");
+  }
+  await review.getByText("Absolute logo details", { exact: true }).scrollIntoViewIfNeeded();
+  const policies = await review.locator("img").evaluateAll((imgs) => Object.fromEntries(imgs.map((img) => [(img as HTMLImageElement).alt, (img as HTMLImageElement).referrerPolicy])));
+  assert.deepEqual([policies["Fleet logo"], policies["Uploaded logo"], policies["Absolute logo"]], ["same-origin", "same-origin", "no-referrer"], "Only relative attachment images send the Fleet referrer");
   const video = review.locator("video");
   await video.evaluate(async (el: HTMLVideoElement) => { el.muted = true; await el.play(); });
   await page.waitForFunction(() => ((document.querySelector("article video") as HTMLVideoElement | null)?.currentTime ?? 0) > 0);
